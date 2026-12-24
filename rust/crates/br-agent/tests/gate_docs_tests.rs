@@ -48,3 +48,17 @@ fn mcp_docs_examples_parse() {
         }
     }
 }
+
+#[test]
+fn rules_that_run_programs_are_found_h1() {
+    let _why = br_testwhy::why!("H1: a rule with a PowerShell, program or pipe step can send captures anywhere, but the no-network guarantee read On; enabled rules with such a step, also inside other steps, are reported");
+    let rules = |enabled: bool, step: &str| {
+        let text = format!("version = 1\n[[rule]]\nname = \"a\"\nenabled = {enabled}\ntrigger = {{ manual = true }}\nstep = [{step}]\n");
+        RuleSet::parse(&text).unwrap_or_else(|e| panic!("{step}: {e:?}")).runs_programs()
+    };
+    let shell = r#"{ powershell = { command = "Get-Date" } }"#;
+    assert!(rules(true, shell) && !rules(false, shell));
+    assert!(rules(true, &format!(r#"{{ parallel = [[{{ sleep = "1s" }}], [{shell}]] }}"#)));
+    assert!(rules(true, &format!(r#"{{ sleep = "1s", on_error = [{shell}] }}"#)));
+    assert!(!rules(true, r#"{ notify = { title = "a", text = "b" } }"#));
+}

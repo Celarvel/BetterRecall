@@ -588,6 +588,13 @@ pub struct AgentStatus {
     pub amd_ep: Option<br_contracts::AmdEpStatus>,
     pub fallbacks: Vec<br_contracts::ActiveFallback>,
     pub excluded_visible: bool,
+    pub exits: AgentExits,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AgentExits {
+    pub gate_programs: bool,
+    pub network_folder: Option<&'static str>,
 }
 
 pub fn unchecked_drops_line(st: &AgentStatus) -> Option<String> {
@@ -695,6 +702,7 @@ pub struct LocalAiModel {
     pub id: String,
     pub vision: bool,
     pub leaves_pc: bool,
+    pub runs_here: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -1511,11 +1519,7 @@ pub fn ai_ends_guarantee(a: &AiSettings) -> bool {
 }
 
 pub fn local_ai_in_cloud(a: &AiSettings) -> bool {
-    a.enabled && a.provider == "local" && model_leaves_pc(&a.model)
-}
-
-pub fn model_leaves_pc(model: &str) -> bool {
-    br_contracts::AiDefaults::local_model_leaves_pc(model, "")
+    a.enabled && a.provider == "local" && br_contracts::AiDefaults::leaves_pc(a)
 }
 
 pub fn provider_display_name(provider: &str) -> &str {

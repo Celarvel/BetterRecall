@@ -208,7 +208,7 @@ fn key_id(prefix: &'static str, key: &'static str) -> ElementId {
 
 #[derive(Debug, Clone)]
 enum SettingsDialog {
-    ConfirmCloudEnable { provider_label: String },
+    ConfirmSwitch(TurnOnWarning),
     ConfirmCloudProvider { provider: String },
     ConfirmCloudModel { model: String, save: bool },
     ConfirmGateEnable,
@@ -220,7 +220,6 @@ enum SettingsDialog {
     ConfirmLocalApiEnable,
     LocalApiTokenReplace,
     LocalApiTokenShow { token: String },
-    ConfirmLocalEnable,
     ConfirmReembed { family: String, captures: Option<i64>, eta_s: Option<i64> },
     PasswordSet { is_change: bool, error: Option<String> },
     PasswordRemove { error: Option<String> },
@@ -236,45 +235,50 @@ const DONE_BEFORE_CLOSE_TEXT: &str = "The change had already been made when the 
 
 const RECOVERY_LOST_TEXT: &str = "BetterRecall locked before you saved the recovery code. Create a new one.";
 
-pub const LOCAL_AI_ENABLE_TEXT: &str = "Local AI sends your questions and, if you allow it, redacted capture images to an AI server on this PC. BetterRecall itself sends nothing off this PC, so its no-network guarantee stays on, unless you pick a model known to run in the cloud.\n\n\
+pub const LOCAL_AI_ENABLE_TEXT: &str = "Local AI sends your questions and, if you allow it, redacted capture images to an AI server on this PC. BetterRecall itself sends nothing off this PC, but its no-network guarantee stays on only for a model that it has checked and that runs on this PC. Use Check connection in Settings.\n\n\
      - The server is a separate program. Its own network use is outside BetterRecall's promise.\n\
      - A server on localhost is not always local: Ollama's cloud models and proxies such as LiteLLM listen on localhost and forward what you send to the internet. Ollama on port 11434 is the default here.\n\
      - The same redaction, previews, approvals and audit entries apply as for cloud providers.";
 
+pub const MCP_WARNING: &str = "Turning this on lets the connected AI assistant search your history. If the assistant uses a cloud model, it sends the results it reads to its provider. BetterRecall itself does not send them anywhere, but it cannot see what the assistant does with them, so the no-network guarantee is off while this is on.";
+
+pub const IPC_WARNING: &str = "Turning this on lets any program running as you ask BetterRecall about everything you have seen. Malware running as you could then ask questions instead of only stealing an encrypted file. BetterRecall cannot see what a program does with what it reads, so the no-network guarantee is off while this is on. Keep it off unless you need it, and check the audit log.";
+
 pub const HTTP_ENABLE_TEXT: &str = "Recall Gate rules will be able to send data to the hosts in the allowed hosts list: devices on your home network or servers on the internet.\n\n\
-     - BetterRecall's no-network guarantee ends once a rule sends data to another host.\n\
+     - BetterRecall's no-network guarantee ends while this is on and a host is allowed.\n\
      - Whatever a rule puts in a request leaves this PC. Internet hosts need https; plain http is only allowed on your home network.\n\
      - Turn this off to stop all such requests at once.";
 
 const HOME_ASSISTANT_SECRET: &str = "home_assistant";
 
 pub const WEBHOOKS_ENABLE_TEXT: &str = "Recall Gate rules will be able to send webhooks: JSON messages to this PC or to the hosts in the allowed hosts list.\n\n\
-     - BetterRecall's no-network guarantee ends once a rule sends a webhook to another host.\n\
+     - BetterRecall's no-network guarantee ends while this is on and a host is allowed.\n\
      - A webhook carries the event name, the time and what the rule puts in it. Screen text, transcripts and images only leave if a rule sends them on purpose.\n\
      - Webhook secrets are kept encrypted by Windows for your account, never in rules or exports.\n\
      - Turn this off to stop all webhooks at once.";
 
 pub const HOME_ASSISTANT_ENABLE_TEXT: &str = "Recall Gate rules will be able to call services on your Home Assistant, such as turning lights or devices on and off.\n\n\
-     - BetterRecall's no-network guarantee ends once a rule calls Home Assistant.\n\
+     - BetterRecall's no-network guarantee ends while this is on and an address is set.\n\
      - The long-lived access token gives full control of your Home Assistant. It is kept encrypted by Windows for your account, never in rules or exports.\n\
      - Internet addresses need https; plain http is only allowed on your home network.\n\
      - Turn this off to stop all Home Assistant calls at once.";
 
 pub const LOCAL_API_ENABLE_TEXT: &str = "Scripts and tools on this PC will be able to call BetterRecall over HTTP on 127.0.0.1, with an API token.\n\n\
      - Any program on this PC that has the token can check status, search your history and use Recall Gate like other outside programs (allowed programs and rules with outside = true only).\n\
-     - The server listens on 127.0.0.1 only and refuses web pages. BetterRecall cannot see what a program does with what it reads, so the no-network guarantee no longer fully holds.\n\
+     - The server listens on 127.0.0.1 only and refuses web pages. BetterRecall cannot see what a program does with what it reads, so the no-network guarantee is off while this is on.\n\
      - The token is shown once when you create it. Only a hash of it is kept, encrypted by Windows for your account.\n\
      - Turn this off to close every connection at once.";
 
 pub const GATE_ENABLE_TEXT: &str = "Recall Gate runs your rules on their own: it can run PowerShell scripts and programs, write files, call web addresses and, if you allow it, send redacted screenshots out.\n\n\
-     - BetterRecall's no-network guarantee ends as soon as a rule can reach the internet (an allowed host, an integration, a webhook, screenshots sent out).\n\
+     - BetterRecall's no-network guarantee ends while rules can reach other hosts, save to a network folder, or run programs or scripts.\n\
+     - A PowerShell script or program that a rule runs can use the internet too. BetterRecall cannot see that.\n\
      - BetterRecall can no longer guarantee your security once rules run programs or scripts, or other programs can trigger rules. Protection is on by default but cannot catch everything.\n\
      - Only add rules you understand. Turn Recall Gate off to stop all rules at once.";
 
 pub const SHOTS_OUT_ENABLE_TEXT: &str = "Recall Gate rules will be able to take redacted screenshots and send them to a file, a local or allowed host, a pipe, or the program that ran the rule.\n\n\
      - Excluded apps, private windows and explicit images are never sent; every frame is checked and redacted first, or refused.\n\
      - By default BetterRecall shows the exact redacted image and asks Send or Block before every send. No answer in 60 seconds blocks it.\n\
-     - BetterRecall's no-network guarantee ends once a rule can send screenshots to another host.\n\
+     - BetterRecall's no-network guarantee ends while rules can reach other hosts.\n\
      - Turn this off at any time to stop screenshot sends at once.";
 
 pub const SHOTS_NO_CONFIRM_TEXT: &str = "Rules will be able to send redacted screenshots out of BetterRecall without showing you the image or asking first.\n\n\
@@ -292,10 +296,21 @@ pub enum TurnOnWarning {
     Webhooks,
     HomeAssistant,
     LocalApi,
+    Mcp,
+    Ipc,
+    TextRecognitionOff,
 }
 
 impl TurnOnWarning {
-    pub fn for_key(key: &str, ai_provider: &str) -> Option<Self> {
+    pub fn for_change(key: &str, next: bool, ai: &crate::mock::AiSettings) -> Option<Self> {
+        if next {
+            Self::for_key(key, ai)
+        } else {
+            (key == "ocr.enabled").then_some(Self::TextRecognitionOff)
+        }
+    }
+
+    fn for_key(key: &str, ai: &crate::mock::AiSettings) -> Option<Self> {
         Some(match key {
             "gate.enabled" => Self::Gate,
             "gate.screenshotsOut" => Self::ScreenshotsOut,
@@ -303,9 +318,15 @@ impl TurnOnWarning {
             "integrations.webhooks" => Self::Webhooks,
             "integrations.homeAssistant" => Self::HomeAssistant,
             "integrations.localApi" => Self::LocalApi,
-            "ai.enabled" if ai_provider == "local" => Self::Local,
+            "mcp.enabled" => Self::Mcp,
+            "ipc.enabled" => Self::Ipc,
+            "ai.enabled" if !br_contracts::AiDefaults::leaves_pc(ai) => Self::Local,
             "ai.enabled" => Self::Cloud {
-                provider_label: provider_display_name(ai_provider).to_string(),
+                provider_label: if br_contracts::AiDefaults::is_local(ai) {
+                    ai.model.trim().to_string()
+                } else {
+                    provider_display_name(&ai.provider).to_string()
+                },
             },
             _ => return None,
         })
@@ -320,7 +341,14 @@ impl TurnOnWarning {
             Self::Webhooks => "integrations.webhooks",
             Self::HomeAssistant => "integrations.homeAssistant",
             Self::LocalApi => "integrations.localApi",
+            Self::Mcp => "mcp.enabled",
+            Self::Ipc => "ipc.enabled",
+            Self::TextRecognitionOff => "ocr.enabled",
         }
+    }
+
+    pub fn value(&self) -> bool {
+        *self != Self::TextRecognitionOff
     }
 
     fn id(&self) -> &'static str {
@@ -333,6 +361,9 @@ impl TurnOnWarning {
             Self::Webhooks => "settings-webhooks-confirm",
             Self::HomeAssistant => "settings-home-assistant-confirm",
             Self::LocalApi => "settings-local-api-confirm",
+            Self::Mcp => "settings-mcp-confirm",
+            Self::Ipc => "settings-ipc-confirm",
+            Self::TextRecognitionOff => "settings-ocr-off-confirm",
         }
     }
 
@@ -346,6 +377,9 @@ impl TurnOnWarning {
             Self::Webhooks => tr("Turn on webhooks?"),
             Self::HomeAssistant => tr("Turn on Home Assistant?"),
             Self::LocalApi => tr("Turn on the localhost API?"),
+            Self::Mcp => tr("Allow AI assistants (MCP)?"),
+            Self::Ipc => tr("Allow scripts (IPC)?"),
+            Self::TextRecognitionOff => tr("Turn off text recognition?"),
         }
     }
 
@@ -353,7 +387,15 @@ impl TurnOnWarning {
         match self {
             Self::Cloud { .. } => tr("Turn on and end guarantee"),
             Self::Gate => tr("Turn on Recall Gate"),
-            Self::ScreenshotsOut | Self::Local | Self::Http | Self::Webhooks | Self::HomeAssistant | Self::LocalApi => tr("Turn on"),
+            Self::TextRecognitionOff => tr("Turn off"),
+            Self::ScreenshotsOut
+            | Self::Local
+            | Self::Http
+            | Self::Webhooks
+            | Self::HomeAssistant
+            | Self::LocalApi
+            | Self::Mcp
+            | Self::Ipc => tr("Turn on"),
         }
     }
 
@@ -375,6 +417,9 @@ impl TurnOnWarning {
             Self::Webhooks => tr(WEBHOOKS_ENABLE_TEXT).to_string(),
             Self::HomeAssistant => tr(HOME_ASSISTANT_ENABLE_TEXT).to_string(),
             Self::LocalApi => tr(LOCAL_API_ENABLE_TEXT).to_string(),
+            Self::Mcp => tr(MCP_WARNING).to_string(),
+            Self::Ipc => tr(IPC_WARNING).to_string(),
+            Self::TextRecognitionOff => tr("New screens can no longer be found by their text. Card numbers and other private text on screen stay readable in what BetterRecall saves. Only password boxes in the active window can still be hidden.").to_string(),
         }
     }
 }
@@ -414,11 +459,11 @@ fn local_model_ends_guarantee(
     leaves_pc: bool,
     accepted: Option<&str>,
 ) -> bool {
-    let local = |ai: &crate::mock::AiSettings| ai.enabled && ai.provider == br_contracts::AiDefaults::LOCAL;
     leaves_pc
-        && local(&working.ai)
+        && working.ai.enabled
+        && br_contracts::AiDefaults::is_local(&working.ai)
         && accepted != Some(picked)
-        && !(local(&original.ai) && original.ai.model.trim() == picked)
+        && !(crate::mock::local_ai_in_cloud(&original.ai) && original.ai.model.trim() == picked)
 }
 
 fn password_after_hello(passphrase_for_save: Option<bool>, password_set: bool) -> bool {
@@ -1892,6 +1937,9 @@ impl SettingsShellView {
             cx.notify();
             return;
         }
+        if br_contracts::AiDefaults::is_local(&self.editor.working.ai) {
+            self.remember_where_model_runs();
+        }
 
         let to_family = self.editor.working.inference.embedding_model.clone();
         let family_switch = crate::views::engine_choice::switch_needs_reembed(
@@ -2431,24 +2479,11 @@ impl SettingsShellView {
                                 cx.notify();
                                 return;
                             }
-                            if key == "ai.enabled"
-                                && next
-                                && !this.editor.original.ai.enabled
-                                && this.editor.working.ai.provider == "local"
+                            if matches!(key, "ai.enabled" | "mcp.enabled" | "ipc.enabled" | "ocr.enabled")
+                                && next != get_bool(&this.editor.original, key)
+                                && let Some(w) = TurnOnWarning::for_change(key, next, &this.editor.working.ai)
                             {
-                                this.dialog = Some(SettingsDialog::ConfirmLocalEnable);
-                                cx.notify();
-                                return;
-                            }
-                            if key == "ai.enabled"
-                                && next
-                                && !this.editor.original.ai.enabled
-                            {
-                                let prov = provider_display_name(&this.editor.working.ai.provider)
-                                    .to_string();
-                                this.dialog = Some(SettingsDialog::ConfirmCloudEnable {
-                                    provider_label: prov,
-                                });
+                                this.dialog = Some(SettingsDialog::ConfirmSwitch(w));
                                 cx.notify();
                                 return;
                             }
@@ -2991,6 +3026,8 @@ impl SettingsShellView {
             ocr_ready: ocr_ready(&s, &self.agent.models_list(), &self.agent.status().warnings),
             hello_available: self.pw_status.hello_available,
             password_set: self.pw_status.set,
+            names_missing: crate::views::protections::names_missing(&self.agent.status().warnings),
+            exits: self.agent.status().exits,
         };
         let rows: Vec<AnyElement> = protection_lines(&s, ctx)
             .into_iter()
@@ -3779,10 +3816,29 @@ impl SettingsShellView {
     }
 
     fn model_leaves_pc(&self, model: &str) -> bool {
-        self.local_probe
-            .as_ref()
-            .and_then(|p| p.models.iter().find(|m| m.id == model))
-            .map_or_else(|| crate::mock::model_leaves_pc(model), |m| m.leaves_pc)
+        let listed = self.local_probe.as_ref().and_then(|p| p.models.iter().find(|m| m.id == model));
+        listed.map_or_else(
+            || {
+                let mut ai = self.editor.working.ai.clone();
+                ai.provider = br_contracts::AiDefaults::LOCAL.to_string();
+                ai.model = model.to_string();
+                br_contracts::AiDefaults::leaves_pc(&ai)
+            },
+            |m| m.leaves_pc,
+        )
+    }
+
+    fn remember_where_model_runs(&mut self) {
+        let model = self.editor.working.ai.model.trim().to_string();
+        let leaves = self.model_leaves_pc(&model) && !br_contracts::AiDefaults::local_model_leaves_pc(&model, "");
+        let mark = self.local_probe.as_ref().map(|p| local_model_mark(p, &model));
+        let ai = &mut self.editor.working.ai;
+        if leaves {
+            ai.local_checked_model = String::new();
+        } else if let Some(mark) = mark {
+            ai.local_checked_model = mark;
+        }
+        ai.local_cloud_model = if leaves { model } else { String::new() };
     }
 
     fn apply_local_probe(&mut self, p: crate::mock::LocalAiProbe) {
@@ -3798,6 +3854,7 @@ impl SettingsShellView {
         }
         self.local_error = None;
         self.local_probe = Some(p);
+        self.remember_where_model_runs();
     }
 
     fn local_model_entries(&self) -> Option<(Vec<SharedString>, Vec<String>, usize, f32)> {
@@ -3832,6 +3889,7 @@ impl SettingsShellView {
         if matches!(api.as_str(), "openai" | "ollama") {
             self.editor.set_choice("ai.localApi", api);
         }
+        self.remember_where_model_runs();
         self.local_sync_pending = true;
     }
 
@@ -4361,13 +4419,17 @@ impl SettingsShellView {
     }
 
     fn turn_on_dialog(&self, w: TurnOnWarning, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
-        let key = w.key();
+        let (key, value) = (w.key(), w.value());
+        let ends_guarantee = matches!(w, TurnOnWarning::Cloud { .. });
         render_turn_on_dialog(
             &w,
             t,
             cx.listener(move |this, _, _, cx| {
                 this.dialog = None;
-                this.editor.set_bool(key, true);
+                this.editor.set_bool(key, value);
+                if ends_guarantee {
+                    this.cloud_model_accepted = Some(this.editor.working.ai.model.trim().to_string());
+                }
                 cx.notify();
             }),
             cx.listener(|this, _, _, cx| {
@@ -4384,11 +4446,7 @@ impl SettingsShellView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         match self.dialog.as_ref()? {
-            SettingsDialog::ConfirmCloudEnable { provider_label } => Some(self.turn_on_dialog(
-                TurnOnWarning::Cloud { provider_label: provider_label.clone() },
-                t,
-                cx,
-            )),
+            SettingsDialog::ConfirmSwitch(w) => Some(self.turn_on_dialog(w.clone(), t, cx)),
             SettingsDialog::ConfirmCloudProvider { provider } => {
                 let w = TurnOnWarning::Cloud { provider_label: provider_display_name(provider).to_string() };
                 let provider = provider.clone();
@@ -4439,7 +4497,6 @@ impl SettingsShellView {
                     }),
                 ))
             }
-            SettingsDialog::ConfirmLocalEnable => Some(self.turn_on_dialog(TurnOnWarning::Local, t, cx)),
             SettingsDialog::ConfirmGateEnable => Some(self.turn_on_dialog(TurnOnWarning::Gate, t, cx)),
             SettingsDialog::ConfirmShotsEnable => Some(self.turn_on_dialog(TurnOnWarning::ScreenshotsOut, t, cx)),
             SettingsDialog::ConfirmShotsNoConfirm => {
@@ -5418,9 +5475,9 @@ impl SettingsShellView {
 
         if group == "gate" && crate::views::notices::gate_reaches_internet(&self.editor.original) {
             let title = if crate::views::notices::screenshots_reach_network(&self.editor.original) {
-                tr("No-network guarantee off: Recall Gate can send screenshots to the internet.")
+                tr("No-network guarantee off: Recall Gate can send screenshots to other hosts.")
             } else {
-                tr("No-network guarantee off: Recall Gate can reach the internet.")
+                tr("No-network guarantee off: Recall Gate can reach other hosts.")
             };
             if let Some(bar) = self.guarantee_banner(
                 "settings-gate-guarantee-off",
@@ -5457,7 +5514,7 @@ impl SettingsShellView {
             && crate::views::notices::gate_reaches_internet(&self.editor.original)
             && let Some(bar) = self.guarantee_banner(
                 "settings-integrations-http-guarantee-off",
-                tr("No-network guarantee off: Recall Gate can reach the internet."),
+                tr("No-network guarantee off: Recall Gate can reach other hosts."),
                 settings_bar_w,
                 cx,
             )
@@ -5493,6 +5550,21 @@ impl SettingsShellView {
                         InfoBarSeverity::Warning,
                         tr("This model is not on this PC"),
                         tr("Leaves this PC: your local server forwards what you send to it over the internet."),
+                    )
+                    .closable(false)
+                    .available_width(settings_bar_w)
+                    .into_any_element(),
+                );
+            }
+            if self.editor.working.ai.provider == br_contracts::AiDefaults::OPEN_AI
+                && br_contracts::is_loopback_endpoint(self.editor.working.ai.endpoint.trim())
+            {
+                cards.push(
+                    FluentInfoBar::new(
+                        "settings-ai-use-local",
+                        InfoBarSeverity::Informational,
+                        tr("This server is on this PC"),
+                        tr("Choose Local AI as the provider to check the connection and keep the no-network guarantee, unless its model runs in the cloud."),
                     )
                     .closable(false)
                     .available_width(settings_bar_w)
@@ -6742,6 +6814,14 @@ mod u29_tests {
     }
 }
 
+fn local_model_mark(p: &crate::mock::LocalAiProbe, model: &str) -> String {
+    if p.models.iter().any(|m| m.id == model && m.runs_here && !m.leaves_pc) {
+        br_contracts::AiDefaults::checked_mark(model, &p.endpoint)
+    } else {
+        br_contracts::AiDefaults::unconfirmed_mark(model, &p.endpoint)
+    }
+}
+
 const LOCAL_MODEL_KEY: &str = "ai.localModel";
 
 pub fn local_model_label(m: &crate::mock::LocalAiModel) -> String {
@@ -6976,6 +7056,13 @@ fn edition_description(
         }
         "privacy.denyTitlePatterns" if !on(Feature::Audio) => {
             Some("Text such as InPrivate. The screen is not captured while such a window is in front.")
+        }
+        "retention.days" if !on(Feature::InstantReplay) => None,
+        "storage.maxGb" if !on(Feature::InstantReplay) => {
+            Some("Stored captures (database and keyframes). Above this, capture pauses, or the oldest captures are deleted when overwrite is on.")
+        }
+        "ai.share" if !on(Feature::ImageTools) => {
+            Some("What a chat may send about a capture. Sensitive details are redacted. BetterRecall Lite sends no images in a chat.")
         }
         _ => description,
     }
@@ -7407,7 +7494,7 @@ mod s19_lock_tests {
         assert!(dialog_drops_on_lock(&SettingsDialog::PasswordSet { is_change: true, error: None }));
         assert!(dialog_drops_on_lock(&SettingsDialog::PresencePrompt { error: None }));
         assert!(dialog_drops_on_lock(&SettingsDialog::PassphrasePrompt { error: None }));
-        assert!(!dialog_drops_on_lock(&SettingsDialog::ConfirmCloudEnable { provider_label: String::new() }));
+        assert!(!dialog_drops_on_lock(&SettingsDialog::ConfirmSwitch(super::TurnOnWarning::Mcp)));
     }
 }
 
@@ -7458,16 +7545,45 @@ mod cloud_consent_tests {
     use super::{TurnOnWarning, local_model_ends_guarantee, provider_ends_guarantee};
     use crate::mock::Settings;
 
+    fn with_provider(id: &str) -> crate::mock::AiSettings {
+        crate::mock::AiSettings { provider: id.to_string(), ..Default::default() }
+    }
+
     #[test]
     fn cloud_warning_names_every_feature_that_sends_h1() {
         let _why = br_testwhy::why!("s21 H1: the warning promised that nothing is sent before Describe and Send, but the same switch turns on AI Ask and AI Rule Assist; it now names all three");
         let ai = Settings::default().ai;
         assert!(ai.ask_enabled && ai.rule_assist);
-        let text = TurnOnWarning::for_key("ai.enabled", "claude").unwrap().message();
+        let text = TurnOnWarning::for_change("ai.enabled", true, &with_provider("claude")).unwrap().message();
         for name in ["Describe", "AI Ask", "AI Rule Assist", "Bypass Permissions", "Anthropic Claude"] {
             assert!(text.contains(name), "{name}: {text}");
         }
         assert!(!text.contains("Nothing is sent"), "{text}");
+    }
+
+    #[test]
+    fn risky_switches_ask_with_the_right_question_m4_m7_m12() {
+        let _why = br_testwhy::why!("M4, M7, M12: turning on MCP or scripts and turning off text recognition asked nothing, and Home showed the Local AI text for a model that runs in the cloud; Home, Settings and the guide take their question from one place");
+        let mut ai = with_provider("local");
+        let ask = |key, next, ai: &crate::mock::AiSettings| TurnOnWarning::for_change(key, next, ai);
+        for (key, next, w) in [
+            ("mcp.enabled", true, TurnOnWarning::Mcp),
+            ("ipc.enabled", true, TurnOnWarning::Ipc),
+            ("ocr.enabled", false, TurnOnWarning::TextRecognitionOff),
+        ] {
+            assert_eq!(Some(w.clone()), ask(key, next, &ai));
+            assert_eq!(None, ask(key, !next, &ai), "{key}");
+            assert!(w.key() == key && w.value() == next);
+            assert!(w.message().contains("guarantee") || w.message().contains("Card numbers"));
+        }
+        ai.model = "qwen3:8b".to_string();
+        assert_eq!(Some(TurnOnWarning::Local), ask("ai.enabled", true, &ai));
+        ai.model = "gpt-oss:120b-cloud".to_string();
+        assert_eq!(Some(TurnOnWarning::Cloud { provider_label: ai.model.clone() }), ask("ai.enabled", true, &ai));
+        ai.model = "my-alias".to_string();
+        ai.local_cloud_model = "my-alias".to_string();
+        assert_eq!(Some(TurnOnWarning::Cloud { provider_label: ai.model.clone() }), ask("ai.enabled", true, &ai));
+        assert_eq!(None, ask("ai.enabled", false, &ai));
     }
 
     #[test]
@@ -7507,7 +7623,10 @@ mod cloud_consent_tests {
         assert!(local_model_ends_guarantee(&saved, &typed, "my-proxy-model", true, None), "typed, asked on Save");
         assert!(!local_model_ends_guarantee(&saved, &typed, "my-proxy-model", true, Some("my-proxy-model")));
         assert!(!local_model_ends_guarantee(&saved, &saved, "qwen3:8b", false, None));
-        assert!(!local_model_ends_guarantee(&typed, &typed, "my-proxy-model", true, None), "saved before");
+        assert!(local_model_ends_guarantee(&typed, &typed, "my-proxy-model", true, None), "saved while nobody knew");
+        let mut marked = typed.clone();
+        marked.ai.local_cloud_model = "my-proxy-model".to_string();
+        assert!(!local_model_ends_guarantee(&marked, &typed, "my-proxy-model", true, None), "accepted before");
         let mut off = saved.clone();
         off.ai.enabled = false;
         assert!(!local_model_ends_guarantee(&off, &off, "my-proxy-model", true, None));

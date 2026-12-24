@@ -289,6 +289,7 @@ pub fn to_ui_status(s: c::AgentStatus) -> ui::AgentStatus {
         amd_ep: s.amd_ep,
         fallbacks: s.fallbacks.unwrap_or_default(),
         excluded_visible: s.excluded_visible,
+        exits: ui::AgentExits { gate_programs: s.gate_programs, network_folder: s.network_folder.map(|k| if k == "replay.exportDir" { "replay.exportDir" } else { "gate.writeFolders" }) },
     }
 }
 

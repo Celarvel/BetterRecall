@@ -270,6 +270,9 @@ pub const PAGE_KEYS: &[(&str, &str)] = &[
 pub const HIDDEN_KEYS: &[&str] = &[
     "ui.onboarded",
     "ui.donateShown",
+    "replay.notify",
+    "ai.localCloudModel",
+    "ai.localCheckedModel",
     "ui.donateHidden",
     "ui.noticesHidden",
     "ui.noticesSnoozed",
@@ -1179,12 +1182,6 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "replay.notify", group: "replay", kind: SettingKind::Bool,
-        label: "Notify after saving",
-        description: Some("Shows a notification. Clicking it opens the replay list."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
-    },
-    SettingDescriptor {
         key: "replay.searchable", group: "replay", kind: SettingKind::Bool,
         label: "Search saved replays",
         description: Some("When a replay is saved, a frame every few seconds is added to search as a Replay match that opens the replay at that moment."),
@@ -1232,13 +1229,13 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "privacy.denyProcesses", group: "privacy", kind: SettingKind::StringList,
         label: "Never capture these apps",
-        description: Some("Process names, such as KeePass.exe. Screen and speech are not captured while one of these apps is in front. Sound such an app plays in the background can still be captured by system audio."),
+        description: Some("Process names, such as KeePass.exe. Screen and speech are not captured while one of these apps is in front. Its sound is left out of transcripts and muted in replays, also in the background."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
         key: "privacy.denyPathPrefixes", group: "privacy", kind: SettingKind::StringList,
         label: "Never capture apps in these folders",
-        description: Some("Full folder paths. Screen and speech are not captured while an app started from inside them is in front. Sound such an app plays in the background can still be captured by system audio."),
+        description: Some("Full folder paths. Screen and speech are not captured while an app started from inside them is in front. Its sound is left out of transcripts and muted in replays, also in the background."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
@@ -1308,7 +1305,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "privacy.panicPurgeMinutes", group: "privacy", kind: SettingKind::Int,
         label: "Panic purge (minutes)",
-        description: Some("Panic flush also deletes this many recent minutes. 0 keeps stored data."),
+        description: Some("Panic locks your history at once. Used again within 10 seconds, it also deletes this many recent minutes. 0 keeps stored data."),
         min: Some(0.0), max: Some(1440.0), choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
@@ -1426,7 +1423,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "inference.runtime", group: "index", kind: SettingKind::Choice,
         label: "Runtime and device",
-        description: Some("Where the search model runs. A choice that does not work on this PC falls back to Automatic."),
+        description: Some("Where the search model runs. Automatic follows Device in Settings > Inference & Performance > Processor and graphics. A choice that does not work on this PC falls back to Automatic."),
         min: None, max: None, choices: engine_choice::CHOICES_RUNTIME, warning: None,
         enabled_when: None,
     },
@@ -1549,14 +1546,15 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "security.backgroundRelockMin", group: "security", kind: SettingKind::IntChoice,
         label: "Relock after closing or minimizing",
-        description: Some("Time after BetterRecall is closed to the tray or minimized. Instant locks as soon as you close or minimize it."),
+        description: Some("Time after BetterRecall is closed to the tray or minimized. Instant locks as soon as you close or minimize it. AI apps and scripts can go on reading while \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on."),
         min: None, max: None, choices: CHOICES_BG_RELOCK, warning: None, enabled_when: None,
     },
     SettingDescriptor {
         key: "security.unlockTimeoutMin", group: "security", kind: SettingKind::Int,
         label: "MCP and command line stay unlocked for (minutes)",
-        description: Some("After each unlock, AI apps and scripts can read your history this long, whether or not BetterRecall is in front."),
-        min: Some(1.0), max: Some(1440.0), choices: &[], warning: None, enabled_when: None,
+        description: Some("While \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on, this time does not stop AI apps and scripts: they can read your history until you press Lock or the panic key. Its end still stops running requests and ends \"Allow for 15 minutes\". While it is off, they can read it this long after each unlock."),
+        min: Some(1.0), max: Some(1440.0), choices: &[], warning: None,
+        enabled_when: Some(("ipc.workWhileLocked", "false")),
     },
     SettingDescriptor {
         key: "security.lockOnSessionLock", group: "security", kind: SettingKind::Bool,
@@ -1590,7 +1588,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         label: "Allow scripts (IPC)",
         description: Some("Opens a local pipe for betterrecall.exe and other programs running as you."),
         min: None, max: None, choices: &[],
-        warning: Some("Turning this on lets any program running as you ask BetterRecall about everything you have seen. Malware running as you could then ask questions instead of only stealing an encrypted file. Keep it off unless you need it, and check the audit log."),
+        warning: Some(crate::views::settings::IPC_WARNING),
         enabled_when: None,
     },
     SettingDescriptor {
@@ -1598,7 +1596,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         label: "Allow AI assistants (MCP)",
         description: Some("Lets betterrecall-mcp.exe search your history for an assistant such as Claude Desktop."),
         min: None, max: None, choices: &[],
-        warning: Some("Turning this on lets the connected AI assistant search your history. If the assistant uses a cloud model, it sends the results it reads to its provider. BetterRecall itself does not send them anywhere."),
+        warning: Some(crate::views::settings::MCP_WARNING),
         enabled_when: None,
     },
     SettingDescriptor {
@@ -1712,8 +1710,8 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "notifications.show.replaySaved", group: "notifications", kind: SettingKind::Bool,
         label: "Replay saved",
-        description: Some("An instant replay was saved. Instant replay > Notify after saving must also be on."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: Some(("replay.notify", "true")),
+        description: Some("An instant replay was saved. Clicking it opens the replay list."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
         key: "notifications.show.replayFailed", group: "notifications", kind: SettingKind::Bool,
@@ -1771,8 +1769,8 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     },
     SettingDescriptor {
         key: "notifications.show.panic", group: "notifications", kind: SettingKind::Bool,
-        label: "Panic shortcut",
-        description: Some("What the panic shortcut did."),
+        label: "Panic",
+        description: Some("What Panic did, and how to delete recent minutes."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
@@ -1791,19 +1789,19 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         key: "integrations.http", group: "integrations", kind: SettingKind::Bool,
         label: "HTTP to other hosts",
         description: Some("Lets http steps reach the hosts in Recall Gate's allowed hosts list: your home network or the internet. Steps to this PC (localhost) work without it. Internet hosts need https."),
-        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee once a rule sends data to another host."), enabled_when: None,
+        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee while a host is allowed."), enabled_when: None,
     },
     SettingDescriptor {
         key: "integrations.webhooks", group: "integrations", kind: SettingKind::Bool,
         label: "Webhooks",
         description: Some("Lets webhook steps send signed JSON to this PC or to hosts in the allowed hosts list. Internet hosts need https."),
-        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee once a rule sends a webhook to another host."), enabled_when: None,
+        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee while a host is allowed."), enabled_when: None,
     },
     SettingDescriptor {
         key: "integrations.homeAssistant", group: "integrations", kind: SettingKind::Bool,
         label: "Home Assistant",
         description: Some("Lets home_assistant steps call services on your Home Assistant. The access token is kept encrypted by Windows, never in rules or exports."),
-        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee once a rule calls Home Assistant."), enabled_when: None,
+        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee while an address is set."), enabled_when: None,
     },
     SettingDescriptor {
         key: "integrations.homeAssistantUrl", group: "integrations", kind: SettingKind::Text,
@@ -1853,7 +1851,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         key: "gate.screenshotsOut", group: "gate", kind: SettingKind::Bool,
         label: "Let rules send screenshots",
         description: Some("Lets screenshot steps take a redacted screenshot and send it to a file, a local or allowed host, a pipe, or the program that ran the rule. Excluded apps, private windows and explicit images are never sent."),
-        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee once a rule sends a screenshot to another host."), enabled_when: None,
+        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee while rules can reach other hosts."), enabled_when: None,
     },
     SettingDescriptor {
         key: "gate.screenshotsOutConfirm", group: "gate", kind: SettingKind::Bool,
@@ -1872,7 +1870,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "storage.maxGb", group: "storage", kind: SettingKind::Int,
         label: "Maximum size (GB)",
-        description: Some("Stored captures (database and keyframes). Above this, capture pauses, or the oldest captures are deleted when overwrite is on."),
+        description: Some("Stored captures (database and keyframes). Above this, capture pauses, or the oldest captures are deleted when overwrite is on. Saved replays do not count and stay until you delete them."),
         min: Some(1.0), max: Some(20000.0), choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
@@ -1887,7 +1885,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "retention.days", group: "storage", kind: SettingKind::Int,
         label: "Keep captures for (days)",
-        description: None,
+        description: Some("Saved replays stay until you delete them."),
         min: Some(1.0), max: Some(3650.0), choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
@@ -1970,7 +1968,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "ai.rulePlaceholders", group: "ai", kind: SettingKind::Bool,
         label: "Hide secrets in rules sent to Local AI",
-        description: Some("AI Rule Assist replaces tokens, header values, web address details and match patterns with placeholders before sending. Cloud providers always get placeholders."),
+        description: Some("AI Rule Assist replaces tokens, header values, web address details and match patterns with placeholders before sending. Cloud providers, and models that are not confirmed to run on this PC, always get placeholders."),
         min: None, max: None, choices: &[], warning: None,
         enabled_when: Some(("ai.provider", "local")),
     },
@@ -2209,6 +2207,10 @@ pub fn set_bool(s: &mut Settings, key: &str, v: bool) {
         "gate.screenshotsOutConfirm" => s.gate.screenshots_out_confirm = v,
         "integrations.http" => s.integrations.http = v,
         "notifications.quietFullscreen" => s.notifications.quiet_fullscreen = v,
+        "notifications.show.replaySaved" => {
+            s.replay.notify = v;
+            s.notifications.set_on("replaySaved", v);
+        }
         k if k.starts_with("notifications.show.") => {
             s.notifications.set_on(&k["notifications.show.".len()..], v);
         }
@@ -2419,8 +2421,10 @@ pub fn set_string(s: &mut Settings, key: &str, v: String) {
         "inference.embeddingModel" => s.inference.embedding_model = v,
         "inference.runtime" => {
             let (runtime, device) = engine_choice::split_runtime_pair(&v);
+            if device.is_some() || s.inference.runtime != "auto" {
+                s.inference.device = device.unwrap_or_else(|| "auto".to_string());
+            }
             s.inference.runtime = runtime;
-            s.inference.device = device.unwrap_or_else(|| "auto".to_string());
         }
         "privacy.nsfwGpuAdapter" => s.privacy.nsfw_gpu_adapter = v,
         "ocr.engine" => s.ocr.engine = v,
@@ -2728,6 +2732,7 @@ impl SettingsEditor {
 
     pub fn refresh(&mut self, fresh: Settings) -> Vec<&'static str> {
         let pending = self.changed_keys();
+        let ai_marks_pending = pending.contains(&"ai.model");
         let ocr_model_pending = self.original.ocr.model != self.working.ocr.model;
         let old_working = std::mem::replace(&mut self.working, fresh.clone());
         self.original = fresh;
@@ -2735,6 +2740,10 @@ impl SettingsEditor {
             if let Some(d) = find_descriptor(key) {
                 copy_setting(&old_working, &mut self.working, d);
             }
+        }
+        if ai_marks_pending {
+            self.working.ai.local_cloud_model = old_working.ai.local_cloud_model;
+            self.working.ai.local_checked_model = old_working.ai.local_checked_model;
         }
         if ocr_model_pending {
             self.working.ocr.model = old_working.ocr.model;
@@ -2854,6 +2863,12 @@ impl SettingsEditor {
 
     pub fn changed_keys(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
+        let (old, new) = (&self.original.ai, &self.working.ai);
+        if old.model == new.model
+            && (&old.local_cloud_model, &old.local_checked_model) != (&new.local_cloud_model, &new.local_checked_model)
+        {
+            out.push("ai.model");
+        }
         for d in ALL_SETTINGS {
             if d.kind == SettingKind::ReadOnlyBool {
                 continue;
@@ -2964,8 +2979,8 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
     ShortcutSpec {
         action: "panic",
         key: "hotkeys.panic",
-        label: "Panic flush",
-        description: "Clear the replay buffer and queues from memory at once.",
+        label: "Panic",
+        description: "Locks your history, pauses capture and clears memory.",
     },
 ];
 
@@ -3596,6 +3611,70 @@ mod tests {
     }
 
     #[test]
+    fn replay_saved_has_one_switch_that_keeps_the_old_choice_l5() {
+        let _why = br_testwhy::why!("L5: two switches on two pages had to be on for the Replay saved notification; one switch shows what is in effect, so a user who had turned off Notify after saving stays without it, and turning it on works at once");
+        let key = "notifications.show.replaySaved";
+        assert!(find_descriptor("replay.notify").is_none());
+        let mut s = Settings::default();
+        s.replay.notify = false;
+        assert!(!get_bool(&s, key) && find_descriptor(key).unwrap().is_enabled(&s));
+        set_bool(&mut s, key, true);
+        assert!(s.replay.notify && get_bool(&s, key));
+        s.notifications.set_on("replaySaved", false);
+        assert!(!get_bool(&s, key));
+    }
+
+    #[test]
+    fn automatic_runtime_keeps_the_device_of_the_other_page_l4() {
+        let _why = br_testwhy::why!("L4: with Device set to CPU, choosing Automatic again under Runtime and device put Device back to Automatic without a word");
+        let mut s = Settings::default();
+        set_string(&mut s, "inference.device", "cpu".to_string());
+        set_string(&mut s, "inference.runtime", "auto".to_string());
+        assert_eq!("cpu", s.inference.device);
+        set_string(&mut s, "inference.runtime", "openvino:gpu".to_string());
+        set_string(&mut s, "inference.runtime", "auto".to_string());
+        assert_eq!("auto", s.inference.device, "the device of the pair goes with it");
+    }
+
+    #[test]
+    fn a_new_answer_about_the_same_model_can_be_saved_h2() {
+        let _why = br_testwhy::why!("H2: when the local server says that the saved model runs elsewhere, Save must be offered, so the question about the guarantee is asked and the answer is kept");
+        let mut e = SettingsEditor::new(Settings::default());
+        assert!(e.changed_keys().is_empty());
+        e.working.ai.local_cloud_model = "my-alias".to_string();
+        assert_eq!(vec!["ai.model"], e.changed_keys());
+        e.working.ai.model = "my-alias".to_string();
+        assert_eq!(vec!["ai.model"], e.changed_keys());
+    }
+
+    #[test]
+    fn a_refused_first_save_keeps_the_answer_about_the_model_h2() {
+        let _why = br_testwhy::why!("H2 review: the save that waits for Windows Hello is refused first, and the refresh after it dropped the pending answer about where the model runs, so the second save saved nothing; the answer stays while the model or the answer is pending");
+        let mut saved = Settings::default();
+        saved.ai.provider = "local".to_string();
+        saved.ai.model = "my-alias".to_string();
+        for (cloud, checked) in [("my-alias", ""), ("", "my-alias http://127.0.0.1:11434")] {
+            for model in ["my-alias", "other"] {
+                let mut e = SettingsEditor::new(saved.clone());
+                e.working.ai.model = model.to_string();
+                e.working.ai.local_cloud_model = cloud.to_string();
+                e.working.ai.local_checked_model = checked.to_string();
+                let mut fresh = saved.clone();
+                fresh.ui.theme = "dark".to_string();
+                assert_eq!(vec!["ai.model"], e.refresh(fresh));
+                let ai = &e.working.ai;
+                assert_eq!((model, cloud, checked), (ai.model.as_str(), ai.local_cloud_model.as_str(), ai.local_checked_model.as_str()));
+                assert_eq!(vec!["ai.model"], e.changed_keys());
+            }
+        }
+        let mut e = SettingsEditor::new(saved.clone());
+        let mut fresh = saved;
+        fresh.ai.local_cloud_model = "my-alias".to_string();
+        e.refresh(fresh);
+        assert_eq!("my-alias", e.working.ai.local_cloud_model, "nothing pending: the saved answer counts");
+    }
+
+    #[test]
     fn search_hits_for_related_only_pages_use_parent_category() {
         let _why = br_testwhy::why!("s03 verified 2026-12-21: mcpClients and gateRules have no nav group; search showed raw id under Appearance & Behavior, now related label under parent category");
         let id = |e: &'static str| e;
@@ -3623,6 +3702,7 @@ mod tests {
                 "security.osIntegrity" | "mcp.tools" | "notifications.muted" => {
                     group_label(sub_of_key(key).unwrap()) == label
                 }
+                "ai.localCloudModel" | "ai.localCheckedModel" => find_descriptor("ai.model").unwrap().label == label,
                 "mcp.fullImages" | "mcp.bypassPermissions" => include_str!("mcp.rs").contains(&format!("\"{label}\"")),
                 "gate.outsideClients" => include_str!("settings.rs").contains(&format!("\"{label}\"")),
                 "developer.mode" => include_str!("about.rs").contains(&format!("\"{label}\"")),

@@ -1057,6 +1057,7 @@ fn a_panic_delete_that_failed_is_said_and_done_later() {
 
     let (core, agent) = dpapi_host(dir.path());
     agent.panic();
+    agent.panic();
     agent.shutdown();
     core.shutdown();
     drop((agent, core));
@@ -2362,6 +2363,7 @@ fn a_panic_delete_stays_owed_until_its_images_are_gone() {
     let _guard = core.on_purged(move |_| {
         seen.fetch_add(1, Ordering::AcqRel);
     });
+    agent.panic();
     agent.panic();
     let store = core.store().unwrap();
     assert_eq!(0, store.count_purge(&PurgeScope::for_id(&id)).unwrap());

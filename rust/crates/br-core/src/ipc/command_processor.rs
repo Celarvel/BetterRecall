@@ -404,6 +404,7 @@ pub struct CommandProcessor {
     last_unlock: EpochStamp,
     last_presence: EpochStamp,
     last_no_hello_purge: EpochStamp,
+    proven_local: Mutex<HashSet<String>>,
     last_no_hello_purge_pw: EpochStamp,
     now: Mutex<ClockFn>,
     status_heartbeat_ms: AtomicI64,
@@ -800,6 +801,7 @@ impl CommandProcessor {
             last_unlock: Mutex::new((None, 0)),
             last_presence: Mutex::new((None, 0)),
             last_no_hello_purge: Mutex::new((None, 0)),
+            proven_local: Mutex::new(HashSet::new()),
             last_no_hello_purge_pw: Mutex::new((None, 0)),
             now: Mutex::new(Arc::new(Utc::now)),
             status_heartbeat_ms: AtomicI64::new(60_000),
@@ -4079,6 +4081,38 @@ impl CommandProcessor {
         }
     }
 
+    // PRIVACY: only a check made by the agent can prove that a model runs on this PC. An answer that it runs elsewhere takes the mark away here, and the settings window asks about it on Save.
+    fn note_local_model(&self, p: &crate::ai::local_ai::LocalProbe) {
+        {
+            let of_server = AiDefaults::checked_mark("", &p.endpoint);
+            let mut proven = self.proven_local.lock().unwrap_or_else(|e| e.into_inner());
+            proven.retain(|m| !m.ends_with(&of_server));
+            proven.extend(p.models.iter().filter(|m| m.runs_here).map(|m| AiDefaults::checked_mark(&m.id, &p.endpoint)));
+        }
+        let ai = self.d.settings.current().ai.clone();
+        let mark = AiDefaults::checked_mark(&ai.model, &p.endpoint);
+        if !AiDefaults::is_local(&ai)
+            || ai.model.trim().is_empty()
+            || mark != AiDefaults::checked_mark(&ai.model, &AiDefaults::effective_endpoint(&ai))
+        {
+            return;
+        }
+        let mark = match p.models.iter().find(|m| m.id == ai.model.trim()) {
+            Some(m) if m.leaves_pc => String::new(),
+            Some(m) if m.runs_here => mark,
+            _ => AiDefaults::unconfirmed_mark(&ai.model, &p.endpoint),
+        };
+        if mark != ai.local_checked_model
+            && self.d.settings.try_update(&serde_json::json!({ "ai": { "localCheckedModel": mark } })).is_none()
+        {
+            self.confirm_guarded(&self.settings(), &[br_contracts::LOCAL_CHECKED_MODEL]);
+        }
+    }
+
+    fn proven_local(&self, s: &Settings) -> bool {
+        self.proven_local.lock().unwrap_or_else(|e| e.into_inner()).contains(&s.ai.local_checked_model)
+    }
+
     fn ai_verb(&self, s: &ClientSession, rest: &str, ct: &CancelToken) -> Reply {
         let (sub, tail) = split_verb(rest);
         match sub.to_ascii_lowercase().as_str() {
@@ -4140,13 +4174,21 @@ impl CommandProcessor {
                     None
                 };
                 match crate::ai::local_ai::probe(&crate::ai::UreqTransport, &endpoint, key.as_deref(), ct) {
-                    Ok(p) => Reply::ok(serde_json::to_string(&p).unwrap_or_default()),
+                    Ok(p) => {
+                        self.note_local_model(&p);
+                        Reply::ok(serde_json::to_string(&p).unwrap_or_default())
+                    }
                     Err(e) => Reply::err(e.message()),
                 }
             }
             "detect" if tail.is_empty() => {
                 let found: Vec<Value> = crate::ai::local_ai::detect(&crate::ai::UreqTransport, ct)
                     .into_iter()
+                    .inspect(|(_, _, r)| {
+                        if let Ok(p) = r {
+                            self.note_local_model(p);
+                        }
+                    })
                     .map(|(port, name, r)| match r {
                         Ok(p) => serde_json::json!({ "port": port, "preset": name, "found": true, "probe": p }),
                         Err(e) => serde_json::json!({ "port": port, "preset": name, "found": false, "error": e.message() }),
@@ -4814,7 +4856,11 @@ impl CommandProcessor {
                 if Self::turns_audio_on(&current, &merged) && !self.d.agent.audio_models_ready() {
                     return Reply::err(Self::ERR_AUDIO_MODELS);
                 }
-                let weakened = br_contracts::weakened_keys(&current, &merged);
+                let mut weakened = br_contracts::weakened_keys(&current, &merged);
+                let proven = weakened.contains(&br_contracts::LOCAL_CHECKED_MODEL) && self.proven_local(&merged);
+                if proven {
+                    weakened.retain(|&k| k != br_contracts::LOCAL_CHECKED_MODEL);
+                }
                 let leaves = self.leaves_passphrase(&root);
                 let mut ask = weakened.clone();
                 ask.retain(|&k| {
@@ -4835,6 +4881,9 @@ impl CommandProcessor {
                 }
                 let s = self.settings();
                 self.after_settings_change(session, &current, &s, &weakened);
+                if proven {
+                    self.confirm_guarded(&s, &[br_contracts::LOCAL_CHECKED_MODEL]);
+                }
                 let new_dev_active = br_contracts::developer::active(&s);
                 if new_dev_active != old_dev_active {
                     let event = if new_dev_active {
