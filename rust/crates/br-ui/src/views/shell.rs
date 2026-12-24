@@ -1948,7 +1948,7 @@ impl Render for MainShell {
             }
         }
         let warnings: Vec<WarningBanner> = if show_banners && !is_offline {
-            let lite = st.warnings.iter().any(|c| c == "ocr-missing")
+            let lite = st.warnings.iter().any(|c| matches!(c.as_str(), "ocr-missing" | "ocr-missing-saving"))
                 && !crate::views::edition::is_on(br_contracts::Feature::InstantReplay, &self.agent.settings());
             warning_banners(&st.warnings, win_build)
                 .into_iter()
@@ -3331,6 +3331,9 @@ fn without_replays(mut w: WarningBanner) -> WarningBanner {
     if w.code == "ocr-missing" {
         w.message = tr("Text recognition cannot run: its model (OCR) is not installed. Download it in Settings > Inference & Performance > Models.").to_string();
     }
+    if w.code == "ocr-missing-saving" {
+        w.message = crate::views::protections::no_reader_text(false, true, false).to_string();
+    }
     w
 }
 
@@ -3384,25 +3387,25 @@ pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
             ),
             "ocr-missing" => (
                 tr("New screens are not being saved").to_string(),
-                crate::views::protections::no_reader_text(false, false).to_string(),
+                crate::views::protections::no_reader_text(false, false, true).to_string(),
                 true,
                 false,
             ),
             "ocr-windows-language" => (
                 tr("New screens are not being saved").to_string(),
-                crate::views::protections::no_reader_text(true, false).to_string(),
+                crate::views::protections::no_reader_text(true, false, true).to_string(),
                 true,
                 false,
             ),
             "ocr-missing-saving" => (
                 tr("Screens are saved without text redaction").to_string(),
-                crate::views::protections::no_reader_text(false, true).to_string(),
+                crate::views::protections::no_reader_text(false, true, true).to_string(),
                 true,
                 false,
             ),
             "ocr-windows-language-saving" => (
                 tr("Screens are saved without text redaction").to_string(),
-                crate::views::protections::no_reader_text(true, true).to_string(),
+                crate::views::protections::no_reader_text(true, true, true).to_string(),
                 true,
                 false,
             ),
@@ -3783,6 +3786,15 @@ mod warning_banner_tests {
         assert_eq!("New screens are not being saved", b[0].title);
         assert!(!b[0].message.contains("replay") && b[0].message.contains("Settings > Inference & Performance > Models"));
         assert_eq!(failing, b[1].message);
+    }
+
+    #[test]
+    fn the_banner_names_readable_replays_only_where_they_exist() {
+        let _why = br_testwhy::why!("0.8.0: with 'Save only with text recognition' off and no text recognition the red banner named only saved pictures, but saved replays are readable too; Lite has no replays and keeps the text without them");
+        let b = banners(&["ocr-missing-saving".to_string()]).remove(0);
+        assert!(b.message.contains("saved pictures and saved replays"), "{}", b.message);
+        let lite = without_replays(b);
+        assert!(lite.message.contains("saved pictures") && !lite.message.contains("replays"), "{}", lite.message);
     }
 
     #[test]

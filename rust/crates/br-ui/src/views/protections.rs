@@ -190,9 +190,11 @@ pub fn text_reading_off_note(s: &Settings) -> Option<&'static str> {
     }
 }
 
-pub fn no_reader_text(windows_engine: bool, saves: bool) -> &'static str {
+pub fn no_reader_text(windows_engine: bool, saves: bool, replays: bool) -> &'static str {
     if windows_engine {
         tr("Windows has no language with text recognition installed, so private text cannot be found. Add a language in Windows Settings > Time & language > Language & region, or choose BetterRecall OCR in Settings > Capture & Search > Text recognition.")
+    } else if saves && replays {
+        tr("Text recognition is not installed, so passwords, card numbers and other private text stay readable in the saved pictures and saved replays. Download it in Settings > Inference & Performance > Models.")
     } else if saves {
         tr("Text recognition is not installed, so passwords, card numbers and other private text stay readable in the saved pictures. Download it in Settings > Inference & Performance > Models.")
     } else {
@@ -205,7 +207,9 @@ pub fn missing_redaction_note(s: &Settings, ctx: ProtectionContext) -> Option<&'
         return text_reading_off_note(s);
     }
     let redacts = protection_lines(s, ProtectionContext { ocr_ready: true, ..ctx }).iter().any(|l| l.id == "redaction");
-    (redacts && !ctx.ocr_ready).then(|| no_reader_text(s.ocr.engine == "windows", !s.privacy.require_text_recognition))
+    let replays = crate::views::edition::is_on(Feature::InstantReplay, s);
+    (redacts && !ctx.ocr_ready)
+        .then(|| no_reader_text(s.ocr.engine == "windows", !s.privacy.require_text_recognition, replays))
 }
 
 pub fn redaction_limits_bar(id: &'static str) -> crate::fluent::controls::FluentInfoBar {
@@ -247,6 +251,19 @@ mod tests {
             s.ocr.enabled = false;
             assert!(missing_redaction_note(&s, missing).is_some());
             assert_eq!(text_reading_off_note(&s), missing_redaction_note(&s, missing));
+        }
+    }
+
+    #[test]
+    fn readable_replays_are_named_where_replays_exist() {
+        let _why = br_testwhy::why!("0.8.0: with 'Save only with text recognition' off and no text recognition saved replays are readable too, but the banner, the uninstall question and the last guide page named only pictures; Full names both, Lite has no replays");
+        for (edition, replays) in [("full", true), ("lite", false)] {
+            let mut s = Settings::default();
+            s.inference.edition = edition.to_string();
+            s.privacy.require_text_recognition = false;
+            let note = missing_redaction_note(&s, ProtectionContext { ocr_ready: false, ..ready() }).unwrap();
+            assert!(note.contains("saved pictures"), "{note}");
+            assert_eq!(replays, note.contains("saved replays"), "{note}");
         }
     }
 

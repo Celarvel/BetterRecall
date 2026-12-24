@@ -173,7 +173,9 @@ fn removal_stops_saving(id: &str, s: &crate::mock::Settings) -> bool {
 fn removal_privacy_note(id: &str, s: &crate::mock::Settings) -> Option<(&'static str, bool)> {
     let saves = !s.privacy.require_text_recognition;
     removal_stops_saving(id, s).then(|| {
-        let text = if saves {
+        let text = if saves && crate::views::edition::is_on(br_contracts::Feature::InstantReplay, s) {
+            tr("Until then, new screens are saved with passwords, card numbers and other private text readable in the pictures and in saved replays, because BetterRecall cannot hide it.")
+        } else if saves {
             tr("Until then, new screens are saved with passwords, card numbers and other private text readable in the pictures, because BetterRecall cannot hide it.")
         } else {
             tr("Until then, new screens are not saved, because BetterRecall cannot hide private text in them.")
@@ -2236,6 +2238,9 @@ mod tests {
             let (text, saves) = super::removal_privacy_note("ocr", &s).unwrap();
             assert!(text.contains(words) && saves != require, "{text}");
         }
+        assert!(super::removal_privacy_note("ocr", &s).unwrap().0.contains("saved replays"), "Full saves readable replays too");
+        s.inference.edition = "lite".into();
+        assert!(!super::removal_privacy_note("ocr", &s).unwrap().0.contains("replays"), "Lite has no replays");
         assert_eq!(None, super::removal_privacy_note("whisper", &s));
     }
 
