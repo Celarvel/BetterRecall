@@ -10,7 +10,6 @@ use br_contracts::{ReadClient, Settings};
 use serde::Serialize;
 
 use crate::ipc::mcp_gate::{McpClientInfo, TEMPORARY_MS, minutes_left};
-use crate::ipc::process_info::ProcessInfo;
 use crate::program_bypass::{BlockedNow, ProgramId};
 use crate::win32::tick_count64;
 
@@ -141,11 +140,8 @@ impl ReadAccess {
         if listed(&s.ipc.read_blocked) {
             return ReadVerdict::Blocked;
         }
-        // PRIVACY: a program that the user put on the allowed list was chosen by its path; an empty list allows nobody to read.
-        let chosen = !who.mcp
-            && !who.image.is_empty()
-            && s.ipc.allow_clients.iter().any(|a| ProcessInfo::same_path(Some(&who.image), Some(a)));
-        if chosen || listed(&s.ipc.read_clients) {
+        // PRIVACY: ipc.allowClients only lets a program connect; it names a path, which says nothing about the file there now.
+        if listed(&s.ipc.read_clients) {
             return ReadVerdict::Allowed;
         }
         let st = self.lock();

@@ -4703,13 +4703,10 @@ impl CommandProcessor {
         (!self.recent(&self.last_identity)).then(|| Self::err_presence_required(&[key]))
     }
 
-    // PRIVACY: both lists let a program read without the question. A PC without Windows Hello and password can still limit the pipe to chosen programs.
+    // PRIVACY: a listed reader is never asked about again. ipc.allowClients only limits who may connect.
     fn new_reader_error(&self, old: &Settings, new: &Settings) -> Option<String> {
-        if new.ipc.read_clients.iter().any(|c| !old.ipc.read_clients.contains(c)) {
-            return self.identity_error("ipc.readClients");
-        }
-        let added = new.ipc.allow_clients.iter().any(|c| !old.ipc.allow_clients.contains(c));
-        if added && self.can_check_identity() { self.identity_error("ipc.allowClients") } else { None }
+        let added = new.ipc.read_clients.iter().any(|c| !old.ipc.read_clients.contains(c));
+        if added { self.identity_error("ipc.readClients") } else { None }
     }
 
     fn bypass_verb(&self, s: &ClientSession, rest: &str) -> Reply {

@@ -279,9 +279,9 @@ fn added(old: &[String], new: &[String]) -> bool {
     removed(new, old)
 }
 
-// PRIVACY: a listed program may read the history without the question, so a new entry is weaker even when the list was empty.
+// PRIVACY: an empty list lets every program connect, so the first entry narrows it. Reading is asked for apart from this.
 fn clients_wider(old: &[String], new: &[String]) -> bool {
-    added(old, new) || (new.is_empty() && !old.is_empty())
+    !old.is_empty() && (new.is_empty() || added(old, new))
 }
 
 fn reader_added(old: &[ReadClient], new: &[ReadClient]) -> bool {
@@ -727,7 +727,7 @@ mod tests {
         empty.ipc.allow_clients = vec![];
         let mut one = base.clone();
         one.ipc.allow_clients = vec![r"C:\app\a.exe".into()];
-        assert_eq!(weakened_keys(&empty, &one), vec!["ipc.allowClients"], "a listed program may read");
+        assert!(weakened_keys(&empty, &one).is_empty());
         assert_eq!(weakened_keys(&one, &empty), vec!["ipc.allowClients"]);
         let mut two = base.clone();
         two.ipc.allow_clients = vec![r"C:\app\a.exe".into(), r"C:\app\b.exe".into()];
