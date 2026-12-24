@@ -1210,6 +1210,7 @@ impl AgentApi for MockAgent {
                 .then(|| br_contracts::AmdEpStatus::new(br_contracts::AMD_EP_DOWNLOADING, None)),
             fallbacks: Vec::new(),
             excluded_visible: false,
+            exits: Default::default(),
         }
     }
 

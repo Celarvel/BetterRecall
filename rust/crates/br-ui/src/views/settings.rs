@@ -241,21 +241,25 @@ pub const LOCAL_AI_ENABLE_TEXT: &str = "Local AI sends your questions and, if yo
      - A server on localhost is not always local: Ollama's cloud models and proxies such as LiteLLM listen on localhost and forward what you send to the internet. Ollama on port 11434 is the default here.\n\
      - The same redaction, previews, approvals and audit entries apply as for cloud providers.";
 
+pub const MCP_WARNING: &str = "Turning this on lets the connected AI assistant search your history. If the assistant uses a cloud model, it sends the results it reads to its provider. BetterRecall itself does not send them anywhere, but it cannot see what the assistant does with them, so the no-network guarantee no longer fully holds.";
+
+pub const IPC_WARNING: &str = "Turning this on lets any program running as you ask BetterRecall about everything you have seen. Malware running as you could then ask questions instead of only stealing an encrypted file. BetterRecall cannot see what a program does with what it reads, so the no-network guarantee no longer fully holds. Keep it off unless you need it, and check the audit log.";
+
 pub const HTTP_ENABLE_TEXT: &str = "Recall Gate rules will be able to send data to the hosts in the allowed hosts list: devices on your home network or servers on the internet.\n\n\
-     - BetterRecall's no-network guarantee ends once a rule sends data to another host.\n\
+     - BetterRecall's no-network guarantee ends while this is on and a host is allowed.\n\
      - Whatever a rule puts in a request leaves this PC. Internet hosts need https; plain http is only allowed on your home network.\n\
      - Turn this off to stop all such requests at once.";
 
 const HOME_ASSISTANT_SECRET: &str = "home_assistant";
 
 pub const WEBHOOKS_ENABLE_TEXT: &str = "Recall Gate rules will be able to send webhooks: JSON messages to this PC or to the hosts in the allowed hosts list.\n\n\
-     - BetterRecall's no-network guarantee ends once a rule sends a webhook to another host.\n\
+     - BetterRecall's no-network guarantee ends while this is on and a host is allowed.\n\
      - A webhook carries the event name, the time and what the rule puts in it. Screen text, transcripts and images only leave if a rule sends them on purpose.\n\
      - Webhook secrets are kept encrypted by Windows for your account, never in rules or exports.\n\
      - Turn this off to stop all webhooks at once.";
 
 pub const HOME_ASSISTANT_ENABLE_TEXT: &str = "Recall Gate rules will be able to call services on your Home Assistant, such as turning lights or devices on and off.\n\n\
-     - BetterRecall's no-network guarantee ends once a rule calls Home Assistant.\n\
+     - BetterRecall's no-network guarantee ends while this is on and an address is set.\n\
      - The long-lived access token gives full control of your Home Assistant. It is kept encrypted by Windows for your account, never in rules or exports.\n\
      - Internet addresses need https; plain http is only allowed on your home network.\n\
      - Turn this off to stop all Home Assistant calls at once.";
@@ -267,14 +271,15 @@ pub const LOCAL_API_ENABLE_TEXT: &str = "Scripts and tools on this PC will be ab
      - Turn this off to close every connection at once.";
 
 pub const GATE_ENABLE_TEXT: &str = "Recall Gate runs your rules on their own: it can run PowerShell scripts and programs, write files, call web addresses and, if you allow it, send redacted screenshots out.\n\n\
-     - BetterRecall's no-network guarantee ends as soon as a rule can reach the internet (an allowed host, an integration, a webhook, screenshots sent out).\n\
+     - BetterRecall's no-network guarantee ends while rules can reach other hosts, save to a network folder, or run programs or scripts.\n\
+     - A PowerShell script or program that a rule runs can use the internet too. BetterRecall cannot see that.\n\
      - BetterRecall can no longer guarantee your security once rules run programs or scripts, or other programs can trigger rules. Protection is on by default but cannot catch everything.\n\
      - Only add rules you understand. Turn Recall Gate off to stop all rules at once.";
 
 pub const SHOTS_OUT_ENABLE_TEXT: &str = "Recall Gate rules will be able to take redacted screenshots and send them to a file, a local or allowed host, a pipe, or the program that ran the rule.\n\n\
      - Excluded apps, private windows and explicit images are never sent; every frame is checked and redacted first, or refused.\n\
      - By default BetterRecall shows the exact redacted image and asks Send or Block before every send. No answer in 60 seconds blocks it.\n\
-     - BetterRecall's no-network guarantee ends once a rule can send screenshots to another host.\n\
+     - BetterRecall's no-network guarantee ends while rules can reach other hosts.\n\
      - Turn this off at any time to stop screenshot sends at once.";
 
 pub const SHOTS_NO_CONFIRM_TEXT: &str = "Rules will be able to send redacted screenshots out of BetterRecall without showing you the image or asking first.\n\n\
@@ -4358,13 +4363,17 @@ impl SettingsShellView {
     }
 
     fn turn_on_dialog(&self, w: TurnOnWarning, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
-        let key = w.key();
+        let (key, value) = (w.key(), w.value());
+        let ends_guarantee = matches!(w, TurnOnWarning::Cloud { .. });
         render_turn_on_dialog(
             &w,
             t,
             cx.listener(move |this, _, _, cx| {
                 this.dialog = None;
-                this.editor.set_bool(key, true);
+                this.editor.set_bool(key, value);
+                if ends_guarantee {
+                    this.cloud_model_accepted = Some(this.editor.working.ai.model.trim().to_string());
+                }
                 cx.notify();
             }),
             cx.listener(|this, _, _, cx| {
@@ -5415,9 +5424,9 @@ impl SettingsShellView {
 
         if group == "gate" && crate::views::notices::gate_reaches_internet(&self.editor.original) {
             let title = if crate::views::notices::screenshots_reach_network(&self.editor.original) {
-                tr("No-network guarantee off: Recall Gate can send screenshots to the internet.")
+                tr("No-network guarantee off: Recall Gate can send screenshots to other hosts.")
             } else {
-                tr("No-network guarantee off: Recall Gate can reach the internet.")
+                tr("No-network guarantee off: Recall Gate can reach other hosts.")
             };
             if let Some(bar) = self.guarantee_banner(
                 "settings-gate-guarantee-off",
@@ -5454,7 +5463,7 @@ impl SettingsShellView {
             && crate::views::notices::gate_reaches_internet(&self.editor.original)
             && let Some(bar) = self.guarantee_banner(
                 "settings-integrations-http-guarantee-off",
-                tr("No-network guarantee off: Recall Gate can reach the internet."),
+                tr("No-network guarantee off: Recall Gate can reach other hosts."),
                 settings_bar_w,
                 cx,
             )
@@ -7490,6 +7499,31 @@ mod cloud_consent_tests {
     }
 
     #[test]
+    fn risky_switches_ask_with_the_right_question_m4_m7_m12() {
+        let _why = br_testwhy::why!("M4, M7, M12: turning on MCP or scripts and turning off text recognition asked nothing, and Home showed the Local AI text for a model that runs in the cloud; Home, Settings and the guide take their question from one place");
+        let mut ai = with_provider("local");
+        let ask = |key, next, ai: &crate::mock::AiSettings| TurnOnWarning::for_change(key, next, ai);
+        for (key, next, w) in [
+            ("mcp.enabled", true, TurnOnWarning::Mcp),
+            ("ipc.enabled", true, TurnOnWarning::Ipc),
+            ("ocr.enabled", false, TurnOnWarning::TextRecognitionOff),
+        ] {
+            assert_eq!(Some(w.clone()), ask(key, next, &ai));
+            assert_eq!(None, ask(key, !next, &ai), "{key}");
+            assert!(w.key() == key && w.value() == next);
+            assert!(w.message().contains("guarantee") || w.message().contains("Card numbers"));
+        }
+        ai.model = "qwen3:8b".to_string();
+        assert_eq!(Some(TurnOnWarning::Local), ask("ai.enabled", true, &ai));
+        ai.model = "gpt-oss:120b-cloud".to_string();
+        assert_eq!(Some(TurnOnWarning::Cloud { provider_label: ai.model.clone() }), ask("ai.enabled", true, &ai));
+        ai.model = "my-alias".to_string();
+        ai.local_cloud_model = "my-alias".to_string();
+        assert_eq!(Some(TurnOnWarning::Cloud { provider_label: ai.model.clone() }), ask("ai.enabled", true, &ai));
+        assert_eq!(None, ask("ai.enabled", false, &ai));
+    }
+
+    #[test]
     fn moving_from_local_to_cloud_asks_h2() {
         let _why = br_testwhy::why!("s21 H2: with Local AI on, picking a cloud provider ended the no-network guarantee without the warning; provider_ends_guarantee now asks for it");
         let mut saved = Settings::default();
@@ -7526,7 +7560,10 @@ mod cloud_consent_tests {
         assert!(local_model_ends_guarantee(&saved, &typed, "my-proxy-model", true, None), "typed, asked on Save");
         assert!(!local_model_ends_guarantee(&saved, &typed, "my-proxy-model", true, Some("my-proxy-model")));
         assert!(!local_model_ends_guarantee(&saved, &saved, "qwen3:8b", false, None));
-        assert!(!local_model_ends_guarantee(&typed, &typed, "my-proxy-model", true, None), "saved before");
+        assert!(local_model_ends_guarantee(&typed, &typed, "my-proxy-model", true, None), "saved while nobody knew");
+        let mut marked = typed.clone();
+        marked.ai.local_cloud_model = "my-proxy-model".to_string();
+        assert!(!local_model_ends_guarantee(&marked, &typed, "my-proxy-model", true, None), "accepted before");
         let mut off = saved.clone();
         off.ai.enabled = false;
         assert!(!local_model_ends_guarantee(&off, &off, "my-proxy-model", true, None));

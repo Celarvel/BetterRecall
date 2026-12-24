@@ -588,6 +588,13 @@ pub struct AgentStatus {
     pub amd_ep: Option<br_contracts::AmdEpStatus>,
     pub fallbacks: Vec<br_contracts::ActiveFallback>,
     pub excluded_visible: bool,
+    pub exits: AgentExits,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AgentExits {
+    pub gate_programs: bool,
+    pub network_folder: Option<&'static str>,
 }
 
 pub fn unchecked_drops_line(st: &AgentStatus) -> Option<String> {

@@ -158,7 +158,7 @@ pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionL
         push("nsfw", tr("Explicit images are filtered out.").to_string(), "privacy.nsfwFilter");
     }
 
-    if crate::views::notices::captures_stay_here(s) {
+    if crate::views::notices::captures_stay_here(s, ctx.exits) {
         push(
             "local-only",
             tr("Your captures stay on this PC unless you turn on AI Features, the MCP server, or web requests and integrations in Recall Gate.").to_string(),

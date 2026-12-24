@@ -408,6 +408,7 @@ impl Default for CachedState {
                 amd_ep: None,
                 fallbacks: Vec::new(),
                 excluded_visible: false,
+                exits: Default::default(),
             },
 
             has_status: false,

@@ -1788,19 +1788,19 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         key: "integrations.http", group: "integrations", kind: SettingKind::Bool,
         label: "HTTP to other hosts",
         description: Some("Lets http steps reach the hosts in Recall Gate's allowed hosts list: your home network or the internet. Steps to this PC (localhost) work without it. Internet hosts need https."),
-        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee once a rule sends data to another host."), enabled_when: None,
+        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee while a host is allowed."), enabled_when: None,
     },
     SettingDescriptor {
         key: "integrations.webhooks", group: "integrations", kind: SettingKind::Bool,
         label: "Webhooks",
         description: Some("Lets webhook steps send signed JSON to this PC or to hosts in the allowed hosts list. Internet hosts need https."),
-        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee once a rule sends a webhook to another host."), enabled_when: None,
+        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee while a host is allowed."), enabled_when: None,
     },
     SettingDescriptor {
         key: "integrations.homeAssistant", group: "integrations", kind: SettingKind::Bool,
         label: "Home Assistant",
         description: Some("Lets home_assistant steps call services on your Home Assistant. The access token is kept encrypted by Windows, never in rules or exports."),
-        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee once a rule calls Home Assistant."), enabled_when: None,
+        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee while an address is set."), enabled_when: None,
     },
     SettingDescriptor {
         key: "integrations.homeAssistantUrl", group: "integrations", kind: SettingKind::Text,
@@ -1850,7 +1850,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         key: "gate.screenshotsOut", group: "gate", kind: SettingKind::Bool,
         label: "Let rules send screenshots",
         description: Some("Lets screenshot steps take a redacted screenshot and send it to a file, a local or allowed host, a pipe, or the program that ran the rule. Excluded apps, private windows and explicit images are never sent."),
-        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee once a rule sends a screenshot to another host."), enabled_when: None,
+        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee while rules can reach other hosts."), enabled_when: None,
     },
     SettingDescriptor {
         key: "gate.screenshotsOutConfirm", group: "gate", kind: SettingKind::Bool,

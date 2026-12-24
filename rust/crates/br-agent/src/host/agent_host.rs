@@ -7183,6 +7183,8 @@ impl AgentControl for AgentHost {
             },
             fallbacks: Some(super::fallbacks::snapshot()).filter(|f| !f.is_empty()),
             excluded_visible: self.capture().is_some_and(|c| c.excluded_visible()),
+            gate_programs: self.gate_rt().is_some_and(|g| g.runs_programs()),
+            network_folder: network_folder_key(&s).map(str::to_string),
         }
     }
 
@@ -8496,6 +8498,17 @@ pub fn ocr_failure_drops_keyframes(s: &Settings) -> bool {
 // PRIVACY: without the text recognition model screens are dropped while a text redaction is on (user decision 2026-12-23), so the user must see it.
 pub fn ocr_missing_warning(not_installed: bool, s: &Settings) -> bool {
     not_installed && ocr_failure_drops_keyframes(s)
+}
+
+fn network_folder_key(s: &Settings) -> Option<&'static str> {
+    let away = crate::host::gate::engine::on_network_drive;
+    if s.gate.enabled && s.gate.write_folders.iter().any(|f| away(f)) {
+        Some("gate.writeFolders")
+    } else if s.replay.enabled && !s.replay.encrypt_exports && away(&s.replay.export_dir) {
+        Some("replay.exportDir")
+    } else {
+        None
+    }
 }
 
 fn replay_failed_note(e: &AgentError) -> &str {

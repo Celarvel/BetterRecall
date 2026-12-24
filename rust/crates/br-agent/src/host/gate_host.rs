@@ -1181,6 +1181,11 @@ impl GateRuntime {
         }
     }
 
+    pub fn runs_programs(&self) -> bool {
+        let g = self.lock();
+        g.enabled && g.rules.as_ref().is_some_and(RuleSet::runs_programs)
+    }
+
     pub fn settings_changed(&self, s: &Settings) {
         let cfg = self.config(s);
         if !cfg.screenshots_out {

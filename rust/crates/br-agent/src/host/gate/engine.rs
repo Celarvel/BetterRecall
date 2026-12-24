@@ -825,7 +825,7 @@ impl ActionJobKind {
     }
 }
 
-pub(super) fn on_network_drive(path: &str) -> bool {
+pub(crate) fn on_network_drive(path: &str) -> bool {
     let p = path.replace('/', "\\");
     let p = match p.strip_prefix(r"\\?\").or_else(|| p.strip_prefix(r"\\.\")) {
         Some(rest) if rest.get(..4).is_some_and(|s| s.eq_ignore_ascii_case(r"UNC\")) => return true,

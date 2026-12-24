@@ -570,6 +570,29 @@ mod tests {
     }
 
     #[test]
+    fn a_model_the_server_runs_elsewhere_counts_as_leaving_h2() {
+        let _why = br_testwhy::why!("H2: the answer of the local server that a model runs elsewhere was forgotten, so the guarantee stayed On and rule secrets went out readable; ai.localCloudModel keeps it for that model, and dropping it is guarded");
+        let mut a = s();
+        a.ai.enabled = true;
+        a.ai.provider = AiDefaults::LOCAL.to_string();
+        a.ai.model = "my-alias".to_string();
+        a.ai.rule_placeholders = false;
+        assert!(!AiDefaults::leaves_pc(&a.ai) && !AiDefaults::rule_placeholders(&a.ai));
+        let here = a.clone();
+        a.ai.local_cloud_model = "my-alias".to_string();
+        assert!(AiDefaults::leaves_pc(&a.ai) && AiDefaults::rule_placeholders(&a.ai));
+        assert_eq!(vec!["ai.localCloudModel"], weakened_keys(&a, &here));
+        assert!(weakened_keys(&here, &a).is_empty());
+        let mut other = a.clone();
+        other.ai.model = "qwen3:8b".to_string();
+        assert!(!AiDefaults::leaves_pc(&other.ai));
+        other.ai.local_cloud_model.clear();
+        assert!(weakened_keys(&a, &other).is_empty(), "another model needs no check for the old mark");
+        other.ai.model = "gpt-oss:120b-cloud".to_string();
+        assert!(AiDefaults::leaves_pc(&other.ai) && AiDefaults::rule_placeholders(&other.ai));
+    }
+
+    #[test]
     fn deny_lists_order_and_add_ok_removal_weakens() {
         let _why = br_testwhy::why!("PRIVACY tag (privacy_guard.rs): removing an entry from deny lists weakens privacy while adding or reordering does not (agents.md 3.5)");
         let mut a = s();
