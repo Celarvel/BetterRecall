@@ -159,7 +159,10 @@ def main() -> int:
             if slow_path.exists():
                 log.write(slow_path.read_text(encoding="utf-8", errors="replace"))
                 log.flush()
-                slow_path.unlink()
+                try:
+                    slow_path.unlink()
+                except OSError:
+                    pass
         for r in in_turn.result() + [b.result() for b in beside]:
             passed += r.passed
             failed += r.failed
