@@ -220,6 +220,7 @@ Collected in `docs\v0.8.0-plan.md` section 4.
 - **W2** `8ee07d5b` `b9d5b63b` (review): A failed model download for the test is shown on every page.
 - **B16** `332c31ac` `e3c3b78e`: The memory line in the log of Lite starts at 1,280 MB. It limits nothing. Measured use: 961 to 1,048 MB on 0.8.0, 1,029 to 1,287 MB on 0.7.1.
 - **Uninstall text recognition** (low, privacy) `f4d0b4f2`: With "Save only with text recognition" off, the question said that new screens are not saved. They are saved, with private text readable, and the question says that now.
+- **Readable replays** (low, privacy) `52becc14` `7d292033`: With "Save only with text recognition" off and no text recognition, saved replays are readable too, not only pictures. The red banner, the question before BetterRecall OCR is uninstalled and the last page of the guide say so in the full edition. When Windows has no usable language for its text recognition, the banner says that private text stays readable.
 
 ### Windows
 
@@ -257,6 +258,6 @@ Collected in `docs\v0.8.0-plan.md` section 4.
 
 ## Checked
 
-- Code: `0cd74fcf`; later commits change docs only.
+- Code: `3098998e`; later commits change docs only.
 - Full run at `0cd74fcf`: 3158 passed, 0 failed, 23 ignored; clippy clean; conformance 44 passed, 0 failed.
 - Not tested by hand: the checks in `docs\v0.8.0-plan.md` section 5.
