@@ -68,6 +68,7 @@ pub struct StorageGuard {
     disk_free: Arc<dyn Fn() -> Option<i64> + Send + Sync>,
     limit: AtomicBool,
     floor: AtomicBool,
+    check_off: AtomicBool,
 }
 
 impl StorageGuard {
@@ -86,20 +87,21 @@ impl StorageGuard {
             disk_free: Arc::new(disk_free),
             limit: AtomicBool::new(false),
             floor: AtomicBool::new(false),
+            check_off: AtomicBool::new(false),
         }
     }
 
     pub fn paused(&self) -> bool {
-        self.limit.load(Ordering::Acquire) || self.at_floor()
+        self.limit.load(Ordering::Acquire) || self.floor.load(Ordering::Acquire)
     }
 
     pub fn at_floor(&self) -> bool {
-        self.floor.load(Ordering::Acquire)
+        self.floor.load(Ordering::Acquire) && self.check_off.load(Ordering::Acquire)
     }
 
-    pub fn below_floor(s: &StorageSettings, disk: Option<i64>, was_below: bool) -> bool {
+    pub fn below_floor(disk: Option<i64>, was_below: bool) -> bool {
         let need = if was_below { StorageSettings::FLOOR_RESUME_MB } else { StorageSettings::FLOOR_MB };
-        s.min_free_gb <= 0 && disk.is_some_and(|d| d < need * 1024 * 1024)
+        disk.is_some_and(|d| d < need * 1024 * 1024)
     }
 
     pub fn margin(s: &StorageSettings) -> i64 {
@@ -165,16 +167,18 @@ impl StorageGuard {
         let was_paused = self.paused();
         let low = Self::low_disk(&s, disk, u, gate);
         let over = Self::over_size(&s, u, gate);
-        let floor = Self::below_floor(&s, disk, self.at_floor());
+        let floor = Self::below_floor(disk, self.floor.load(Ordering::Acquire));
+        let check_off = s.min_free_gb <= 0;
         let pause = low || over || floor;
         let notify = pause && !was_paused;
         self.limit.store(low || over, Ordering::Release);
         self.floor.store(floor, Ordering::Release);
+        self.check_off.store(check_off, Ordering::Release);
         StorageDecision {
             pause,
             notify,
             deleted,
-            why: if low {
+            why: if low || (floor && !check_off) {
                 "disk"
             } else if floor {
                 "floor"

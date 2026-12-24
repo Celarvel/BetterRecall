@@ -2447,7 +2447,7 @@ impl AgentHost {
     }
 
     fn audio_pause(&self, now_ms: i64) -> (bool, bool) {
-        Self::audio_pause_state(&self.audio_paused_at, self.pause.continuous_paused(true), now_ms)
+        Self::audio_pause_state(&self.audio_paused_at, self.pause.transcripts_paused(), now_ms)
     }
 
     // PRIVACY: a pause or lock that lasts closes the microphone and loopback streams and rests the session meter; the meter wakes before any stream opens again.
@@ -2503,7 +2503,8 @@ impl AgentHost {
         let want_mic = s.audio.mic && s.capture.consented;
         let now = tick_count64();
         let (paused, close) = self.audio_pause(now);
-        self.sync_audio_pause(paused, close, now);
+        let hub_paused = self.pause.continuous_paused(true);
+        self.sync_audio_pause(hub_paused, close && hub_paused, now);
 
         let mut to_stop = Vec::new();
         let mut to_finish = Vec::new();
@@ -2546,7 +2547,7 @@ impl AgentHost {
                 name,
                 loopback,
                 Arc::new(move || me_s.upgrade().map(|h| h.settings()).unwrap_or_default()),
-                Arc::new(move || pause_c.continuous_paused(true)),
+                Arc::new(move || pause_c.transcripts_paused()),
                 Arc::new(move || g_c.audio_now()),
             )
         };
@@ -2608,10 +2609,12 @@ impl AgentHost {
 
     fn audio_needs_sync_now(&self, s: &Settings) -> bool {
         let (paused, close) = self.audio_pause(tick_count64());
+        let hub_paused = self.pause.continuous_paused(true);
         let suspended = self.loopback.suspended();
         let st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
         if paused {
-            return close && (!suspended || st.system_audio.is_some() || st.mic_audio.is_some());
+            return (suspended && !hub_paused)
+                || close && ((hub_paused && !suspended) || st.system_audio.is_some() || st.mic_audio.is_some());
         }
         if suspended {
             return true;
@@ -2838,7 +2841,7 @@ impl AgentHost {
                 store_open,
                 st.capture.consented,
             );
-        let audio_on = (st.audio.system || st.audio.mic) && !pause.continuous_paused(true);
+        let audio_on = (st.audio.system || st.audio.mic) && !pause.transcripts_paused();
         screens_off && replay_off && !audio_on
     }
 
