@@ -188,6 +188,12 @@ impl Render for ShotPromptView {
             tr("Send this screenshot?")
         };
         let countdown = trf("No answer in {0} s blocks this screenshot.", &[&self.seconds_left]);
+        let details = [
+            trf("Rule: {0}", &[&self.spec.rule]).to_string(),
+            trf("To: {0}", &[&dest_line(&self.spec)]).to_string(),
+            redaction_note(true, self.spec.redaction).to_string(),
+            meta.to_string(),
+        ];
         v_flex()
             .id("shot-prompt-root")
             .size_full()
@@ -201,8 +207,7 @@ impl Render for ShotPromptView {
             })
             .child(FluentTitleBar::new("BetterRecall"))
             .child(motion::rise_in(
-                v_flex()
-                    .id("shot-prompt-body")
+                prompt_guard::spoken(v_flex().id("shot-prompt-body"), title.to_string(), &details)
                     .flex_1()
                     .min_h_0()
                     .w_full()
@@ -220,9 +225,9 @@ impl Render for ShotPromptView {
                             .child(
                                 v_flex()
                                     .gap(px(4.0))
-                                    .child(body(trf("Rule: {0}", &[&self.spec.rule])).text_color(t.text_primary))
-                                    .child(body(trf("To: {0}", &[&dest_line(&self.spec)])).text_color(t.text_primary))
-                                    .child(caption(redaction_note(true, self.spec.redaction)).text_color(t.text_primary))
+                                    .child(body(details[0].clone()).text_color(t.text_primary))
+                                    .child(body(details[1].clone()).text_color(t.text_primary))
+                                    .child(caption(details[2].clone()).text_color(t.text_primary))
                                     .child(caption(meta).text_color(t.text_secondary)),
                             )
                             .child(

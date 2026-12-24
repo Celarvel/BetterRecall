@@ -3034,7 +3034,11 @@ fn render_content_dialog_with(
     });
 
     let close_btn = (!close_label_empty).then_some(close_btn);
+    let title_text: SharedString = title_text.into();
     let card = v_flex()
+        .id((id_prefix, 10usize))
+        .role(gpui::Role::Dialog)
+        .aria_label(title_text.clone())
         .rounded(px(8.0))
         .border_1()
         .border_color(t.surface_stroke_default)
