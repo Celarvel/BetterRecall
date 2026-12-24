@@ -19,6 +19,7 @@ use crate::fluent::typography::{body, caption};
 use crate::i18n::{tr, trf, trn};
 use crate::mock::{AgentApi, AgentError, AgentErrorKind, ReadAccessChange, ReadAccessRow, ReadAccessState, friendly_error_text};
 use crate::views::bypass::row;
+use crate::views::detail_pane::breakable;
 use crate::views::presence::{PresenceCall, PresencePrompt};
 
 const RELOAD_EVERY: Duration = Duration::from_secs(10);
@@ -234,7 +235,7 @@ impl ProgramAccessView {
                     .flex_1()
                     .min_w(px(180.0))
                     .gap(px(2.0))
-                    .child(body(name.to_string()).text_color(t.text_primary))
+                    .child(body(breakable(name)).text_color(t.text_primary))
                     .when_some(note, |d, n| d.child(caption(n).text_color(t.text_secondary))),
             )
             .child(buttons)
