@@ -266,7 +266,7 @@ fn boxes_follow_character_cuts_with_padding() {
 
 #[test]
 fn boxes_cover_the_first_and_last_character_when_cuts_are_late() {
-    let _why = br_testwhy::why!("O-BAR: the black bar over an e-mail address, password or card number left up to half of the first character visible, because text recognition reports characters late in proportion to the line height and the box only added 2 px; the box now reaches a share of the line height into the neighbour character, never past it");
+    let _why = br_testwhy::why!("O-BAR: the black bar over an e-mail address, password or card number left up to half of the first character visible, because text recognition reports characters late in proportion to the line height and the box only added 2 px; the box now reaches a share of the line height into the neighbour character");
     for h in [12, 20, 40, 90] {
         let at = |share: i32| h * share / 100;
         let line = |text: &str, cuts: Vec<i32>| OcrLine {
@@ -294,6 +294,52 @@ fn boxes_cover_the_first_and_last_character_when_cuts_are_late() {
         );
         let falling = line("d cb a", spaced.cuts.iter().rev().copied().collect());
         assert_eq!(Redactor::span_box(&spaced, 2, 4), Redactor::span_box(&falling, 2, 4), "h {h}: falling cuts");
+    }
+}
+
+fn late_line(text: &str, w: i32, h: i32, cuts: Vec<i32>) -> OcrLine {
+    OcrLine {
+        text: text.to_string(),
+        x: 0,
+        y: 0,
+        w,
+        h,
+        confidence: 0.99,
+        cuts,
+        entities: None,
+    }
+}
+
+#[test]
+fn boxes_cover_the_first_character_next_to_a_narrow_neighbour() {
+    let _why = br_testwhy::why!("O-BAR Y2: a space, colon, dot or bracket with little or no width in the character cuts stopped the black bar at its own late cut, so part of the first character stayed visible; the bar now always reaches a least share of the line height");
+    for h in [12, 20, 40, 90] {
+        for mark in [' ', ':', '.', '('] {
+            for width in [0, 1] {
+                let (left, right) = (h * 3, h * 5);
+                let near = left + h * 23 / 100;
+                let cuts = vec![0, near - width, near, h * 4, right, right + width, h * 6];
+                let line = late_line(&format!("a{mark}bc{mark}d"), h * 6, h, cuts.clone());
+                let b = Redactor::span_box(&line, 2, 4);
+                assert!(b.x <= left && b.right() >= right + h / 10, "h {h} {mark:?} {width}: {b:?}");
+                assert!(b.x >= left - h / 20 - 1 - Redactor::PAD, "h {h} {mark:?} {width}: the character before stays, {b:?}");
+                let falling = late_line(&format!("d{mark}cb{mark}a"), h * 6, h, cuts.into_iter().rev().collect());
+                assert_eq!(b, Redactor::span_box(&falling, 2, 4), "h {h} {mark:?} {width}: falling cuts");
+            }
+        }
+    }
+}
+
+#[test]
+fn boxes_reach_further_on_lines_squeezed_for_reading() {
+    let _why = br_testwhy::why!("O-BAR Y1: a line longer than 3200 px at 48 px height is squeezed before it is read, so its cuts are late by that factor too and part of the first character stayed visible; the reach grows with the squeeze");
+    for (w, h, squeezed_h) in [(1900, 20, 28), (3800, 24, 57), (600, 20, 20)] {
+        let left = w / 2;
+        let near = left + (squeezed_h * 35 + 99) / 100;
+        let line = late_line("a bc d", w, h, vec![0, left - h, near, left + 60, left + 90, left + 120, w]);
+        let b = Redactor::span_box(&line, 2, 4);
+        assert!(b.x <= left, "{w}x{h}: {b:?}");
+        assert!(b.x >= left - Redactor::PAD, "{w}x{h}: no further than needed, {b:?}");
     }
 }
 
