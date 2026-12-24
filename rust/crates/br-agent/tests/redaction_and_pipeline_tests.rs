@@ -1572,6 +1572,26 @@ fn sample_skips_ocr_when_monitor_read_recently() {
 }
 
 #[test]
+fn time_asleep_does_not_count_as_ocr_time() {
+    let _why = br_testwhy::why!("Optiplex hibernate 2026-12-24: a read that was running when the PC went to sleep counted the time asleep, so the average rose to 80 s and replay text was checked every 60 s instead of every 5 s for minutes; the read time comes from the clock that stands still during sleep");
+    let reader = p3_card_reader();
+    let masks = Arc::new(RedactionMasks::new());
+    let (pipe, _sink) = p3_sample_pipe(p3_settings(), reader.clone(), masks.clone());
+    let times = Arc::new(Mutex::new(Vec::<f64>::new()));
+    let times_cb = times.clone();
+    pipe.set_ocr_time(Some(Arc::new(move |ms| times_cb.lock().unwrap().push(ms))));
+    p3_read_keyframe(&pipe, &reader, &masks);
+    let calls = Arc::new(std::sync::atomic::AtomicI64::new(0));
+    let clock = calls.clone();
+    pipe.set_awake_clock_for_test(Arc::new(move || clock.fetch_add(1, Ordering::AcqRel) * 40));
+    reader.set_delay(Duration::from_millis(400));
+    pipe.post(white_grab(0, 400, 200, None, 1, None));
+    assert!(until(|| pipe.ocr_read() == 2, Duration::from_secs(5)));
+    pipe.stop();
+    assert_eq!(vec![40.0], *times.lock().unwrap());
+}
+
+#[test]
 fn only_a_finished_read_of_a_loaded_model_counts_as_ocr_time() {
     let _why = br_testwhy::why!("B20-N2: failed reads, 'Model loading' answers and the slow first read after a load went into the OCR time estimate, so replay samples came less often; only finished reads after the first one count");
     let failed = || Err(WorkerError::Reply("Device failed: busy.".to_string()));
