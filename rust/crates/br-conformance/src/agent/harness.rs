@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use br_contracts::{AgentStatus, DataPaths, PipeNames, Settings, UnlockReply};
 use br_core::PipeConnectResult;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::layout::{new_dir, random_hex, try_delete_tree};
 use super::install::Install;
@@ -241,6 +241,38 @@ impl AgentHarness {
         let body = json!({"new": password.unwrap_or(&self.password)});
         let r = self.ui().request(conn, &format!("password set {body}"));
         assert!(r.ok, "password set: {:?}", r.error);
+    }
+
+    pub fn read_access(&self, conn: &str) -> Value {
+        let r = self.ui().request(conn, "read-access");
+        assert!(r.ok, "read-access: {:?}", r.error);
+        r.data
+    }
+
+    pub fn wait_for_read_question(&self, conn: &str, mcp: bool) -> Value {
+        let start = Instant::now();
+        loop {
+            let state = self.read_access(conn);
+            let waiting = state["waiting"].as_array().expect("waiting rows");
+            if let [row] = waiting.as_slice() {
+                assert_eq!(row["mcp"].as_bool(), Some(mcp), "{row}");
+                assert_eq!(row["canAllow"].as_bool(), Some(true), "{row}");
+                return row.clone();
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "no question for the user: {state}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    pub fn allow_waiting_reader(&self, conn: &str, mcp: bool) {
+        let row = self.wait_for_read_question(conn, mcp);
+        let allow = format!("read-access allow {}", row["id"].as_str().expect("row id"));
+        let r = self.ui().request(conn, &format!("confirm-presence {}", self.password));
+        assert!(r.ok, "confirm-presence: {:?}", r.error);
+        let r = self.ui().request(conn, &allow);
+        assert!(r.ok, "{allow}: {:?}", r.error);
+        assert_eq!(r.data["allowed"].as_array().map(Vec::len), Some(1), "{}", r.data);
+        assert_eq!(r.data["waiting"].as_array().map(Vec::len), Some(0), "{}", r.data);
     }
 
     pub fn connect_public(

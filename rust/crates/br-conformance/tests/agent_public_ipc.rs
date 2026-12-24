@@ -20,6 +20,20 @@ fn ui_status(h: &AgentHarness) -> AgentStatus {
     h.ui().request("ui", "status").expect_ok("status")
 }
 
+const READS: [&str; 4] = [
+    r#"search {"q":"acme","mode":"text"}"#,
+    "latest",
+    "get nope",
+    "subscribe captures",
+];
+
+fn assert_refused(pipe: &mut PipeClient, line: &str, code: &str) {
+    let reply = pub_req(pipe, line);
+    assert!(!reply.ok, "{line}");
+    assert_eq!(reply.error.as_deref(), Some(code), "{line}");
+    assert!(reply.data.is_null(), "{line}: {}", reply.data);
+}
+
 #[test]
 fn public_pipe_is_off_by_default_and_toggles_live_via_settings() {
     let _why = br_testwhy::why!("documented: public pipe is off by default (CLI exit 3), toggles live via ipc.enabled, and exposes only enabled verbs in help (agents.md 2.2, 3.7)");
@@ -127,6 +141,8 @@ fn public_pipe_work_while_locked_refuses_after_user_lock() {
 
     assert!(ui.request("ui", &format!("unlock {}", h.password)).ok);
     assert!(ui.request("ui", r#"settings set {"ipc":{"workWhileLocked":true}}"#).ok);
+    assert_refused(&mut pipe, r#"search {"q":"acme","mode":"text"}"#, "approval_pending");
+    h.allow_waiting_reader("ui", false);
     let r = pub_req(&mut pipe, r#"search {"q":"acme","mode":"text"}"#);
     assert!(r.ok, "{:?}", r.error);
     assert_eq!(r.data_as::<SearchResponse>().count, 0);
@@ -146,6 +162,8 @@ fn public_pipe_verb_table_and_documented_errors() {
     let Some(h) = agent_harness!(|s| s.ipc.enabled = true) else { return };
     h.start_and_connect_ui("ui", None);
     h.setup_passphrase_and_wait_store("ui", None);
+
+    h.set_unlock_password("ui", None);
 
     let mut pipe = h.wait_for_public_connect(PUB_WAIT);
     let mut err = |line: &str| pub_req(&mut pipe, line).error;
@@ -169,8 +187,24 @@ fn public_pipe_verb_table_and_documented_errors() {
     assert_eq!(err(r#"search {"q":"x","kind":["video"]}"#).as_deref(), Some("Invalid kind."));
     assert_eq!(err(r#"search {"q":"x","mode":"fuzzy"}"#).as_deref(), Some("Invalid mode."));
     assert_eq!(err("get").as_deref(), Some("Usage: get <id>"));
-    assert_eq!(err("get nope").as_deref(), Some("Not found."));
     assert_eq!(err("subscribe everything").as_deref(), Some("Usage: subscribe [captures]"));
+
+    for line in READS {
+        assert_refused(&mut pipe, line, "approval_pending");
+    }
+    h.allow_waiting_reader("ui", false);
+    assert_eq!(pub_req(&mut pipe, "get nope").error.as_deref(), Some("Not found."));
+    let found = pub_req(&mut pipe, READS[0]);
+    assert!(found.ok, "{:?}", found.error);
+
+    let key = h.read_access("ui")["allowed"][0]["key"].as_str().expect("key of the allowed program").to_string();
+    let blocked = h.ui().request("ui", &format!("read-access block {key}"));
+    assert!(blocked.ok, "{:?}", blocked.error);
+    assert_eq!(blocked.data["allowed"].as_array().map(Vec::len), Some(0), "{}", blocked.data);
+    for line in READS {
+        assert_refused(&mut pipe, line, "approval_blocked");
+    }
+    assert!(pub_req(&mut pipe, "ping").ok, "only the history is closed to it");
 }
 
 #[test]
@@ -221,9 +255,17 @@ fn cli_executes_public_ipc_commands_against_running_agent() {
     assert!(ping.ok);
     assert_eq!(ping.data["pong"].as_bool(), Some(true));
 
-    let (search_exit, search_out, search_err) =
-        h.run_cli(&["ipc", "search", r#"{"q":"acme","mode":"text"}"#]);
+    h.set_unlock_password("ui", None);
+    let (search_exit, search_out, search_err) = std::thread::scope(|s| {
+        let cli = s.spawn(|| h.run_cli(&["ipc", "search", r#"{"q":"acme","mode":"text"}"#]));
+        h.wait_for_read_question("ui", false);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!cli.is_finished(), "the command line waits for the user");
+        h.allow_waiting_reader("ui", false);
+        cli.join().expect("command line run")
+    });
     assert_eq!(search_exit, 0, "{search_out}{search_err}");
+    assert!(search_err.contains("BetterRecall is asking you"), "{search_err}");
     let search = UiReply::parse(search_out.trim());
     assert!(search.ok);
     assert_eq!(search.data_as::<SearchResponse>().count, 0);

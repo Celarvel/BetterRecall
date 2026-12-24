@@ -31,7 +31,15 @@ struct Driver {
 
 type OpResult = Result<Value, String>;
 
+fn wait_as_open_question() {
+    let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+    std::thread::sleep(std::time::Duration::from_secs(75));
+}
+
 fn main() {
+    if std::env::args().any(|a| a == "--approval-prompt") {
+        return wait_as_open_question();
+    }
     let exe = std::env::current_exe().expect("own exe path");
     let ui_dir = exe.parent().expect("exe has a folder");
     let install = ui_dir.parent().unwrap_or(ui_dir);
