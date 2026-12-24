@@ -468,6 +468,18 @@ pub fn setup_mode_after_download(
     (!picked && complete).then_some(ModelSet::Minimal.as_str())
 }
 
+pub fn edition_set_missing(models_dir: &Path, catalog: &Catalog, edition: Edition) -> Vec<String> {
+    let removed = br_fetch::Selection::load(models_dir).removed_components;
+    let states: HashMap<String, ComponentState> = installed_state(models_dir, catalog).into_iter().collect();
+    let set = if edition == Edition::Lite { ModelSet::Lite } else { ModelSet::Full };
+    catalog
+        .components_for(set)
+        .into_iter()
+        .filter(|c| states.get(&c.id) != Some(&ComponentState::Complete) && !removed.contains(&c.id))
+        .map(|c| c.id.clone())
+        .collect()
+}
+
 pub fn edition_set_pending(models_dir: &Path, catalog: &Catalog, edition: Edition) -> bool {
     let state: HashMap<String, ComponentState> =
         installed_state(models_dir, catalog).into_iter().collect();

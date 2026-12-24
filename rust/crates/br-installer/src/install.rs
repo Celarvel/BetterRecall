@@ -660,6 +660,11 @@ where
         progress.step(Step::Registering);
         registry::register(ctx, &version)?;
         registry::write_model_mode(ctx, effective_mode_after)?;
+        let models_later = opts.model_mode == ModelMode::Later;
+        let new_edition = opts.edition.is_some_and(|e| e != installed_edition(ctx));
+        if !opts.skip_model_download && (new_edition || !models_later) {
+            registry::write_models_later(ctx, models_later)?;
+        }
         if let Some(e) = opts.edition {
             registry::write_setup_edition(ctx, e)?;
         }
@@ -1163,6 +1168,9 @@ fn modify_with_progress_inner(
 
     progress.step(Step::SavingSettings);
     registry::write_model_mode(ctx, opts.model_mode)?;
+    if opts.model_mode != ModelMode::Later {
+        registry::write_models_later(ctx, false)?;
+    }
     if ctx.install_dir.is_dir() {
         shims::place_relay_and_shim(ctx)?;
         verify_relay_copy(ctx, verified_install_trust.as_ref());

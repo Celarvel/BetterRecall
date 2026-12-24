@@ -9,7 +9,7 @@ use std::io;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
-use br_contracts::edition::SETUP_EDITION_VALUE;
+use br_contracts::edition::{SETUP_EDITION_VALUE, SETUP_MODELS_LATER_VALUE};
 use br_contracts::languages::SETUP_LANGUAGE_VALUE;
 use br_contracts::settings::SETUP_THEME_VALUE;
 use br_contracts::{DataPaths, Edition, InstallLayout};
@@ -111,6 +111,10 @@ pub fn write_model_mode(ctx: &Ctx, mode: ModelMode) -> Result<(), InstallError> 
 pub fn read_model_mode(ctx: &Ctx) -> Option<ModelMode> {
     let raw = read_reg_sz(&ctx.reg_key(APP_SUBKEY), MODEL_MODE_VALUE).ok()??;
     ModelMode::parse(&raw)
+}
+
+pub fn write_models_later(ctx: &Ctx, later: bool) -> Result<(), InstallError> {
+    write_reg_sz(&ctx.reg_key(APP_SUBKEY), SETUP_MODELS_LATER_VALUE, if later { "1" } else { "0" })
 }
 
 pub fn write_setup_edition(ctx: &Ctx, edition: Edition) -> Result<(), InstallError> {

@@ -1634,6 +1634,56 @@ fn an_automatic_model_download_waits_for_an_unmetered_connection() {
 }
 
 #[test]
+fn an_edition_change_in_setup_with_models_later_downloads_nothing_by_itself() {
+    let _why = br_testwhy::why!("F2 0.8.0 Lite sandbox: Setup Full -> Lite with 'Install models later' says that nothing is downloaded now, and the app loaded the whole Lite set 5 s after its start; the set is offered instead, also after a restart, and a change without 'later' still loads it");
+    let dir = TempDir::new("setup-later");
+    let lite_embedder = br_fetch::LITE_EMBEDDER;
+    let filter = br_contracts::nsfw::FILTER_COMPONENT;
+    let m = |id: &str| format!(r#"{{"id":"{id}"}}"#).into_bytes();
+    let parts = [("embeddinggemma-2", "full"), (lite_embedder, "lite"), (filter, "lite")];
+    let server = LocalHttpServer::start(parts.iter().map(|(id, _)| (format!("/{id}/manifest.json"), m(id))).collect());
+    let models = DataPaths::models_dir(&dir.path().join("home"), &br_contracts::Settings::default());
+    fs::create_dir_all(models.join("embeddinggemma-2")).unwrap();
+    fs::write(models.join("embeddinggemma-2").join("manifest.json"), m("embeddinggemma-2")).unwrap();
+    let start = || {
+        let (core, host) = host_with_core(&dir);
+        let comp = |(id, set): (&str, &str)| Component {
+            id: id.to_string(),
+            sets: vec![set.to_string()],
+            bytes: m(id).len() as u64,
+            files: vec![catalog_file("manifest.json", &m(id))],
+        };
+        host.set_catalog_for_test(Some(make_test_catalog(&server.base_url(), parts.map(comp).to_vec())));
+        host.set_on_worker_restart_for_test(Some(Arc::new(|_| {})));
+        assert!(core.settings().try_update(&serde_json::json!({ "privacy": { "nsfwFilter": true } })).is_none());
+        host
+    };
+    let host = start();
+    host.apply_setup_edition("lite");
+    assert!(host.apply_setup_models_later(true));
+    host.shutdown();
+    drop(host);
+    let host = start();
+    host.apply_ocr_choice();
+    assert!(host.fetch_nsfw_models());
+    assert!(server.requests().is_empty(), "{:?}", server.request_paths());
+    let offered: Vec<String> = host.models_list().unwrap().needed.into_iter().map(|n| n.id).collect();
+    assert!(offered.contains(&lite_embedder.to_string()) && offered.contains(&filter.to_string()), "{offered:?}");
+    host.models_download("needed", &mut |_| {}, &CancelToken::none()).unwrap();
+    assert!(models.join(lite_embedder).join("manifest.json").is_file());
+    assert!(host.models_list().unwrap().needed.is_empty());
+
+    fs::remove_dir_all(models.join(lite_embedder)).unwrap();
+    fs::create_dir_all(models.join("embeddinggemma-2")).unwrap();
+    fs::write(models.join("embeddinggemma-2").join("manifest.json"), m("embeddinggemma-2")).unwrap();
+    assert!(host.apply_setup_models_later(true));
+    assert!(host.apply_setup_models_later(false), "Setup was run again without 'later'");
+    host.apply_ocr_choice();
+    assert!(models.join(lite_embedder).join("manifest.json").is_file(), "the agreed set is loaded");
+    host.shutdown();
+}
+
+#[test]
 fn a_model_that_the_user_chooses_is_downloaded_on_a_metered_connection() {
     let _why = br_testwhy::why!("D-7 the files of a model that the user chose in the app waited on a metered connection like an automatic download; the user started this download, so it runs");
     let dir = TempDir::new("choice-metered");

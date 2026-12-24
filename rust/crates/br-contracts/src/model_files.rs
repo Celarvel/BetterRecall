@@ -16,6 +16,8 @@ use crate::atomic_file;
 #[serde(rename_all = "camelCase", default)]
 pub struct ModelFileList {
     pub components: BTreeMap<String, BTreeSet<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub later: Option<String>,
 }
 
 impl ModelFileList {
@@ -27,7 +29,7 @@ impl ModelFileList {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.components.is_empty()
+        self.components.is_empty() && self.later.is_none()
     }
 
     // LOCK: The agent and the worker both change these lists; reload, change and save under one lock file, or one of them loses the other's entry.
