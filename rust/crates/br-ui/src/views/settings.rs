@@ -240,9 +240,9 @@ pub const LOCAL_AI_ENABLE_TEXT: &str = "Local AI sends your questions and, if yo
      - A server on localhost is not always local: Ollama's cloud models and proxies such as LiteLLM listen on localhost and forward what you send to the internet. Ollama on port 11434 is the default here.\n\
      - The same redaction, previews, approvals and audit entries apply as for cloud providers.";
 
-pub const MCP_WARNING: &str = "Turning this on lets the connected AI assistant search your history. If the assistant uses a cloud model, it sends the results it reads to its provider. BetterRecall itself does not send them anywhere, but it cannot see what the assistant does with them, so the no-network guarantee no longer fully holds.";
+pub const MCP_WARNING: &str = "Turning this on lets the connected AI assistant search your history. If the assistant uses a cloud model, it sends the results it reads to its provider. BetterRecall itself does not send them anywhere, but it cannot see what the assistant does with them, so the no-network guarantee is off while this is on.";
 
-pub const IPC_WARNING: &str = "Turning this on lets any program running as you ask BetterRecall about everything you have seen. Malware running as you could then ask questions instead of only stealing an encrypted file. BetterRecall cannot see what a program does with what it reads, so the no-network guarantee no longer fully holds. Keep it off unless you need it, and check the audit log.";
+pub const IPC_WARNING: &str = "Turning this on lets any program running as you ask BetterRecall about everything you have seen. Malware running as you could then ask questions instead of only stealing an encrypted file. BetterRecall cannot see what a program does with what it reads, so the no-network guarantee is off while this is on. Keep it off unless you need it, and check the audit log.";
 
 pub const HTTP_ENABLE_TEXT: &str = "Recall Gate rules will be able to send data to the hosts in the allowed hosts list: devices on your home network or servers on the internet.\n\n\
      - BetterRecall's no-network guarantee ends while this is on and a host is allowed.\n\
