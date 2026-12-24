@@ -22,7 +22,7 @@ pub struct MockAccess {
 }
 
 fn row(id: &str, name: &str, minutes_left: i64, mcp: bool, can_block: bool) -> ReadAccessRow {
-    ReadAccessRow { id: id.into(), name: name.into(), minutes_left, mcp, can_block }
+    ReadAccessRow { id: id.into(), name: name.into(), minutes_left, mcp, can_block, can_allow: can_block && !mcp }
 }
 
 fn client(key: &str, name: &str) -> ReadClient {
@@ -61,8 +61,8 @@ impl MockAccess {
                 blocked: vec![client("sha256:mock-scraper", "scraper.exe")],
                 blocked_now: vec![BlockedProcess { id: "b1".into(), name: "python.exe".into() }],
                 temporary: vec![row("r1", "Windows PowerShell, through the BetterRecall command line", 12, false, true), row("r2", "claude.exe", 4, true, true)],
-                denied: vec![row("r3", "clipper.exe", 7, false, true)],
-                waiting: vec!["notepad++.exe".into()],
+                denied: vec![row("r3", "clipper.exe", 7, false, true), row("r4", "python.exe, unknown script", 9, false, false)],
+                waiting: vec![WaitingProgram::Name("notepad++.exe".into())],
             };
             this.mcp_temporary = vec![McpTemporaryApproval {
                 id: "m1".into(),

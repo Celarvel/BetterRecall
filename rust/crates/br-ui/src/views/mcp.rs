@@ -840,7 +840,7 @@ pub(crate) fn tool_caption(d: &br_contracts::mcp_tools::McpToolDef) -> String {
     let rule = match d.approval {
         McpApproval::None => return d.name.to_string(),
         McpApproval::AskRead => tr("asks once"),
-        McpApproval::Ask => tr("asks until you choose Always"),
+        McpApproval::Ask => tr("asks until you choose Always allow"),
         McpApproval::AskImages => tr("asks every time, or allow for 15 minutes"),
         McpApproval::AskEveryCall => tr("asks every time"),
     };
@@ -1259,6 +1259,7 @@ impl McpView {
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
         let s = self.agent.settings();
+        let locked = self.agent.status().locked;
         let m = &s.mcp;
         let mut out = Vec::new();
 
@@ -1348,6 +1349,14 @@ impl McpView {
                     None,
                 ));
             }
+            if locked {
+                approvals_body = approvals_body.child(expander_item(
+                    t,
+                    tr("BetterRecall is locked").to_string(),
+                    tr("Unlock BetterRecall to change approvals.").to_string(),
+                    None,
+                ));
+            }
             for (i, a) in self.temporary.iter().enumerate() {
                 let id = a.id.clone();
                 let name = a.display.split(" (").next().unwrap_or(&a.display).to_string();
@@ -1360,6 +1369,7 @@ impl McpView {
                     Some(
                         FluentButton::new(("mcp-approval-end", i))
                             .label(tr("Ask again now"))
+                            .disabled(locked)
                             .accessible_name(format!("{name}: {}", tr("Ask again now")))
                             .on_click(cx.listener(move |this, _, _, cx| this.end_temporary(id.clone(), cx)))
                             .into_any_element(),
@@ -1377,6 +1387,7 @@ impl McpView {
                     Some(
                         FluentButton::new(("mcp-approval-remove", i))
                             .label(tr("Remove"))
+                            .disabled(locked)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.remove_approval(client.clone(), window, cx);
                             }))
@@ -1518,7 +1529,7 @@ mod tests {
         assert_eq!("Choose which tools AI clients can use. 9 of 26 on.", tools_summary(&m));
         let cap = |n| tool_caption(br_contracts::mcp_tools::mcp_tool(n).unwrap());
         assert_eq!("search_history: asks once", cap("search_history"));
-        assert_eq!("save_replay: asks until you choose Always", cap("save_replay"));
+        assert_eq!("save_replay: asks until you choose Always allow", cap("save_replay"));
         assert_eq!("get_images: asks every time, or allow for 15 minutes", cap("get_images"));
         assert_eq!("change_settings: asks every time", cap("change_settings"));
     }

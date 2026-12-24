@@ -638,4 +638,50 @@ mod tests {
         assert!(error_is_one_of("Windows Hello is disabled by policy.", &[AgentErrors::HELLO_DISABLED_BY_POLICY]));
         assert!(!error_is_one_of("Wrong password.", &[AgentErrors::HELLO_MISSING, AgentErrors::NO_PASSWORD]));
     }
+
+    #[test]
+    fn a_long_time_is_sent_only_after_the_second_question() {
+        let _why = br_testwhy::why!("0.8.0 D-27 verified 2026-12-24: 5 hours and longer needs one more confirmation, and only that one sets longConfirmed; shorter times are sent at once, nothing without a feature");
+        for minutes in BYPASS_MINUTES {
+            let mut d = TurnOn::new(vec![BypassFeature::Mcp]);
+            assert_eq!(5, d.minutes, "5 minutes is preselected");
+            d.minutes = minutes;
+            if minutes == BYPASS_FOREVER || minutes >= 300 {
+                assert_eq!(Next::AskAgain, d.next(), "{minutes}");
+                d.confirm_long = true;
+                assert_eq!(Next::Send { long_confirmed: true }, d.next(), "{minutes}");
+            } else {
+                assert_eq!(Next::Send { long_confirmed: false }, d.next(), "{minutes}");
+            }
+            d.toggle(BypassFeature::Mcp, false);
+            assert_eq!(Next::Nothing, d.next(), "{minutes}");
+        }
+    }
+
+    #[test]
+    fn names_and_times_are_the_agents_own() {
+        let _why = br_testwhy::why!("0.8.0 D-27, D-34 verified 2026-12-24: tray and notifications use the names of br-contracts; the window must show the same six names and the same last choice");
+        for f in BypassFeature::ALL {
+            assert_eq!(f.label(), feature_label(f));
+        }
+        assert_eq!(br_contracts::bypass::UNTIL_OFF, minutes_label(BYPASS_FOREVER));
+    }
+
+    #[test]
+    fn the_banner_names_what_is_on_and_until_when() {
+        let _why = br_testwhy::why!("0.8.0 D-27, D-33 verified 2026-12-24: the red banner lists features with the same end together, those without an end, and single programs with what they asked for; nothing on, no banner");
+        use crate::mock::{MockAgent, MockOptions};
+        let quiet = MockAgent::new(MockOptions::default());
+        let st = quiet.status();
+        assert_eq!(None, banner_message(&st.bypass, &st.bypass_programs, quiet.now()));
+        let agent = MockAgent::new(MockOptions { access: true, bypass: true, ..Default::default() });
+        let st = agent.status();
+        let text = banner_message(&st.bypass, &st.bypass_programs, agent.now()).unwrap();
+        assert!(text.starts_with("Other programs, AI clients (MCP): until "), "{text}");
+        assert!(text.contains("AI Ask: text: until you turn it off."), "{text}");
+        assert!(text.contains("claude.exe (get screenshots from your history): until "), "{text}");
+        agent.bypass_off(&[]).unwrap();
+        let st = agent.status();
+        assert_eq!(None, banner_message(&st.bypass, &st.bypass_programs, agent.now()));
+    }
 }

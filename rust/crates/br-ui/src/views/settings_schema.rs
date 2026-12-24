@@ -1631,7 +1631,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "ipc.allowClients", group: "ipc", kind: SettingKind::StringList,
         label: "Allowed programs",
-        description: Some("Full paths. These programs read without a question. When the list has entries, all other programs are refused. Empty: every program running as you can connect, and asks before it reads. The localhost API uses this list too."),
+        description: Some("Full paths. Only these programs can connect, also over the localhost API. Empty allows any program running as you. Each program still asks before it reads your history."),
         min: None, max: None, choices: &[], warning: None,
         enabled_when: Some(("ipc.enabled", "true")),
     },

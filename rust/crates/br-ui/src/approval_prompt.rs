@@ -396,8 +396,8 @@ pub fn run() -> ! {
 #[cfg(mock_agent)]
 pub fn run_mock(keep_needs: &str, theme: &str, accent: &str, language: &str, capturable: bool) -> ! {
     let json = serde_json::json!({
-        "main": "claude.exe wants to read your history",
-        "body": "It can then search and read everything BetterRecall saved.\n\nC:\\Tools\\claude.exe, signed by Anthropic, PBC",
+        "main": "mock",
+        "body": "",
         "footer": "No answer in 60 seconds counts as Don't allow.",
         "answers": [
             { "id": "15min", "label": "Allow for 15 minutes" },
@@ -539,5 +539,17 @@ mod tests {
         long.answers[0].label = "Dieses Programm immer zulassen".into();
         assert!(stacked(&long), "a long label gets its own row instead of being cut");
         assert!(window_height(&long) >= window_height(&shown));
+    }
+
+    #[test]
+    fn always_allow_says_which_check_it_needs() {
+        let _why = br_testwhy::why!("0.8.0 L8 verified 2026-12-24: Always allow needs Windows Hello or the password; keepNeeds says which, a missing field means none, and an unknown value is refused");
+        let answers = r#"[{"id":"always","label":"Always allow"},{"id":"deny","label":"Don't allow"}]"#;
+        let with = |v: &str| parse_spec(&req(answers).replacen('{', &format!(r#"{{"keepNeeds":{v},"#), 1));
+        assert_eq!(KeepNeeds::Nothing, parse_spec(&req(answers)).unwrap().keep_needs);
+        assert_eq!(KeepNeeds::Nothing, with("null").unwrap().keep_needs);
+        assert_eq!(KeepNeeds::Hello, with(r#""hello""#).unwrap().keep_needs);
+        assert_eq!(KeepNeeds::Password, with(r#""password""#).unwrap().keep_needs);
+        assert!(with(r#""pin""#).is_err());
     }
 }

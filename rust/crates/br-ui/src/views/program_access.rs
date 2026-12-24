@@ -17,7 +17,7 @@ use crate::fluent::controls::{FluentButton, dialog_error, fluent_card};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption};
 use crate::i18n::{tr, trf, trn};
-use crate::mock::{AgentApi, AgentError, AgentErrorKind, AgentErrors, ReadAccessChange, ReadAccessRow, ReadAccessState};
+use crate::mock::{AgentApi, AgentErrorKind, ReadAccessChange, ReadAccessRow, ReadAccessState, WaitingProgram};
 use crate::views::bypass::row;
 use crate::views::presence::{PresenceCall, PresencePrompt};
 
@@ -96,7 +96,7 @@ impl ProgramAccessView {
         }
         self.busy = true;
         self.error = None;
-        let call: PresenceCall = Arc::new(move |agent| send(agent, change, &id));
+        let call: PresenceCall = Arc::new(move |agent| agent.read_access_change(change, &id).map(|_| ()));
         PresencePrompt::call_with_presence(
             |v: &mut Self| &mut v.presence,
             self.agent.clone(),
@@ -199,7 +199,7 @@ pub fn minutes_left(n: i64) -> String {
 fn row_actions(r: &ReadAccessRow) -> Vec<(ReadAccessChange, &str)> {
     let id = r.id.as_str();
     let mut out = Vec::new();
-    if r.can_block && !r.mcp {
+    if r.can_allow {
         out.push((ReadAccessChange::Allow, id));
     }
     out.push((ReadAccessChange::End, id));
@@ -207,18 +207,6 @@ fn row_actions(r: &ReadAccessRow) -> Vec<(ReadAccessChange, &str)> {
         out.push((ReadAccessChange::Block, id));
     }
     out
-}
-
-fn send(agent: &dyn AgentApi, change: ReadAccessChange, id: &str) -> Result<(), AgentError> {
-    let res = agent.read_access_change(change, id).map(|_| ());
-    let listed = |s: ReadAccessState| s.temporary.iter().chain(&s.denied).any(|r| r.id == id);
-    if change == ReadAccessChange::Allow
-        && res.as_ref().is_err_and(|e| !AgentErrors::is_presence_required(&e.message))
-        && agent.read_access().is_ok_and(listed)
-    {
-        return Err(AgentError::server(tr("BetterRecall cannot tell which program this is, so it can only be allowed for 15 minutes when it asks.")));
-    }
-    res
 }
 
 fn card(t: &FluentTheme, title: &'static str, text: &'static str) -> Div {
@@ -264,9 +252,17 @@ impl Render for ProgramAccessView {
                 .text_color(t.text_secondary),
             ));
         } else {
-            for name in &s.waiting {
-                let note = tr("Waits for your answer in its own window.").to_string();
-                allowed = allowed.child(self.line(name, Some(note), &[], next(), &t, cx));
+            for w in &s.waiting {
+                let (name, acts) = match w {
+                    WaitingProgram::Name(name) => (name, Vec::new()),
+                    WaitingProgram::Row(r) => {
+                        let mut acts = row_actions(r);
+                        acts.retain(|(c, _)| *c != ReadAccessChange::End);
+                        (&r.name, acts)
+                    }
+                };
+                let note = tr("Waits for your answer.").to_string();
+                allowed = allowed.child(self.line(name, Some(note), &acts, next(), &t, cx));
             }
             for r in &s.temporary {
                 let note = trf("Allowed, {0}", &[&minutes_left(r.minutes_left)]);
@@ -277,7 +273,7 @@ impl Render for ProgramAccessView {
                 allowed = allowed.child(self.line(&c.name, Some(tr("Always allowed").to_string()), &acts, next(), &t, cx));
             }
             for r in &s.denied {
-                let note = trf("Not allowed. It can ask again: {0}", &[&minutes_left(r.minutes_left)]);
+                let note = trf("Not allowed. No new question yet: {0}", &[&minutes_left(r.minutes_left)]);
                 allowed = allowed.child(self.line(&r.name, Some(note), &row_actions(r), next(), &t, cx));
             }
         }
@@ -307,5 +303,29 @@ impl Render for ProgramAccessView {
             .when_some(self.error.clone(), |d, e| d.child(dialog_error(e, &t)))
             .child(allowed)
             .child(blocked)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lasting_approval_is_offered_only_when_the_agent_can_give_one() {
+        let _why = br_testwhy::why!("0.8.0 D-26 verified 2026-12-24: a program without a checked identity can be blocked but not allowed for good; without canAllow the page offers no Always allow, and waiting programs come as a name or as a row");
+        let state: ReadAccessState = serde_json::from_str(
+            r#"{"temporary":[{"id":"r1","name":"a","minutesLeft":3,"mcp":false,"canBlock":true}],
+                "denied":[{"id":"r2","name":"b","minutesLeft":3,"mcp":false,"canBlock":true,"canAllow":true}],
+                "waiting":["c",{"id":"r3","name":"d","minutesLeft":0,"mcp":false,"canBlock":true,"canAllow":true}]}"#,
+        )
+        .unwrap();
+        let kinds = |r: &ReadAccessRow| row_actions(r).into_iter().map(|(c, _)| c).collect::<Vec<_>>();
+        assert_eq!(vec![ReadAccessChange::End, ReadAccessChange::Block], kinds(&state.temporary[0]));
+        assert_eq!(
+            vec![ReadAccessChange::Allow, ReadAccessChange::End, ReadAccessChange::Block],
+            kinds(&state.denied[0])
+        );
+        assert_eq!(WaitingProgram::Name("c".into()), state.waiting[0]);
+        assert!(matches!(&state.waiting[1], WaitingProgram::Row(r) if r.can_allow));
     }
 }
