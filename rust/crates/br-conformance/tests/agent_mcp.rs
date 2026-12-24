@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use br_conformance::agent::{McpProcessClient, TempDir, process::NamedMutex};
+use br_conformance::agent::{AgentHarness, McpProcessClient, TempDir, process::NamedMutex};
 use br_conformance::agent_harness;
 use br_contracts::mcp_tools::MCP_TOOLS;
 use br_contracts::{AgentStatus, InstallLayout, PipeNames, SearchResponse};
@@ -36,6 +36,15 @@ fn first_text(result: &Value) -> &str {
 
 fn call_tool(mcp: &mut McpProcessClient, name: &str, args: Value) -> Value {
     mcp.request("tools/call", Some(json!({"name": name, "arguments": args})))
+}
+
+fn call_tool_and_allow(h: &AgentHarness, mcp: &mut McpProcessClient, name: &str, args: Value) -> Value {
+    mcp.send_request("tools/call", Some(json!({"name": name, "arguments": args})));
+    h.wait_for_read_question("ui", true);
+    let early = mcp.recv_reply(Duration::from_millis(500));
+    assert!(early.is_none(), "no answer before the user allows it: {early:?}");
+    h.allow_waiting_reader("ui", true);
+    mcp.recv_reply(Duration::from_secs(20)).expect("answer once the user allowed it")
 }
 
 #[test]
@@ -80,7 +89,8 @@ fn mcp_answers_status_and_search_and_respects_locked_gate() {
     assert!(!st.locked);
     assert_eq!(st.store.rows, 0);
 
-    let search = call_tool(&mut mcp, "search_history", json!({"q": "quarterly", "limit": 5}));
+    h.set_unlock_password("ui", None);
+    let search = call_tool_and_allow(&h, &mut mcp, "search_history", json!({"q": "quarterly", "limit": 5}));
     let result = &search["result"];
     assert_eq!(result["isError"].as_bool(), Some(false), "{search}");
     let resp: SearchResponse = serde_json::from_str(first_text(result)).expect("search JSON");
@@ -88,7 +98,6 @@ fn mcp_answers_status_and_search_and_respects_locked_gate() {
     assert!(!resp.truncated);
     assert!(resp.results.is_empty());
 
-    h.set_unlock_password("ui", None);
     assert!(h.ui().request("ui", "lock").ok);
 
     let locked = call_tool(&mut mcp, "search_history", json!({"q": "quarterly"}));
@@ -200,7 +209,9 @@ fn mcp_search_cursor_is_checked_against_the_query_and_anchor() {
     mcp.initialize("2025-11-25");
     let to = "2026-12-01T00:00:00Z";
 
-    let first = call_tool(&mut mcp, "search_history", json!({"q": "quarterly", "limit": 2, "to": to}));
+    h.set_unlock_password("ui", None);
+    let args = json!({"q": "quarterly", "limit": 2, "to": to});
+    let first = call_tool_and_allow(&h, &mut mcp, "search_history", args);
     let result = &first["result"];
     assert_eq!(result["isError"].as_bool(), Some(false), "{first}");
     let page: Value = serde_json::from_str(first_text(result)).expect("search JSON");
