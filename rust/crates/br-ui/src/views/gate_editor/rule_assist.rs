@@ -21,7 +21,7 @@ use crate::fluent::icons::{WARNING, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption};
 use crate::i18n::{tr, trf};
-use crate::mock::{AiStatus, RuleAssistPreview, Settings, model_leaves_pc, provider_display_name};
+use crate::mock::{AiStatus, RuleAssistPreview, Settings, provider_display_name};
 
 pub const NOTICE_WARN: &str = "ruleAssistWarn";
 pub const NOTICE_PREVIEW: &str = "ruleAssistPreview";
@@ -105,8 +105,8 @@ impl RuleAssist {
     }
 }
 
-pub fn preview_notice(provider: &str, model: &str) -> &'static str {
-    if provider == br_contracts::AiDefaults::LOCAL && !model_leaves_pc(model) {
+pub fn preview_notice(provider: &str, ai: &crate::mock::AiSettings) -> &'static str {
+    if provider == br_contracts::AiDefaults::LOCAL && !br_contracts::AiDefaults::leaves_pc(ai) {
         NOTICE_PREVIEW
     } else {
         NOTICE_PREVIEW_CLOUD
@@ -435,7 +435,7 @@ pub fn render_dialog(
 ) -> AnyElement {
     let ai = &settings.ai;
     let provider_name = provider_display_name(&ai.provider);
-    let local_leaves = ai.provider == br_contracts::AiDefaults::LOCAL && model_leaves_pc(&ai.model);
+    let local_leaves = br_contracts::AiDefaults::is_local(ai) && br_contracts::AiDefaults::leaves_pc(ai);
     let target_label = if assist.target_name.is_empty() {
         tr("New rule").to_string()
     } else {
@@ -704,8 +704,9 @@ mod tests {
     fn first_cloud_send_and_hidden_folder_show_the_message_s21h_r3() {
         let _why = br_testwhy::why!("s21h review R3: the preview seen with Local AI also counted for the first cloud send, and a message with only the user folder replaced went out without a preview; cloud has its own mark and a hidden folder shows the preview");
         let plain = RuleAssistPreview::default();
-        let local = preview_notice("local", "llama3");
-        let cloud = preview_notice("claude", "");
+        let ai = crate::mock::AiSettings { provider: "local".into(), model: "llama3".into(), ..Default::default() };
+        let local = preview_notice("local", &ai);
+        let cloud = preview_notice("claude", &ai);
         assert!(needs_preview(&plain, local, "", None));
         assert!(!needs_preview(&plain, local, NOTICE_PREVIEW, None));
         assert!(needs_preview(&plain, cloud, NOTICE_PREVIEW, Some(local)));

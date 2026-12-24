@@ -386,6 +386,8 @@ impl FakeAgent {
                 amd_ep: None,
                 fallbacks: None,
                 excluded_visible: false,
+                gate_programs: false,
+                network_folder: None,
             }),
             replays: Mutex::new(Vec::new()),
             full_report: Mutex::new(None),

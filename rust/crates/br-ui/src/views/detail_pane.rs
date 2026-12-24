@@ -151,6 +151,25 @@ impl DetailState {
     }
 }
 
+pub fn describe_question(provider: &str, model: &str, ai: &crate::mock::AiSettings) -> (&'static str, String) {
+    let here = provider == br_contracts::AiDefaults::LOCAL && !br_contracts::AiDefaults::leaves_pc(ai);
+    let name = crate::mock::provider_display_name(provider);
+    if here {
+        (
+            tr("Describe this capture with Local AI?"),
+            trf(
+                "Send this screenshot to {0} ({1})? The AI server on this PC is a separate program and can forward it to the internet.",
+                &[&name, &model],
+            ),
+        )
+    } else {
+        (
+            tr("Describe this capture with cloud AI?"),
+            trf("Send this screenshot to {0} ({1})? It will leave this PC.", &[&name, &model]),
+        )
+    }
+}
+
 pub fn redaction_note(redacted: bool, level: RedactionLevel) -> &'static str {
     match level {
         RedactionLevel::Off => tr("Redaction is off: the picture is sent as it is."),
@@ -497,6 +516,17 @@ mod ocr_text_tests {
 #[cfg(test)]
 mod describe_tests {
     use super::*;
+
+    #[test]
+    fn describe_with_a_model_on_this_pc_is_not_called_cloud_l2() {
+        let _why = br_testwhy::why!("L2: Describe with a Local AI model said cloud AI and that the picture leaves this PC; it says so only for a cloud provider or a model that runs elsewhere");
+        let mut ai = crate::mock::AiSettings { provider: "local".into(), model: "gemma3:4b".into(), ..Default::default() };
+        let (title, text) = describe_question("local", "gemma3:4b", &ai);
+        assert!(!title.contains("cloud") && !text.contains("will leave"), "{title} {text}");
+        ai.local_cloud_model = ai.model.clone();
+        assert!(describe_question("local", "gemma3:4b", &ai).1.contains("will leave this PC"));
+        assert!(describe_question("claude", "", &ai).0.contains("cloud"));
+    }
     use crate::mock::{AgentApi as _, MockAgent, MockOptions};
 
     fn items() -> Vec<CaptureItem> {

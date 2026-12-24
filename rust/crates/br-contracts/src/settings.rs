@@ -132,6 +132,7 @@ impl Settings {
             "gate.screenshotsOutConfirm" => self.gate.screenshots_out_confirm,
             "integrations.http" => self.integrations.http,
             "notifications.quietFullscreen" => self.notifications.quiet_fullscreen,
+            "notifications.show.replaySaved" => self.replay.notify && self.notifications.id_on("replaySaved"),
             k if k.starts_with("notifications.show.") => self.notifications.id_on(&k["notifications.show.".len()..]),
             "integrations.webhooks" => self.integrations.webhooks,
             "integrations.homeAssistant" => self.integrations.home_assistant,
@@ -266,6 +267,10 @@ pub struct AiSettings {
     pub rule_placeholders: bool,
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub local_api: String,
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub local_cloud_model: String,
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub local_checked_model: String,
 }
 
 impl Default for AiSettings {
@@ -288,6 +293,8 @@ impl Default for AiSettings {
             local_vision: false,
             rule_placeholders: true,
             local_api: "openai".to_string(),
+            local_cloud_model: String::new(),
+            local_checked_model: String::new(),
         }
     }
 }
@@ -355,7 +362,35 @@ impl AiDefaults {
     }
 
     pub fn rule_placeholders(a: &AiSettings) -> bool {
-        a.rule_placeholders || !Self::is_local(a)
+        a.rule_placeholders || Self::leaves_pc(a) || Self::unchecked(a)
+    }
+
+    // PRIVACY: a Local AI model counts as running on this PC only after the server at this address proved it.
+    pub fn unchecked(a: &AiSettings) -> bool {
+        Self::is_local(a)
+            && !a.model.trim().is_empty()
+            && !Self::leaves_pc(a)
+            && a.local_checked_model != Self::checked_mark(&a.model, &Self::effective_endpoint(a))
+    }
+
+    pub fn unconfirmed(a: &AiSettings) -> bool {
+        Self::unchecked(a)
+            && a.local_checked_model == Self::unconfirmed_mark(&a.model, &Self::effective_endpoint(a))
+    }
+
+    pub fn unconfirmed_mark(model: &str, endpoint: &str) -> String {
+        format!("? {}", Self::checked_mark(model, endpoint))
+    }
+
+    pub fn checked_mark(model: &str, endpoint: &str) -> String {
+        let endpoint = endpoint.trim().trim_end_matches('/').to_ascii_lowercase();
+        format!("{} {}", model.trim(), endpoint.strip_suffix("/v1").unwrap_or(&endpoint))
+    }
+
+    // PRIVACY: the one answer to "does this AI setup send data off this PC"; a Local AI model counts when its name or the server's own list says so.
+    pub fn leaves_pc(a: &AiSettings) -> bool {
+        let m = a.model.trim();
+        !Self::is_local(a) || (!m.is_empty() && m == a.local_cloud_model.trim()) || Self::local_model_leaves_pc(m, "")
     }
 
     // PRIVACY: Local servers can forward to a cloud; vendor prefixes count unless the name is an open-weight model a local server really runs.
@@ -630,6 +665,12 @@ pub struct StorageSettings {
     pub min_free_gb: i32,
     pub max_gb: i32,
     pub overwrite: bool,
+}
+
+impl StorageSettings {
+    pub const FLOOR_MB: i64 = 100;
+    pub const FLOOR_RESUME_MB: i64 = 200;
+    pub const FLOOR_PAUSE_DETAIL: &'static str = "drive-nearly-full";
 }
 
 impl Default for StorageSettings {
@@ -1598,6 +1639,14 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         (
             "ai.model",
             s.ai.model.is_empty() || valid_ai_model(&s.ai.model),
+        ),
+        (
+            "ai.localCloudModel",
+            s.ai.local_cloud_model.is_empty() || valid_ai_model(&s.ai.local_cloud_model),
+        ),
+        (
+            "ai.localCheckedModel",
+            s.ai.local_checked_model.len() <= 1024 && !s.ai.local_checked_model.contains(char::is_control),
         ),
         (
             "retention.progressiveAfterDays",

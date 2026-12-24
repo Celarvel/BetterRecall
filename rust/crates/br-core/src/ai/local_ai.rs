@@ -16,6 +16,8 @@ use crate::cancel::CancelToken;
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_BODY: usize = 1 << 20;
 const MAX_MODELS: usize = 200;
+// PRIVACY: the owner that these engines write for the models they run themselves. A proxy such as LiteLLM writes "openai" for every model.
+const LOCAL_ENGINES: [&str; 4] = ["llamacpp", "vllm", "koboldcpp", "tabbyAPI"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +25,7 @@ pub struct LocalModel {
     pub id: String,
     pub vision: bool,
     pub leaves_pc: bool,
+    pub runs_here: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -104,6 +107,7 @@ pub fn parse_openai_models(body: &str) -> Option<Vec<LocalModel>> {
             id: id.to_string(),
             vision,
             leaves_pc: leaves_pc(id, owned),
+            runs_here: !leaves_pc(id, owned) && LOCAL_ENGINES.contains(&owned),
         });
     }
     Some(out)
@@ -133,6 +137,7 @@ pub fn parse_ollama_tags(body: &str) -> Option<Vec<LocalModel>> {
             id: id.to_string(),
             vision: caps_say_vision(m).unwrap_or(false) || families || name_says_vision(id),
             leaves_pc: remote || leaves_pc(id, ""),
+            runs_here: !remote && !leaves_pc(id, ""),
         });
     }
     Some(out)
@@ -223,11 +228,24 @@ pub fn probe(
         server = "Ollama".to_string();
         version = ver.chars().take(32).collect();
     }
+    let ollama = !server.is_empty();
     let needs_key = matches!(openai, Some((401 | 403, _, _)));
     if let Some((status, headers, body)) = openai
         && (200..300).contains(&status)
-        && let Some(models) = parse_openai_models(&body)
+        && let Some(mut models) = parse_openai_models(&body)
     {
+        if ollama {
+            let tags = match get(transport, &format!("{base}/api/tags"), ct) {
+                Ok((200, _, body)) => parse_ollama_tags(&body).unwrap_or_default(),
+                Err(ProbeError::Cancelled) => return Err(ProbeError::Cancelled),
+                _ => Vec::new(),
+            };
+            for m in &mut models {
+                let tag = tags.iter().find(|t| t.id == m.id);
+                m.leaves_pc |= tag.is_some_and(|t| t.leaves_pc);
+                m.runs_here = !m.leaves_pc && tag.is_some_and(|t| t.runs_here);
+            }
+        }
         if server.is_empty() {
             server = server_from_headers(&headers);
         }
@@ -241,7 +259,10 @@ pub fn probe(
     }
     match get(transport, &format!("{base}/api/tags"), ct)? {
         (200, headers, body) => match parse_ollama_tags(&body) {
-            Some(models) => {
+            Some(mut models) => {
+                if !ollama {
+                    models.iter_mut().for_each(|m| m.runs_here = false);
+                }
                 if server.is_empty() {
                     server = server_from_headers(&headers);
                 }

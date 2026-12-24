@@ -415,11 +415,11 @@ pub fn format_usage(u: &AiUsage) -> String {
     trf("Today: {0} of {1} requests, {2} of {3} tokens", &[&req, &req_lim, &tok, &tok_lim])
 }
 
-fn local_server_bar(ai: &crate::mock::AiStatus) -> Option<(InfoBarSeverity, &'static str)> {
+fn local_server_bar(ai: &crate::mock::AiStatus, saved: &crate::mock::AiSettings) -> Option<(InfoBarSeverity, &'static str)> {
     if !ai.local {
         return None;
     }
-    Some(if crate::mock::model_leaves_pc(&ai.model) {
+    Some(if br_contracts::AiDefaults::leaves_pc(saved) {
         (
             InfoBarSeverity::Warning,
             tr("Leaves this PC: your local server forwards what you send to it over the internet."),
@@ -450,7 +450,7 @@ impl Render for ChatView {
         let block = ask_block_reason(&self.agent.settings().ai, &ai_status);
         let ai_on = block.is_none();
         self.ai_enabled = ai_on;
-        let local_bar = if ai_on { local_server_bar(&ai_status) } else { None };
+        let local_bar = if ai_on { local_server_bar(&ai_status, &self.agent.settings().ai) } else { None };
         if let Some(u) = ai_status.usage {
             self.m.usage = Some(u);
         }
@@ -1010,11 +1010,21 @@ mod tests {
         let _why = br_testwhy::why!("s20 F8: AI Ask said captures stay on this PC for a cloud model behind a local server; a known cloud model gets the warning and no text promises more than BetterRecall can see");
         let base = MockAgent::new(MockOptions::default()).ai_status();
         let ai = |local, model: &str| AiStatus { local, model: model.to_string(), ..base.clone() };
-        assert!(local_server_bar(&ai(false, "gemini-x")).is_none());
-        let (sev, text) = local_server_bar(&ai(true, "gpt-oss:120b-cloud")).unwrap();
+        let bar = |st: AiStatus, listed: &str| {
+            let saved = crate::mock::AiSettings {
+                provider: "local".to_string(),
+                model: st.model.clone(),
+                local_cloud_model: listed.to_string(),
+                ..Default::default()
+            };
+            local_server_bar(&st, &saved)
+        };
+        assert!(bar(ai(false, "gemini-x"), "").is_none());
+        assert_eq!(InfoBarSeverity::Warning, bar(ai(true, "my-alias"), "my-alias").unwrap().0, "H2: the server listed it as remote");
+        let (sev, text) = bar(ai(true, "gpt-oss:120b-cloud"), "").unwrap();
         assert_eq!(sev, InfoBarSeverity::Warning);
         assert!(text.contains("Leaves this PC"), "{text}");
-        let (sev, text) = local_server_bar(&ai(true, "qwen3:8b")).unwrap();
+        let (sev, text) = bar(ai(true, "qwen3:8b"), "my-alias").unwrap();
         assert_eq!(sev, InfoBarSeverity::Informational);
         assert!(!text.contains("stay on this PC"), "{text}");
     }

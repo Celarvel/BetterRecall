@@ -589,6 +589,13 @@ pub struct AgentStatus {
     pub amd_ep: Option<br_contracts::AmdEpStatus>,
     pub fallbacks: Vec<br_contracts::ActiveFallback>,
     pub excluded_visible: bool,
+    pub exits: AgentExits,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AgentExits {
+    pub gate_programs: bool,
+    pub network_folder: Option<&'static str>,
 }
 
 pub fn unchecked_drops_line(st: &AgentStatus) -> Option<String> {
@@ -696,6 +703,7 @@ pub struct LocalAiModel {
     pub id: String,
     pub vision: bool,
     pub leaves_pc: bool,
+    pub runs_here: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -1167,10 +1175,34 @@ pub fn drops_without_text(st: &AgentStatus) -> bool {
             .any(|w| matches!(w.as_str(), "ocr-missing" | "ocr-windows-language" | "ocr-failing-dropping"))
 }
 
+pub fn is_drive_nearly_full(st: &AgentStatus) -> bool {
+    st.paused
+        && st.pause_reason.as_deref() == Some("storage")
+        && st.pause_detail.as_deref() == Some(br_contracts::StorageSettings::FLOOR_PAUSE_DETAIL)
+}
+
+pub fn storage_bar_texts(st: &AgentStatus) -> (&'static str, &'static str) {
+    if is_drive_nearly_full(st) {
+        (
+            tr("Capture is paused: drive nearly full"),
+            tr("The free space check is off, but the data drive is nearly full. Capture resumes when 200 MB are free."),
+        )
+    } else {
+        (
+            tr("Capture is paused: storage limit"),
+            tr("Free up space on the data drive, raise the maximum size, or turn on Overwrite oldest."),
+        )
+    }
+}
+
 pub fn status_state_parts(st: &AgentStatus, now: DateTime<Utc>) -> Vec<String> {
     let mut parts = Vec::with_capacity(2);
     if st.paused {
-        let reason = pause_reason_text(st.pause_reason.as_deref());
+        let reason = if is_drive_nearly_full(st) {
+            tr("drive nearly full")
+        } else {
+            pause_reason_text(st.pause_reason.as_deref())
+        };
         if st.pause_reason.as_deref() == Some("mcp")
             && let Some(by) = st.pause_detail.as_deref()
         {
@@ -1488,11 +1520,7 @@ pub fn ai_ends_guarantee(a: &AiSettings) -> bool {
 }
 
 pub fn local_ai_in_cloud(a: &AiSettings) -> bool {
-    a.enabled && a.provider == "local" && model_leaves_pc(&a.model)
-}
-
-pub fn model_leaves_pc(model: &str) -> bool {
-    br_contracts::AiDefaults::local_model_leaves_pc(model, "")
+    a.enabled && a.provider == "local" && br_contracts::AiDefaults::leaves_pc(a)
 }
 
 pub fn provider_display_name(provider: &str) -> &str {
@@ -1567,6 +1595,26 @@ mod tests {
         assert_eq!("Not saving: an excluded window is visible", first(&st));
         st.capturing = false;
         assert_eq!("Not capturing", first(&st));
+    }
+
+    #[test]
+    fn a_nearly_full_drive_is_not_called_a_storage_limit() {
+        let _why = br_testwhy::why!("Optiplex full drive 2026-12-24: the pause below 100 MB with the free space check off needs its own banner and status text; the storage limit text asks for a larger maximum size, which does not help");
+        use crate::mock::{AgentApi, MockAgent, MockOptions};
+        let mut st = MockAgent::new(MockOptions::default()).status();
+        st.paused = true;
+        st.paused_until = None;
+        st.pause_reason = Some("storage".to_string());
+        st.pause_detail = None;
+        assert_eq!("Paused: storage limit", status_state_parts(&st, Utc::now())[0]);
+        assert_eq!("Capture is paused: storage limit", storage_bar_texts(&st).0);
+        st.pause_detail = Some("drive-nearly-full".to_string());
+        assert_eq!("Paused: drive nearly full", status_state_parts(&st, Utc::now())[0]);
+        let (title, text) = storage_bar_texts(&st);
+        assert_eq!("Capture is paused: drive nearly full", title);
+        assert!(text.contains(&format!("{} MB", br_contracts::StorageSettings::FLOOR_RESUME_MB)));
+        let setting = crate::views::settings_schema::ALL_SETTINGS.iter().find(|s| s.key == "storage.minFreeGb").unwrap();
+        assert!(setting.description.unwrap().contains(&format!("below {} MB", br_contracts::StorageSettings::FLOOR_MB)));
     }
 
     #[test]

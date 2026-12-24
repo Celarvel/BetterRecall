@@ -861,6 +861,7 @@ impl RenderOnce for FluentToggleSwitch {
             .role(Role::Switch)
             .when_some(self.accessible_name.clone().or_else(|| self.header.clone()), |d, n| d.aria_label(n))
             .aria_toggled(if checked { Toggled::True } else { Toggled::False })
+            .aria_disabled(disabled)
             .h(px(40.0))
             .px(px(TOGGLE_FOCUS_PAD))
             .mx(px(-TOGGLE_FOCUS_PAD))

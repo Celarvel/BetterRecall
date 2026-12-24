@@ -566,6 +566,10 @@ impl RuleSet {
             .collect()
     }
 
+    pub fn runs_programs(&self) -> bool {
+        self.rules.iter().any(|r| r.enabled && steps_run_programs(&r.steps))
+    }
+
     pub fn powerful_summary(&self, names: &[String]) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for r in self.rules.iter().filter(|r| names.contains(&r.name)) {
@@ -962,6 +966,17 @@ pub(crate) fn steps_have_reply(steps: &[StepDef]) -> bool {
         }
     }
     false
+}
+
+fn steps_run_programs(steps: &[StepDef]) -> bool {
+    steps.iter().any(|step| {
+        (match &step.action {
+            ActionDef::PowerShell { .. } | ActionDef::Program { .. } | ActionDef::Pipe { .. } => true,
+            ActionDef::ForEach { body, .. } => steps_run_programs(body),
+            ActionDef::Parallel { branches, .. } => branches.iter().any(|b| steps_run_programs(b)),
+            _ => false,
+        }) || steps_run_programs(&step.on_error)
+    })
 }
 
 fn steps_have_webhook(steps: &[StepDef]) -> bool {

@@ -36,7 +36,7 @@ use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::i18n::{tr, trf, trn};
 use crate::mock::{
     AgentApi, AgentError, AgentErrorKind, CaptureItem, DescribePreview, PurgeScope, app_name,
-    format_hour_label, format_int_commas, format_short_naive_date, provider_display_name,
+    format_hour_label, format_int_commas, format_short_naive_date,
 };
 use crate::views::capture_actions::{
     CaptureHost, DeleteAsk, HostParts, confirm_delete, confirm_describe, copy_item, fetch_viewer_info,
@@ -1229,13 +1229,9 @@ impl TimelineView {
             }
             TimelineDialog::DescribeConfirm { preview, image } => {
                 let preview_clone = preview.clone();
-                let provider_name = provider_display_name(&preview.provider).to_string();
+                let (title, question) = crate::views::detail_pane::describe_question(&preview.provider, &preview.model, &self.agent.settings().ai);
                 let mut info = v_flex().gap(px(8.0)).child(
-                    body(trf(
-                        "Send this screenshot to {0} ({1})? It will leave this PC.",
-                        &[&provider_name, &preview.model],
-                    ))
-                    .text_color(t.text_primary),
+                    body(question).text_color(t.text_primary),
                 );
                 info = info
                     .child(
@@ -1262,7 +1258,7 @@ impl TimelineView {
                 }
                 Some(render_content_dialog(
                     "tl-desc-dlg",
-                    tr("Describe this capture with cloud AI?"),
+                    title,
                     info.into_any_element(),
                     tr("Send"),
                     tr("Cancel"),

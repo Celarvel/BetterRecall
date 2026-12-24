@@ -35,7 +35,7 @@ notify = { title = "Recall Gate", text = "Time for a break" }
 |---|---|---|---|
 | `name` | string | required | Unique, not empty. Any text without line breaks, up to 128 bytes. |
 | `enabled` | bool | true | Off rules keep their text but never run. |
-| `while_locked` | bool | follows Settings | Run while BetterRecall is locked. Absent: follows "Work while locked" (`ipc.workWhileLocked`). Turning it on asks for Windows Hello or your password. When you lock BetterRecall yourself or press the panic key, every rule waits until you unlock. |
+| `while_locked` | bool | follows Settings | Run while BetterRecall is locked. Absent: follows "Keep scripts, MCP and Recall Gate working while BetterRecall locks itself" (`ipc.workWhileLocked`). Turning it on asks for Windows Hello or your password. When you lock BetterRecall yourself or press the panic key, every rule waits until you unlock. |
 | `outside` | bool | false | Allow other programs to start this rule with public `gate run <rule> [json]`. Needs `gate.allowOutsideTrigger` and a pinned caller in `gate.outsideClients`. Turning it on asks for Windows Hello or your password. |
 | `mcp` | bool | false | Allow MCP clients to call `gate_run` on this rule without asking every call. Turning it on asks for Windows Hello or your password. |
 | `public_name` | bool | false | Include this rule's `name` in `gate subscribe` event lines. Off by default. |
@@ -138,7 +138,7 @@ Nested steps (`on_error`, `for_each`, `parallel`) go at most 4 levels deep and a
 | `webhook` | `{ url = "https://...", event = "meeting", secret = "phone", data = "{\"room\": \"{{ payload.room }}\"}" }` | Powerful. Needs Settings > Integrations > Webhooks (`integrations.webhooks`). POSTs JSON `{ event, time, source, data }` to this PC or a host in `gate.allowHosts`; `data` is parsed as JSON when valid, else sent as text (60 KB). Internet hosts need https; plain http only on your home network. `secret` is optional and names a secret saved in Settings > Integrations: the body is then signed with HMAC-SHA256 in `X-BetterRecall-Signature: sha256=<hex>`. Without `secret` the message is sent unsigned. The secret never appears in rules. Result: `{ status, headers, body, json }`. |
 | `home_assistant` | `{ service = "light.turn_on", data = { entity_id = "light.desk" } }` | Powerful. Needs Settings > Integrations > Home Assistant (`integrations.homeAssistant`) with its URL and access token. Calls `<url>/api/services/<domain>/<service>` with `data` as the JSON body (16 KB). Text values in `data` can use `{{ }}`, such as `message = "{{ payload.app }} opened"`. The token is kept encrypted by Windows, never in rules or exports. Result: `{ status, headers, body, json }`. |
 
-Powerful actions (PowerShell, program, write, append, HTTP, pipe, screenshot, reply, webhook, Home Assistant) ask for Windows Hello or your password when a rule that has them is added or changed. With "Protect system" on (`gate.protectSystem`, default on), BetterRecall refuses scripts that touch the registry, device settings or BetterRecall's own files, hidden or encoded commands, and other shells, and runs PowerShell and programs at low integrity.
+Powerful actions (PowerShell, program, write, append, HTTP, pipe, screenshot, reply, webhook, Home Assistant) ask for Windows Hello or your password when a rule that has them is added or changed. With "Block system changes" on (`gate.protectSystem`, default on), BetterRecall refuses scripts that touch the registry, device settings or BetterRecall's own files, hidden or encoded commands, and other shells, and runs PowerShell and programs at low integrity.
 
 ## Expressions and templates
 
@@ -202,7 +202,7 @@ capture = { title_contains = "Invoice" }
 powershell = { command = "Add-Content -Path \"$env:USERPROFILE\\AppData\\LocalLow\\titles.txt\" -Value $args[0]", args = ["{{ payload.title }}"] }
 ```
 
-With "Protect system" on, a value filled in this way counts as plain text: a title that contains a command or a program name does not stop the step. It is still refused when it names BetterRecall's data or install folder, one of its registry keys or the `reg` command. It gets the same full check as script text when it starts with a dash (write `-Name:` in front of it in the rule to avoid that), and when the script can run a value, for example with `&`, `Start-Process` or `powershell.exe`, or mentions a program or script file.
+With "Block system changes" on, a value filled in this way counts as plain text: a title that contains a command or a program name does not stop the step. It is still refused when it names BetterRecall's data or install folder, one of its registry keys or the `reg` command. It gets the same full check as script text when it starts with a dash (write `-Name:` in front of it in the rule to avoid that), and when the script can run a value, for example with `&`, `Start-Process` or `powershell.exe`, or mentions a program or script file.
 
 BetterRecall does not recognise your own helper scripts and programs when the script calls them by bare name, such as `mytool $args[0]`. It then treats the value as plain text, so make sure the helper does not run what it is given.
 

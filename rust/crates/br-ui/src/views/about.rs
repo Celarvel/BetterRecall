@@ -580,36 +580,34 @@ impl Render for AboutView {
         } else if !self.agent.has_status() {
             Err(tr("Connecting to BetterRecall…").to_string())
         } else {
-            Ok(crate::views::notices::guarantee_status(&settings))
+            Ok(crate::views::notices::guarantee_status(&settings, self.agent.status().exits))
         };
         let guarantee_card = fluent_card(&t).px(px(16.0)).py(px(12.0)).child(
-            h_flex()
+            v_flex()
                 .w_full()
-                .gap(px(16.0))
-                .items_center()
-                .justify_between()
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(2.0))
-                        .child(body_strong(tr("No-network guarantee")).text_color(t.text_primary))
-                        .map(|col| match &guarantee {
-                            Ok(g) => {
-                                let color = if g.on { t.text_secondary } else { t.system_caution };
-                                col.children(g.lines.iter().map(|l| caption(*l).text_color(color)))
-                            }
-                            Err(text) => col.child(caption(text.clone()).text_color(t.text_secondary)),
-                        }),
-                )
-                .when_some(guarantee.as_ref().ok().map(|g| g.group), |row, group| {
-                    row.child(
-                        FluentButton::new("about-guarantee")
-                            .label(tr("Open"))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(AboutEvent::OpenSettings(group));
-                            })),
-                    )
+                .gap(px(6.0))
+                .child(body_strong(tr("No-network guarantee")).text_color(t.text_primary))
+                .map(|col| match &guarantee {
+                    Ok(g) => {
+                        let color = if g.on { t.text_secondary } else { t.system_caution };
+                        col.children(g.lines.iter().enumerate().map(|(i, &(line, group))| {
+                            h_flex()
+                                .w_full()
+                                .gap(px(16.0))
+                                .items_center()
+                                .justify_between()
+                                .child(div().flex_1().min_w_0().child(caption(line).text_color(color)))
+                                .child(
+                                    FluentButton::new(("about-guarantee", i))
+                                        .label(tr("Open"))
+                                        .accessible_name(line)
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.emit(AboutEvent::OpenSettings(group));
+                                        })),
+                                )
+                        }))
+                    }
+                    Err(text) => col.child(caption(text.clone()).text_color(t.text_secondary)),
                 }),
         );
 

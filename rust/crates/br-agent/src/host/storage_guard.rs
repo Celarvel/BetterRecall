@@ -22,6 +22,26 @@ pub struct StorageDecision {
     pub why: &'static str,
 }
 
+impl StorageDecision {
+    pub fn note(&self, s: &StorageSettings) -> String {
+        match self.why {
+            "disk" => format!(
+                "Less than {} GB free on the data drive. Capture is paused until there is room.",
+                s.min_free_gb
+            ),
+            "floor" => format!(
+                "The free space check is off, but the data drive has less than {} MB free. Capture is paused until {} MB are free.",
+                StorageSettings::FLOOR_MB,
+                StorageSettings::FLOOR_RESUME_MB
+            ),
+            _ => format!(
+                "Stored captures reached {} GB. Capture is paused; raise the limit or turn on overwrite.",
+                s.max_gb
+            ),
+        }
+    }
+}
+
 pub trait StorageStore: Send + Sync {
     fn get_storage_use(&self) -> StorageUse;
     fn delete_for_space(&self, batch: i32) -> i32;
@@ -46,7 +66,8 @@ pub struct StorageGuard {
     store: StorageStoreProvider,
     settings: Arc<dyn Fn() -> Settings + Send + Sync>,
     disk_free: Arc<dyn Fn() -> Option<i64> + Send + Sync>,
-    paused: AtomicBool,
+    limit: AtomicBool,
+    floor: AtomicBool,
 }
 
 impl StorageGuard {
@@ -63,12 +84,22 @@ impl StorageGuard {
             store: Arc::new(store),
             settings: Arc::new(settings),
             disk_free: Arc::new(disk_free),
-            paused: AtomicBool::new(false),
+            limit: AtomicBool::new(false),
+            floor: AtomicBool::new(false),
         }
     }
 
     pub fn paused(&self) -> bool {
-        self.paused.load(Ordering::Acquire)
+        self.limit.load(Ordering::Acquire) || self.at_floor()
+    }
+
+    pub fn at_floor(&self) -> bool {
+        self.floor.load(Ordering::Acquire)
+    }
+
+    pub fn below_floor(s: &StorageSettings, disk: Option<i64>, was_below: bool) -> bool {
+        let need = if was_below { StorageSettings::FLOOR_RESUME_MB } else { StorageSettings::FLOOR_MB };
+        s.min_free_gb <= 0 && disk.is_some_and(|d| d < need * 1024 * 1024)
     }
 
     pub fn margin(s: &StorageSettings) -> i64 {
@@ -112,7 +143,7 @@ impl StorageGuard {
         let mut disk = (self.disk_free)();
         let mut deleted = 0i32;
 
-        let gate = if self.paused() { margin } else { 0 };
+        let gate = if self.limit.load(Ordering::Acquire) { margin } else { 0 };
         if s.overwrite && (Self::low_disk(&s, disk, u, gate) || Self::over_size(&s, u, gate)) {
             let for_disk = Self::store_covers_shortfall(&s, disk, u, margin);
             for _ in 0..Self::MAX_BATCHES_PER_CHECK {
@@ -132,18 +163,21 @@ impl StorageGuard {
         }
 
         let was_paused = self.paused();
-        let resume = if was_paused { margin } else { 0 };
-        let low = Self::low_disk(&s, disk, u, resume);
-        let over = Self::over_size(&s, u, resume);
-        let pause = low || over;
+        let low = Self::low_disk(&s, disk, u, gate);
+        let over = Self::over_size(&s, u, gate);
+        let floor = Self::below_floor(&s, disk, self.at_floor());
+        let pause = low || over || floor;
         let notify = pause && !was_paused;
-        self.paused.store(pause, Ordering::Release);
+        self.limit.store(low || over, Ordering::Release);
+        self.floor.store(floor, Ordering::Release);
         StorageDecision {
             pause,
             notify,
             deleted,
             why: if low {
                 "disk"
+            } else if floor {
+                "floor"
             } else if over {
                 "size"
             } else {

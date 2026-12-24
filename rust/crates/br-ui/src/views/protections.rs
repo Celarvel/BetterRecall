@@ -21,9 +21,15 @@ pub struct ProtectionContext {
     pub ocr_ready: bool,
     pub hello_available: bool,
     pub password_set: bool,
+    pub names_missing: bool,
+    pub exits: crate::mock::types::AgentExits,
 }
 
 pub const NO_UNLOCK: &str = "no-unlock";
+
+pub fn names_missing(warnings: &[String]) -> bool {
+    warnings.iter().any(|w| w == "ner-unavailable")
+}
 
 pub fn ocr_ready(s: &Settings, models: &crate::mock::ModelsList, warnings: &[String]) -> bool {
     s.ocr.enabled
@@ -45,8 +51,17 @@ pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionL
     let unlock = !ctx.dev_active && s.security.require_unlock;
     let no_method =
         !ctx.hello_available && !ctx.password_set && s.security.key_protection != "passphrase";
+    let programs_read_on = s.ipc.work_while_locked
+        && (s.mcp.enabled || s.ipc.enabled || crate::views::notices::local_api_on(s));
+    let mut push_lock = |id, mut text: String, key| {
+        if programs_read_on {
+            text.push(' ');
+            text.push_str(tr("AI apps and scripts can still read it until you press Lock or the panic key."));
+        }
+        push(id, text, key);
+    };
     if unlock && no_method {
-        push(
+        push_lock(
             NO_UNLOCK,
             tr("No unlock password is set yet. Your history is encrypted on this PC and stays locked. BetterRecall asks you to set a password when you open your history, or you can set it in Settings > Privacy & Security > Security. Until then, anyone who uses this Windows account can set it and open your history.").to_string(),
             "security.unlockMethod",
@@ -77,7 +92,7 @@ pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionL
             text.push(' ');
             text.push_str(tr("It also locks when Windows locks."));
         }
-        push("unlock", text, "security.requireUnlock");
+        push_lock("unlock", text, "security.requireUnlock");
     } else {
         push("encrypted", tr("Your history is encrypted on this PC.").to_string(), "security.requireUnlock");
     }
@@ -90,6 +105,7 @@ pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionL
         );
     }
 
+    let names = lite_ok(Feature::NameRedaction) && !ctx.names_missing;
     let redact: Vec<&str> = [
         (s.privacy.redact_passwords, "Passwords"),
         (s.privacy.redact_cards, "Card numbers"),
@@ -97,8 +113,8 @@ pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionL
         (s.privacy.redact_birth_dates, "Birth dates"),
         (s.privacy.redact_emails, "Email addresses"),
         (s.privacy.redact_phones, "Phone numbers"),
-        (s.privacy.redact_names && lite_ok(Feature::NameRedaction), "Names"),
-        (s.privacy.redact_addresses && lite_ok(Feature::NameRedaction), "Addresses"),
+        (s.privacy.redact_names && names, "Names"),
+        (s.privacy.redact_addresses && names, "Addresses"),
     ]
     .into_iter()
     .filter(|(on, _)| *on)
@@ -142,10 +158,10 @@ pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionL
         push("nsfw", tr("Explicit images are filtered out.").to_string(), "privacy.nsfwFilter");
     }
 
-    if crate::views::notices::captures_stay_here(s) {
+    if crate::views::notices::captures_stay_here(s, ctx.exits) {
         push(
             "local-only",
-            tr("Your captures stay on this PC unless you turn on AI Features, the MCP server, or web requests and integrations in Recall Gate.").to_string(),
+            tr("Your captures stay on this PC unless you turn on AI Features, the MCP server, scripts (IPC), or web requests and integrations in Recall Gate.").to_string(),
             "ai.enabled",
         );
     }
@@ -237,7 +253,7 @@ mod tests {
     }
 
     fn ready() -> ProtectionContext {
-        ProtectionContext { dev_active: false, ocr_ready: true, hello_available: true, password_set: true }
+        ProtectionContext { dev_active: false, ocr_ready: true, hello_available: true, password_set: true, ..Default::default() }
     }
 
     #[test]
@@ -463,6 +479,50 @@ mod tests {
         };
         assert!(ocr_ready(&s, &models, &[]));
         assert!(!ocr_ready(&s, &models, &["ocr-windows-language".to_string()]));
+    }
+
+    #[test]
+    fn missing_name_detector_takes_names_off_the_list_m8() {
+        let _why = br_testwhy::why!("M8: the protections list said that names and addresses are blacked out while their detector was missing and they were stored as they are; the list leaves them out while ner-unavailable is reported");
+        let mut s = Settings::default();
+        s.privacy.redact_names = true;
+        s.privacy.redact_addresses = true;
+        let line = |ctx| protection_lines(&s, ctx).into_iter().find(|l| l.id == "redaction").unwrap().text;
+        assert!(line(ready()).contains("Names") && line(ready()).contains("Addresses"));
+        let missing = ProtectionContext { names_missing: names_missing(&["ner-unavailable".to_string()]), ..ready() };
+        assert!(!line(missing).contains("Names") && !line(missing).contains("Addresses") && line(missing).contains("Passwords"));
+        assert!(!names_missing(&["ocr-failing".to_string()]));
+    }
+
+    #[test]
+    fn lock_line_says_that_programs_read_on_h3() {
+        let _why = br_testwhy::why!("H3: the lock line said that the history locks when BetterRecall closes, while AI apps and scripts kept reading with ipc.workWhileLocked on; the line names them when one of them is allowed");
+        let mut base = Settings::default();
+        base.security.require_unlock = true;
+        let says = |s: &Settings, ctx| {
+            let lines = protection_lines(s, ctx);
+            lines.iter().any(|l| (l.id == "unlock" || l.id == NO_UNLOCK) && l.text.contains("until you press Lock"))
+        };
+        let no_method = ProtectionContext { hello_available: false, password_set: false, ..ready() };
+        assert!(!says(&base, ready()));
+        let on: [fn(&mut Settings); 3] = [
+            |s| s.mcp.enabled = true,
+            |s| s.ipc.enabled = true,
+            |s| {
+                s.gate.enabled = true;
+                s.integrations.local_api = true;
+            },
+        ];
+        let minutes = crate::views::settings_schema::find_descriptor("security.unlockTimeoutMin").unwrap();
+        for turn_on in on {
+            let mut s = base.clone();
+            turn_on(&mut s);
+            assert!(says(&s, ready()) && says(&s, no_method));
+            assert!(!minutes.is_enabled(&s), "the minutes have no effect");
+            s.ipc.work_while_locked = false;
+            assert!(!says(&s, ready()) && !says(&s, no_method));
+            assert!(minutes.is_enabled(&s));
+        }
     }
 
     #[test]

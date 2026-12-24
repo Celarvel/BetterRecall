@@ -28,7 +28,7 @@ use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::fluent::controls::{FluentInfoBar, InfoBarSeverity};
 use crate::mock::{
     AgentApi, AgentError, AgentErrorKind, AgentErrors, CaptureItem, ChatSource, ChatSummary,
-    DescribePreview, format_date_time_g, friendly_server_error, provider_display_name,
+    DescribePreview, format_date_time_g, friendly_server_error,
 };
 use crate::views::templates::{
     CaptureImageSource, LiveImage, SharedImage, decode_wire_image, flush_retired_images_later,
@@ -636,13 +636,9 @@ impl ChatPageView {
             )),
             ChatDialog::DescribeConfirm { preview, image } => {
                 let send_preview = preview.clone();
-                let provider_name = provider_display_name(&preview.provider).to_string();
+                let (title, question) = crate::views::detail_pane::describe_question(&preview.provider, &preview.model, &self.agent.settings().ai);
                 let mut info = v_flex().gap(px(8.0)).child(
-                    body(trf(
-                        "Send this screenshot to {0} ({1})? It will leave this PC.",
-                        &[&provider_name, &preview.model],
-                    ))
-                    .text_color(t.text_primary),
+                    body(question).text_color(t.text_primary),
                 );
                 info = info
                     .child(
@@ -672,7 +668,7 @@ impl ChatPageView {
                 }
                 Some(render_content_dialog(
                     "chat-desc-dlg",
-                    tr("Describe this capture with cloud AI?"),
+                    title,
                     info.into_any_element(),
                     tr("Send"),
                     tr("Cancel"),
