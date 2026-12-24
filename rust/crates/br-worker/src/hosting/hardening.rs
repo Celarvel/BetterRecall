@@ -26,9 +26,9 @@ use windows::Win32::System::Threading::{
     BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetProcessMitigationPolicy,
     IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, OpenProcessToken, PROCESS_CREATION_FLAGS,
     PROCESS_MITIGATION_POLICY, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-    PROCESS_POWER_THROTTLING_STATE, ProcessChildProcessPolicy, ProcessImageLoadPolicy,
-    ProcessPowerThrottling, ProcessStrictHandleCheckPolicy, SetPriorityClass,
-    SetProcessInformation, SetProcessMitigationPolicy,
+    PROCESS_POWER_THROTTLING_STATE, ProcessChildProcessPolicy, ProcessExtensionPointDisablePolicy,
+    ProcessImageLoadPolicy, ProcessPowerThrottling, ProcessStrictHandleCheckPolicy,
+    SetPriorityClass, SetProcessInformation, SetProcessMitigationPolicy,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR};
 
@@ -72,6 +72,9 @@ impl ProcessHardening {
                 } else {
                     set_policy(ProcessImageLoadPolicy, 0x1 | 0x2)
                 }
+            });
+            step(&mut r, "extension-points", || {
+                set_policy(ProcessExtensionPointDisablePolicy, 0x1)
             });
             step(&mut r, "process-dacl", apply_process_dacl);
             step(&mut r, "wer-excluded", || {

@@ -1567,7 +1567,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "security.memoryIsolation", group: "security", kind: SettingKind::Bool,
         label: "Memory isolation",
-        description: Some("Blocks other programs from reading BetterRecall's memory and keeps it out of crash dumps."),
+        description: Some("Makes it harder for other programs to read BetterRecall's memory and keeps it out of crash dumps. Programs with administrator rights are not stopped."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {

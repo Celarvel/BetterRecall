@@ -299,7 +299,8 @@ impl PacketRing {
         {
             // SAFETY: GetLastError reads the calling thread's last Win32 error code with no preconditions.
             let err = unsafe { GetLastError().0 };
-            AgentLog::warn(&format!(
+            // PRIVACY: logged once (guarded by the lock_failed latch), at error so it is visible at the default log level and matches the user alert.
+            AgentLog::error(&format!(
                 "replay ring VirtualLock failed ({err}): replay video can be paged to disk"
             ));
         }
