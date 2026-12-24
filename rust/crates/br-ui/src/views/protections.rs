@@ -113,8 +113,8 @@ pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionL
         (s.privacy.redact_birth_dates, "Birth dates"),
         (s.privacy.redact_emails, "Email addresses"),
         (s.privacy.redact_phones, "Phone numbers"),
-        (s.privacy.redact_names && lite_ok(Feature::NameRedaction), "Names"),
-        (s.privacy.redact_addresses && lite_ok(Feature::NameRedaction), "Addresses"),
+        (s.privacy.redact_names && names, "Names"),
+        (s.privacy.redact_addresses && names, "Addresses"),
     ]
     .into_iter()
     .filter(|(on, _)| *on)
@@ -161,7 +161,7 @@ pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionL
     if crate::views::notices::captures_stay_here(s, ctx.exits) {
         push(
             "local-only",
-            tr("Your captures stay on this PC unless you turn on AI Features, the MCP server, or web requests and integrations in Recall Gate.").to_string(),
+            tr("Your captures stay on this PC unless you turn on AI Features, the MCP server, scripts (IPC), or web requests and integrations in Recall Gate.").to_string(),
             "ai.enabled",
         );
     }
@@ -253,7 +253,7 @@ mod tests {
     }
 
     fn ready() -> ProtectionContext {
-        ProtectionContext { dev_active: false, ocr_ready: true, hello_available: true, password_set: true }
+        ProtectionContext { dev_active: false, ocr_ready: true, hello_available: true, password_set: true, ..Default::default() }
     }
 
     #[test]

@@ -1494,11 +1494,7 @@ pub fn ai_ends_guarantee(a: &AiSettings) -> bool {
 }
 
 pub fn local_ai_in_cloud(a: &AiSettings) -> bool {
-    a.enabled && a.provider == "local" && model_leaves_pc(&a.model)
-}
-
-pub fn model_leaves_pc(model: &str) -> bool {
-    br_contracts::AiDefaults::local_model_leaves_pc(model, "")
+    a.enabled && a.provider == "local" && br_contracts::AiDefaults::leaves_pc(a)
 }
 
 pub fn provider_display_name(provider: &str) -> &str {

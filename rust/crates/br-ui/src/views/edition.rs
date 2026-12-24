@@ -105,7 +105,7 @@ pub fn shortcut_text(spec: &crate::views::settings_schema::ShortcutSpec, s: &Set
     if spec.action == "panic" {
         panic_text(s)
     } else {
-        tr(spec.description)
+        tr(spec.description).to_string()
     }
 }
 

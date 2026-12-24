@@ -48,6 +48,10 @@ pub enum DataExit {
     Integrations,
     LocalApi,
     Screenshots,
+    Mcp,
+    Ipc,
+    GatePrograms,
+    NetworkFolder,
 }
 
 // PRIVACY: the only list of ways out of this PC; the guarantee card, its banners and the protections list all read it.
@@ -92,8 +96,7 @@ pub fn guarantee_notice_id(s: &Settings) -> Option<String> {
 
 pub struct GuaranteeStatus {
     pub on: bool,
-    pub lines: Vec<&'static str>,
-    pub group: &'static str,
+    pub lines: Vec<(&'static str, &'static str)>,
 }
 
 pub fn guarantee_status(s: &Settings, agent: AgentExits) -> GuaranteeStatus {
@@ -117,18 +120,15 @@ pub fn guarantee_status(s: &Settings, agent: AgentExits) -> GuaranteeStatus {
             }
         })
         .collect();
-    match off.first() {
-        Some((_, group)) => GuaranteeStatus { on: false, group, lines: off.iter().map(|(l, _)| *l).collect() },
-        None => GuaranteeStatus {
-            on: true,
-            group: "privacy",
-            lines: vec![if s.update.auto {
-                tr("On, except updates and model downloads")
-            } else {
-                tr("On, except model downloads")
-            }],
-        },
+    if !off.is_empty() {
+        return GuaranteeStatus { on: false, lines: off };
     }
+    let line = if s.update.auto {
+        tr("On, except updates and model downloads")
+    } else {
+        tr("On, except model downloads")
+    };
+    GuaranteeStatus { on: true, lines: vec![(line, "privacy")] }
 }
 
 pub fn gate_reaches_internet(s: &Settings) -> bool {
@@ -197,7 +197,7 @@ mod tests {
         s.ai.model = "gpt-oss:120b-cloud".to_string();
         let st = guarantee_status(&s, AgentExits::default());
         assert!(!st.on);
-        assert_eq!(st.group, "ai");
+        assert_eq!(st.lines[0].1, "ai");
         assert_eq!(guarantee_notice_id(&s).as_deref(), Some("nonetm"));
         s.ai.enabled = false;
         assert!(guarantee_status(&s, AgentExits::default()).on);

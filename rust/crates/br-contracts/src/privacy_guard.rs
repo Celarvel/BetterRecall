@@ -90,6 +90,7 @@ static GUARDED: &[Guarded] = &[
     guarded!("ai.endpoint", ai.endpoint, whole ai_endpoint_changed),
     guarded!("ai.provider", ai.provider, whole ai_provider_changed),
     guarded!("ai.localVision", ai.local_vision, on),
+    guarded!("ai.localCloudModel", ai.local_cloud_model, whole ai_cloud_mark_dropped),
     guarded!("ai.rulePlaceholders", ai.rule_placeholders, off),
     guarded!("ipc.enabled", ipc.enabled, on),
     guarded!("ipc.allowControl", ipc.allow_control, on),
@@ -182,6 +183,7 @@ pub fn guarded_key_label(key: &str) -> Option<&'static str> {
         "ai.endpoint" => "Endpoint",
         "ai.provider" => "Provider",
         "ai.localVision" => "Local model can read images",
+        "ai.localCloudModel" => "Model",
         "ai.rulePlaceholders" => "Hide secrets in rules sent to Local AI",
         "ipc.enabled" => "Allow scripts (IPC)",
         "ipc.allowControl" => "Allow pause and resume",
@@ -296,6 +298,14 @@ fn ai_endpoint_changed(old: &Settings, new: &Settings) -> bool {
 
 fn ai_provider_changed(old: &Settings, new: &Settings) -> bool {
     new.ai.enabled && !new.ai.provider.eq_ignore_ascii_case(&old.ai.provider)
+}
+
+fn ai_cloud_mark_dropped(old: &Settings, new: &Settings) -> bool {
+    AiDefaults::is_local(&new.ai)
+        && old.ai.model.trim() == new.ai.model.trim()
+        && AiDefaults::effective_endpoint(&old.ai) == AiDefaults::effective_endpoint(&new.ai)
+        && AiDefaults::leaves_pc(&old.ai)
+        && !AiDefaults::leaves_pc(&new.ai)
 }
 
 fn url_changed(old: &str, new: &str) -> bool {

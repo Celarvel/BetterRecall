@@ -1587,7 +1587,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         label: "Allow scripts (IPC)",
         description: Some("Opens a local pipe for betterrecall.exe and other programs running as you."),
         min: None, max: None, choices: &[],
-        warning: Some("Turning this on lets any program running as you ask BetterRecall about everything you have seen. Malware running as you could then ask questions instead of only stealing an encrypted file. Keep it off unless you need it, and check the audit log."),
+        warning: Some(crate::views::settings::IPC_WARNING),
         enabled_when: None,
     },
     SettingDescriptor {
@@ -1595,7 +1595,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         label: "Allow AI assistants (MCP)",
         description: Some("Lets betterrecall-mcp.exe search your history for an assistant such as Claude Desktop."),
         min: None, max: None, choices: &[],
-        warning: Some("Turning this on lets the connected AI assistant search your history. If the assistant uses a cloud model, it sends the results it reads to its provider. BetterRecall itself does not send them anywhere."),
+        warning: Some(crate::views::settings::MCP_WARNING),
         enabled_when: None,
     },
     SettingDescriptor {
@@ -2857,6 +2857,10 @@ impl SettingsEditor {
 
     pub fn changed_keys(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
+        let (old, new) = (&self.original.ai, &self.working.ai);
+        if old.model == new.model && old.local_cloud_model != new.local_cloud_model {
+            out.push("ai.model");
+        }
         for d in ALL_SETTINGS {
             if d.kind == SettingKind::ReadOnlyBool {
                 continue;
@@ -3663,6 +3667,7 @@ mod tests {
                 "security.osIntegrity" | "mcp.tools" | "notifications.muted" => {
                     group_label(sub_of_key(key).unwrap()) == label
                 }
+                "ai.localCloudModel" => find_descriptor("ai.model").unwrap().label == label,
                 "mcp.fullImages" | "mcp.bypassPermissions" => include_str!("mcp.rs").contains(&format!("\"{label}\"")),
                 "gate.outsideClients" => include_str!("settings.rs").contains(&format!("\"{label}\"")),
                 "developer.mode" => include_str!("about.rs").contains(&format!("\"{label}\"")),

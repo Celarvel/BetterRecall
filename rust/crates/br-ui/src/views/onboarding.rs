@@ -577,6 +577,7 @@ pub struct OnboardingView {
     finish_to: (Page, Option<String>),
     presence_input: Option<Entity<InputState>>,
     presence_dialog: Option<Option<String>>,
+    turn_on: Option<crate::views::settings::TurnOnWarning>,
     presence_epoch: DialogEpoch,
     show_all_pages: bool,
     leave_prompt: bool,
@@ -614,6 +615,7 @@ impl OnboardingView {
             finish_to: (Page::Home, None),
             presence_input: None,
             presence_dialog: None,
+            turn_on: None,
             presence_epoch: DialogEpoch::default(),
             show_all_pages: false,
             leave_prompt: false,
@@ -803,6 +805,7 @@ impl OnboardingView {
         self.no_password_prompt = false;
         self.no_password_ok = false;
         self.presence_dialog = None;
+        self.turn_on = None;
         self.presence_epoch.close();
         self.refresh_password_status(cx);
         cx.notify();
@@ -1211,8 +1214,15 @@ impl OnboardingView {
                         .disabled(blocked)
                         .on_off_content(tr("On"), tr("Off"))
                         .on_toggle(move |next, _, cx| {
-                            let _ =
-                                weak.update(cx, |this, cx| this.write(Write::Bool(key, next), cx));
+                            let _ = weak.update(cx, |this, cx| {
+                                let ask = crate::views::settings::TurnOnWarning::for_change(key, next, &this.settings.ai);
+                                if ask.is_some() {
+                                    this.turn_on = ask;
+                                    cx.notify();
+                                } else {
+                                    this.write(Write::Bool(key, next), cx);
+                                }
+                            });
                         })
                         .into_any_element()
                 }
@@ -1920,6 +1930,22 @@ impl Render for OnboardingView {
             ))
         });
 
+        let turn_on_overlay = self.turn_on.clone().map(|w| {
+            let write = Write::Bool(w.key(), w.value());
+            crate::views::settings::render_turn_on_dialog(
+                &w,
+                &t,
+                cx.listener(move |this, _, _, cx| {
+                    this.turn_on = None;
+                    this.write(write, cx);
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.turn_on = None;
+                    cx.notify();
+                }),
+            )
+        });
+
         let leave_overlay = self.leave_prompt.then(|| {
             render_content_dialog(
                 "onb-leave",
@@ -1987,6 +2013,8 @@ impl Render for OnboardingView {
                 }
                 if this.open_dropdown.is_some() {
                     this.open_dropdown = None;
+                } else if this.turn_on.is_some() {
+                    this.turn_on = None;
                 } else if this.leave_prompt {
                     this.leave_prompt = false;
                 } else if !this.no_password_prompt {
@@ -2065,6 +2093,7 @@ impl Render for OnboardingView {
                     }),
             )
             .when_some(dropdown_popup, |d, p| d.child(p))
+            .when_some(turn_on_overlay, |d, p| d.child(p))
             .when_some(leave_overlay, |d, p| d.child(p))
             .when_some(no_password_overlay, |d, p| d.child(p))
             .when_some(presence_overlay, |d, p| d.child(p))

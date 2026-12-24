@@ -583,7 +583,7 @@ impl Render for AboutView {
             Ok(crate::views::notices::guarantee_status(&settings, self.agent.status().exits))
         };
         let guarantee_card = fluent_card(&t).px(px(16.0)).py(px(12.0)).child(
-            h_flex()
+            v_flex()
                 .w_full()
                 .gap(px(6.0))
                 .child(body_strong(tr("No-network guarantee")).text_color(t.text_primary))

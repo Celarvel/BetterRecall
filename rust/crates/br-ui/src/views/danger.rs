@@ -763,6 +763,7 @@ impl DangerZoneView {
         let ask = (self.panic_ask.take().is_none() && minutes > 0).then_some((asked, minutes));
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx.background_spawn(async move { agent.panic_flush() }).await;
+            let armed = ask.is_some() && res.is_ok();
             let _ = weak.update_in(cx, |this, window, cx| {
                 this.panic_busy = false;
                 match res {

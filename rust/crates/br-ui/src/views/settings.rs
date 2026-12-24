@@ -208,7 +208,7 @@ fn key_id(prefix: &'static str, key: &'static str) -> ElementId {
 
 #[derive(Debug, Clone)]
 enum SettingsDialog {
-    ConfirmCloudEnable { provider_label: String },
+    ConfirmSwitch(TurnOnWarning),
     ConfirmCloudProvider { provider: String },
     ConfirmCloudModel { model: String, save: bool },
     ConfirmGateEnable,
@@ -220,7 +220,6 @@ enum SettingsDialog {
     ConfirmLocalApiEnable,
     LocalApiTokenReplace,
     LocalApiTokenShow { token: String },
-    ConfirmLocalEnable,
     ConfirmReembed { family: String, captures: Option<i64>, eta_s: Option<i64> },
     PasswordSet { is_change: bool, error: Option<String> },
     PasswordRemove { error: Option<String> },
@@ -297,10 +296,21 @@ pub enum TurnOnWarning {
     Webhooks,
     HomeAssistant,
     LocalApi,
+    Mcp,
+    Ipc,
+    TextRecognitionOff,
 }
 
 impl TurnOnWarning {
-    pub fn for_key(key: &str, ai_provider: &str) -> Option<Self> {
+    pub fn for_change(key: &str, next: bool, ai: &crate::mock::AiSettings) -> Option<Self> {
+        if next {
+            Self::for_key(key, ai)
+        } else {
+            (key == "ocr.enabled").then_some(Self::TextRecognitionOff)
+        }
+    }
+
+    fn for_key(key: &str, ai: &crate::mock::AiSettings) -> Option<Self> {
         Some(match key {
             "gate.enabled" => Self::Gate,
             "gate.screenshotsOut" => Self::ScreenshotsOut,
@@ -308,7 +318,9 @@ impl TurnOnWarning {
             "integrations.webhooks" => Self::Webhooks,
             "integrations.homeAssistant" => Self::HomeAssistant,
             "integrations.localApi" => Self::LocalApi,
-            "ai.enabled" if ai_provider == "local" => Self::Local,
+            "mcp.enabled" => Self::Mcp,
+            "ipc.enabled" => Self::Ipc,
+            "ai.enabled" if !br_contracts::AiDefaults::leaves_pc(ai) => Self::Local,
             "ai.enabled" => Self::Cloud {
                 provider_label: if br_contracts::AiDefaults::is_local(ai) {
                     ai.model.trim().to_string()
@@ -329,7 +341,14 @@ impl TurnOnWarning {
             Self::Webhooks => "integrations.webhooks",
             Self::HomeAssistant => "integrations.homeAssistant",
             Self::LocalApi => "integrations.localApi",
+            Self::Mcp => "mcp.enabled",
+            Self::Ipc => "ipc.enabled",
+            Self::TextRecognitionOff => "ocr.enabled",
         }
+    }
+
+    pub fn value(&self) -> bool {
+        *self != Self::TextRecognitionOff
     }
 
     fn id(&self) -> &'static str {
@@ -358,6 +377,9 @@ impl TurnOnWarning {
             Self::Webhooks => tr("Turn on webhooks?"),
             Self::HomeAssistant => tr("Turn on Home Assistant?"),
             Self::LocalApi => tr("Turn on the localhost API?"),
+            Self::Mcp => tr("Allow AI assistants (MCP)?"),
+            Self::Ipc => tr("Allow scripts (IPC)?"),
+            Self::TextRecognitionOff => tr("Turn off text recognition?"),
         }
     }
 
@@ -365,7 +387,15 @@ impl TurnOnWarning {
         match self {
             Self::Cloud { .. } => tr("Turn on and end guarantee"),
             Self::Gate => tr("Turn on Recall Gate"),
-            Self::ScreenshotsOut | Self::Local | Self::Http | Self::Webhooks | Self::HomeAssistant | Self::LocalApi => tr("Turn on"),
+            Self::TextRecognitionOff => tr("Turn off"),
+            Self::ScreenshotsOut
+            | Self::Local
+            | Self::Http
+            | Self::Webhooks
+            | Self::HomeAssistant
+            | Self::LocalApi
+            | Self::Mcp
+            | Self::Ipc => tr("Turn on"),
         }
     }
 
@@ -387,6 +417,9 @@ impl TurnOnWarning {
             Self::Webhooks => tr(WEBHOOKS_ENABLE_TEXT).to_string(),
             Self::HomeAssistant => tr(HOME_ASSISTANT_ENABLE_TEXT).to_string(),
             Self::LocalApi => tr(LOCAL_API_ENABLE_TEXT).to_string(),
+            Self::Mcp => tr(MCP_WARNING).to_string(),
+            Self::Ipc => tr(IPC_WARNING).to_string(),
+            Self::TextRecognitionOff => tr("New screens can no longer be found by their text. Card numbers and other private text on screen stay readable in what BetterRecall saves. Only password boxes in the active window can still be hidden.").to_string(),
         }
     }
 }
@@ -426,11 +459,11 @@ fn local_model_ends_guarantee(
     leaves_pc: bool,
     accepted: Option<&str>,
 ) -> bool {
-    let local = |ai: &crate::mock::AiSettings| ai.enabled && ai.provider == br_contracts::AiDefaults::LOCAL;
     leaves_pc
-        && local(&working.ai)
+        && working.ai.enabled
+        && br_contracts::AiDefaults::is_local(&working.ai)
         && accepted != Some(picked)
-        && !(local(&original.ai) && original.ai.model.trim() == picked)
+        && !(crate::mock::local_ai_in_cloud(&original.ai) && original.ai.model.trim() == picked)
 }
 
 fn password_after_hello(passphrase_for_save: Option<bool>, password_set: bool) -> bool {
@@ -1904,6 +1937,9 @@ impl SettingsShellView {
             cx.notify();
             return;
         }
+        if br_contracts::AiDefaults::is_local(&self.editor.working.ai) {
+            self.remember_where_model_runs();
+        }
 
         let to_family = self.editor.working.inference.embedding_model.clone();
         let family_switch = crate::views::engine_choice::switch_needs_reembed(
@@ -2443,10 +2479,9 @@ impl SettingsShellView {
                                 cx.notify();
                                 return;
                             }
-                            if key == "ai.enabled"
-                                && next
-                                && !this.editor.original.ai.enabled
-                                && this.editor.working.ai.provider == "local"
+                            if matches!(key, "ai.enabled" | "mcp.enabled" | "ipc.enabled" | "ocr.enabled")
+                                && next != get_bool(&this.editor.original, key)
+                                && let Some(w) = TurnOnWarning::for_change(key, next, &this.editor.working.ai)
                             {
                                 this.dialog = Some(SettingsDialog::ConfirmSwitch(w));
                                 cx.notify();
@@ -3781,10 +3816,22 @@ impl SettingsShellView {
     }
 
     fn model_leaves_pc(&self, model: &str) -> bool {
-        self.local_probe
-            .as_ref()
-            .and_then(|p| p.models.iter().find(|m| m.id == model))
-            .map_or_else(|| crate::mock::model_leaves_pc(model), |m| m.leaves_pc)
+        let listed = self.local_probe.as_ref().and_then(|p| p.models.iter().find(|m| m.id == model));
+        listed.map_or_else(
+            || {
+                let mut ai = self.editor.working.ai.clone();
+                ai.provider = br_contracts::AiDefaults::LOCAL.to_string();
+                ai.model = model.to_string();
+                br_contracts::AiDefaults::leaves_pc(&ai)
+            },
+            |m| m.leaves_pc,
+        )
+    }
+
+    fn remember_where_model_runs(&mut self) {
+        let model = self.editor.working.ai.model.trim().to_string();
+        let leaves = self.model_leaves_pc(&model) && !br_contracts::AiDefaults::local_model_leaves_pc(&model, "");
+        self.editor.working.ai.local_cloud_model = if leaves { model } else { String::new() };
     }
 
     fn apply_local_probe(&mut self, p: crate::mock::LocalAiProbe) {
@@ -3800,6 +3847,7 @@ impl SettingsShellView {
         }
         self.local_error = None;
         self.local_probe = Some(p);
+        self.remember_where_model_runs();
     }
 
     fn local_model_entries(&self) -> Option<(Vec<SharedString>, Vec<String>, usize, f32)> {
@@ -3834,6 +3882,7 @@ impl SettingsShellView {
         if matches!(api.as_str(), "openai" | "ollama") {
             self.editor.set_choice("ai.localApi", api);
         }
+        self.remember_where_model_runs();
         self.local_sync_pending = true;
     }
 
@@ -4390,11 +4439,7 @@ impl SettingsShellView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         match self.dialog.as_ref()? {
-            SettingsDialog::ConfirmCloudEnable { provider_label } => Some(self.turn_on_dialog(
-                TurnOnWarning::Cloud { provider_label: provider_label.clone() },
-                t,
-                cx,
-            )),
+            SettingsDialog::ConfirmSwitch(w) => Some(self.turn_on_dialog(w.clone(), t, cx)),
             SettingsDialog::ConfirmCloudProvider { provider } => {
                 let w = TurnOnWarning::Cloud { provider_label: provider_display_name(provider).to_string() };
                 let provider = provider.clone();
@@ -4445,7 +4490,6 @@ impl SettingsShellView {
                     }),
                 ))
             }
-            SettingsDialog::ConfirmLocalEnable => Some(self.turn_on_dialog(TurnOnWarning::Local, t, cx)),
             SettingsDialog::ConfirmGateEnable => Some(self.turn_on_dialog(TurnOnWarning::Gate, t, cx)),
             SettingsDialog::ConfirmShotsEnable => Some(self.turn_on_dialog(TurnOnWarning::ScreenshotsOut, t, cx)),
             SettingsDialog::ConfirmShotsNoConfirm => {
@@ -7435,7 +7479,7 @@ mod s19_lock_tests {
         assert!(dialog_drops_on_lock(&SettingsDialog::PasswordSet { is_change: true, error: None }));
         assert!(dialog_drops_on_lock(&SettingsDialog::PresencePrompt { error: None }));
         assert!(dialog_drops_on_lock(&SettingsDialog::PassphrasePrompt { error: None }));
-        assert!(!dialog_drops_on_lock(&SettingsDialog::ConfirmCloudEnable { provider_label: String::new() }));
+        assert!(!dialog_drops_on_lock(&SettingsDialog::ConfirmSwitch(super::TurnOnWarning::Mcp)));
     }
 }
 
@@ -7486,12 +7530,16 @@ mod cloud_consent_tests {
     use super::{TurnOnWarning, local_model_ends_guarantee, provider_ends_guarantee};
     use crate::mock::Settings;
 
+    fn with_provider(id: &str) -> crate::mock::AiSettings {
+        crate::mock::AiSettings { provider: id.to_string(), ..Default::default() }
+    }
+
     #[test]
     fn cloud_warning_names_every_feature_that_sends_h1() {
         let _why = br_testwhy::why!("s21 H1: the warning promised that nothing is sent before Describe and Send, but the same switch turns on AI Ask and AI Rule Assist; it now names all three");
         let ai = Settings::default().ai;
         assert!(ai.ask_enabled && ai.rule_assist);
-        let text = TurnOnWarning::for_key("ai.enabled", "claude").unwrap().message();
+        let text = TurnOnWarning::for_change("ai.enabled", true, &with_provider("claude")).unwrap().message();
         for name in ["Describe", "AI Ask", "AI Rule Assist", "Bypass Permissions", "Anthropic Claude"] {
             assert!(text.contains(name), "{name}: {text}");
         }

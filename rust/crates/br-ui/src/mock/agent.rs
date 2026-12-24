@@ -3042,7 +3042,7 @@ impl AgentApi for MockAgent {
         if request.is_empty() {
             return Err(AgentError::server("Describe what you want the AI to create or change."));
         }
-        let placeholders = ai.rule_placeholders || ai.provider != "local";
+        let placeholders = br_contracts::AiDefaults::rule_placeholders(&ai);
         let red = br_core::ai::rule_assist::redact_for_send(
             name,
             rule,

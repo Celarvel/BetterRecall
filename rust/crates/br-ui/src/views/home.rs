@@ -615,7 +615,7 @@ pub fn render_home_page(
                     .then(|| provider_display_name(&settings.ai.provider).to_string())
             });
             let call_toggle = callbacks.on_agent_call.clone();
-            let ai_provider = settings.ai.provider.clone();
+            let ai = settings.ai.clone();
             let key_owned = *key;
             let nav_group = callbacks.on_navigate.clone();
             let group_owned = (*group).to_string();
@@ -650,9 +650,7 @@ pub fn render_home_page(
                         .disabled(gated.is_some() || parent_off || is_offline || is_connecting)
                         .accessible_name(tr(label))
                         .on_toggle(move |next, window, cx| {
-                            if next
-                                && let Some(w) = TurnOnWarning::for_key(key_owned, &ai_provider)
-                            {
+                            if let Some(w) = TurnOnWarning::for_change(key_owned, next, &ai) {
                                 PENDING_WARNING.with(|p| *p.borrow_mut() = Some(w));
                                 window.refresh();
                                 return;
@@ -701,7 +699,7 @@ pub fn render_home_page(
     };
 
     let warning_dialog = PENDING_WARNING.with(|p| p.borrow().clone()).map(|w| {
-        let key = w.key();
+        let (key, value) = (w.key(), w.value());
         let call_on = callbacks.on_agent_call.clone();
         let vp = window.viewport_size();
         let dialog = render_turn_on_dialog(
@@ -709,7 +707,7 @@ pub fn render_home_page(
             &t,
             move |_, window, cx| {
                 PENDING_WARNING.with(|p| *p.borrow_mut() = None);
-                call_on(HomeAgentCall::SetBool(key, true), window, cx);
+                call_on(HomeAgentCall::SetBool(key, value), window, cx);
             },
             |_, window, _cx| {
                 PENDING_WARNING.with(|p| *p.borrow_mut() = None);
