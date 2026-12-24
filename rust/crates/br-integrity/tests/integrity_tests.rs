@@ -10,7 +10,7 @@ use std::time::SystemTime;
 
 use br_contracts::DataPaths;
 use br_integrity::{
-    CheckOutcome, INSTALL_MARKER, INTEGRITY_JSON, INTEGRITY_SIG_JSON, IntegrityError,
+    CheckOutcome, EVAL_OWNER, INSTALL_MARKER, INTEGRITY_JSON, INTEGRITY_SIG_JSON, IntegrityError,
     IntegrityManifest, KeyStatus, MANIFEST_FORMAT, ManifestFile, Purpose, TrustRoot,
     UpdateManifest, VerifiedTrust, build_manifest, check_dir, check_dir_with_exempt, check_install,
     check_install_in, check_single_file, load_trust_dir, load_trust_from_dir, sign_manifest,
@@ -660,4 +660,47 @@ fn remove_known_driver_dumps_cleans_only_kernel_errors_txt() {
         check_dir(&tmp.path, &trust, Purpose::Startup),
         Err(IntegrityError::Unlisted(ref p)) if p.eq_ignore_ascii_case("worker\\other.errors.txt")
     ));
+}
+
+#[test]
+fn a_release_refuses_the_evaluation_chain_and_keeps_its_own_trust_state() {
+    let _why = br_testwhy::why!("D-21: hand-check builds are signed by a chain of their own; a release must refuse its files, updates and trust files, and an evaluation build must not see or write the folder that keeps a stored revocation");
+    let t = TempDir::new("d21-chains");
+    let home = t.path.join("home");
+    let now = SystemTime::now();
+    let (release, eval) = (KeyPair::generate(), KeyPair::generate());
+    let mut release_chain = TestChain::new(&[(&release, "Alice (@alice)")], FAR);
+    let mut eval_chain = TestChain::new(&[(&eval, EVAL_OWNER)], FAR);
+    let (release_root, eval_root) = (root_of(&release_chain), root_of(&eval_chain));
+    assert!(eval_root.is_eval() && !release_root.is_eval());
+
+    let app = t.path.join("app");
+    fs::create_dir_all(&app).unwrap();
+    fs::write(app.join("a.exe"), b"program").unwrap();
+    let bytes = build_manifest(&app, "1.0.0").unwrap().to_bytes().unwrap();
+    fs::write(app.join(INTEGRITY_JSON), &bytes).unwrap();
+    fs::write(app.join(INTEGRITY_SIG_JSON), eval.sign_json(&bytes)).unwrap();
+    assert!(matches!(check_install_in(&app, &home, Some(&eval_root), now), CheckOutcome::Ok(s) if s.owner == EVAL_OWNER));
+    assert!(matches!(
+        check_install_in(&app, &home, Some(&release_root), now),
+        CheckOutcome::Failed(IntegrityError::BadSignature(_))
+    ));
+    let release_trust = release_root.verify_v1(now).unwrap();
+    assert!(check_dir(&app, &release_trust, Purpose::Installer).is_err());
+    let sig = eval.sign_json(&bytes);
+    assert!(verify_manifest_signature(&bytes, &sig, &release_trust, Purpose::Update { channel: "stable".into() }).is_err());
+
+    eval_chain.next(FAR, |_| {});
+    let shared = release_root.local_trust_dir(&home);
+    eval_chain.write(&shared, 2, 2);
+    let mut ignored = 0;
+    let trust = load_trust_from_dir(&release_root, Some(&shared), now, &mut |_, _| ignored += 1).unwrap();
+    assert_eq!((trust.trust.version, ignored), (1, 1));
+
+    release_chain.next(FAR, |tf| set_status(tf, &release.id, KeyStatus::Revoked));
+    release_chain.write(&shared, 2, 2);
+    assert_ne!(eval_root.local_trust_dir(&home), shared);
+    assert!(matches!(check_install_in(&app, &home, Some(&eval_root), now), CheckOutcome::Ok(_)));
+    let trust = load_trust_from_dir(&release_root, Some(&shared), now, &mut |_, r| panic!("{r}")).unwrap();
+    assert_eq!(trust.trust.keys[&release.id].status, Some(KeyStatus::Revoked));
 }
