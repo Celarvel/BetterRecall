@@ -2834,7 +2834,7 @@ fn a_screen_that_could_not_be_read_is_hidden_as_a_whole() {
     reader.set_answer(|| Err(WorkerError::Reply("Model loading: ocr".to_string())));
     read(1, 40);
     assert!(until(|| pipe.monitor_unchecked(1), Duration::from_secs(5)));
-    assert!(!masks().contains(&right), "a model that loads is a start, not a failed read");
+    assert!(masks().contains(&right), "the model still loads");
     reader.set_answer(|| Err(WorkerError::Transport("Worker pipe closed.".to_string())));
     read(1, 50);
     assert!(until(|| masks().contains(&right), Duration::from_secs(5)));
@@ -2850,7 +2850,99 @@ fn a_screen_that_could_not_be_read_is_hidden_as_a_whole() {
     assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)));
     assert!(!masks().contains(&left) && !masks().contains(&right));
     pipe.mark_all_unchecked();
-    assert!(!masks().contains(&left) && !masks().contains(&right), "after a start only the window in front is hidden");
+    assert!(masks().contains(&left) && masks().contains(&right), "all screens are unread again");
+    pipe.stop();
+}
+
+#[test]
+fn an_unread_screen_is_hidden_as_a_whole_after_a_start() {
+    let _why = br_testwhy::why!("O-COVER after a start: until the first text read ended, the replay hid only the window in front, so text beside or behind it stayed readable; every unread screen is hidden as a whole");
+    let settings = Arc::new(Mutex::new(Settings::default()));
+    let (pipe, cs, guard) = cover_rig(&settings, &SwitchReader::new());
+    pipe.set_ocr_installed(true);
+    let masks = || {
+        guard.set_snapshot_for_test(fresh_snap(HashMap::new(), GuardDecision::ALLOWED));
+        cs.masks()
+    };
+    assert!(masks().contains(&CaptureService::MASK_EVERYTHING), "no screen is known yet");
+    cover_screens(&cs, &pipe, &[(0, -50_000), (1, -48_080)]);
+    let (left, right) = (Rect::new(-50_000, -40_000, -48_080, -38_920), Rect::new(-48_080, -40_000, -46_160, -38_920));
+    assert_eq!(vec![left, right], masks(), "both screens, once each");
+    pipe.post(non_forced_grab(0, 64, 32, 255, true, false, None));
+    assert!(until(|| !pipe.monitor_unchecked(0), Duration::from_secs(5)));
+    assert_eq!(vec![right], masks(), "only the unread one");
+    pipe.post(non_forced_grab(1, 64, 32, 255, true, false, None));
+    assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)));
+    assert!(masks().is_empty());
+    settings.lock().unwrap().ocr.enabled = false;
+    pipe.mark_all_unchecked();
+    assert!(masks().is_empty(), "text recognition off");
+    pipe.stop();
+}
+
+#[test]
+fn screens_already_read_are_hidden_again_after_a_rebuild_and_while_text_recognition_starts() {
+    let _why = br_testwhy::why!("O-COVER after a start, C3: screens that were read before a display change, or before text recognition started again, hid only the window in front, or nothing while the first read of an already running worker loaded the model; they are hidden as a whole until the new read ends");
+    let settings = Arc::new(Mutex::new(Settings::default()));
+    let reader = SwitchReader::new();
+    let (pipe, cs, guard) = cover_rig(&settings, &reader);
+    pipe.set_ocr_installed(true);
+    let masks = || {
+        guard.set_snapshot_for_test(fresh_snap(HashMap::new(), GuardDecision::ALLOWED));
+        cs.masks()
+    };
+    let (left, right) = (Rect::new(-50_000, -40_000, -48_080, -38_920), Rect::new(-48_080, -40_000, -46_160, -38_920));
+    let read_both = |fill: u8| {
+        pipe.post(non_forced_grab(0, 64, 32, fill, true, false, None));
+        pipe.post(non_forced_grab(1, 64, 32, fill, true, false, None));
+        assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)));
+        assert!(masks().is_empty());
+    };
+    cover_screens(&cs, &pipe, &[(0, -50_000), (1, -48_080)]);
+    read_both(255);
+    cover_screens(&cs, &pipe, &[(0, -50_000), (1, -48_080)]);
+    assert_eq!(vec![left, right], masks(), "read before the rebuild");
+    read_both(10);
+
+    let go = Arc::new(AtomicBool::new(false));
+    let hold = |go: Arc<AtomicBool>| move || assert!(until(|| go.load(Ordering::Acquire), Duration::from_secs(10)));
+    let wait = hold(go.clone());
+    reader.set_ready(false, move |_| {
+        wait();
+        Ok(0)
+    });
+    pipe.post(non_forced_grab(0, 64, 32, 255, true, false, None));
+    assert!(until(|| pipe.worker_starting(), Duration::from_secs(5)));
+    pipe.post(non_forced_grab(1, 64, 32, 255, true, false, None));
+    assert_eq!(vec![left, right], masks(), "text recognition starts again");
+    pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_STARTING_MS);
+    assert_eq!(Some(br_contracts::ReplayTextReason::Starting), cs.replay_text_state().map(|s| s.reason));
+    reader.set_is_ready(true);
+    go.store(true, Ordering::Release);
+    assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)));
+    assert!(masks().is_empty());
+
+    reader.set_ready(true, |_| Ok(0));
+    go.store(false, Ordering::Release);
+    let wait = hold(go.clone());
+    reader.set_answer(move || {
+        wait();
+        Ok(OcrResult { lines: Vec::new(), engine: "fake".to_string(), ms: 1.0, entities_missing: false, model: None })
+    });
+    reader.set_run(2);
+    let calls = reader.calls.load(Ordering::Acquire);
+    pipe.post(non_forced_grab(0, 64, 32, 0, true, false, None));
+    assert!(until(|| reader.calls.load(Ordering::Acquire) > calls, Duration::from_secs(5)));
+    pipe.post(non_forced_grab(1, 64, 32, 0, true, false, None));
+    assert_eq!(vec![left, right], masks(), "the first read of a new worker");
+    go.store(true, Ordering::Release);
+    assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)));
+    go.store(false, Ordering::Release);
+    let calls = reader.calls.load(Ordering::Acquire);
+    pipe.post(non_forced_grab(0, 64, 32, 255, true, false, None));
+    assert!(until(|| reader.calls.load(Ordering::Acquire) > calls, Duration::from_secs(5)));
+    assert!(masks().is_empty(), "later reads of the same worker leave a read screen open");
+    go.store(true, Ordering::Release);
     pipe.stop();
 }
 
@@ -3434,6 +3526,7 @@ fn whole_monitors_stay_black_until_they_are_read_for_a_new_redaction() {
         })
         .collect();
     cs.set_outputs_for_test(outputs, false);
+    pipe.set_ocr_installed(true);
     pipe.track_monitors(&[0, 1]);
     let black = || {
         let m = cs.masks();
@@ -3443,11 +3536,12 @@ fn whole_monitors_stay_black_until_they_are_read_for_a_new_redaction() {
         pipe.post(non_forced_grab(m, 64, 32, 255, true, false, None));
         assert!(until(|| !pipe.monitor_unchecked(m), Duration::from_secs(5)));
     };
-    assert_eq!((false, false), black(), "a monitor that is only unchecked is not blacker than before");
+    assert_eq!((true, true), black(), "nothing was read yet");
     read(0);
     read(1);
-    pipe.mark_all_unchecked();
     assert_eq!((false, false), black());
+    pipe.mark_all_unchecked();
+    assert_eq!((true, true), black());
 
     let before = non_forced_grab(0, 64, 32, 10, true, false, None);
     pipe.hide_until_read();
@@ -3476,7 +3570,8 @@ fn whole_monitors_stay_black_until_they_are_read_for_a_new_redaction() {
     settings.lock().unwrap().privacy.redact_emails = true;
     pipe.hide_until_read();
     pipe.track_monitors(&[1]);
-    assert_eq!((false, true), black(), "an unplugged monitor is forgotten");
+    assert_eq!(vec![1], pipe.hidden_monitors(), "an unplugged monitor is forgotten");
+    assert!(black().1);
 
     reader.set_answer(|| Err(WorkerError::Reply("no".to_string())));
     let calls = reader.calls.load(Ordering::Acquire);
@@ -3485,7 +3580,7 @@ fn whole_monitors_stay_black_until_they_are_read_for_a_new_redaction() {
         assert!(until(|| reader.calls.load(Ordering::Acquire) > calls + i as usize, Duration::from_secs(5)));
     }
     clock.fetch_add(3_600_000, Ordering::AcqRel);
-    assert_eq!((false, true), black(), "text recognition that keeps failing never opens the monitor");
+    assert!(black().1, "text recognition that keeps failing never opens the monitor");
     reader.set_answer(|| Ok(OcrResult { lines: Vec::new(), engine: "fake".to_string(), ms: 1.0, entities_missing: false, model: None }));
     read(1);
     assert!(until(|| black() == (false, false), Duration::from_secs(5)), "the first read that works does");

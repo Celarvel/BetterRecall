@@ -327,6 +327,7 @@ struct MaskState {
     read_ok_at: HashMap<i32, i64>,
     checked_stamp: HashMap<i32, i64>,
     hidden: HashSet<i32>,
+    first_read: bool,
 }
 
 #[derive(Default)]
@@ -752,6 +753,20 @@ impl PipelineInner {
         true
     }
 
+    // PRIVACY: the first read of a new worker loads the model and can take long, so the screens that wait for it count as unread again.
+    fn mark_starting_locked(&self, ms: &mut MaskState, monitor: i32, grab_stamp: i64) {
+        self.mark_unchecked_locked(ms, monitor, grab_stamp);
+        let queued: Vec<(i32, i64)> = ms
+            .queued
+            .iter()
+            .filter(|(_, (count, _))| *count > 0)
+            .map(|(&m, &(_, newest))| (m, newest))
+            .collect();
+        for (m, newest) in queued {
+            self.mark_unchecked_locked(ms, m, newest);
+        }
+    }
+
     // PRIVACY: a screen that could not be read is hidden as a whole, because text beside the window in front was not looked for either.
     fn mark_unread_locked(&self, ms: &mut MaskState, monitor: i32, grab_stamp: i64) {
         if self.mark_unchecked_locked(ms, monitor, grab_stamp) {
@@ -1061,6 +1076,7 @@ impl KeyframePipeline {
                 read_ok_at: HashMap::new(),
                 checked_stamp: HashMap::new(),
                 hidden: HashSet::new(),
+                first_read: false,
             }),
             any_unchecked: AtomicBool::new(true),
             any_unchecked_at_ms: AtomicI64::new(tick_count64()),
@@ -1234,7 +1250,7 @@ impl KeyframePipeline {
                 ch.slots.push(grab);
                 let count = ch.slots.iter().filter(|g| g.monitor == monitor).count();
                 ms.queued.insert(monitor, (count, grab_ticks));
-                if ms.worker_starting {
+                if ms.worker_starting || ms.first_read {
                     self.inner.mark_unchecked_locked(&mut ms, monitor, grab_ticks);
                 }
                 self.inner.channel_cv.notify_one();
@@ -2679,16 +2695,7 @@ fn read_ocr(
         if needs_start {
             let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
             ms.worker_starting = true;
-            inner.mark_unchecked_locked(&mut ms, g.monitor, g.grab_ticks);
-            let queued_pairs: Vec<(i32, i64)> = ms
-                .queued
-                .iter()
-                .filter(|(_, (count, _))| *count > 0)
-                .map(|(&m, &(_, max_s))| (m, max_s))
-                .collect();
-            for (m, max_s) in queued_pairs {
-                inner.mark_unchecked_locked(&mut ms, m, max_s);
-            }
+            inner.mark_starting_locked(&mut ms, g.monitor, g.grab_ticks);
         }
         let ready_res = reader.ready(ct);
         if needs_start {
@@ -2709,6 +2716,10 @@ fn read_ocr(
             }
             if first && !inner.ocr_health.failing() {
                 ms.ocr_loading = true;
+            }
+            ms.first_read = first;
+            if first {
+                inner.mark_starting_locked(&mut ms, g.monitor, g.grab_ticks);
             }
             first
         };
@@ -2741,6 +2752,7 @@ fn read_ocr(
             }
             ms.ocr_loading = loading && !stuck;
             ms.answered_run = (!loading).then_some(run);
+            ms.first_read = false;
         }
         // PRIVACY: this worker may have started with the settings from before a change, so another engine can have read. The screen is grabbed again; that grab waits for the new worker, which starts with no restart pending.
         if read_res.is_ok() && reader.restart_if_outdated() {
