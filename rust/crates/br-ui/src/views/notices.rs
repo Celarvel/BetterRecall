@@ -102,7 +102,7 @@ pub struct GuaranteeStatus {
 pub fn guarantee_status(s: &Settings, agent: AgentExits) -> GuaranteeStatus {
     let exits = data_exits(s, agent);
     let shots = exits.contains(&DataExit::Screenshots);
-    let off: Vec<(&'static str, &'static str)> = exits
+    let mut off: Vec<(&'static str, &'static str)> = exits
         .iter()
         .filter(|e| !(shots && **e == DataExit::GateHosts))
         .map(|e| match e {
@@ -120,6 +120,9 @@ pub fn guarantee_status(s: &Settings, agent: AgentExits) -> GuaranteeStatus {
             }
         })
         .collect();
+    if s.ai.enabled && br_contracts::AiDefaults::unchecked(&s.ai) {
+        off.push((tr("Not checked: your Local AI model may run in the cloud. Use Check connection in Settings."), "ai"));
+    }
     if !off.is_empty() {
         return GuaranteeStatus { on: false, lines: off };
     }
@@ -192,6 +195,9 @@ mod tests {
         s.ai.enabled = true;
         s.ai.provider = "local".to_string();
         s.ai.model = "qwen3:8b".to_string();
+        let st = guarantee_status(&s, AgentExits::default());
+        assert!(!st.on && st.lines[0].0.starts_with("Not checked") && st.lines[0].1 == "ai", "H2 review: nobody asked the server yet");
+        s.ai.local_checked_model = br_contracts::AiDefaults::checked_mark(&s.ai.model, &br_contracts::AiDefaults::effective_endpoint(&s.ai));
         assert!(guarantee_status(&s, AgentExits::default()).on);
         assert_eq!(guarantee_notice_id(&s), None);
         s.ai.model = "gpt-oss:120b-cloud".to_string();

@@ -580,6 +580,29 @@ mod tests {
     }
 
     #[test]
+    fn a_model_nobody_checked_does_not_count_as_local_h2() {
+        let _why = br_testwhy::why!("H2 review: a saved local model that no server was asked about counted as running on this PC, so the guarantee said On and rule secrets went out readable; it stays unchecked until the server at this address lists it as its own");
+        let mut a = s().ai;
+        a.enabled = true;
+        a.provider = AiDefaults::LOCAL.to_string();
+        a.rule_placeholders = false;
+        assert!(!AiDefaults::unchecked(&a), "no model, nothing is sent");
+        a.model = "my-alias".to_string();
+        assert!(AiDefaults::unchecked(&a) && AiDefaults::rule_placeholders(&a));
+        a.local_checked_model = AiDefaults::checked_mark(" my-alias ", &format!("{}/", AiDefaults::effective_endpoint(&a)));
+        assert!(!AiDefaults::unchecked(&a) && !AiDefaults::rule_placeholders(&a));
+        let mut b = a.clone();
+        b.model = "other".to_string();
+        assert!(AiDefaults::unchecked(&b), "another model");
+        b = a.clone();
+        b.endpoint = "http://127.0.0.1:4000/v1".to_string();
+        assert!(AiDefaults::unchecked(&b), "another server");
+        b = a;
+        b.local_cloud_model = "my-alias".to_string();
+        assert!(AiDefaults::leaves_pc(&b) && !AiDefaults::unchecked(&b), "a cloud answer wins");
+    }
+
+    #[test]
     fn a_model_the_server_runs_elsewhere_counts_as_leaving_h2() {
         let _why = br_testwhy::why!("H2: the answer of the local server that a model runs elsewhere was forgotten, so the guarantee stayed On and rule secrets went out readable; ai.localCloudModel keeps it for that model, and dropping it is guarded");
         let mut a = s();
@@ -587,6 +610,7 @@ mod tests {
         a.ai.provider = AiDefaults::LOCAL.to_string();
         a.ai.model = "my-alias".to_string();
         a.ai.rule_placeholders = false;
+        a.ai.local_checked_model = AiDefaults::checked_mark("my-alias", &AiDefaults::effective_endpoint(&a.ai));
         assert!(!AiDefaults::leaves_pc(&a.ai) && !AiDefaults::rule_placeholders(&a.ai));
         let here = a.clone();
         a.ai.local_cloud_model = "my-alias".to_string();

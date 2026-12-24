@@ -235,7 +235,7 @@ const DONE_BEFORE_CLOSE_TEXT: &str = "The change had already been made when the 
 
 const RECOVERY_LOST_TEXT: &str = "BetterRecall locked before you saved the recovery code. Create a new one.";
 
-pub const LOCAL_AI_ENABLE_TEXT: &str = "Local AI sends your questions and, if you allow it, redacted capture images to an AI server on this PC. BetterRecall itself sends nothing off this PC, so its no-network guarantee stays on, unless you pick a model known to run in the cloud.\n\n\
+pub const LOCAL_AI_ENABLE_TEXT: &str = "Local AI sends your questions and, if you allow it, redacted capture images to an AI server on this PC. BetterRecall itself sends nothing off this PC, but its no-network guarantee stays on only for a model that it has checked and that runs on this PC. Use Check connection in Settings.\n\n\
      - The server is a separate program. Its own network use is outside BetterRecall's promise.\n\
      - A server on localhost is not always local: Ollama's cloud models and proxies such as LiteLLM listen on localhost and forward what you send to the internet. Ollama on port 11434 is the default here.\n\
      - The same redaction, previews, approvals and audit entries apply as for cloud providers.";
@@ -3831,7 +3831,18 @@ impl SettingsShellView {
     fn remember_where_model_runs(&mut self) {
         let model = self.editor.working.ai.model.trim().to_string();
         let leaves = self.model_leaves_pc(&model) && !br_contracts::AiDefaults::local_model_leaves_pc(&model, "");
-        self.editor.working.ai.local_cloud_model = if leaves { model } else { String::new() };
+        let here = self
+            .local_probe
+            .as_ref()
+            .filter(|p| p.models.iter().any(|m| m.id == model && !m.leaves_pc))
+            .map(|p| br_contracts::AiDefaults::checked_mark(&model, &p.endpoint));
+        let ai = &mut self.editor.working.ai;
+        if leaves {
+            ai.local_checked_model = String::new();
+        } else if let Some(mark) = here {
+            ai.local_checked_model = mark;
+        }
+        ai.local_cloud_model = if leaves { model } else { String::new() };
     }
 
     fn apply_local_probe(&mut self, p: crate::mock::LocalAiProbe) {

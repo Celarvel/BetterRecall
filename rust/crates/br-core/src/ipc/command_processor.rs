@@ -4079,6 +4079,20 @@ impl CommandProcessor {
         }
     }
 
+    // PRIVACY: an answer that the model runs elsewhere only takes the mark away here. The settings window asks about it on Save.
+    fn note_local_model(&self, p: &crate::ai::local_ai::LocalProbe) {
+        let ai = self.d.settings.current().ai.clone();
+        let mark = AiDefaults::checked_mark(&ai.model, &p.endpoint);
+        if !AiDefaults::is_local(&ai) || mark != AiDefaults::checked_mark(&ai.model, &AiDefaults::effective_endpoint(&ai)) {
+            return;
+        }
+        let Some(m) = p.models.iter().find(|m| m.id == ai.model.trim()) else { return };
+        let mark = if m.leaves_pc { String::new() } else { mark };
+        if mark != ai.local_checked_model {
+            self.d.settings.try_update(&serde_json::json!({ "ai": { "localCheckedModel": mark } }));
+        }
+    }
+
     fn ai_verb(&self, s: &ClientSession, rest: &str, ct: &CancelToken) -> Reply {
         let (sub, tail) = split_verb(rest);
         match sub.to_ascii_lowercase().as_str() {
@@ -4140,13 +4154,21 @@ impl CommandProcessor {
                     None
                 };
                 match crate::ai::local_ai::probe(&crate::ai::UreqTransport, &endpoint, key.as_deref(), ct) {
-                    Ok(p) => Reply::ok(serde_json::to_string(&p).unwrap_or_default()),
+                    Ok(p) => {
+                        self.note_local_model(&p);
+                        Reply::ok(serde_json::to_string(&p).unwrap_or_default())
+                    }
                     Err(e) => Reply::err(e.message()),
                 }
             }
             "detect" if tail.is_empty() => {
                 let found: Vec<Value> = crate::ai::local_ai::detect(&crate::ai::UreqTransport, ct)
                     .into_iter()
+                    .inspect(|(_, _, r)| {
+                        if let Ok(p) = r {
+                            self.note_local_model(p);
+                        }
+                    })
                     .map(|(port, name, r)| match r {
                         Ok(p) => serde_json::json!({ "port": port, "preset": name, "found": true, "probe": p }),
                         Err(e) => serde_json::json!({ "port": port, "preset": name, "found": false, "error": e.message() }),

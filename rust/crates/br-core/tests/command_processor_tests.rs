@@ -694,6 +694,39 @@ impl DescribeRedactor for StubRedactor {
 }
 
 #[test]
+fn check_connection_remembers_a_model_that_runs_here_h2() {
+    let _why = br_testwhy::why!("H2 review: the guarantee said On for a local model nobody had checked; Check connection stores that the server lists the saved model as its own, and an answer that it runs elsewhere takes that away");
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    let owner = std::sync::Arc::new(std::sync::Mutex::new("library"));
+    let seen = owner.clone();
+    std::thread::spawn(move || {
+        for c in listener.incoming() {
+            let Ok(mut c) = c else { return };
+            let mut buf = [0u8; 4096];
+            let _ = c.read(&mut buf);
+            let body = json!({"object": "list", "data": [{"id": "my-alias", "owned_by": *seen.lock().unwrap()}]}).to_string();
+            let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    let f = CmdFixture::with_options("dpapi", true, None);
+    let mut ui_s = CmdFixture::ui_sess();
+    let unchecked = || br_contracts::AiDefaults::unchecked(&f.settings.current().ai);
+    f.set(json!({"ai": {"enabled": true, "provider": "local", "model": "my-alias", "endpoint": format!("http://127.0.0.1:{port}/v1")}}));
+    assert!(unchecked());
+    assert!(f.call(&mut ui_s, "ai probe").0);
+    assert!(!unchecked());
+    *owner.lock().unwrap() = "litellm";
+    assert!(f.call(&mut ui_s, "ai probe").0);
+    assert!(unchecked(), "the server says it runs elsewhere now");
+    *owner.lock().unwrap() = "library";
+    f.set(json!({"ai": {"model": "other"}}));
+    assert!(f.call(&mut ui_s, "ai probe").0);
+    assert!(unchecked(), "the server does not list this model");
+}
+
+#[test]
 fn describe_preview_send_redactor_and_fake_http_server() {
     let _why = br_testwhy::why!("documented: describe requires ai.enabled, runs describe redactor on preview, and sends exact redacted image via one-use token (agents.md 2.2, 3.4)");
     let srv = FakeHttpServer::start();
