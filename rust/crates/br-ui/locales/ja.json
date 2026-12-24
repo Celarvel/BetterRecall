@@ -2445,7 +2445,7 @@
  "Wrong recovery code.": "回復コードが正しくありません。",
  "Yellow": "Yellow",
  "Yes": "はい",
- "You approved the same program 5 times in a minute. A click opens the choice to block it or to allow it for 5 minutes. Also says once that Bypass permissions replaced the old switches.": "同じプログラムを 1 分間に 5 回許可したときの通知です。クリックすると、ブロックするか 5 分間許可するかを選べます。承認バイパスが以前のスイッチに代わったことも一度だけ知らせます。",
+ "You approved the same program 5 times in a minute. A click opens the choice to block it or to allow it for 5 minutes.": "同じプログラムを 1 分間に 5 回許可したときの通知です。クリックすると、ブロックするか 5 分間許可するかを選べます。",
  "You can change this in Settings > IPC and MCP, or for each rule with \"Run while BetterRecall is locked\".": "これは 設定 > IPC と MCP で変更できます。ルールごとに「BetterRecall のロック中も実行」で変更することもできます。",
  "You changed settings covered by this mode. Your values take precedence.": "このモードに含まれる設定が変更されているため、お客様の値が優先されます。",
  "You will not see the image before it leaves BetterRecall.": "画像は BetterRecall から送信される前に表示されません。",

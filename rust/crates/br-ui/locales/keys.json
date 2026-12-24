@@ -2445,7 +2445,7 @@
 "Wrong recovery code.",
 "Yellow",
 "Yes",
-"You approved the same program 5 times in a minute. A click opens the choice to block it or to allow it for 5 minutes. Also says once that Bypass permissions replaced the old switches.",
+"You approved the same program 5 times in a minute. A click opens the choice to block it or to allow it for 5 minutes.",
 "You can change this in Settings > IPC and MCP, or for each rule with \"Run while BetterRecall is locked\".",
 "You changed settings covered by this mode. Your values take precedence.",
 "You will not see the image before it leaves BetterRecall.",

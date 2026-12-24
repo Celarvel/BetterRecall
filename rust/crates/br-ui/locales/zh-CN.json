@@ -2445,7 +2445,7 @@
  "Wrong recovery code.": "恢复代码不正确。",
  "Yellow": "Yellow",
  "Yes": "是",
- "You approved the same program 5 times in a minute. A click opens the choice to block it or to allow it for 5 minutes. Also says once that Bypass permissions replaced the old switches.": "你在一分钟内 5 次允许了同一个程序。点击后可选择阻止它或允许它 5 分钟。也会提示一次“跳过权限确认”已取代旧开关。",
+ "You approved the same program 5 times in a minute. A click opens the choice to block it or to allow it for 5 minutes.": "你在一分钟内 5 次允许了同一个程序。点击后可选择阻止它或允许它 5 分钟。",
  "You can change this in Settings > IPC and MCP, or for each rule with \"Run while BetterRecall is locked\".": "你可以在“设置 > IPC 与 MCP”中更改此设置，也可以用每条规则的“BetterRecall 锁定时仍运行”单独更改。",
  "You changed settings covered by this mode. Your values take precedence.": "您已更改此模式包含的设置。您设置的数值将优先生效。",
  "You will not see the image before it leaves BetterRecall.": "在图像离开 BetterRecall 之前你不会看到它。",

@@ -1792,7 +1792,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "notifications.show.bypassHint", group: "notifications", kind: SettingKind::Bool,
         label: "A program asks often",
-        description: Some("You approved the same program 5 times in a minute. A click opens the choice to block it or to allow it for 5 minutes. Also says once that Bypass permissions replaced the old switches."),
+        description: Some("You approved the same program 5 times in a minute. A click opens the choice to block it or to allow it for 5 minutes."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {

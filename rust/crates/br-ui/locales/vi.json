@@ -2445,7 +2445,7 @@
  "Wrong recovery code.": "Mã khôi phục không đúng.",
  "Yellow": "Yellow",
  "Yes": "Có",
- "You approved the same program 5 times in a minute. A click opens the choice to block it or to allow it for 5 minutes. Also says once that Bypass permissions replaced the old switches.": "Bạn đã cho phép cùng một chương trình 5 lần trong một phút. Bấm vào để chọn chặn hoặc cho phép trong 5 phút. Cũng báo một lần rằng Bỏ qua xác nhận đã thay các công tắc cũ.",
+ "You approved the same program 5 times in a minute. A click opens the choice to block it or to allow it for 5 minutes.": "Bạn đã cho phép cùng một chương trình 5 lần trong một phút. Bấm vào để chọn chặn hoặc cho phép trong 5 phút.",
  "You can change this in Settings > IPC and MCP, or for each rule with \"Run while BetterRecall is locked\".": "Bạn có thể thay đổi trong Cài đặt > IPC và MCP, hoặc cho từng quy tắc bằng \"Chạy khi BetterRecall bị khóa\".",
  "You changed settings covered by this mode. Your values take precedence.": "Bạn đã thay đổi cài đặt thuộc chế độ này. Giá trị của bạn được ưu tiên.",
  "You will not see the image before it leaves BetterRecall.": "Bạn sẽ không thấy ảnh trước khi nó rời khỏi BetterRecall.",

@@ -952,6 +952,7 @@ impl MainShell {
             self.reload_active_data_page(window, cx);
             if self.active_page == Page::Settings {
                 self.settings_view.update(cx, |v, cx| v.reload_after_unlock(cx));
+                self.program_access_view.update(cx, |v, cx| v.reload(cx));
             }
             self.run_bench_after_unlock(cx);
             self.run_intro_after_unlock(window, cx);
@@ -981,18 +982,18 @@ impl MainShell {
         });
     }
 
-    fn end_bypass(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_agent_call(
-            |agent| agent.bypass_off(&[]),
-            |this, res, _, cx| {
+    fn end_bypass(&mut self, cx: &mut Context<Self>) {
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.bypass_off(&[]) }).await;
+            let _ = weak.update(cx, |this, cx| {
                 if let Err(e) = res {
                     this.action_bar = Some((InfoBarSeverity::Error, friendly_error_text(e.kind, Some(&e.message))));
                 }
                 cx.notify();
-            },
-            window,
-            cx,
-        );
+            });
+        })
+        .detach();
     }
 
     // PRIVACY: a check that is still running when Home is left must not change a switch there.
@@ -2705,7 +2706,7 @@ impl Render for MainShell {
                             .available_width(bar_avail_w)
                             .action(
                                 tr("Ask again now"),
-                                cx.listener(|this, _, window, cx| this.end_bypass(window, cx)),
+                                cx.listener(|this, _, _, cx| this.end_bypass(cx)),
                             )
                             .secondary_action(
                                 tr("Open settings"),

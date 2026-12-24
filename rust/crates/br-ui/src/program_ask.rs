@@ -29,7 +29,8 @@ use crate::views::presence::{PresenceCall, PresencePrompt};
 pub const FLAG: &str = "--program-ask";
 
 const WIDTH: f32 = 480.0;
-const HEIGHT: f32 = 330.0;
+const HEIGHT: f32 = 380.0;
+const STACKED_HEIGHT: f32 = 460.0;
 const OPEN_FOR: Duration = Duration::from_secs(10 * 60);
 const CLOSE: &str = "close";
 
@@ -44,7 +45,20 @@ fn heading(ask: &ProgramAsk) -> String {
     )
 }
 
+fn allow_label(minutes: i64) -> String {
+    trf("Allow for {0} minutes", &[&minutes])
+}
+
+fn stacked(ask: &Result<ProgramAsk, AgentError>) -> bool {
+    ask.as_ref().is_ok_and(|a| {
+        [allow_label(a.minutes).as_str(), tr("Block"), tr("Close")]
+            .into_iter()
+            .any(crate::approval_prompt::needs_own_row)
+    })
+}
+
 struct AskView {
+    stacked: bool,
     agent: Arc<dyn AgentApi>,
     ask: Result<ProgramAsk, String>,
     busy: bool,
@@ -65,6 +79,7 @@ impl AskView {
         let presence = PresencePrompt::new(window, cx);
         let enter = presence.subscribe_enter(|v: &mut Self| &mut v.presence, agent.clone(), Self::done, window, cx);
         Self {
+            stacked: stacked(&ask),
             agent,
             ask: ask.map_err(|e| e.message),
             busy: false,
@@ -160,7 +175,8 @@ impl Render for AskView {
             .px(px(24.0))
             .pb(px(24.0))
             .gap(px(12.0));
-        let mut buttons = h_flex().w_full().gap(px(8.0));
+        let slot = || if self.stacked { div().w_full() } else { div().flex_1().min_w_0() };
+        let mut buttons = if self.stacked { v_flex() } else { h_flex() }.w_full().gap(px(8.0));
         match &self.ask {
             Ok(ask) => {
                 text = text
@@ -185,7 +201,7 @@ impl Render for AskView {
                 let can_allow = ask.can_allow;
                 buttons = buttons
                     .child(
-                        div().flex_1().min_w_0().child(
+                        slot().child(
                             FluentButton::new("program-ask-block")
                                 .label(tr("Block"))
                                 .disabled(!ready)
@@ -193,9 +209,9 @@ impl Render for AskView {
                         ),
                     )
                     .child(
-                        div().flex_1().min_w_0().child(
+                        slot().child(
                             FluentButton::new("program-ask-allow")
-                                .label(trf("Allow for {0} minutes", &[&ask.minutes]))
+                                .label(allow_label(ask.minutes))
                                 .disabled(!ready || !can_allow)
                                 .on_click(cx.listener(|this, _, window, cx| this.choose(true, window, cx))),
                         ),
@@ -208,7 +224,7 @@ impl Render for AskView {
             }
         }
         buttons = buttons.child(
-            div().flex_1().min_w_0().child(
+            slot().child(
                 FluentButton::new("program-ask-close")
                     .label(tr("Close"))
                     .accent()
@@ -270,7 +286,7 @@ pub fn run(agent: Arc<dyn AgentApi>, id: &str, capturable: bool) -> ! {
         name: "program ask",
         refuse: CLOSE,
         width: WIDTH,
-        height: HEIGHT,
+        height: if stacked(&ask) { STACKED_HEIGHT } else { HEIGHT },
         timeout: OPEN_FOR,
         theme: ui.theme.clone(),
         accent: ui.catppuccin_accent.clone(),

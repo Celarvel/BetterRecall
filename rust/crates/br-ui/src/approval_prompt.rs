@@ -167,8 +167,14 @@ fn text_units(s: &str) -> usize {
     s.chars().map(|c| if c >= '\u{1100}' { 2 } else { 1 }).sum()
 }
 
+const THIRD_ROOM: usize = 16;
+
+pub fn needs_own_row(label: &str) -> bool {
+    text_units(label) > THIRD_ROOM
+}
+
 fn stacked(spec: &PromptSpec) -> bool {
-    let room = if spec.answers.len() > 2 { 16 } else { 26 };
+    let room = if spec.answers.len() > 2 { THIRD_ROOM } else { 26 };
     spec.answers.iter().any(|a| text_units(&a.label) > room)
 }
 

@@ -2445,7 +2445,7 @@
  "Wrong recovery code.": "Code de récupération incorrect.",
  "Yellow": "Yellow",
  "Yes": "Oui",
- "You approved the same program 5 times in a minute. A click opens the choice to block it or to allow it for 5 minutes. Also says once that Bypass permissions replaced the old switches.": "Vous avez autorisé le même programme 5 fois en une minute. Un clic permet de le bloquer ou de l'autoriser pendant 5 minutes. Signale aussi une fois qu'Ignorer permissions remplace les anciens réglages.",
+ "You approved the same program 5 times in a minute. A click opens the choice to block it or to allow it for 5 minutes.": "Vous avez autorisé le même programme 5 fois en une minute. Un clic permet de le bloquer ou de l'autoriser pendant 5 minutes.",
  "You can change this in Settings > IPC and MCP, or for each rule with \"Run while BetterRecall is locked\".": "Vous pouvez modifier ce réglage dans Paramètres > IPC et MCP, ou pour chaque règle avec « Exécuter pendant que BetterRecall est verrouillé ».",
  "You changed settings covered by this mode. Your values take precedence.": "Vous avez modifié des paramètres couverts par ce mode. Vos valeurs priment.",
  "You will not see the image before it leaves BetterRecall.": "Vous ne verrez pas l'image avant qu'elle quitte BetterRecall.",
