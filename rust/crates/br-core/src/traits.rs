@@ -81,6 +81,7 @@ pub enum GateCall {
     GetRule { rule: String },
     SetRule { toml: String, presence_ok: bool, dry: bool },
     DeleteRule { rule: String, presence_ok: bool, dry: bool },
+    McpChange { rule: String, toml: Option<String>, marked: Option<String> },
 }
 
 pub trait AgentControl: Send + Sync {

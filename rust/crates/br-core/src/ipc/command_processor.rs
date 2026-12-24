@@ -18,6 +18,7 @@ use br_contracts::bypass::{
     parse_bypass_features,
 };
 use br_contracts::edition::{Edition, InstallChoice, install_choice};
+use br_contracts::mcp_prompt::RedactionLevel;
 use br_contracts::gate_names::{GATE_RULE_NAME_ERROR, gate_rule_and_payload, gate_rule_arg};
 use br_contracts::{
     AgentStatus, AiDefaults, AiStatus, AuditEntry, BenchReport, CaptureDetail, CaptureKind,
@@ -62,6 +63,7 @@ use crate::store::{CaptureExporter, EncryptedStore, StoreError};
 use crate::traits::{
     AgentControl, AgentError, EmbedError, GateCall, GateSource, QueryEmbedder, Thumbnailer,
 };
+use crate::text_redaction::RedactionOptions;
 use crate::win32;
 
 type PendingRead = (PipeLineReader, Result<Option<String>, LineError>);
@@ -131,6 +133,7 @@ pub struct ClientSession {
     id: u64,
     pub(crate) peer: Option<PipeStream>,
     relock_ok: bool,
+    own_rule: bool,
     pub(crate) http: bool,
     gate_sub_caller: Option<GateSubCaller>,
     gate_locks: u64,
@@ -153,6 +156,7 @@ impl ClientSession {
             id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             peer: None,
             relock_ok: false,
+            own_rule: false,
             http: false,
             gate_sub_caller: None,
             gate_locks: 0,
@@ -173,6 +177,11 @@ impl ClientSession {
 
     pub fn set_relock_ok(&mut self, on: bool) {
         self.relock_ok = on;
+    }
+
+    // PRIVACY: only for a Recall Gate rule that the user saved and that no other program started; it may pause, resume, save a replay and free the GPU without `ipc.allowControl`.
+    pub fn set_own_rule(&mut self, on: bool) {
+        self.own_rule = on;
     }
 
     pub fn pipe_label(&self) -> &'static str {
@@ -434,6 +443,8 @@ struct LeavePassphrase {
 pub struct CommandProcessor {
     d: CommandDeps,
     mcp_gate: Arc<McpGate>,
+    mcp_rules_read: Mutex<HashMap<(String, String), String>>,
+    mcp_redaction: Mutex<Option<RedactionOptions>>,
     gate_callers: Arc<GateCallers>,
     read_access: Arc<ReadAccess>,
     // LOCK: one read question at a time; taken before the prompt lock of the agent, never the other way round.
@@ -871,6 +882,8 @@ impl CommandProcessor {
         Self {
             d: deps,
             mcp_gate,
+            mcp_rules_read: Mutex::new(HashMap::new()),
+            mcp_redaction: Mutex::new(None),
             gate_callers,
             read_access,
             read_turn: Mutex::new(()),
@@ -1597,7 +1610,7 @@ impl CommandProcessor {
             "pause" => self.pause(s, &args),
             "gpu" => self.gpu_verb(s, &args),
             "resume" => {
-                if s.kind == PipeKind::Public && !self.settings().ipc.allow_control {
+                if self.control_off(s) {
                     return Reply::err(Self::ERR_CONTROL_OFF);
                 }
                 if !args.is_empty() {
@@ -2418,6 +2431,9 @@ impl CommandProcessor {
                 h.weak = !h.text_match && f64::from(h.cosine.unwrap_or(0.0)) < weak_below;
             }
         }
+        if s.kind == PipeKind::Mcp {
+            mcp::mask_hits(&store, &mut resp, self.max_response_bytes(s.kind));
+        }
         resp.took_ms = sw.elapsed().as_millis() as i64;
         if let Some(locked) = self.lock_error_for(s) {
             if s.http {
@@ -2450,13 +2466,18 @@ impl CommandProcessor {
         let Some(store) = (self.d.store)() else {
             return Reply::err(self.not_open_error());
         };
-        let resp = match store.latest(n, self.max_response_bytes(s.kind)) {
+        let mut resp = match store.latest(n, self.max_response_bytes(s.kind)) {
             Ok(r) => r,
             Err(e) => {
                 Log::error_err("latest failed", &e.to_string());
                 return Reply::err(Self::ERR_INTERNAL);
             }
         };
+        if s.kind == PipeKind::Mcp {
+            resp.results.reverse();
+            mcp::mask_hits(&store, &mut resp, self.max_response_bytes(s.kind));
+            resp.results.reverse();
+        }
         if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
         }
@@ -2477,10 +2498,15 @@ impl CommandProcessor {
         let Some(store) = (self.d.store)() else {
             return Reply::err(self.not_open_error());
         };
-        let d = match store.get(args[0]) {
+        let mut d = match store.get(args[0]) {
             Ok(v) => v,
             Err(_) => return Reply::err(Self::ERR_INTERNAL),
         };
+        if s.kind == PipeKind::Mcp
+            && let Some(d) = d.as_mut()
+        {
+            mcp::mask_detail(d);
+        }
         if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
         }
@@ -2906,8 +2932,12 @@ impl CommandProcessor {
         Reply::err(Self::USAGE_SUBSCRIBE)
     }
 
+    fn control_off(&self, s: &ClientSession) -> bool {
+        s.kind == PipeKind::Public && !s.own_rule && !self.settings().ipc.allow_control
+    }
+
     fn pause(&self, s: &ClientSession, args: &[&str]) -> Reply {
-        if s.kind == PipeKind::Public && !self.settings().ipc.allow_control {
+        if self.control_off(s) {
             return Reply::err(Self::ERR_CONTROL_OFF);
         }
         if args.len() > 1 {
@@ -2943,7 +2973,7 @@ impl CommandProcessor {
     }
 
     fn gpu_verb(&self, s: &ClientSession, args: &[&str]) -> Reply {
-        let control_off = s.kind == PipeKind::Public && !self.settings().ipc.allow_control;
+        let control_off = self.control_off(s);
         match args {
             [] => {}
             [y, sec, name @ ..] if y.eq_ignore_ascii_case("yield") => {
@@ -4531,6 +4561,7 @@ impl CommandProcessor {
                 };
                 let redactor: &dyn DescribeRedactor =
                     self.d.redactor.as_deref().unwrap_or(&PassThroughRedactor);
+                let redaction = RedactionLevel::of(&self.live().privacy);
                 let outgoing = match redactor.redact(id, outgoing, ct) {
                     Ok(o) => o,
                     Err(DescribeError::Message(msg)) => {
@@ -4581,6 +4612,7 @@ impl CommandProcessor {
                     width: outgoing.width,
                     height: outgoing.height,
                     redacted: outgoing.redacted,
+                    redaction,
                     bytes: outgoing.bytes.clone(),
                 };
                 tickets.insert(
@@ -5226,7 +5258,7 @@ impl CommandProcessor {
             if !args.is_empty() || !matches!(sub_lower.as_str(), "save" | "list") {
                 return Reply::err(Self::USAGE_REPLAY_PUBLIC);
             }
-            if sub_lower == "save" && !self.settings().ipc.allow_control {
+            if sub_lower == "save" && self.control_off(s) {
                 return Reply::err(Self::ERR_CONTROL_OFF);
             }
         }

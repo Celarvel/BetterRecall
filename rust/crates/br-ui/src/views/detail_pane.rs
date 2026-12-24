@@ -14,6 +14,8 @@ use gpui::{
 };
 use gpui_component::{h_flex, v_flex};
 
+use br_contracts::mcp_prompt::RedactionLevel;
+
 use crate::fluent::controls::{FluentButton, FluentInfoBar, FluentProgressRing, InfoBarSeverity};
 use crate::fluent::icons::{MICROPHONE, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
@@ -168,11 +170,12 @@ pub fn describe_question(provider: &str, model: &str, ai: &crate::mock::AiSettin
     }
 }
 
-pub fn redaction_note(redacted: bool) -> &'static str {
-    if redacted {
-        tr("Redaction was applied to this copy.")
-    } else {
-        tr("Not checked for private text: text recognition is off or not installed, so the image is sent exactly as shown.")
+pub fn redaction_note(redacted: bool, level: RedactionLevel) -> &'static str {
+    match level {
+        RedactionLevel::Off => tr("Redaction is off: the picture is sent as it is."),
+        RedactionLevel::Part if redacted => tr("Only the kinds of private details that are turned on in Settings are hidden in this picture."),
+        RedactionLevel::All if redacted => tr("Redaction was applied to this copy."),
+        _ => tr("Not checked for private text: text recognition is off or not installed, so the image is sent exactly as shown."),
     }
 }
 
@@ -604,16 +607,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn describe_question_claims_no_more_redaction_than_is_on() {
+        let _why = br_testwhy::why!("M1 (0.8.0): with all redaction switches off Describe said 'Redaction was applied to this copy.'; it says that redaction is off, and with some switches off that only those kinds are hidden");
+        assert!(redaction_note(true, RedactionLevel::Off).contains("sent as it is"));
+        assert!(redaction_note(true, RedactionLevel::Part).starts_with("Only the kinds"));
+        assert!(redaction_note(false, RedactionLevel::Part).starts_with("Not checked"));
+    }
+
+    #[test]
     fn describe_question_says_whether_private_text_was_checked_s21_g10() {
         let _why = br_testwhy::why!("s21 G10: Describe from Timeline and Ask did not say that the image was not checked for private text; all three questions show redaction_note");
-        assert_eq!(tr("Redaction was applied to this copy."), redaction_note(true));
-        assert!(redaction_note(false).starts_with(tr("Not checked for private text: text recognition is off or not installed, so the image is sent exactly as shown.")));
+        assert_eq!(tr("Redaction was applied to this copy."), redaction_note(true, RedactionLevel::All));
+        assert!(redaction_note(false, RedactionLevel::All).starts_with(tr("Not checked for private text: text recognition is off or not installed, so the image is sent exactly as shown.")));
         for (name, src) in [
             ("timeline", include_str!("timeline.rs")),
             ("chat", include_str!("chat.rs")),
             ("launcher", include_str!("launcher.rs")),
         ] {
-            assert!(src.contains("redaction_note(preview.redacted)"), "{name} describe question has no redaction note");
+            assert!(src.contains("redaction_note(preview.redacted, preview.redaction)"), "{name} describe question has no redaction note");
         }
     }
 }

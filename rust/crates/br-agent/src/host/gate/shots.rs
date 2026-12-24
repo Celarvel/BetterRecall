@@ -71,6 +71,7 @@ pub struct ShotImage {
     pub width: i32,
     pub height: i32,
     pub epoch: u64,
+    pub redaction: br_contracts::mcp_prompt::RedactionLevel,
 }
 
 impl ShotImage {
@@ -81,6 +82,7 @@ impl ShotImage {
             width,
             height,
             epoch: epoch(),
+            redaction: Default::default(),
         }
     }
 

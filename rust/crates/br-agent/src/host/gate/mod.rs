@@ -8,6 +8,7 @@ pub mod engine;
 pub mod expr;
 pub(crate) mod ha_watch;
 pub mod integrations;
+pub(crate) mod mcp_change;
 pub mod model;
 pub mod pipe_action;
 pub(crate) mod proc_watch;

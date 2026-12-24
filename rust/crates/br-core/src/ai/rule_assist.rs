@@ -25,7 +25,7 @@ const PATTERN_KEYS: [&str; 9] = [
     "match", "contains", "matches",
 ];
 
-const USER_FOLDER: &str = "%USERPROFILE%";
+pub(crate) const USER_FOLDER: &str = "%USERPROFILE%";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Quote {
@@ -65,6 +65,8 @@ pub struct Restored {
     pub text: String,
     pub dropped: Vec<usize>,
     pub invented: Vec<usize>,
+    #[serde(skip)]
+    pub filled: Vec<(usize, usize)>,
 }
 
 pub fn docs_version() -> String {
@@ -209,6 +211,7 @@ pub fn token_shaped(s: &str) -> bool {
 struct Ctx<'a> {
     held: Redacted,
     structure: bool,
+    show_name: bool,
     text: Option<&'a dyn TextRedactor>,
 }
 
@@ -332,7 +335,7 @@ impl Scan {
         let last = last_key(key);
         let whole = ctx.structure
             && (self.in_headers(key) || PATTERN_KEYS.contains(&last) || token_shaped(raw));
-        if raw.trim().is_empty() {
+        if raw.trim().is_empty() || (ctx.show_name && key == "name" && self.table == "rule" && self.stack.is_empty()) {
             raw.to_string()
         } else if whole || ctx.secret_key(last) {
             ctx.hold(raw, quote)
@@ -474,7 +477,79 @@ fn is_bare(c: char) -> bool {
 }
 
 pub fn redact_rule(rule: &str, folder: Option<&str>, text: Option<&dyn TextRedactor>) -> Redacted {
-    redact_all("", rule, "", folder, true, text)
+    redact_all("", rule, "", folder, true, false, text)
+}
+
+// PRIVACY: a rule goes to an MCP client with the placeholders of AI Rule Assist. The rule name stays, the client needs it and `gate_list` gives it anyway.
+pub fn redact_for_mcp(rule: &str) -> Redacted {
+    redact_all("", rule, "", user_folder().as_deref(), true, true, Some(&crate::ai::BasicTextRedactor))
+}
+
+pub fn has_placeholder(text: &str) -> bool {
+    text.contains("<secret-")
+}
+
+pub fn has_broken_placeholder(text: &str) -> bool {
+    text.match_indices("<secret-").any(|(at, _)| placeholder(&text[at..]).is_none())
+}
+
+pub const PLACEHOLDER_MARK: &str = "8170000000";
+
+pub fn mark_of(n: usize) -> String {
+    format!("{PLACEHOLDER_MARK}{:09}", n.min(999_999_999))
+}
+
+pub fn with_marks(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("<secret-") {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let len = match placeholder(rest) {
+            Some((n, len)) => {
+                out.push_str(&mark_of(n));
+                len
+            }
+            None => {
+                out.push('<');
+                1
+            }
+        };
+        rest = &rest[len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+// PRIVACY: true only when every value put back is hidden again in the next `gate_get`, so a client cannot read a secret by moving its placeholder to a place that is shown.
+pub fn stays_hidden(back: &Restored) -> bool {
+    let red = redact_for_mcp(&back.text);
+    let mut hidden: Vec<(usize, usize)> = Vec::new();
+    let mut at = 0;
+    let mut rest = red.text.as_str();
+    while let Some(c) = rest.chars().next() {
+        let (shown, len) = if let Some((n, shown)) = placeholder(rest) {
+            let Some(v) = red.secrets.get(&n) else {
+                return false;
+            };
+            hidden.push((at, at + v.len()));
+            (shown, v.len())
+        } else if let Some(folder) = red.folder.as_deref()
+            && rest.starts_with(USER_FOLDER)
+        {
+            let Some(len) = back.text.get(at..).and_then(|t| folder_len(t, folder)) else {
+                return false;
+            };
+            hidden.push((at, at + len));
+            (USER_FOLDER.len(), len)
+        } else {
+            (c.len_utf8(), c.len_utf8())
+        };
+        rest = &rest[shown..];
+        at += len;
+    }
+    let hidden = merge(&hidden, back.text.len());
+    at == back.text.len() && back.filled.iter().all(|&(s, e)| s == e || hidden.iter().any(|&(a, b)| a <= s && e <= b))
 }
 
 fn redact_all(
@@ -483,6 +558,7 @@ fn redact_all(
     request: &str,
     folder: Option<&str>,
     structure: bool,
+    show_name: bool,
     text: Option<&dyn TextRedactor>,
 ) -> Redacted {
     let folder = folder.filter(|f| [name, rule, request].iter().any(|t| !folder_spans(t, f).is_empty()));
@@ -492,6 +568,7 @@ fn redact_all(
             ..Default::default()
         },
         structure,
+        show_name,
         text,
     };
     let mut scan = Scan {
@@ -523,7 +600,7 @@ pub fn redact_for_send(
     text: &dyn TextRedactor,
 ) -> Redacted {
     let folder = if placeholders { user_folder() } else { None };
-    redact_all(name, rule, request, folder.as_deref(), placeholders, Some(text))
+    redact_all(name, rule, request, folder.as_deref(), placeholders, false, Some(text))
 }
 
 #[derive(Clone, Copy)]
@@ -595,6 +672,7 @@ impl Redacted {
         let mut out = String::with_capacity(answer.len());
         let mut used = BTreeSet::new();
         let mut invented = Vec::new();
+        let mut filled = Vec::new();
         let mut place = Place::Plain;
         let mut rest = answer;
         while let Some(c) = rest.chars().next() {
@@ -617,7 +695,9 @@ impl Redacted {
                     rest = after;
                     place = Place::Plain;
                 }
+                let start = out.len();
                 out.push_str(&requote(v, from, place));
+                filled.push((start, out.len()));
             } else if let Some(folder) = &self.folder
                 && let Some(after) = rest.strip_prefix(USER_FOLDER)
             {
@@ -639,6 +719,7 @@ impl Redacted {
             text: out,
             dropped,
             invented,
+            filled,
         }
     }
 }

@@ -28,6 +28,7 @@ use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleO
 use windows::core::PCWSTR;
 
 use super::gate::engine::{HeldDrop, MessageOrigin};
+use super::gate::model::refused_verb;
 use super::gate::shots::{self, ReplyOutcome, ShotDest, ShotImage, ShotRequest};
 use super::gate::{
     GateConfig, GateEngine, GateEvent, GateHost, GateLogLevel, RuleSet,
@@ -40,8 +41,8 @@ use crate::util::AgentLog;
 const VARS_META_KEY: &str = br_core::GATE_VARS_META_KEY;
 const IDLE_AFTER_MS: i64 = 5 * 60 * 1000;
 const MAX_RULES_BYTES: usize = 1024 * 1024;
-const IPC_VERBS: [&str; 14] = [
-    "ping", "version", "status", "search", "latest", "get", "thumb", "timeline", "pauses",
+const IPC_VERBS: [&str; 12] = [
+    "ping", "version", "status", "search", "latest", "get", "pauses",
     "pause", "resume", "lock", "replay", "gpu",
 ];
 const ERR_PRESENCE: &str = "Confirm presence first.";
@@ -89,8 +90,11 @@ struct Bridge {
 }
 
 impl GateHost for Bridge {
-    fn ipc(&self, rule: &str, line: &str, relock_ok: bool) -> Result<String, String> {
+    fn ipc(&self, rule: &str, line: &str, relock_ok: bool, outside: bool) -> Result<String, String> {
         let verb = line.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+        if let Some(why) = refused_verb(&verb) {
+            return Err(why.to_string());
+        }
         if !IPC_VERBS.contains(&verb.as_str()) {
             return Err(format!("Recall Gate can't run '{verb}'."));
         }
@@ -107,7 +111,8 @@ impl GateHost for Bridge {
             ClientSession::new(PipeKind::Public, std::process::id() as i32, format!("Recall Gate: {rule}"));
         session.set_internal();
         session.set_relock_ok(relock_ok || processor.ui_unlocked());
-        let reply = processor.handle(&mut session, line, &CancelToken::none());
+        session.set_own_rule(!outside);
+        let reply = processor.handle(&mut session, &pause_seconds(line), &CancelToken::none());
         if reply.stream.is_some() || reply.subscribe != br_core::Subscription::None {
             return Err(format!("Recall Gate can't run '{verb}'."));
         }
@@ -184,6 +189,16 @@ impl GateHost for Bridge {
             result_count: bytes.min(i32::MAX as usize) as i32,
             query_sha256: String::new(),
         });
+    }
+}
+
+fn pause_seconds(line: &str) -> std::borrow::Cow<'_, str> {
+    match line.split_whitespace().collect::<Vec<_>>()[..] {
+        [verb, time] if verb.eq_ignore_ascii_case("pause") && !time.bytes().all(|b| b.is_ascii_digit()) => {
+            super::gate::schedule::parse_duration_ms(time)
+                .map_or(line.into(), |ms| format!("pause {}", ms.div_ceil(1000)).into())
+        }
+        _ => line.into(),
     }
 }
 
@@ -1273,6 +1288,11 @@ impl GateRuntime {
         if let Some(e) = self.name_error(&set) {
             return Err(e);
         }
+        let saved = self.lock().rules.clone();
+        let refused = set.new_refused_commands(saved.as_ref());
+        if !refused.is_empty() {
+            return Err(AgentError::InvalidOperation(refused.join("\n")));
+        }
         if let Some(e) = self.protect_error(&set) {
             return Err(e);
         }
@@ -1647,6 +1667,21 @@ impl GateRuntime {
                 self.apply(&text, presence_ok)?;
                 ser(json!({ "rule": name, "added": added }))
             }
+            GateCall::McpChange { rule, toml, marked } => {
+                let cur = self.current_text();
+                let (text, name) = match toml {
+                    Some(toml) => replace_rule(&cur, &toml).map(|(text, name, _)| (text, name)),
+                    None => delete_rule(&cur, &rule).map(|text| (text, rule)),
+                }
+                .map_err(AgentError::InvalidOperation)?;
+                let parse = |t: &str| {
+                    let empty = if t.trim().is_empty() { "version = 1\n" } else { t };
+                    RuleSet::parse(empty).map_err(|_| AgentError::InvalidOperation(ERR_NO_RULE.to_string()))
+                };
+                let needs = super::gate::mcp_change::check(&parse(&cur)?, &parse(&text)?, &name, marked.as_deref())
+                    .map_err(|e| AgentError::InvalidOperation(e.to_string()))?;
+                ser(json!({ "needsPresence": needs }))
+            }
             GateCall::DeleteRule { rule, presence_ok, dry } => {
                 let cur = self.current_text();
                 let text = delete_rule(&cur, &rule).map_err(AgentError::InvalidOperation)?;
@@ -1709,64 +1744,69 @@ fn rule_statuses_off(rules: Option<&RuleSet>, default_wl: bool) -> Vec<super::ga
         .unwrap_or_default()
 }
 
-pub fn rule_canon(text: &str) -> Option<String> {
-    fn value(v: &toml_edit::Value, out: &mut String) {
-        match v {
-            toml_edit::Value::String(s) => out.push_str(&format!("{:?}", s.value())),
-            toml_edit::Value::Integer(i) => out.push_str(&i.value().to_string()),
-            toml_edit::Value::Float(f) => out.push_str(&f.value().to_string()),
-            toml_edit::Value::Boolean(b) => out.push_str(&b.value().to_string()),
-            toml_edit::Value::Datetime(d) => out.push_str(&d.value().to_string()),
-            toml_edit::Value::Array(a) => {
-                out.push('[');
-                for x in a.iter() {
-                    value(x, out);
-                    out.push(',');
-                }
-                out.push(']');
+fn canon_value(v: &toml_edit::Value, out: &mut String) {
+    match v {
+        toml_edit::Value::String(s) => out.push_str(&format!("{:?}", s.value())),
+        toml_edit::Value::Integer(i) => out.push_str(&i.value().to_string()),
+        toml_edit::Value::Float(f) => out.push_str(&f.value().to_string()),
+        toml_edit::Value::Boolean(b) => out.push_str(&b.value().to_string()),
+        toml_edit::Value::Datetime(d) => out.push_str(&d.value().to_string()),
+        toml_edit::Value::Array(a) => {
+            out.push('[');
+            for x in a.iter() {
+                canon_value(x, out);
+                out.push(',');
             }
-            toml_edit::Value::InlineTable(t) => {
-                let mut keys: Vec<(&str, &toml_edit::Value)> = t.iter().collect();
-                keys.sort_by(|a, b| a.0.cmp(b.0));
-                out.push('{');
-                for (k, x) in keys {
-                    out.push_str(&format!("{k:?}="));
-                    value(x, out);
-                    out.push(',');
-                }
-                out.push('}');
+            out.push(']');
+        }
+        toml_edit::Value::InlineTable(t) => {
+            let mut keys: Vec<(&str, &toml_edit::Value)> = t.iter().collect();
+            keys.sort_by(|a, b| a.0.cmp(b.0));
+            out.push('{');
+            for (k, x) in keys {
+                out.push_str(&format!("{k:?}="));
+                canon_value(x, out);
+                out.push(',');
             }
+            out.push('}');
         }
     }
-    fn item(i: &toml_edit::Item, out: &mut String) {
-        match i {
-            toml_edit::Item::None => {}
-            toml_edit::Item::Value(v) => value(v, out),
-            toml_edit::Item::Table(t) => {
-                let mut keys: Vec<(&str, &toml_edit::Item)> = t.iter().collect();
-                keys.sort_by(|a, b| a.0.cmp(b.0));
-                out.push('{');
-                for (k, x) in keys {
-                    out.push_str(&format!("{k:?}="));
-                    item(x, out);
-                    out.push(',');
-                }
-                out.push('}');
+}
+fn canon_item(i: &toml_edit::Item, out: &mut String) {
+    match i {
+        toml_edit::Item::None => {}
+        toml_edit::Item::Value(v) => canon_value(v, out),
+        toml_edit::Item::Table(t) => {
+            let mut keys: Vec<(&str, &toml_edit::Item)> = t.iter().collect();
+            keys.sort_by(|a, b| a.0.cmp(b.0));
+            out.push('{');
+            for (k, x) in keys {
+                out.push_str(&format!("{k:?}="));
+                canon_item(x, out);
+                out.push(',');
             }
-            toml_edit::Item::ArrayOfTables(a) => {
-                out.push('[');
-                for t in a.iter() {
-                    item(&toml_edit::Item::Table(t.clone()), out);
-                    out.push(',');
-                }
-                out.push(']');
+            out.push('}');
+        }
+        toml_edit::Item::ArrayOfTables(a) => {
+            out.push('[');
+            for t in a.iter() {
+                canon_item(&toml_edit::Item::Table(t.clone()), out);
+                out.push(',');
             }
+            out.push(']');
         }
     }
-    let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
+}
+
+pub(crate) fn item_canon(i: &toml_edit::Item) -> String {
     let mut out = String::new();
-    item(doc.as_item(), &mut out);
-    Some(out)
+    canon_item(i, &mut out);
+    out
+}
+
+pub fn rule_canon(text: &str) -> Option<String> {
+    let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
+    Some(item_canon(doc.as_item()))
 }
 
 pub fn rule_text(full: &str, name: &str) -> Option<String> {
@@ -1983,6 +2023,7 @@ pub fn ask_shot_prompt(
         "width": img.width,
         "height": img.height,
         "bytes": img.bytes.len(),
+        "redaction": img.redaction,
         "timeoutMs": shots::CONFIRM_TIMEOUT_MS,
         "theme": theme,
         "accent": accent,
@@ -2103,6 +2144,14 @@ mod tests {
             panic!("changed rules are refused");
         };
         assert_eq!(br_core::ERR_RULES_CHANGED, msg);
+    }
+
+    #[test]
+    fn a_rule_pause_takes_a_duration_m6() {
+        let _why = br_testwhy::why!("M6 (0.8.0): the documented step ipc = \"pause 15m\" failed with the usage text because the command only takes seconds; the rule bridge turns the time into seconds");
+        for (line, sent) in [("pause 15m", "pause 900"), ("PAUSE 500ms", "pause 1"), ("pause 60", "pause 60"), ("pause", "pause"), ("pause x", "pause x"), ("search 15m", "search 15m")] {
+            assert_eq!(sent, pause_seconds(line));
+        }
     }
 
     #[test]

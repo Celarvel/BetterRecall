@@ -793,13 +793,23 @@ impl RuleSet {
 
     // PRIVACY: saved rules with the same steps are left out unless they are switched on now; a blocked step is refused again when it runs.
     pub fn new_protect_violations(&self, old: Option<&RuleSet>, data_home: &std::path::Path) -> Vec<String> {
+        self.changed_since(old).protect_violations(data_home)
+    }
+
+    pub fn new_refused_commands(&self, old: Option<&RuleSet>) -> Vec<String> {
+        let changed = self.changed_since(old);
+        let refused = |r: &RuleDef| refused_command(&r.steps).map(|why| format!("Rule '{}': {why}", one_line(&r.name)));
+        changed.rules.iter().filter_map(refused).collect()
+    }
+
+    fn changed_since(&self, old: Option<&RuleSet>) -> RuleSet {
         let kept = |r: &RuleDef| {
             old.and_then(|o| o.rules.iter().find(|p| p.name == r.name))
                 .is_some_and(|p| (p.enabled || !r.enabled) && format!("{:?}", p.steps) == format!("{:?}", r.steps))
         };
         let mut changed = self.clone();
         changed.rules.retain(|r| !kept(r));
-        changed.protect_violations(data_home)
+        changed
     }
 
     pub fn set_enabled(&self, rule: &str, on: bool) -> Result<RuleSet, GateError> {
@@ -886,6 +896,30 @@ pub fn is_local_host(host: &str) -> bool {
         host.to_ascii_lowercase().as_str(),
         "localhost" | "127.0.0.1" | "::1" | "[::1]"
     )
+}
+
+// PRIVACY: a stored picture may leave only through a screenshot step, which has its own switch and asks before each send.
+pub fn refused_verb(verb: &str) -> Option<&'static str> {
+    match verb {
+        "thumb" => Some("Rules can't use the command 'thumb'. Use a screenshot step with source = \"capture\" instead."),
+        "timeline" => Some("Rules can't use the command 'timeline'. Use 'search' or 'latest' instead."),
+        _ => None,
+    }
+}
+
+fn refused_command(steps: &[StepDef]) -> Option<&'static str> {
+    steps.iter().find_map(|step| {
+        let here = match &step.action {
+            ActionDef::Ipc { line } => {
+                let start = line.literal_prefix().to_ascii_lowercase();
+                start.split_whitespace().next().and_then(refused_verb)
+            }
+            ActionDef::ForEach { body, .. } => refused_command(body),
+            ActionDef::Parallel { branches, .. } => branches.iter().find_map(|b| refused_command(b)),
+            _ => None,
+        };
+        here.or_else(|| refused_command(&step.on_error))
+    })
 }
 
 fn steps_are_powerful(steps: &[StepDef]) -> bool {

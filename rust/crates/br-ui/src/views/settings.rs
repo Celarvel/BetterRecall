@@ -235,7 +235,7 @@ const DONE_BEFORE_CLOSE_TEXT: &str = "The change had already been made when the 
 
 const RECOVERY_LOST_TEXT: &str = "BetterRecall locked before you saved the recovery code. Create a new one.";
 
-pub const LOCAL_AI_ENABLE_TEXT: &str = "Local AI sends your questions and, if you allow it, redacted capture images to an AI server on this PC. BetterRecall itself sends nothing off this PC, but its no-network guarantee stays on only for a model that it has checked and that runs on this PC. Use Check connection in Settings.\n\n\
+pub const LOCAL_AI_ENABLE_TEXT: &str = "Local AI sends your questions and, if you allow it, capture images to an AI server on this PC. BetterRecall itself sends nothing off this PC, but its no-network guarantee stays on only for a model that it has checked and that runs on this PC. Use Check connection in Settings.\n\n\
      - The server is a separate program. Its own network use is outside BetterRecall's promise.\n\
      - A server on localhost is not always local: Ollama's cloud models and proxies such as LiteLLM listen on localhost and forward what you send to the internet. Ollama on port 11434 is the default here.\n\
      - The same redaction, previews, approvals and audit entries apply as for cloud providers.";
@@ -269,19 +269,19 @@ pub const LOCAL_API_ENABLE_TEXT: &str = "Scripts and tools on this PC will be ab
      - The token is shown once when you create it. Only a hash of it is kept, encrypted by Windows for your account.\n\
      - Turn this off to close every connection at once.";
 
-pub const GATE_ENABLE_TEXT: &str = "Recall Gate runs your rules on their own: it can run PowerShell scripts and programs, write files, call web addresses and, if you allow it, send redacted screenshots out.\n\n\
+pub const GATE_ENABLE_TEXT: &str = "Recall Gate runs your rules on their own: it can run PowerShell scripts and programs, write files, call web addresses and, if you allow it, send screenshots out.\n\n\
      - BetterRecall's no-network guarantee ends while rules can reach other hosts, save to a network folder, or run programs or scripts.\n\
      - A PowerShell script or program that a rule runs can use the internet too. BetterRecall cannot see that.\n\
      - BetterRecall can no longer guarantee your security once rules run programs or scripts, or other programs can trigger rules. Protection is on by default but cannot catch everything.\n\
      - Only add rules you understand. Turn Recall Gate off to stop all rules at once.";
 
-pub const SHOTS_OUT_ENABLE_TEXT: &str = "Recall Gate rules will be able to take redacted screenshots and send them to a file, a local or allowed host, a pipe, or the program that ran the rule.\n\n\
-     - Excluded apps, private windows and explicit images are never sent; every frame is checked and redacted first, or refused.\n\
-     - By default BetterRecall shows the exact redacted image and asks Send or Block before every send. No answer in 60 seconds blocks it.\n\
+pub const SHOTS_OUT_ENABLE_TEXT: &str = "Recall Gate rules will be able to take screenshots and send them to a file, a local or allowed host, a pipe, or the program that ran the rule.\n\n\
+     - Excluded apps, private windows and explicit images are never sent; your redaction settings decide what is hidden, and a frame that cannot be checked is refused.\n\
+     - By default BetterRecall shows the exact image and asks Send or Block before every send. No answer in 60 seconds blocks it.\n\
      - BetterRecall's no-network guarantee ends while rules can reach other hosts.\n\
      - Turn this off at any time to stop screenshot sends at once.";
 
-pub const SHOTS_NO_CONFIRM_TEXT: &str = "Rules will be able to send redacted screenshots out of BetterRecall without showing you the image or asking first.\n\n\
+pub const SHOTS_NO_CONFIRM_TEXT: &str = "Rules will be able to send screenshots out of BetterRecall without showing you the image or asking first.\n\n\
      - Only turn this off if you trust every rule and every program allowed to run rules.\n\
      - Saving this change needs Windows Hello or your password.\n\
      - You can turn confirmation back on at any time without a prompt.";
@@ -5614,7 +5614,7 @@ impl SettingsShellView {
                     "settings-gate-shots-unconfirmed",
                     InfoBarSeverity::Error,
                     tr("Screenshots are sent without asking"),
-                    tr("Rules can send redacted screenshots out of BetterRecall without showing you the image first. Turn Ask before each screenshot is sent back on to see every one."),
+                    tr("Rules can send screenshots out of BetterRecall without showing you the image first. Turn Ask before each screenshot is sent back on to see every one."),
                 )
                 .closable(false)
                 .available_width(settings_bar_w)

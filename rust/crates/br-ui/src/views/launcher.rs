@@ -2769,7 +2769,7 @@ impl LauncherView {
                     "This image will be sent to {0} (model {1}, {2}). The text that comes back is shown here and not saved.",
                     &[&provider_display_name(&preview.provider), &preview.model, &preview.endpoint],
                 );
-                let redact_note = crate::views::detail_pane::redaction_note(preview.redacted);
+                let redact_note = crate::views::detail_pane::redaction_note(preview.redacted, preview.redaction);
 
                 let mut preview_box = div()
                     .w_full()

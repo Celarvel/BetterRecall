@@ -5,6 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::PrivacySettings;
+
 pub const UNKNOWN_PROGRAM: &str = "An unknown program";
 pub const FOOTER: &str = "No answer in 60 seconds counts as Don't allow.";
 
@@ -23,7 +25,10 @@ pub const NOTE_ONE_SCRIPT: &str = "This program runs scripts for other programs;
 pub const NOTE_ANY_SCRIPT: &str = "This program runs scripts for other programs and BetterRecall could not tell which one, so it asks every time.";
 pub const NOTE_RELAY_COPY: &str = "This copy is outside the BetterRecall folder and any program can start it, so BetterRecall asks every time.";
 pub const NOTE_UNKNOWN: &str = "BetterRecall could not check this program, so it asks every time.";
-pub const NOTE_IMAGES: &str = "Screenshots can show anything that was on your screen. Private details are blurred, but the AI and any service it uses will see the rest.";
+pub const NOTE_IMAGES: &str = "Screenshots can show anything that was on your screen. The AI and any service it uses will see everything that is not hidden.";
+pub const NOTE_REDACTION_OFF: &str = "Redaction is off: the picture is sent as it is.";
+pub const NOTE_REDACTION_PART: &str = "Only the kinds of private details that are turned on in Settings are hidden in this picture.";
+pub const NOTE_REDACTION_ALL: &str = "Private details that BetterRecall finds are hidden in this picture.";
 pub const NOTE_EVERY_CALL: &str = "BetterRecall asks every time for this.";
 
 pub const NOTE_READ: &str = "It can then search and read everything BetterRecall saved.";
@@ -37,7 +42,46 @@ pub const DETAIL_CHANGE: &str = "It will change the rule \"{0}\":";
 pub const DETAIL_ADD: &str = "It will add the rule \"{0}\":";
 pub const DETAIL_SETTINGS: &str = "It will change:";
 
-const DETAIL_HEADS: &[&str] = &[DETAIL_SEND, DETAIL_RUN, DETAIL_DELETE, DETAIL_CHANGE, DETAIL_ADD, DETAIL_SETTINGS];
+const DETAIL_HEADS: &[&str] = &[DETAIL_SEND, DETAIL_RUN, DETAIL_DELETE, DETAIL_CHANGE, DETAIL_ADD, DETAIL_SETTINGS, NOTE_REDACTION_OFF, NOTE_REDACTION_PART, NOTE_REDACTION_ALL];
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RedactionLevel {
+    Off,
+    #[default]
+    Part,
+    All,
+}
+
+impl RedactionLevel {
+    pub fn of(p: &PrivacySettings) -> Self {
+        let kinds = [
+            p.redact_passwords,
+            p.redact_cards,
+            p.redact_ids,
+            p.redact_birth_dates,
+            p.redact_emails,
+            p.redact_phones,
+            p.redact_names,
+            p.redact_addresses,
+        ];
+        if kinds.iter().all(|&on| on) {
+            Self::All
+        } else if kinds.iter().any(|&on| on) {
+            Self::Part
+        } else {
+            Self::Off
+        }
+    }
+
+    pub const fn note(self) -> &'static str {
+        match self {
+            Self::Off => NOTE_REDACTION_OFF,
+            Self::Part => NOTE_REDACTION_PART,
+            Self::All => NOTE_REDACTION_ALL,
+        }
+    }
+}
 
 pub fn fill(template: &str, arg: &str) -> String {
     template.replacen("{0}", arg, 1)
@@ -108,6 +152,26 @@ impl PromptText {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_redaction_level_follows_the_switches_m1() {
+        let _why = br_testwhy::why!("M1 (0.8.0): prompts said that private details are hidden although redaction was off or only partly on");
+        let set = |on| PrivacySettings {
+            redact_passwords: on,
+            redact_cards: on,
+            redact_ids: on,
+            redact_birth_dates: on,
+            redact_emails: on,
+            redact_phones: on,
+            redact_names: on,
+            redact_addresses: on,
+            ..Default::default()
+        };
+        assert_eq!(RedactionLevel::Off, RedactionLevel::of(&set(false)));
+        assert_eq!(RedactionLevel::All, RedactionLevel::of(&set(true)));
+        assert_eq!(RedactionLevel::Part, RedactionLevel::of(&PrivacySettings { redact_names: true, ..set(false) }));
+        assert_eq!(RedactionLevel::Part, RedactionLevel::of(&PrivacySettings { redact_names: false, ..set(true) }));
+    }
 
     #[test]
     fn only_our_own_words_are_translated_s20_d4() {

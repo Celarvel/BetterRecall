@@ -996,7 +996,7 @@ const CHOICES_AI_LOCAL_API: &[SettingChoice] = &[
     SettingChoice { value: "ollama", label: "Ollama native (/api)" },
 ];
 const CHOICES_AI_SHARE: &[SettingChoice] = &[
-    SettingChoice { value: "textImages", label: "Text and redacted images" },
+    SettingChoice { value: "textImages", label: "Text and images" },
     SettingChoice { value: "text", label: "Text only (redacted)" },
     SettingChoice { value: "metadata", label: "Time, app and site only" },
 ];
@@ -1635,15 +1635,15 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     },
     SettingDescriptor {
         key: "ipc.allowControl", group: "ipc", kind: SettingKind::Bool,
-        label: "Allow pause and resume",
-        description: None,
+        label: "Allow control",
+        description: Some("Scripts may pause, resume, save a replay and free the graphics card."),
         min: None, max: None, choices: &[], warning: None,
         enabled_when: Some(("ipc.enabled", "true")),
     },
     SettingDescriptor {
         key: "ipc.allowPurge", group: "ipc", kind: SettingKind::Bool,
         label: "Allow deleting",
-        description: Some("Needs pause and resume allowed."),
+        description: Some("Needs Allow control."),
         min: None, max: None, choices: &[], warning: None,
         enabled_when: Some(("ipc.allowControl", "true")),
     },
@@ -1657,7 +1657,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "ipc.allowThumbnails", group: "ipc", kind: SettingKind::Bool,
         label: "Allow previews",
-        description: None,
+        description: Some("Scripts get screenshots up to 1280 pixels wide without asking."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
@@ -1876,7 +1876,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "gate.screenshotsOut", group: "gate", kind: SettingKind::Bool,
         label: "Let rules send screenshots",
-        description: Some("Lets screenshot steps take a redacted screenshot and send it to a file, a local or allowed host, a pipe, or the program that ran the rule. Excluded apps, private windows and explicit images are never sent."),
+        description: Some("Lets screenshot steps take a screenshot and send it to a file, a local or allowed host, a pipe, or the program that ran the rule. Excluded apps, private windows and explicit images are never sent."),
         min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee while rules can reach other hosts."), enabled_when: None,
     },
     SettingDescriptor {
@@ -1987,7 +1987,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "ai.localVision", group: "ai", kind: SettingKind::Bool,
         label: "Local model can read images",
-        description: Some("Local AI only. Turn on when your local model accepts images, so Describe and AI Ask may send redacted screenshots to it. Off sends text only."),
+        description: Some("Local AI only. Turn on when your local model accepts images, so Describe and AI Ask may send screenshots to it. Off sends text only."),
         min: None, max: None, choices: &[], warning: None,
         enabled_when: Some(("ai.provider", "local")),
     },
@@ -2015,7 +2015,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "ai.chatMaxImages", group: "ai", kind: SettingKind::Int,
         label: "Maximum images per search",
-        description: Some("Redacted images the chat may share per search call (0 to 8)."),
+        description: Some("Images the chat may share per search call (0 to 8)."),
         min: Some(0.0), max: Some(8.0), choices: &[], warning: None,
         enabled_when: Some(("ai.enabled", "true")),
     },

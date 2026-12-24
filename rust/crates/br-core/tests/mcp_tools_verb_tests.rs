@@ -784,3 +784,214 @@ fn image_approvals_are_listed_and_can_be_ended() {
     f.set_settings(json!({"mcp": {"enabled": true}}));
     assert_eq!(3, call(), "the bypass for screenshots skips it");
 }
+
+#[test]
+fn mcp_text_answers_hide_private_values_and_other_pipes_do_not() {
+    let _why = br_testwhy::why!("M3 (0.8.0): MCP answers held e-mails, phone numbers and tokens as stored while AI Ask masks them; every MCP answer with history text goes through BasicTextRedactor");
+    let f = PortFixture::new();
+    f.set_settings(json!({"mcp": {"tools": {"get_images": true}}}));
+    let mut mcp = PortFixture::mcp();
+    let base = Utc::now() - ChronoDuration::hours(1);
+    let title = "Mail to anna@example.com";
+    let mut cap = common::screen(base, "outlook.exe", title, true);
+    let filler = "ordinary words here ".repeat(30);
+    cap.text = Some(format!("{filler}\npassword:\nhunter2\nzebra call +1 555 010 4477 now\n{filler}"));
+    let id = f.store.add_screen_capture(&cap).unwrap();
+    f.store.take_pending_embeddings(10).unwrap();
+    f.store.set_embedding(&id, &vec_seeded(1), &vec_info()).unwrap();
+    let aid = f.store.add_audio_capture(&audio(base + ChronoDuration::seconds(5), "write to bob@example.com", "teams.exe")).unwrap();
+    f.store.set_embedding(&aid, &vec_seeded(2), &vec_info()).unwrap();
+
+    let from = iso(base - ChronoDuration::minutes(1));
+    let to = iso(base + ChronoDuration::minutes(5));
+    let lines = [
+        r#"search {"q":"hunter2","mode":"text"}"#.to_string(),
+        r#"search {"q":"zebra","mode":"text"}"#.to_string(),
+        "latest 5".to_string(),
+        format!("get {id}"),
+        format!(r#"tool app_timeline {{"from":"{from}","to":"{to}"}}"#),
+        format!(r#"tool get_transcript {{"from":"{from}","to":"{to}"}}"#),
+        format!(r#"tool capture_neighbors {{"id":"{aid}"}}"#),
+    ];
+    for line in &lines {
+        let (ok, data, err) = f.call(&mut mcp, line);
+        assert!(ok, "{line}: {err:?}");
+        let text = data.unwrap().to_string();
+        assert!(text.contains("[redacted]"), "{line}: {text}");
+        for secret in ["anna@", "bob@", "hunter2", "010 4477"] {
+            assert!(!text.contains(secret), "{line} shows {secret}: {text}");
+        }
+    }
+    let (_, data, _) = f.call(&mut mcp, &lines[1]);
+    let hit = data.unwrap()["results"][0].clone();
+    assert_eq!((id.as_str(), "outlook.exe"), (hit["id"].as_str().unwrap(), hit["app"].as_str().unwrap()));
+    assert!(hit["ts"].as_str().unwrap().starts_with(&iso(base)[..19]), "{hit}");
+    assert!(hit["snippet"].as_str().unwrap().contains("zebra"), "{hit}");
+
+    let mut public = PortFixture::pub_sess();
+    let (ok, data, err) = f.call(&mut public, &format!("get {id}"));
+    assert!(ok, "{err:?}");
+    let text = data.unwrap().to_string();
+    assert!(text.contains("anna@example.com") && text.contains("010 4477"), "{text}");
+}
+
+#[test]
+fn gate_rules_reach_mcp_without_their_secrets_and_keep_them() {
+    let _why = br_testwhy::why!("H4 (0.8.0): gate_get sent header tokens and match patterns to the AI client, without an audit row; placeholders go out, and gate_set puts the real values back or refuses");
+    let f = PortFixture::new();
+    f.set_settings(json!({"gate": {"enabled": true}, "mcp": {"tools": {"gate_get": true, "gate_set": true}}}));
+    *f.agent.mcp_answer.lock().unwrap() = Some(McpApprovalAnswer::Once);
+    let rule = "[[rule]]\nname = \"Door\"\n[rule.trigger.capture]\ntext_contains = \"secret plan\"\n[[rule.step]]\nnotify = \"hi\"\n[[rule.step]]\n[rule.step.http]\nurl = \"http://127.0.0.1/a?key=k9\"\nport = 12345678901\n[rule.step.http.headers]\nX-Auth = 'pw\"1'\n";
+    *f.agent.gate_rule.lock().unwrap() = Some(rule.to_string());
+    let secrets = ["secret plan", "k9", "pw\"1", "pw\\\"1", "12345678901"];
+    let mut mcp = PortFixture::mcp();
+    let mut call = |tool: &str, args: serde_json::Value| {
+        let r = f.call(&mut mcp, &format!("tool {tool} {args}"));
+        let text = format!("{:?}{:?}", r.1, r.2);
+        for s in secrets {
+            assert!(!text.contains(s), "{tool} shows {s}: {text}");
+        }
+        r
+    };
+    let set = |toml: &str| json!({ "toml": toml });
+
+    let made_up = rule.replace("secret plan", "<secret-1>");
+    assert_eq!(Some(CommandProcessor::ERR_GATE_SECRET_STALE.to_string()), call("gate_set", set(&made_up)).2);
+
+    let (ok, data, err) = call("gate_get", json!({ "rule": "Door" }));
+    assert!(ok, "{err:?}");
+    let shown = data.unwrap()["toml"].as_str().unwrap().to_string();
+    assert!(shown.contains("name = \"Door\"") && shown.contains("notify = \"hi\""), "{shown}");
+    assert!(f.store.read_audit(20).unwrap().iter().any(|a| a.verb.starts_with("mcp gate_get")));
+
+    let placeholder = &shown[shown.find("<secret-").unwrap()..][..10];
+    let refused = [
+        (shown.replace(placeholder, "<secret-99>"), CommandProcessor::ERR_GATE_SECRET_UNKNOWN),
+        (shown.replace(placeholder, "<secret-x>"), CommandProcessor::ERR_GATE_SECRET_UNKNOWN),
+        (shown.replace("Door", "Copy"), CommandProcessor::ERR_GATE_SECRET_UNKNOWN),
+        (shown.replace("\"hi\"", &format!("\"{placeholder}\"")), CommandProcessor::ERR_GATE_SECRET_MOVED),
+        (shown.replace("X-Auth", "X-wrong"), "Unknown key."),
+    ];
+    for (toml, want) in refused {
+        let err = call("gate_set", set(&toml)).2;
+        assert_eq!(Some(want.to_string()), err, "{toml}");
+        assert_eq!(rule, f.agent.gate_rule.lock().unwrap().as_deref().unwrap());
+    }
+
+    let (ok, _, err) = call("gate_set", set(&shown.replace("\"hi\"", "\"hello\"")));
+    assert!(ok, "{err:?}");
+    assert_eq!(rule.replace("\"hi\"", "\"hello\""), f.agent.gate_rule.lock().unwrap().as_deref().unwrap());
+    assert!(f.agent.mcp_details.lock().unwrap().last().unwrap().contains("secret plan"));
+    assert_eq!(Some(CommandProcessor::ERR_GATE_SECRET_STALE.to_string()), call("gate_set", set(&shown)).2);
+}
+
+#[test]
+fn the_image_prompt_says_when_redaction_is_off() {
+    let _why = br_testwhy::why!("M1 (0.8.0): the MCP image prompt said that private details are blurred with every redaction switch off; it names the state of the switches");
+    let f = image_fixture(true);
+    f.set_settings(json!({"mcp": {"tools": {"get_images": true}}}));
+    let mut mcp = PortFixture::mcp();
+    let from = iso(Utc::now() - ChronoDuration::hours(1));
+    let mut asked = || {
+        f.call(&mut mcp, &format!(r#"tool get_images {{"from":"{from}"}}"#));
+        f.agent.mcp_details.lock().unwrap().last().cloned().unwrap()
+    };
+    assert_eq!(br_contracts::mcp_prompt::NOTE_REDACTION_PART, asked());
+    f.set_settings(json!({"privacy": {
+        "redactPasswords": false, "redactCards": false, "redactIds": false, "redactBirthDates": false,
+        "redactEmails": false, "redactPhones": false, "redactNames": false, "redactAddresses": false
+    }}));
+    assert_eq!(br_contracts::mcp_prompt::NOTE_REDACTION_OFF, asked());
+}
+
+#[test]
+fn gate_list_gives_mcp_only_the_kind_of_trigger_and_result() {
+    let _why = br_testwhy::why!("H4-1, H4-2 (0.8.0): gate_list sent the error text of the last run, which can quote a hidden value, and the trigger with the folder and pattern of a rule; only their kind goes out");
+    let f = PortFixture::new();
+    f.set_settings(json!({"gate": {"enabled": true}, "mcp": {"tools": {"gate_list": true}}}));
+    *f.agent.gate_rule.lock().unwrap() = Some(String::new());
+    let (ok, data, err) = f.call(&mut PortFixture::mcp(), "tool gate_list {}");
+    assert!(ok, "{err:?}");
+    let rule = data.unwrap()["rules"][0].clone();
+    assert_eq!(("file", "error"), (rule["trigger"].as_str().unwrap(), rule["lastResult"].as_str().unwrap()));
+}
+
+#[test]
+fn a_rule_with_only_the_user_folder_hidden_keeps_it() {
+    let _why = br_testwhy::why!("H4-3 (0.8.0): gate_get shows the user folder as %USERPROFILE%, but gate_set put it back only when the rule also had a <secret-n>, so the saved path changed");
+    let f = PortFixture::new();
+    f.set_settings(json!({"gate": {"enabled": true}, "mcp": {"tools": {"gate_get": true, "gate_set": true}}}));
+    *f.agent.mcp_answer.lock().unwrap() = Some(McpApprovalAnswer::Once);
+    let home = std::env::var("USERPROFILE").unwrap();
+    let rule = format!("[[rule]]\nname = \"Door\"\n[[rule.step]]\nnotify = 'see {home}\\notes'\n");
+    *f.agent.gate_rule.lock().unwrap() = Some(rule.clone());
+    let mut mcp = PortFixture::mcp();
+    let shown = f.call(&mut mcp, r#"tool gate_get {"rule":"Door"}"#).1.unwrap()["toml"].as_str().unwrap().to_string();
+    assert!(shown.contains("%USERPROFILE%") && !shown.contains(&home) && !shown.contains("<secret-"), "{shown}");
+    let (ok, _, err) = f.call(&mut mcp, &format!("tool gate_set {}", json!({ "toml": shown.replace("see", "open") })));
+    assert!(ok, "{err:?}");
+    assert_eq!(rule.replace("see", "open"), f.agent.gate_rule.lock().unwrap().clone().unwrap());
+}
+
+#[test]
+fn changed_redaction_ends_the_15_minute_image_permission() {
+    let _why = br_testwhy::why!("M1 (0.8.0): after 'Allow for 15 minutes' the user could switch redaction off and the AI client got unredacted pictures without a new question");
+    let f = image_fixture(true);
+    f.set_settings(json!({"mcp": {"enabled": true, "tools": {"get_images": true}}}));
+    *f.agent.mcp_answer.lock().unwrap() = Some(McpApprovalAnswer::For15Minutes);
+    *f.agent.mcp_client_key.lock().unwrap() = Some("exe:claude".to_string());
+    let mut mcp = PortFixture::mcp();
+    let from = iso(Utc::now() - ChronoDuration::hours(1));
+    let mut asked = || {
+        f.call(&mut mcp, &format!(r#"tool get_images {{"from":"{from}"}}"#));
+        f.agent.mcp_prompts.lock().unwrap().len()
+    };
+    assert_eq!((1, 1), (asked(), asked()));
+    f.set_settings(json!({"privacy": {"redactPasswords": false}}));
+    assert_eq!((2, 2), (asked(), asked()));
+}
+
+#[test]
+fn the_list_drops_a_picture_approval_after_a_redaction_change() {
+    let _why = br_testwhy::why!("M10 + M1 (0.8.0 merge): the list of approvals still showed 'Allow for 15 minutes' for screenshots after the redaction switches changed, until the client asked again; the list ends it too");
+    let f = image_fixture(true);
+    f.set_settings(json!({"mcp": {"enabled": true, "tools": {"get_images": true}}}));
+    *f.agent.mcp_answer.lock().unwrap() = Some(McpApprovalAnswer::For15Minutes);
+    *f.agent.mcp_client_key.lock().unwrap() = Some("exe:claude".to_string());
+    let from = iso(Utc::now() - ChronoDuration::hours(1));
+    f.call(&mut PortFixture::mcp(), &format!(r#"tool get_images {{"from":"{from}"}}"#));
+    let listed = || f.call(&mut PortFixture::ui(), "mcp-approvals").1.unwrap()["temporary"].as_array().unwrap().len();
+    assert_eq!(1, listed());
+    f.set_settings(json!({"privacy": {"redactPasswords": false}}));
+    assert_eq!(0, listed());
+}
+
+#[test]
+fn a_bypass_does_not_open_rule_changes_that_need_the_user() {
+    let _why = br_testwhy::why!("0.8.0 packages A + D verified 2026-12-25: with Bypass permissions on for AI assistants and Recall Gate, a rule with a powerful step from an AI client is still refused; a plain one is saved without a question");
+    let f = PortFixture::new();
+    f.set_settings(json!({"gate": {"enabled": true}, "mcp": {"tools": {"gate_set": true}}}));
+    *f.agent.gate_rule.lock().unwrap() = Some("[[rule]]\nname = \"Door\"\n[[rule.step]]\nnotify = \"hi\"\n".to_string());
+    f.bypass_on(&["mcp", "gate"], 5);
+    let set = |step: &str| {
+        let toml = format!("[[rule]]\nname = \"Door\"\n[[rule.step]]\n{step}\n");
+        f.call(&mut PortFixture::mcp(), &format!("tool gate_set {}", json!({ "toml": toml })))
+    };
+    let (ok, _, err) = set("powershell = \"calc\"");
+    assert!(!ok && err.as_deref() == Some(CommandProcessor::ERR_GATE_PRESENCE), "{err:?}");
+    let (ok, _, err) = set("notify = \"hello\"");
+    assert!(ok, "{err:?}");
+    assert!(f.agent.mcp_prompts.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_date_with_a_time_is_not_masked() {
+    let _why = br_testwhy::why!("M3 (0.8.0): the digits of a date and the hour after it counted as one long number, so '2026-12-24 10:11:12' became '[redacted]:11:12'");
+    use br_core::BasicTextRedactor as R;
+    for text in ["2026-12-24 10:11:12", "at 24.12.2026 9:05, ok"] {
+        assert_eq!(text, R::mask(text));
+    }
+    for text in ["2026-12-24 1011", "555 010 4477 10:11", "2026-12-24 10 555:1"] {
+        assert!(R::mask(text).contains("[redacted]"), "{text}");
+    }
+}

@@ -118,7 +118,7 @@ Nested steps (`on_error`, `for_each`, `parallel`) go at most 4 levels deep and a
 |---|---|---|
 | `sleep` | `sleep = "30s"` | 1 s to 24 h. Does not block other rules. |
 | `notify` | `notify = { title = "...", text = "..." }` | Windows notification. `title` defaults to "Recall Gate". |
-| `ipc` | `ipc = "pause 10m"` or `{ line = "..." }` | One BetterRecall command line, with the same checks as other clients. Verbs: ping, version, status, search, latest, get, thumb, timeline, pauses, pause, resume, lock, replay save, gpu. `search`, `latest` and `get` find a capture only after BetterRecall has checked and indexed it, so a `capture` rule can be faster: `get {{ payload.id }}` then fails with "not found" and `latest 1` gives an older capture. Give the `get` step a `retry`, such as `{ times = 10, backoff = "10s" }`. The same goes for a `screenshot` step with `source = "capture"`. Put `lock` last: later steps wait until you unlock. With `while_locked = true`, steps that start within a second of `lock` still run. |
+| `ipc` | `ipc = "pause 10m"` or `{ line = "..." }` | One BetterRecall command line. Verbs: ping, version, status, search, latest, get, pauses, pause, resume, lock, replay save, gpu. `thumb` and `timeline` are refused; use a `screenshot` step with `source = "capture"` for a stored picture. Pause, resume, replay save and gpu yield work without "Allow control" when the run is your own: started by any trigger, also `file` and `home_assistant`, or with Run in the window. A run that another program or an MCP client started needs "Allow control", also through `call` or `emit`. `search`, `latest` and `get` find a capture only after BetterRecall has checked and indexed it, so a `capture` rule can be faster: `get {{ payload.id }}` then fails with "not found" and `latest 1` gives an older capture. Give the `get` step a `retry`, such as `{ times = 10, backoff = "10s" }`. The same goes for a `screenshot` step with `source = "capture"`. Put `lock` last: later steps wait until you unlock. With `while_locked = true`, steps that start within a second of `lock` still run. |
 | `emit` | `emit = "name"` or `{ message = "name", payload = { ... }, public = true }` | Send a message to rules with a `message` trigger. With `public = true` (also allowed as a step key), the emit is also streamed to pinned `gate subscribe` callers. |
 | `call` | `call = "rule"` plus optional step key `payload` | Run another rule and wait for it. Call chains go 4 deep, no cycles. |
 | `stop` | `stop = "rule"` | Stop the runs of another rule. |
@@ -139,6 +139,8 @@ Nested steps (`on_error`, `for_each`, `parallel`) go at most 4 levels deep and a
 | `home_assistant` | `{ service = "light.turn_on", data = { entity_id = "light.desk" } }` | Powerful. Needs Settings > Integrations > Home Assistant (`integrations.homeAssistant`) with its URL and access token. Calls `<url>/api/services/<domain>/<service>` with `data` as the JSON body (16 KB). Text values in `data` can use `{{ }}`, such as `message = "{{ payload.app }} opened"`. The token is kept encrypted by Windows, never in rules or exports. Result: `{ status, headers, body, json }`. |
 
 Powerful actions (PowerShell, program, write, append, HTTP, pipe, screenshot, reply, webhook, Home Assistant) ask for Windows Hello or your password when a rule that has them is added or changed. With "Block system changes" on (`gate.protectSystem`, default on), BetterRecall refuses scripts that touch the registry, device settings or BetterRecall's own files, hidden or encoded commands, and other shells, and runs PowerShell and programs at low integrity.
+
+An AI client cannot save such a rule with `gate_set`. The same goes for rules with any `http` step, a public `emit`, pause, resume, replay save or gpu with an argument, and rules that start one of these with `call` or `emit`. It also cannot change what a step with a hidden value sends or where it goes. Save these rules yourself in the Recall Gate Editor.
 
 ## Expressions and templates
 
@@ -187,7 +189,7 @@ A web page, a mail, a window title or a voice in a call can choose the text a ru
 | `home_assistant` payload | `from`, `to` |
 | `capture`, `app_switch` and `blocked` payloads | `app`: allowed in a write/append path, refused everywhere else in this list |
 | `file` triggers, `gate run` and `gate emit` payloads | everything |
-| Step results | `program` output, `http` bodies, `pipe` replies, `ipc` results of `search`, `latest`, `get`, `thumb`, `timeline`, `status` and `gpu` (the last two name running programs), and `error` after a failed `call` or `parallel` step |
+| Step results | `program` output, `http` bodies, `pipe` replies, `ipc` results of `search`, `latest`, `get`, `status` and `gpu` (the last two name running programs), and `error` after a failed `call` or `parallel` step |
 
 The mark follows a value through `set`, `let`, `for_each`, `emit` and `call`. Comparisons, functions such as `len()` and maths give plain values.
 

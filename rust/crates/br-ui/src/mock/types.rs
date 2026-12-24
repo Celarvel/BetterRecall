@@ -171,6 +171,7 @@ pub struct DescribePreview {
     pub width: u32,
     pub height: u32,
     pub redacted: bool,
+    pub redaction: br_contracts::mcp_prompt::RedactionLevel,
     pub capture_id: String,
     pub capture_title: String,
     pub capture_app: String,

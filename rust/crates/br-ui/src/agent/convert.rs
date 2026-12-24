@@ -418,6 +418,7 @@ pub fn to_ui_describe_preview(p: c::DescribePreview, capture_id: &str) -> ui::De
         width: p.width.max(0) as u32,
         height: p.height.max(0) as u32,
         redacted: p.redacted,
+        redaction: p.redaction,
         capture_id: capture_id.to_string(),
         capture_title: String::new(),
         capture_app: String::new(),
