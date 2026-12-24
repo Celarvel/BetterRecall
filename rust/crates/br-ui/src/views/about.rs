@@ -937,7 +937,7 @@ impl Render for AboutView {
                     .text_color(t.text_primary),
                 )
                 .when_some(err_msg, |col, msg| {
-                    col.child(caption(msg).text_color(t.system_critical))
+                    col.child(crate::fluent::controls::dialog_error(msg, &t))
                 })
                 .into_any_element();
 

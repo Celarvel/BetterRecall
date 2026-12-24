@@ -321,7 +321,7 @@ impl BypassFlow {
                 ))
             })
             .when_some(self.error.clone(), |d, e| {
-                d.child(caption(e).text_color(t.system_critical))
+                d.child(crate::fluent::controls::dialog_error(e, t))
             })
             .into_any_element();
         let on_cancel: crate::fluent::controls::DialogHandler = Rc::new(on_cancel);
