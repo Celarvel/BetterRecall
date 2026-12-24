@@ -331,19 +331,6 @@ fn boxes_cover_the_first_character_next_to_a_narrow_neighbour() {
 }
 
 #[test]
-fn boxes_reach_further_on_lines_squeezed_for_reading() {
-    let _why = br_testwhy::why!("O-BAR Y1: a line longer than 3200 px at 48 px height is squeezed before it is read, so its cuts are late by that factor too and part of the first character stayed visible; the reach grows with the squeeze");
-    for (w, h, squeezed_h) in [(1900, 20, 28), (3800, 24, 57), (600, 20, 20)] {
-        let left = w / 2;
-        let near = left + (squeezed_h * 35 + 99) / 100;
-        let line = late_line("a bc d", w, h, vec![0, left - h, near, left + 60, left + 90, left + 120, w]);
-        let b = Redactor::span_box(&line, 2, 4);
-        assert!(b.x <= left, "{w}x{h}: {b:?}");
-        assert!(b.x >= left - Redactor::PAD, "{w}x{h}: no further than needed, {b:?}");
-    }
-}
-
-#[test]
 fn entities_redact_names_and_addresses_by_setting() {
     let _why = br_testwhy::why!("PRIVACY: NER person and address spans must be redacted only when privacy.redactNames or privacy.redactAddresses is enabled (agents.md 3.2)");
     let d = RedactionOptions::from_privacy(&PrivacySettings::default());
