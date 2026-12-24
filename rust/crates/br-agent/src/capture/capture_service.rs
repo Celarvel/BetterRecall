@@ -1048,19 +1048,7 @@ impl CaptureService {
         if !unchecked.any() || !Self::text_masks_needed(&s) {
             return masks;
         }
-        // PRIVACY: when text masks are unchecked, fail closed by blacking out the whole desktop if foreground bounds are unavailable, or the foreground window on unchecked monitors.
-        let fg = WindowInspector::foreground_root();
-        if fg == 0 {
-            masks.push(Self::MASK_EVERYTHING);
-            return masks;
-        }
-        let Some(b) = WindowInspector::try_get_bounds(fg) else {
-            masks.push(Self::MASK_EVERYTHING);
-            return masks;
-        };
-        if self.foreground_on_unchecked_monitor(b, &unchecked) {
-            masks.push(b);
-        }
+        masks.extend(self.unread_rects(&unchecked));
         masks
     }
 
@@ -1078,23 +1066,18 @@ impl CaptureService {
             .collect()
     }
 
-    fn foreground_on_unchecked_monitor(&self, w: Rect, unchecked: &UncheckedMonitors) -> bool {
+    // PRIVACY: nothing on a screen counts as checked before it was read, not only the window in front (after a start or restart too).
+    fn unread_rects(&self, unchecked: &UncheckedMonitors) -> Vec<Rect> {
         let st = self.outputs.lock().unwrap_or_else(|e| e.into_inner());
         if st.outputs.is_empty() {
-            return true;
+            return vec![Self::MASK_EVERYTHING];
         }
-        for o in &st.outputs {
-            let i = o.info();
-            if w.left < i.left + i.width
-                && i.left < w.right
-                && w.top < i.top + i.height
-                && i.top < w.bottom
-                && unchecked.contains(i.index)
-            {
-                return true;
-            }
-        }
-        false
+        st.outputs
+            .iter()
+            .map(|o| o.info())
+            .filter(|i| unchecked.contains(i.index) && !unchecked.hidden.contains(&i.index))
+            .map(|i| Rect::new(i.left, i.top, i.left + i.width, i.top + i.height))
+            .collect()
     }
 
     fn no_windows_language(p: &KeyframePipeline, s: &Settings) -> bool {
