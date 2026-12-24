@@ -4669,7 +4669,7 @@ impl AgentHost {
             })
             .unwrap_or_default();
         let key = format!(
-            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}|{gpu_key}|{:?}|{:?}|{}|{}",
+            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}|{gpu_key}|{:?}|{:?}|{}|{}|{:?}",
             st.capturing,
             st.paused,
             st.pause_reason,
@@ -4682,7 +4682,8 @@ impl AgentHost {
             st.wgc_border,
             st.amd_ep,
             super::fallbacks::generation(),
-            st.excluded_visible
+            st.excluded_visible,
+            st.pause_detail
         );
         {
             let mut last = self
@@ -9191,7 +9192,7 @@ mod tray_text_tests {
 
     #[test]
     fn the_status_says_when_the_drive_is_nearly_full() {
-        let _why = br_testwhy::why!("Optiplex full drive 2026-12-24: with the free space check off a full drive dropped captures while Home said Capturing; the pause below 100 MB has its own detail in the status and its own tray text");
+        let _why = br_testwhy::why!("Optiplex full drive 2026-12-24: with the free space check off a full drive dropped captures while Home said Capturing; the pause below 100 MB has its own detail in the status and its own tray text, and a change from one storage reason to the other is sent to the window (review)");
         struct NoStore;
         impl StorageStore for NoStore {
             fn get_storage_use(&self) -> br_contracts::StorageUse {
@@ -9214,6 +9215,9 @@ mod tray_text_tests {
         );
         host.pause.clear("consent");
         host.pause.set("storage", None);
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let told = heard.clone();
+        let _listener = host.on_status_changed(Arc::new(move |s: &AgentStatus| told.lock().unwrap().push(s.pause_detail.clone())));
         for (min_free_gb, detail, line) in [
             (0, Some("drive-nearly-full"), "Paused: drive nearly full"),
             (1, None, "Paused: storage limit"),
@@ -9225,6 +9229,8 @@ mod tray_text_tests {
             *host.storage.lock().unwrap() = Some(guard);
             assert_eq!(detail, host.get_status().pause_detail.as_deref());
             assert_eq!(line, host.status_line());
+            host.raise_status(false);
+            assert_eq!(Some(&detail.map(str::to_string)), heard.lock().unwrap().last(), "the window hears of the new reason");
         }
         host.shutdown();
         let _ = std::fs::remove_dir_all(&home);
