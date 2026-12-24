@@ -1038,7 +1038,10 @@ impl Render for ChatPageView {
             }))
             .child(crate::views::bypass::page_frame(
                 &t,
-                false,
+                crate::views::bypass::feature_on(
+                    &self.agent.status(),
+                    &[br_contracts::bypass::BypassFeature::Ai, br_contracts::bypass::BypassFeature::AiImages],
+                ),
                 v_flex()
                     .size_full()
                     .min_h_0()

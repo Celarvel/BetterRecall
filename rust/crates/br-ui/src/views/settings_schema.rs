@@ -260,7 +260,7 @@ pub const PAGE_KEYS: &[(&str, &str)] = &[
     ("security.osIntegrity", "osIntegrity"),
     ("mcp.tools", "mcpTools"),
     ("mcp.fullImages", "mcpTools"),
-    ("security.bypass", "mcpTools"),
+    ("security.bypass", "security"),
     ("ipc.readClients", "ipc"),
     ("ipc.readBlocked", "ipc"),
     ("notifications.muted", "notifications"),
@@ -456,7 +456,14 @@ pub const PAGE_SEARCH: &[(&str, &str)] = &[
     ("bench", "benchmark, speed, recommended settings, NPU, GPU"),
     ("audit", "audit log, history of sends, assistants, MCP calls"),
     ("help", "user guide, report a problem, bug, feedback"),
-    ("mcpTools", "MCP tools, approvals, full images, bypass permissions"),
+    ("mcpTools", "MCP tools, approvals, full images"),
+    ("security", "bypass permissions, without asking, approval"),
+    ("ipc", "programs that may read your history, blocked programs, approval"),
+];
+
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("security.bypass", "Bypass permissions"),
+    ("ipc.readClients", "Programs that may read your history"),
 ];
 
 pub const SEARCH_MAX: usize = 8;
@@ -516,6 +523,13 @@ fn search_settings_in(
                 path: crumb_path(route),
                 score,
             });
+        }
+    }
+    for (key, label) in SECTIONS {
+        let score = search_score(&q, &[tr(label), label], &[key]);
+        if let (true, Some(sub)) = (score > 0, sub_of_key(key)) {
+            let route = SettingsRoute::Setting { sub, key };
+            hits.push(SearchHit { route, label: tr(label).to_string(), path: crumb_path(route), score });
         }
     }
     for s in SUB_CATEGORIES {
@@ -652,6 +666,9 @@ impl SettingDescriptor {
     }
 
     fn gate_open(&self, s: &Settings) -> bool {
+        if self.key == "ipc.allowClients" && s.integrations.local_api {
+            return true;
+        }
         let Some((gate_key, gate_val)) = self.enabled_when else {
             return true;
         };
@@ -1614,7 +1631,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "ipc.allowClients", group: "ipc", kind: SettingKind::StringList,
         label: "Allowed programs",
-        description: Some("Full paths. Empty allows any program running as you."),
+        description: Some("Full paths. These programs read without a question. When the list has entries, all other programs are refused. Empty: every program running as you can connect, and asks before it reads. The localhost API uses this list too."),
         min: None, max: None, choices: &[], warning: None,
         enabled_when: Some(("ipc.enabled", "true")),
     },
@@ -1770,6 +1787,12 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         key: "notifications.show.recallGate", group: "notifications", kind: SettingKind::Bool,
         label: "Recall Gate",
         description: Some("Rule notify steps, rules restored or set aside, blocked steps and rules waiting for unlock."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "notifications.show.bypassHint", group: "notifications", kind: SettingKind::Bool,
+        label: "A program asks often",
+        description: Some("You approved the same program 5 times in a minute. A click opens the choice to block it or to allow it for 5 minutes. Also says once that Bypass permissions replaced the old switches."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
@@ -3617,6 +3640,8 @@ mod tests {
                 "security.osIntegrity" | "mcp.tools" | "notifications.muted" => {
                     group_label(sub_of_key(key).unwrap()) == label
                 }
+                "security.bypass" => include_str!("bypass.rs").contains(&format!("tr(\"{label}\")")),
+                "ipc.readClients" | "ipc.readBlocked" => include_str!("program_access.rs").contains(&format!("\"{label}\"")),
                 "mcp.fullImages" => include_str!("mcp.rs").contains(&format!("\"{label}\"")),
                 "gate.outsideClients" => include_str!("settings.rs").contains(&format!("\"{label}\"")),
                 "developer.mode" => include_str!("about.rs").contains(&format!("\"{label}\"")),

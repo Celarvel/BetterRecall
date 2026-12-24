@@ -408,6 +408,8 @@ impl Default for CachedState {
                 amd_ep: None,
                 fallbacks: Vec::new(),
                 excluded_visible: false,
+                bypass: Vec::new(),
+                bypass_programs: Vec::new(),
             },
 
             has_status: false,
@@ -863,6 +865,29 @@ impl PipeAgent {
 impl Drop for PipeAgent {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct McpTemporaryList {
+    temporary: Vec<ui::McpTemporaryApproval>,
+}
+
+pub(super) fn bypass_on_line(features: &[c::bypass::BypassFeature], minutes: i64, long_confirmed: bool) -> String {
+    let ids: Vec<&str> = features.iter().map(|f| f.id()).collect();
+    format!(
+        "bypass {}",
+        serde_json::json!({ "features": ids, "minutes": minutes, "longConfirmed": long_confirmed })
+    )
+}
+
+impl PipeAgent {
+    fn access_unit(&self, line: &str) -> Result<(), AgentError> {
+        let ct = self.ct();
+        let res = WireAgentApi::new(&*self.main_client).gate_unit(line, &ct);
+        self.refresh_status();
+        res
     }
 }
 
@@ -1621,6 +1646,61 @@ impl AgentApi for PipeAgent {
         let ct = self.ct();
         WireAgentApi::new(&*self.main_client)
             .mcp_approvals(&format!("mcp-approvals remove {client}"), &ct)
+    }
+
+    fn mcp_temporary(&self) -> Result<Vec<ui::McpTemporaryApproval>, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client)
+            .read_as("mcp-approvals", &ct)
+            .map(|v: McpTemporaryList| v.temporary)
+    }
+
+    fn mcp_approval_end(&self, id: &str) -> Result<(), AgentError> {
+        self.access_unit(&format!("mcp-approvals end {id}"))
+    }
+
+    fn bypass_state(&self) -> Result<c::bypass::BypassState, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).read_as("bypass", &ct)
+    }
+
+    fn bypass_on(&self, features: &[c::bypass::BypassFeature], minutes: i64, long_confirmed: bool) -> Result<(), AgentError> {
+        self.access_unit(&bypass_on_line(features, minutes, long_confirmed))
+    }
+
+    fn bypass_off(&self, features: &[c::bypass::BypassFeature]) -> Result<(), AgentError> {
+        self.access_unit(&if features.is_empty() {
+            "bypass off all".to_string()
+        } else {
+            format!("bypass off {}", c::bypass::bypass_ids(features))
+        })
+    }
+
+    fn bypass_end(&self, program: &str) -> Result<(), AgentError> {
+        self.access_unit(&format!("bypass end {program}"))
+    }
+
+    fn program_ask(&self, id: &str) -> Result<c::bypass::ProgramAsk, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).read_as(&format!("program-ask {id}"), &ct)
+    }
+
+    fn program_ask_answer(&self, id: &str, allow: bool) -> Result<(), AgentError> {
+        self.access_unit(&format!("program-ask {id} {}", if allow { "allow" } else { "block" }))
+    }
+
+    fn read_access(&self) -> Result<ui::ReadAccessState, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).read_as("read-access", &ct)
+    }
+
+    fn read_access_change(&self, change: ui::ReadAccessChange, id: &str) -> Result<ui::ReadAccessState, AgentError> {
+        let ct = self.ct();
+        let line = format!("read-access {} {}", change.verb(), super::convert::one_line(id));
+        let res = WireAgentApi::new(&*self.main_client).read_as(&line, &ct);
+        let _ = self.refresh_settings();
+        self.refresh_status();
+        res
     }
 
     fn pauses(

@@ -17,6 +17,7 @@ mod motion;
 mod platform;
 mod presence;
 mod prompt_guard;
+mod program_ask;
 mod shot_prompt;
 mod theme;
 mod views;
@@ -147,6 +148,26 @@ fn start_mock(_args: &LaunchArgs, _cx: &mut App) -> Option<Arc<dyn AgentApi>> {
     None
 }
 
+#[cfg(mock_agent)]
+fn run_mock_prompt(args: &LaunchArgs) {
+    let (theme, accent) = (args.mock_theme.as_deref().unwrap_or(""), args.mock_accent.as_deref().unwrap_or(""));
+    let language = args.mock_lang.as_deref().unwrap_or("en");
+    if let Some(needs) = &args.mock_approval_prompt {
+        approval_prompt::run_mock(needs, theme, accent, language, args.mock_capturable);
+    }
+    if let Some(id) = &args.mock_program_ask {
+        let agent = MockAgent::new(args.mock_options());
+        let mut s = agent.settings();
+        s.ui.theme = theme.to_string();
+        s.ui.catppuccin_accent = accent.to_string();
+        s.ui.language = language.to_string();
+        if let Err(e) = agent.apply_settings(s) {
+            eprintln!("br-ui: --mock-theme rejected: {}", e.message);
+        }
+        program_ask::run(Arc::new(agent), id, args.mock_capturable);
+    }
+}
+
 fn main() {
     integrity_gate::enforce();
     if !std::env::args().any(|a| a == "--mock") {
@@ -160,10 +181,15 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some(shot_prompt::FLAG) {
         shot_prompt::run();
     }
+    if std::env::args().nth(1).as_deref() == Some(program_ask::FLAG) {
+        program_ask::run_live(&std::env::args().nth(2).unwrap_or_default());
+    }
     let args = LaunchArgs::parse_from_env();
     if let Some(build) = args.mock_build {
         views::edition::set_build_override(build);
     }
+    #[cfg(mock_agent)]
+    run_mock_prompt(&args);
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     let event_names = EventNames::for_current_home(args.mock);
 

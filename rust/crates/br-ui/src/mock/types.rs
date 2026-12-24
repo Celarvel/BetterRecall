@@ -588,6 +588,8 @@ pub struct AgentStatus {
     pub amd_ep: Option<br_contracts::AmdEpStatus>,
     pub fallbacks: Vec<br_contracts::ActiveFallback>,
     pub excluded_visible: bool,
+    pub bypass: Vec<br_contracts::bypass::BypassActive>,
+    pub bypass_programs: Vec<br_contracts::bypass::ProgramBypass>,
 }
 
 pub fn unchecked_drops_line(st: &AgentStatus) -> Option<String> {
@@ -1047,6 +1049,65 @@ pub struct McpStandingApproval {
     pub client: String,
     pub display: String,
     pub tools: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct McpTemporaryApproval {
+    pub id: String,
+    pub client: String,
+    pub display: String,
+    pub tool: String,
+    pub minutes_left: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReadAccessRow {
+    pub id: String,
+    pub name: String,
+    pub minutes_left: i64,
+    pub mcp: bool,
+    pub can_block: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BlockedProcess {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReadAccessState {
+    pub allowed: Vec<br_contracts::settings::ReadClient>,
+    pub blocked: Vec<br_contracts::settings::ReadClient>,
+    pub blocked_now: Vec<BlockedProcess>,
+    pub temporary: Vec<ReadAccessRow>,
+    pub denied: Vec<ReadAccessRow>,
+    pub waiting: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadAccessChange {
+    Allow,
+    Remove,
+    End,
+    Block,
+    Unblock,
+}
+
+impl ReadAccessChange {
+    pub fn verb(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Remove => "remove",
+            Self::End => "end",
+            Self::Block => "block",
+            Self::Unblock => "unblock",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]

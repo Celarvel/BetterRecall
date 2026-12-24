@@ -3,6 +3,7 @@
 
 pub mod about;
 pub mod bypass;
+pub mod program_access;
 pub mod audit;
 pub mod bench;
 pub mod capture_actions;

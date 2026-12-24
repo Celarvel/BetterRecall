@@ -7,14 +7,15 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use br_contracts::mcp_prompt::PromptText;
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
 use serde::Deserialize;
 
-use crate::fluent::controls::FluentButton;
+use crate::fluent::controls::{FluentButton, render_fluent_text_box};
 use crate::fluent::title_bar::{FLUENT_TITLE_BAR_HEIGHT, FluentTitleBar};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption, subtitle};
@@ -29,6 +30,7 @@ pub const ANSWER_IDS: [&str; 4] = ["once", "always", "15min", "deny"];
 const MAX_INPUT: u64 = 2 * 1024 * 1024;
 const MAX_TEXT: usize = 4096;
 const MAX_BODY: usize = 256 * 1024;
+const NAME: &str = "approval prompt";
 const WIDTH: f32 = 480.0;
 const BUTTON_H: f32 = 32.0;
 const BUTTON_GAP: f32 = 8.0;
@@ -50,6 +52,14 @@ pub struct PromptSpec {
     pub accent: String,
     pub language: String,
     pub text: Option<PromptText>,
+    pub keep_needs: KeepNeeds,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeepNeeds {
+    Nothing,
+    Hello,
+    Password,
 }
 
 #[derive(Deserialize)]
@@ -76,6 +86,8 @@ struct RawSpec {
     language: String,
     #[serde(default)]
     text: Option<PromptText>,
+    #[serde(default)]
+    keep_needs: Option<String>,
 }
 
 pub fn parse_spec(json: &str) -> Result<PromptSpec, String> {
@@ -107,6 +119,12 @@ pub fn parse_spec(json: &str) -> Result<PromptSpec, String> {
     if !(1_000..=300_000).contains(&raw.timeout_ms) {
         return Err("bad request: time limit".into());
     }
+    let keep_needs = match raw.keep_needs.as_deref() {
+        None => KeepNeeds::Nothing,
+        Some("hello") => KeepNeeds::Hello,
+        Some("password") => KeepNeeds::Password,
+        Some(other) => return Err(format!("bad request: keepNeeds {other:?}")),
+    };
     Ok(PromptSpec {
         main: raw.main,
         body: raw.body,
@@ -124,6 +142,7 @@ pub fn parse_spec(json: &str) -> Result<PromptSpec, String> {
         accent: raw.accent,
         language: raw.language,
         text: raw.text,
+        keep_needs,
     })
 }
 
@@ -170,6 +189,7 @@ pub fn window_height(spec: &PromptSpec) -> f32 {
     } else {
         lines(&spec.footer, 70) as f32 * 16.0 + 12.0
     };
+    let footer_h = footer_h + if spec.keep_needs == KeepNeeds::Hello { 28.0 } else { 0.0 };
     let content = FLUENT_TITLE_BAR_HEIGHT + 24.0 + heading + body_h + footer_h + 24.0;
     let rows = if stacked(spec) { spec.answers.len() as f32 } else { 1.0 };
     let buttons = 24.0 + rows * BUTTON_H + (rows - 1.0) * BUTTON_GAP + 24.0;
@@ -180,15 +200,82 @@ struct PromptView {
     spec: PromptSpec,
     deny_focus: FocusHandle,
     allow: AllowDelay,
+    pass_input: Entity<InputState>,
+    pass_open: bool,
+    _enter: Subscription,
 }
 
 impl PromptView {
-    fn new(spec: PromptSpec, cx: &mut Context<Self>) -> Self {
+    fn new(spec: PromptSpec, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let pass_input = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("Unlock password")));
+        let enter = cx.subscribe_in(&pass_input, window, |this, _, ev: &InputEvent, _, cx| match ev {
+            InputEvent::PressEnter { .. } => this.send_password(cx),
+            InputEvent::Change => cx.notify(),
+            _ => {}
+        });
         Self {
+            pass_input,
+            pass_open: false,
+            _enter: enter,
             spec,
             deny_focus: cx.focus_handle().tab_stop(true),
             allow: AllowDelay::default(),
         }
+    }
+
+    fn choose(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if id == "always" && self.spec.keep_needs == KeepNeeds::Password {
+            self.pass_open = true;
+            self.pass_input.update(cx, |i, cx| i.focus(window, cx));
+            cx.notify();
+        } else {
+            answer(id, cx);
+        }
+    }
+
+    // PRIVACY: the password goes only to the agent that started this window, over its own pipe; the agent checks it.
+    fn send_password(&mut self, cx: &mut Context<Self>) {
+        let pass = self.pass_input.read(cx).value().to_string();
+        if self.pass_open && self.allow.over() && !pass.is_empty() {
+            answer(&format!("always {pass}"), cx);
+        }
+    }
+
+    fn close_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pass_open = false;
+        self.pass_input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        window.focus(&self.deny_focus, cx);
+        cx.notify();
+    }
+
+    fn password_part(&self, t: &FluentTheme, window: &Window, cx: &mut Context<Self>) -> (AnyElement, AnyElement) {
+        let empty = self.pass_input.read(cx).value().is_empty();
+        let text = v_flex()
+            .gap(px(12.0))
+            .child(subtitle(tr("Confirm it is you")).text_color(t.text_primary))
+            .child(body(tr("Always allow needs your unlock password.")).text_color(t.text_primary))
+            .child(render_fluent_text_box("approval-password", &self.pass_input, false, true, None, window, cx))
+            .into_any_element();
+        let buttons = h_flex()
+            .w_full()
+            .gap(px(BUTTON_GAP))
+            .child(
+                div().flex_1().min_w_0().child(
+                    FluentButton::new("approval-password-ok")
+                        .label(tr("Always allow"))
+                        .disabled(empty || !self.allow.over())
+                        .on_click(cx.listener(|this, _, _, cx| this.send_password(cx))),
+                ),
+            )
+            .child(
+                div().flex_1().min_w_0().child(
+                    FluentButton::new("approval-password-back")
+                        .label(tr("Back"))
+                        .on_click(cx.listener(|this, _, window, cx| this.close_password(window, cx))),
+                ),
+            )
+            .into_any_element();
+        (text, buttons)
     }
 }
 
@@ -203,7 +290,7 @@ impl PromptWindow for PromptView {
 }
 
 impl Render for PromptView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
         let stack = stacked(&self.spec);
         let mut buttons = if stack { v_flex() } else { h_flex() }.w_full().gap(px(BUTTON_GAP));
@@ -211,7 +298,7 @@ impl Render for PromptView {
             let id: SharedString = a.id.clone().into();
             let mut b = FluentButton::new(("approval-answer", i))
                 .label(a.label.clone())
-                .on_click(move |_, _, cx| answer(&id, cx));
+                .on_click(cx.listener(move |this, _, window, cx| this.choose(&id, window, cx)));
             if a.id == "deny" {
                 b = b.accent().focus_handle(self.deny_focus.clone());
             } else {
@@ -226,17 +313,30 @@ impl Render for PromptView {
             .map(str::to_string)
             .filter(|p| !p.trim().is_empty())
             .collect();
+        let keep_hello = self.spec.keep_needs == KeepNeeds::Hello && self.spec.answers.iter().any(|a| a.id == "always");
+        let (password, buttons) = if self.pass_open {
+            let (text, buttons) = self.password_part(&t, window, cx);
+            (Some(text), buttons)
+        } else {
+            (None, buttons.into_any_element())
+        };
+        let question = password.is_none();
         v_flex()
             .id("approval-root")
             .size_full()
             .font(crate::i18n::ui_font())
             .when_some(t.root_bg(), |d, c| d.bg(c))
             .text_color(t.text_primary)
-            .on_key_down(|ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.key.as_str() == "escape" {
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key.as_str() != "escape" {
+                    return;
+                }
+                if this.pass_open {
+                    this.close_password(window, cx);
+                } else {
                     answer("deny", cx);
                 }
-            })
+            }))
             .child(FluentTitleBar::new("BetterRecall"))
             .child(motion::rise_in(
                 v_flex()
@@ -254,15 +354,21 @@ impl Render for PromptView {
                             .px(px(24.0))
                             .pb(px(24.0))
                             .gap(px(12.0))
-                            .child(subtitle(trf("{0}.", &[&self.spec.main])).text_color(t.text_primary))
-                            .children(paragraphs.into_iter().map(|p| {
+                            .children(password)
+                            .when(question, |d| {
+                                d.child(subtitle(trf("{0}.", &[&self.spec.main])).text_color(t.text_primary))
+                            })
+                            .children(paragraphs.into_iter().filter(|_| question).map(|p| {
                                 v_flex().gap(px(2.0)).children(
                                     p.split('\n')
                                         .map(|l| body(l.to_string()).text_color(t.text_primary))
                                         .collect::<Vec<_>>(),
                                 )
                             }))
-                            .when(!self.spec.footer.is_empty(), |d| {
+                            .when(question && keep_hello, |d| {
+                                d.child(caption(tr("Always allow needs Windows Hello.")).text_color(t.text_secondary))
+                            })
+                            .when(question && !self.spec.footer.is_empty(), |d| {
                                 d.child(caption(self.spec.footer.clone()).text_color(t.text_secondary))
                             }),
                     )
@@ -284,8 +390,38 @@ impl Render for PromptView {
 }
 
 pub fn run() -> ! {
-    let name = "approval prompt";
-    let spec = prompt_guard::read_request(name, MAX_INPUT, parse_spec);
+    show(prompt_guard::read_request(NAME, MAX_INPUT, parse_spec), false)
+}
+
+#[cfg(mock_agent)]
+pub fn run_mock(keep_needs: &str, theme: &str, accent: &str, language: &str, capturable: bool) -> ! {
+    let json = serde_json::json!({
+        "main": "claude.exe wants to read your history",
+        "body": "It can then search and read everything BetterRecall saved.\n\nC:\\Tools\\claude.exe, signed by Anthropic, PBC",
+        "footer": "No answer in 60 seconds counts as Don't allow.",
+        "answers": [
+            { "id": "15min", "label": "Allow for 15 minutes" },
+            { "id": "always", "label": "Always allow" },
+            { "id": "deny", "label": "Don't allow" }
+        ],
+        "timeoutMs": 60000,
+        "theme": theme,
+        "accent": accent,
+        "language": language,
+        "keepNeeds": keep_needs,
+        "text": {
+            "main": { "text": { "template": "{0} wants to read your history", "arg": "claude.exe" } },
+            "body": [
+                [{ "text": { "template": "It can then search and read everything BetterRecall saved.", "arg": null } }],
+                [{ "raw": "C:\\Tools\\claude.exe, signed by Anthropic, PBC" }]
+            ]
+        }
+    });
+    show(parse_spec(&json.to_string()).expect("mock prompt"), capturable)
+}
+
+fn show(spec: PromptSpec, capturable: bool) -> ! {
+    let name = NAME;
     i18n::set_current(i18n::resolve(&spec.language));
     let spec = translated(spec, |t| tr(t).to_string());
     let prompt = Prompt {
@@ -296,8 +432,9 @@ pub fn run() -> ! {
         timeout: Duration::from_millis(spec.timeout_ms),
         theme: spec.theme.clone(),
         accent: spec.accent.clone(),
+        capturable,
     };
-    prompt_guard::run(prompt, move |cx| PromptView::new(spec, cx))
+    prompt_guard::run(prompt, move |window, cx| PromptView::new(spec, window, cx))
 }
 
 #[cfg(test)]

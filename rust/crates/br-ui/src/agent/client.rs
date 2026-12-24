@@ -980,6 +980,12 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         })
     }
 
+    pub fn read_as<T: serde::de::DeserializeOwned>(&self, line: &str, ct: &CancelToken) -> Result<T, AgentError> {
+        self.client
+            .send(line, ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
     pub fn pauses(
         &self,
         from: DateTime<Utc>,

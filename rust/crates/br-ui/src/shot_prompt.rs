@@ -287,8 +287,9 @@ pub fn run() -> ! {
         timeout: Duration::from_millis(spec.timeout_ms),
         theme: spec.theme.clone(),
         accent: spec.accent.clone(),
+        capturable: false,
     };
-    prompt_guard::run(prompt, move |cx| ShotPromptView::new(spec, image, cx))
+    prompt_guard::run(prompt, move |_, cx| ShotPromptView::new(spec, image, cx))
 }
 
 #[cfg(test)]
