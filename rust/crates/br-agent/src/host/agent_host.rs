@@ -3354,7 +3354,7 @@ impl AgentHost {
                 }
             }
             "replay" => self.save_replay_from_hotkey(),
-            "panic" => self.panic_off_loop(format!("Press {}", self.settings().hotkeys.panic)),
+            "panic" => self.panic_off_loop(format!("Press {}", self.settings().hotkeys.panic), false),
             "timeline" => {
                 UiLauncher::start(&self.opt.install_dir, &["--page", "timeline"]);
             }
@@ -3385,20 +3385,20 @@ impl AgentHost {
             });
     }
 
-    fn panic_off_loop(self: &Arc<Self>, again: String) {
-        let act = self.panic_press(again);
+    fn panic_off_loop(self: &Arc<Self>, again: String, tray: bool) {
+        let act = self.panic_press(again, tray);
         let _ = thread::Builder::new().name("BetterRecall.Panic".to_string()).spawn(act);
     }
 
     // PRIVACY: hotkey, tray and Danger zone share these presses: the first locks at once, only a second one within the window deletes.
-    fn panic_press(self: &Arc<Self>, again: String) -> impl FnOnce() + Send + 'static {
+    fn panic_press(self: &Arc<Self>, again: String, tray: bool) -> impl FnOnce() + Send + 'static {
         let minutes = self.settings().privacy.panic_purge_minutes.max(0);
         let now = Instant::now();
-        let action = self
-            .panic_presses
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .press(now, minutes);
+        let (action, window) = {
+            let mut p = self.panic_presses.lock().unwrap_or_else(|e| e.into_inner());
+            let action = if tray { p.press_in_tray(now, minutes) } else { p.press(now, minutes) };
+            (action, p.window())
+        };
         AgentLog::info(&format!("panic press: {action:?}"));
         let me = self.clone();
         move || match action {
@@ -3411,11 +3411,11 @@ impl AgentHost {
                 me.panic_lock();
                 let text = format!(
                     "BetterRecall is locked. {again} again within {} seconds to delete the last {minutes} min.",
-                    PanicPresses::WINDOW.as_secs()
+                    window.as_secs()
                 );
                 me.panic_notify(&text);
                 me.panic_tip(&format!("BetterRecall: locked. {again} again to delete the last {minutes} min."));
-                me.panic_arm_timeout(now);
+                me.panic_arm_timeout(now, window);
             }
             PressAction::Purge => {
                 me.panic_lock();
@@ -3439,8 +3439,8 @@ impl AgentHost {
     }
 
     fn panic_armed(&self) -> bool {
-        let armed = self.panic_presses.lock().unwrap_or_else(|e| e.into_inner()).armed_at();
-        armed.is_some_and(|at| at.elapsed() <= PanicPresses::WINDOW)
+        let p = self.panic_presses.lock().unwrap_or_else(|e| e.into_inner());
+        p.armed_at().is_some_and(|at| at.elapsed() <= p.window())
     }
 
     fn tray_panic_text(&self) -> String {
@@ -3452,12 +3452,12 @@ impl AgentHost {
         }
     }
 
-    fn panic_arm_timeout(self: &Arc<Self>, armed: Instant) {
+    fn panic_arm_timeout(self: &Arc<Self>, armed: Instant, window: Duration) {
         let me = self.clone();
         let _ = thread::Builder::new()
             .name("BetterRecall.PanicWindow".to_string())
             .spawn(move || {
-                thread::sleep(PanicPresses::WINDOW);
+                thread::sleep(window);
                 let expired = me
                     .panic_presses
                     .lock()
@@ -3693,7 +3693,7 @@ impl AgentHost {
             TrayCommand::PauseUntilResume => self.pause(None, "user"),
             TrayCommand::Resume => self.resume("user"),
             TrayCommand::SaveReplay => self.save_replay_from_hotkey(),
-            TrayCommand::Panic => self.panic_off_loop("Choose Panic".to_string()),
+            TrayCommand::Panic => self.panic_off_loop("Choose Panic".to_string(), true),
             TrayCommand::Settings => {
                 UiLauncher::start(&self.opt.install_dir, &["--settings"]);
             }
@@ -7985,7 +7985,7 @@ impl AgentControl for AgentHost {
     fn panic(&self) {
         let me = self.weak_self.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
         match me {
-            Some(me) => me.panic_press("Choose Panic".to_string())(),
+            Some(me) => me.panic_press("Choose Panic".to_string(), false)(),
             None => self.panic_lock(),
         }
     }

@@ -14,19 +14,35 @@ pub enum PressAction {
 #[derive(Debug, Default)]
 pub struct PanicPresses {
     armed_at: Option<Instant>,
+    armed_in_tray: bool,
     purging: bool,
 }
 
 impl PanicPresses {
     pub const WINDOW: Duration = Duration::from_secs(10);
+    pub const TRAY_WINDOW: Duration = Duration::from_secs(30);
 
     // PRIVACY: First press locks at once; purging recent data requires a second press within WINDOW while purge_minutes > 0.
     pub fn press(&mut self, now: Instant, purge_minutes: i32) -> PressAction {
+        self.press_within(now, purge_minutes, false)
+    }
+
+    // PRIVACY: Windows covers the tray icon with the notification, so two tray choices may be further apart; the menu names the delete, and a key press keeps the short window.
+    pub fn press_in_tray(&mut self, now: Instant, purge_minutes: i32) -> PressAction {
+        self.press_within(now, purge_minutes, true)
+    }
+
+    pub fn window(&self) -> Duration {
+        if self.armed_in_tray { Self::TRAY_WINDOW } else { Self::WINDOW }
+    }
+
+    fn press_within(&mut self, now: Instant, purge_minutes: i32, tray: bool) -> PressAction {
+        let window = if tray { self.window() } else { Self::WINDOW };
         if self.purging {
             return PressAction::Ignore;
         }
         if let Some(at) = self.armed_at.take()
-            && now.saturating_duration_since(at) <= Self::WINDOW
+            && now.saturating_duration_since(at) <= window
             && purge_minutes > 0
         {
             self.purging = true;
@@ -34,6 +50,7 @@ impl PanicPresses {
         }
         if purge_minutes > 0 {
             self.armed_at = Some(now);
+            self.armed_in_tray = tray;
             PressAction::LockAndArm
         } else {
             PressAction::LockOnly
@@ -89,6 +106,25 @@ mod tests {
         assert_eq!(p.press(late, 5), PressAction::LockAndArm);
         assert_eq!(p.armed_at(), Some(late));
         assert_eq!(p.press(late + ms(500), 5), PressAction::Purge);
+    }
+
+    #[test]
+    fn only_two_tray_choices_get_the_longer_window_r5_9() {
+        let _why = br_testwhy::why!("0.8.0 r5 9: the notification covered the tray icon for part of the 10 s, so the second Panic in the tray came too late; two tray choices may be 30 s apart, a key press never");
+        let t0 = Instant::now();
+        let mut p = PanicPresses::default();
+        assert_eq!(p.press_in_tray(t0, 5), PressAction::LockAndArm);
+        assert_eq!(p.press_in_tray(t0 + ms(25_000), 5), PressAction::Purge);
+        p.purge_done();
+        assert_eq!(p.press_in_tray(t0, 5), PressAction::LockAndArm);
+        assert_eq!(p.press_in_tray(t0 + ms(30_100), 5), PressAction::LockAndArm);
+
+        let mut p = PanicPresses::default();
+        p.press_in_tray(t0, 5);
+        assert_eq!(p.press(t0 + ms(11_000), 5), PressAction::LockAndArm);
+        let mut p = PanicPresses::default();
+        p.press(t0, 5);
+        assert_eq!(p.press_in_tray(t0 + ms(11_000), 5), PressAction::LockAndArm);
     }
 
     #[test]
