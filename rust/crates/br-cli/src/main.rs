@@ -121,6 +121,10 @@ fn main() {
                     Ok(_) => Some(line),
                 }
             },
+            wait: &|| {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                !ct.is_cancelled()
+            },
             stdout: &mut stdout,
             stderr: &mut stderr,
             _marker: PhantomData,
