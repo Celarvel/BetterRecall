@@ -24,7 +24,7 @@ use crate::prompt_guard::{self, AllowDelay, Prompt, PromptWindow, answer};
 use crate::views::detail_pane::redaction_note;
 use crate::views::templates::{SharedImage, decode_wire_image};
 
-pub const FLAG: &str = "--shot-prompt";
+pub const FLAG: &str = br_contracts::InstallLayout::UI_SHOT_FLAG;
 
 const MAX_INPUT: u64 = 18 * 1024 * 1024;
 const MAX_TEXT: usize = 1024;

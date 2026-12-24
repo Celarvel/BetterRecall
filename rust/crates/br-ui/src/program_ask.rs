@@ -27,7 +27,7 @@ use crate::views::bypass::kinds_text;
 use crate::views::detail_pane::breakable;
 use crate::views::presence::{PresenceCall, PresencePrompt};
 
-pub const FLAG: &str = "--program-ask";
+pub const FLAG: &str = br_contracts::InstallLayout::UI_ASK_FLAG;
 
 const WIDTH: f32 = 480.0;
 const HEIGHT: f32 = 380.0;

@@ -25,7 +25,7 @@ use crate::mock::{AgentErrorKind, AgentErrors, friendly_error_text};
 use crate::motion;
 use crate::prompt_guard::{self, AllowDelay, Prompt, PromptWindow, answer};
 
-pub const FLAG: &str = "--approval-prompt";
+pub const FLAG: &str = br_contracts::InstallLayout::UI_APPROVAL_FLAG;
 
 pub const ANSWER_IDS: [&str; 4] = ["once", "always", "15min", "deny"];
 

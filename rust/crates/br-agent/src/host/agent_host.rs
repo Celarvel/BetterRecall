@@ -1980,12 +1980,16 @@ impl AgentHost {
             .filter(|&p| p != 0)
     }
 
+    fn is_side_window(&self, pid: u32) -> bool {
+        self.side_windows.holds(pid) || br_contracts::process_args::is_side_window(pid)
+    }
+
     pub(crate) fn memory_report_ui_pids(&self) -> Vec<u32> {
         let ui = *self.hello_owner.lock().unwrap_or_else(|e| e.into_inner());
         let owner = ui
             .filter(|&(h, p)| p > 0 && window_pid(h) == Some(p as u32))
             .map(|(_, p)| p as u32)
-            .filter(|&p| !self.side_windows.holds(p));
+            .filter(|&p| !self.is_side_window(p));
         let last = self.last_ui_pid.load(Ordering::Acquire);
         owner
             .or_else(|| (last != 0 && is_ui_process(last)).then_some(last))
@@ -7482,7 +7486,7 @@ impl AgentControl for AgentHost {
     }
 
     fn note_ui_pid(&self, pid: i32) {
-        if pid > 0 && !self.side_windows.holds(pid as u32) {
+        if pid > 0 && !self.is_side_window(pid as u32) {
             self.last_ui_pid.store(pid as u32, Ordering::Release);
         }
     }
@@ -7494,7 +7498,7 @@ impl AgentControl for AgentHost {
         if pid == 0
             || self.ui_tether.tracked() == pid
             || self.quit_requested_at.load(Ordering::Acquire) != 0
-            || self.side_windows.holds(pid)
+            || self.is_side_window(pid)
             || !is_ui_process(pid)
         {
             return;
