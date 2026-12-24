@@ -21,6 +21,8 @@ Once per worktree, before the first full build: `python Scripts/models/stage_gen
 
 Dev builds are unsigned and need no passphrase: `python Scripts/build_installer.py --dev` writes `BetterRecall-Setup-<version>-dev.exe` to `artifacts/release-dev`. Binaries built with `BR_DEV_BUILD=1` count as having the Developer Mode machine flag, and the agent turns on Developer Mode, sets the log level to Debug and turns off hiding BetterRecall's own windows from capture at every start. `--dev` refuses `--trust`, `--key` and `--sign`, and `release_keys.py sign` refuses `--dev`. Never publish a dev build.
 
+Before signing, build a hand-check build with `python Scripts/build_installer.py --handcheck` and test it. It is signed with the evaluation key of this PC, never updates itself and is never published. Install the signed release over it afterwards.
+
 Output in `artifacts\release\`: `BetterRecall-Setup-<version>.exe`, its notices file, `update.json` and two signatures of it:
 
 - `update.pq.sig.json`: hybrid signature (ECDSA P-256 + ML-DSA-65). Versions from 0.4.5 on need it.
