@@ -56,6 +56,19 @@ fn tools_list_follows_switches_and_off_tools_are_refused() {
 }
 
 #[test]
+fn resume_capture_after_the_panic_key_is_an_error() {
+    let _why = br_testwhy::why!("F6 0.8.0 Lite sandbox: resume_capture told the AI client that capture runs again although the pause after the panic key ends only with an unlock");
+    let f = PortFixture::new();
+    f.set_settings(json!({"mcp": {"tools": {"resume_capture": true}}}));
+    let mut mcp = PortFixture::mcp();
+    assert!(f.call(&mut mcp, "tool resume_capture {}").0);
+    f.agent.panic_paused.store(true, std::sync::atomic::Ordering::Release);
+    let (ok, _, err) = f.call(&mut mcp, "tool resume_capture {}");
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_RESUME_LOCKED, err.unwrap());
+}
+
+#[test]
 fn read_tools_on_the_store_with_period_limits() {
     let _why = br_testwhy::why!("documented: MCP read tools enforce valid period window bounds and return structured app_timeline/transcript results from the store (agents.md 3.4)");
     let f = PortFixture::new();

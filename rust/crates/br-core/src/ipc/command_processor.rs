@@ -468,6 +468,7 @@ impl CommandProcessor {
     pub const USAGE_LOGS_EXPORT: &'static str = "Usage: logs-export <json>";
     pub const ERR_LOCKED: &'static str = "Store is locked.";
     pub const ERR_NOT_OPEN: &'static str = "Store is not open.";
+    pub const ERR_RESUME_LOCKED: &'static str = "Still paused after the panic key. Unlock BetterRecall to resume.";
     pub const ERR_NOT_FOUND: &'static str = "Not found.";
     pub const ERR_INTERNAL: &'static str = "Internal error.";
     pub const ERR_DRIVE_FULL: &'static str = "Export failed: the drive is full.";
@@ -1568,6 +1569,9 @@ impl CommandProcessor {
                 } else {
                     "ipc"
                 });
+                if self.d.agent.is_panic_paused() {
+                    return Reply::err(Self::ERR_RESUME_LOCKED);
+                }
                 Reply::ok("null".to_string())
             }
             "purge" => self.purge(s, &args, raw_rest(line), ct),

@@ -6996,6 +6996,10 @@ impl AgentControl for AgentHost {
         self.raise_status(true);
     }
 
+    fn is_panic_paused(&self) -> bool {
+        self.pause.has("panic")
+    }
+
     fn is_unlocked(&self) -> bool {
         self.gate
             .is_ui_open(br_contracts::developer::effective_require_unlock(&self.settings()))

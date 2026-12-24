@@ -87,6 +87,9 @@ pub trait AgentControl: Send + Sync {
     fn get_status(&self) -> AgentStatus;
     fn pause(&self, duration: Option<Duration>, reason: &str);
     fn resume(&self, reason: &str);
+    fn is_panic_paused(&self) -> bool {
+        false
+    }
     fn gpu_request(&self, _seconds: Option<u64>, _by: &str) {}
     fn is_unlocked(&self) -> bool;
     fn is_unlocked_for_pipes(&self) -> bool {

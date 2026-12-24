@@ -326,6 +326,9 @@ impl CommandProcessor {
             "resume_capture" => {
                 self.d.agent.resume("mcp");
                 self.audit(s, &format!("mcp resume_capture ({label})"), 1, "");
+                if self.d.agent.is_panic_paused() {
+                    return Reply::err(Self::ERR_RESUME_LOCKED);
+                }
                 Ok(json!({ "paused": false }))
             }
             "pause_capture" => {
