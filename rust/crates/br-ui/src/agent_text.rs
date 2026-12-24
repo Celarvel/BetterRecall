@@ -5,10 +5,11 @@
 
 use crate::i18n::tr;
 
-const AGENT_TEXTS: [&str; 15] = [
+const AGENT_TEXTS: [&str; 16] = [
     "GitHub refused the request (rate limit). Try again later.",
     "No internet connection.",
     "This build cannot verify updates (it was built without the release key).",
+    "This is an evaluation build, so updates are off. Install a release to get updates.",
     "No update release found.",
     "No newer update is available.",
     "Search",

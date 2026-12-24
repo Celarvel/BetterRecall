@@ -54,6 +54,8 @@ const MAX_TRUST_STEPS_PER_CHECK: u64 = 64;
 
 pub const NO_KEY_REASON: &str =
     "This build cannot verify updates (it was built without the release key).";
+pub const EVAL_BUILD_REASON: &str =
+    "This is an evaluation build, so updates are off. Install a release to get updates.";
 pub const RATE_LIMIT_ERROR: &str = "GitHub refused the request (rate limit). Try again later.";
 pub const OFFLINE_ERROR: &str = "No internet connection.";
 
@@ -233,6 +235,21 @@ struct EffectiveConfig {
     now_override: Option<DateTime<Utc>>,
 }
 
+impl EffectiveConfig {
+    fn is_eval(&self) -> bool {
+        self.trust_root.as_ref().is_some_and(TrustRoot::is_eval)
+    }
+
+    fn install_refusal(&self) -> Option<&'static str> {
+        if self.trust_root.is_none() {
+            Some(NO_KEY_REASON)
+        } else {
+            self.is_eval().then_some(EVAL_BUILD_REASON)
+        }
+    }
+}
+
+#[derive(Default)]
 struct RuntimeState {
     state: String,
     error: Option<String>,
@@ -393,8 +410,8 @@ impl UpdateManager {
         *self.test_config.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
     }
 
-    pub fn has_trust_root(&self) -> bool {
-        self.effective_config().trust_root.is_some()
+    pub fn can_install(&self) -> bool {
+        self.effective_config().install_refusal().is_none()
     }
 
     pub fn cleanup_on_start(&self) {
@@ -487,6 +504,9 @@ impl UpdateManager {
             return Err(AgentError::Cancelled);
         }
         let cfg = self.effective_config();
+        if cfg.is_eval() {
+            return Err(AgentError::InvalidOperation(EVAL_BUILD_REASON.to_string()));
+        }
         let outcome = self.run_feed_check(&cfg, now, ct);
 
         let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
@@ -617,8 +637,8 @@ impl UpdateManager {
         ct: &CancelToken,
     ) -> Result<(), AgentError> {
         let cfg = self.effective_config();
-        if cfg.trust_root.is_none() {
-            return Err(AgentError::InvalidOperation(NO_KEY_REASON.to_string()));
+        if let Some(reason) = cfg.install_refusal() {
+            return Err(AgentError::InvalidOperation(reason.to_string()));
         }
         if self.models_downloading.load(Ordering::Acquire) {
             return Err(AgentError::InvalidOperation(
@@ -958,6 +978,9 @@ impl UpdateManager {
         let Some(ref v1) = cfg.trust_root else {
             return Err(AgentError::InvalidOperation(NO_KEY_REASON.to_string()));
         };
+        if v1.is_eval() {
+            return Err(AgentError::InvalidOperation(EVAL_BUILD_REASON.to_string()));
+        }
         if self.models_downloading.load(Ordering::Acquire) {
             return Err(AgentError::InvalidOperation(
                 CommandProcessor::ERR_MODELS_RUNNING_FOR_UPDATE.to_string(),
@@ -1239,7 +1262,7 @@ impl UpdateManager {
         auto_enabled: bool,
         ct: &CancelToken,
     ) -> AutoStepOutcome {
-        if !auto_enabled || !self.has_trust_root() || ct.is_cancelled() {
+        if !auto_enabled || !self.can_install() || ct.is_cancelled() {
             return AutoStepOutcome::Disabled;
         }
 
@@ -1407,12 +1430,10 @@ impl UpdateManager {
         auto_enabled: bool,
         now: DateTime<Utc>,
     ) -> UpdateStatus {
-        let can_install = cfg.trust_root.is_some();
-        let reason = if can_install {
-            None
-        } else {
-            Some(NO_KEY_REASON.to_string())
-        };
+        let reason = cfg.install_refusal().map(str::to_string);
+        let can_install = reason.is_none();
+        let no_updates = RuntimeState { state: "idle".to_string(), ..Default::default() };
+        let rt = if cfg.is_eval() { &no_updates } else { rt };
         let running = Version::parse(&cfg.current_version).ok();
         let latest_version = rt.persisted.latest.as_ref().map(|l| l.version.clone());
         let available = match (&running, &latest_version) {

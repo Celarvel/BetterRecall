@@ -3168,7 +3168,7 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
     // SAFETY: GetDpiForSystem queries the primary system DPI without preconditions.
     let sys_dpi = unsafe { GetDpiForSystem() }.max(96);
     let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
-    let title_w = to_wide_nul(strings::WINDOW_TITLE);
+    let title_w = to_wide_nul(&strings::window_title());
     let scale = sys_dpi as f32 / 96.0;
     let mut rc = RECT {
         left: 0,

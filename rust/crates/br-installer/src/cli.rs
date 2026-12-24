@@ -606,7 +606,7 @@ fn schedule_self_delete(temp_dir: &Path) {
 }
 
 pub(crate) fn show_message(text: &str, style: MESSAGEBOX_STYLE) {
-    let title: Vec<u16> = OsString::from(strings::WINDOW_TITLE)
+    let title: Vec<u16> = OsString::from(strings::window_title())
         .encode_wide()
         .chain(Some(0))
         .collect();
