@@ -2015,7 +2015,7 @@
  "Time": "時刻",
  "Time after BetterRecall is closed to the tray or minimized. Instant locks as soon as you close or minimize it. AI apps and scripts can go on reading while \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on.": "トレイへ格納または最小化してからの時間です。「即時」を選ぶと閉じた瞬間または最小化した瞬間にロックします。「BetterRecall の自動ロック中もスクリプト、MCP、Recall Gate の動作を継続」がオンの間、AI アプリとスクリプトは読み取りを続けられます。",
  "Time between keyframes while the screen changes.": "画面が変化している間のキーフレーム間隔です。",
- "Time with no mouse or keyboard input while a BetterRecall window is open, even behind other programs.": "BetterRecall ウィンドウが開いている状態 (他アプリの背面を含む) でマウスやキーボードの入力がない時間です。",
+ "Time with no mouse or keyboard input while a BetterRecall window is open, even behind other programs. AI apps and scripts can go on reading while \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on.": "BetterRecall ウィンドウが開いている状態 (他アプリの背面を含む) でマウスやキーボードの入力がない時間です。「BetterRecall の自動ロック中もスクリプト、MCP、Recall Gate の動作を継続」がオンの間、AI アプリとスクリプトは読み取りを続けられます。",
  "Time, app and site only": "時刻、アプリ、サイトのみ",
  "Timeline": "タイムライン",
  "Timeout": "タイムアウト",
