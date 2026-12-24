@@ -176,7 +176,7 @@ def extract():
                 call = re.search(r"([a-z_]+)!\(\s*$", before)
                 if call and call.group(1) in SKIP_CALLS:
                     continue
-                if re.search(r"\.(expect|id|key_context|on_action|with_id)\(\s*$|ElementId::", before):
+                if re.search(r"\.(expect|read_as|id|key_context|on_action|with_id)\(\s*$|ElementId::", before):
                     continue
                 if re.search(r"\bsend_(main|media)_raw\(\s*(&\s*format!\(\s*)?$", before):
                     continue

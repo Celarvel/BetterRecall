@@ -799,6 +799,33 @@ mod tests {
     }
 
     #[test]
+    fn an_edited_file_cannot_say_a_model_was_checked_h2() {
+        let _why = br_testwhy::why!("H2 review: a line in settings.json could claim that the Local AI model was checked and runs on this PC; it is put back at the next start, and the agent's own check is kept");
+        let home = temp_home("checked");
+        let kv = vault_with_key(&home);
+        let db = open_store(&home, &kv);
+        let store = SettingsStore::load(&home);
+        SettingsGuard::check_and_reconcile(&home, &kv, &store, Some(&db));
+        let mut s = store.current();
+        s.ai.local_checked_model = "my-alias http://127.0.0.1:11434".to_string();
+        fs::write(DataPaths::settings_file(&home), serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        let edited = SettingsStore::load(&home);
+        match SettingsGuard::check_and_reconcile(&home, &kv, &edited, Some(&db)) {
+            GuardCheckOutcome::Restored { keys, updated, .. } => {
+                assert_eq!(vec!["ai.localCheckedModel"], keys);
+                assert_eq!("", updated.ai.local_checked_model);
+            }
+            other => panic!("expected Restored, got {other:?}"),
+        }
+        SettingsGuard::confirm(&home, &kv, Some(&db), &s, &["ai.localCheckedModel"]).unwrap();
+        fs::write(DataPaths::settings_file(&home), serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        let checked = SettingsStore::load(&home);
+        assert_eq!(GuardCheckOutcome::Unchanged, SettingsGuard::check_and_reconcile(&home, &kv, &checked, Some(&db)));
+        drop(db);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
     fn tampered_file_exclude_own_windows_restored() {
         let _why = br_testwhy::why!("PRIVACY tag (settings_guard.rs): out-of-app weakening edits to guarded privacy keys are detected and restored on load (agents.md 3.4)");
         let home = temp_home("tamper");

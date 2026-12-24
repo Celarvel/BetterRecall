@@ -1374,6 +1374,7 @@ impl AgentHost {
                         on_battery: ctx.on_battery,
                         has_battery: ctx.has_battery,
                         bypass: bypass_line(&h.bypass_ends(), Local::now()),
+                        panic: h.tray_panic_text(),
                     }
                 } else {
                     MenuStateSnapshot {
@@ -1384,6 +1385,7 @@ impl AgentHost {
                         on_battery: false,
                         has_battery: false,
                         bypass: None,
+                        panic: "Panic: lock and clear memory".to_string(),
                     }
                 }
             }));
@@ -3258,6 +3260,11 @@ impl AgentHost {
         }
     }
 
+    fn at_storage_floor(&self) -> bool {
+        self.pause.has("storage")
+            && self.storage.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|g| g.at_floor())
+    }
+
     fn storage_check(&self) {
         let Some(_gate) = crate::util::try_lock_recover(&self.storage_gate, "storage_gate") else {
             return;
@@ -3291,18 +3298,7 @@ impl AgentHost {
             AgentLog::info("capture resumed: storage back within limits");
         }
         if d.notify {
-            let st = self.settings().storage;
-            let body = if d.why == "disk" {
-                format!(
-                    "Less than {} GB free on the data drive. Capture is paused until there is room.",
-                    st.min_free_gb
-                )
-            } else {
-                format!(
-                    "Stored captures reached {} GB. Capture is paused; raise the limit or turn on overwrite.",
-                    st.max_gb
-                )
-            };
+            let body = d.note(&self.settings().storage);
             self.notify(Notification::CapturePaused, "BetterRecall paused", &body, None);
         }
         self.raise_status(false);
@@ -3333,7 +3329,7 @@ impl AgentHost {
                 }
             }
             "replay" => self.save_replay_from_hotkey(),
-            "panic" => self.panic_hotkey(),
+            "panic" => self.panic_off_loop(format!("Press {}", self.settings().hotkeys.panic)),
             "timeline" => {
                 UiLauncher::start(&self.opt.install_dir, &["--page", "timeline"]);
             }
@@ -3364,16 +3360,14 @@ impl AgentHost {
             });
     }
 
-    fn panic_off_loop(self: &Arc<Self>) {
-        let me = self.clone();
-        let _ = thread::Builder::new()
-            .name("BetterRecall.Panic".to_string())
-            .spawn(move || me.panic());
+    fn panic_off_loop(self: &Arc<Self>, again: String) {
+        let act = self.panic_press(again);
+        let _ = thread::Builder::new().name("BetterRecall.Panic".to_string()).spawn(act);
     }
 
-    fn panic_hotkey(self: &Arc<Self>) {
-        let s = self.settings();
-        let minutes = s.privacy.panic_purge_minutes.max(0);
+    // PRIVACY: hotkey, tray and Danger zone share these presses: the first locks at once, only a second one within the window deletes.
+    fn panic_press(self: &Arc<Self>, again: String) -> impl FnOnce() + Send + 'static {
+        let minutes = self.settings().privacy.panic_purge_minutes.max(0);
         let now = Instant::now();
         let action = self
             .panic_presses
@@ -3382,39 +3376,55 @@ impl AgentHost {
             .press(now, minutes);
         AgentLog::info(&format!("panic press: {action:?}"));
         let me = self.clone();
-        let key = s.hotkeys.panic.clone();
-        let _ = thread::Builder::new()
-            .name("BetterRecall.Panic".to_string())
-            .spawn(move || match action {
-                PressAction::Ignore => {}
-                PressAction::LockOnly => {
-                    me.panic_lock();
-                    me.panic_notify("BetterRecall is locked. Memory flushed.");
-                }
-                PressAction::LockAndArm => {
-                    me.panic_lock();
-                    let text = format!(
-                        "BetterRecall is locked. Press {key} again within {} seconds to delete the last {minutes} min.",
-                        PanicPresses::WINDOW.as_secs()
-                    );
-                    me.panic_notify(&text);
-                    me.panic_tip(&format!(
-                        "BetterRecall: locked. Press {key} again to delete the last {minutes} min."
-                    ));
-                    me.panic_arm_timeout(now);
-                }
-                PressAction::Purge => {
-                    let (purged, text) = me.panic_purge(minutes, "Locked");
-                    me.panic_presses
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .purge_done();
-                    AgentLog::info(&format!("panic purge: {purged} rows"));
-                    me.panic_notify(&text);
-                    me.raise_status(true);
-                    me.panic_tip_restore();
-                }
-            });
+        move || match action {
+            PressAction::Ignore => me.panic_lock(),
+            PressAction::LockOnly => {
+                me.panic_lock();
+                me.panic_notify("BetterRecall is locked. Memory cleared.");
+            }
+            PressAction::LockAndArm => {
+                me.panic_lock();
+                let text = format!(
+                    "BetterRecall is locked. {again} again within {} seconds to delete the last {minutes} min.",
+                    PanicPresses::WINDOW.as_secs()
+                );
+                me.panic_notify(&text);
+                me.panic_tip(&format!("BetterRecall: locked. {again} again to delete the last {minutes} min."));
+                me.panic_arm_timeout(now);
+            }
+            PressAction::Purge => {
+                me.panic_lock();
+                let (purged, text) = me.panic_purge(minutes, "Locked");
+                me.panic_presses
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .purge_done();
+                AgentLog::info(&format!("panic purge: {purged} rows"));
+                me.panic_notify(&text);
+                me.raise_status(true);
+                me.panic_tip_restore();
+            }
+        }
+    }
+
+    // PRIVACY: a panic after an unlock is a first press again: it locks and deletes nothing.
+    fn end_panic(&self) {
+        self.pause.clear("panic");
+        self.panic_presses.lock().unwrap_or_else(|e| e.into_inner()).disarm();
+    }
+
+    fn panic_armed(&self) -> bool {
+        let armed = self.panic_presses.lock().unwrap_or_else(|e| e.into_inner()).armed_at();
+        armed.is_some_and(|at| at.elapsed() <= PanicPresses::WINDOW)
+    }
+
+    fn tray_panic_text(&self) -> String {
+        let minutes = self.settings().privacy.panic_purge_minutes;
+        if minutes > 0 && self.panic_armed() {
+            format!("Panic: delete the last {minutes} min")
+        } else {
+            "Panic: lock and clear memory".to_string()
+        }
     }
 
     fn panic_arm_timeout(self: &Arc<Self>, armed: Instant) {
@@ -3653,7 +3663,7 @@ impl AgentHost {
             TrayCommand::PauseUntilResume => self.pause(None, "user"),
             TrayCommand::Resume => self.resume("user"),
             TrayCommand::SaveReplay => self.save_replay_from_hotkey(),
-            TrayCommand::Panic => self.panic_off_loop(),
+            TrayCommand::Panic => self.panic_off_loop("Choose Panic".to_string()),
             TrayCommand::Settings => {
                 UiLauncher::start(&self.opt.install_dir, &["--settings"]);
             }
@@ -4595,12 +4605,7 @@ impl AgentHost {
     }
 
     fn status_tip(&self) -> Option<String> {
-        let armed = self
-            .panic_presses
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .armed_at();
-        if armed.is_some_and(|at| at.elapsed() <= PanicPresses::WINDOW) {
+        if self.panic_armed() {
             return None;
         }
         let bypass = bypass_until(&self.bypass_ends(), Local::now());
@@ -4685,6 +4690,7 @@ impl AgentHost {
             "panic" => "Paused after panic: unlock to resume".to_string(),
             "fullscreen" => "Paused: fullscreen".to_string(),
             "bench" => "Paused: testing this PC".to_string(),
+            "storage" if self.at_storage_floor() => "Paused: drive nearly full".to_string(),
             "storage" => "Paused: storage limit".to_string(),
             "mcp" => {
                 let by = self
@@ -4766,7 +4772,7 @@ impl AgentHost {
             })
             .unwrap_or_default();
         let key = format!(
-            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}|{gpu_key}|{:?}|{:?}|{}|{}|{:?}|{:?}",
+            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}|{gpu_key}|{:?}|{:?}|{}|{}|{:?}|{:?}|{:?}",
             st.capturing,
             st.paused,
             st.pause_reason,
@@ -4781,7 +4787,8 @@ impl AgentHost {
             super::fallbacks::generation(),
             st.excluded_visible,
             st.bypass,
-            st.bypass_programs
+            st.bypass_programs,
+            st.pause_detail
         );
         {
             let mut last = self
@@ -5253,6 +5260,8 @@ impl AgentHost {
             if self.keyframes().is_some_and(|k| k.entities_missing()) {
                 list.push("ner-unavailable".to_string());
             }
+        } else if ocr_off_warning(&s) {
+            list.push("ocr-off".to_string());
         }
         if self.core.keys().tpm_key_at_risk() {
             list.push("tpm-key-at-risk".to_string());
@@ -7250,6 +7259,8 @@ impl AgentControl for AgentHost {
                     "Paused by {}",
                     self.mcp_paused_by.lock().unwrap_or_else(|e| e.into_inner())
                 ))
+            } else if self.at_storage_floor() {
+                Some(br_contracts::StorageSettings::FLOOR_PAUSE_DETAIL.to_string())
             } else {
                 None
             },
@@ -7282,6 +7293,8 @@ impl AgentControl for AgentHost {
             excluded_visible: self.capture().is_some_and(|c| c.excluded_visible()),
             bypass: Some(self.core.settings().bypass().active()).filter(|b| !b.is_empty()),
             bypass_programs: Some(self.core.settings().bypass().programs()).filter(|b| !b.is_empty()),
+            gate_programs: self.gate_rt().is_some_and(|g| g.runs_programs()),
+            network_folder: network_folder_key(&s).map(str::to_string),
         }
     }
 
@@ -7476,7 +7489,7 @@ impl AgentControl for AgentHost {
         if !br_contracts::developer::effective_require_unlock(&s) {
             self.gate.release_user_lock();
             if !self.core.keys().needs_passphrase() {
-                self.pause.clear("panic");
+                self.end_panic();
             }
             self.save_holds();
             self.raise_status(true);
@@ -7501,7 +7514,7 @@ impl AgentControl for AgentHost {
                 .gate
                 .open_since(locks, s.security.unlock_timeout_min, ui_relock(&s))
             {
-                self.pause.clear("panic");
+                self.end_panic();
                 self.save_holds();
             } else {
                 AgentLog::info("unlock: BetterRecall was locked meanwhile and stays locked");
@@ -7825,7 +7838,7 @@ impl AgentControl for AgentHost {
         {
             return false;
         }
-        self.pause.clear("panic");
+        self.end_panic();
         self.save_holds();
         self.raise_status(true);
         true
@@ -7931,16 +7944,11 @@ impl AgentControl for AgentHost {
     }
 
     fn panic(&self) {
-        let sw = Instant::now();
-        self.panic_lock();
-        let minutes = self.settings().privacy.panic_purge_minutes.max(0);
-        let (purged, text) = self.panic_purge(minutes, "Memory flushed");
-        AgentLog::info(&format!(
-            "panic flush in {} ms, purged {purged} rows",
-            sw.elapsed().as_millis()
-        ));
-        self.panic_notify(&text);
-        self.raise_status(true);
+        let me = self.weak_self.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
+        match me {
+            Some(me) => me.panic_press("Choose Panic".to_string())(),
+            None => self.panic_lock(),
+        }
     }
 
     fn bench(&self, ct: &CancelToken) -> Result<BenchResult, AgentError> {
@@ -8603,6 +8611,17 @@ pub fn ocr_missing_warning(not_installed: bool, s: &Settings) -> bool {
     not_installed && ocr_failure_drops_keyframes(s)
 }
 
+fn network_folder_key(s: &Settings) -> Option<&'static str> {
+    let away = crate::host::gate::engine::on_network_drive;
+    if s.gate.enabled && s.gate.write_folders.iter().any(|f| away(f)) {
+        Some("gate.writeFolders")
+    } else if s.replay.enabled && !s.replay.encrypt_exports && away(&s.replay.export_dir) {
+        Some("replay.exportDir")
+    } else {
+        None
+    }
+}
+
 fn replay_failed_note(e: &AgentError) -> &str {
     match e {
         AgentError::InvalidOperation(m) => m,
@@ -8616,6 +8635,15 @@ fn replay_off_note(edition: &str) -> (&'static str, &'static str) {
     } else {
         ("Instant replay is off. You can turn it on in Settings.", "settings:replay")
     }
+}
+
+// PRIVACY: with text recognition switched off, screens are saved with readable private text, so the user must see it while a text redaction is on. No warning when every text redaction is off, because that is the user's choice.
+pub fn ocr_off_warning(s: &Settings) -> bool {
+    s.capture.consented
+        && s.capture.enabled
+        && !s.ocr.enabled
+        && (s.keyframes.enabled || s.replay.enabled)
+        && ocr_failure_drops_keyframes(s)
 }
 
 pub fn ocr_failure_warning_code(s: &Settings) -> &'static str {
@@ -8849,6 +8877,30 @@ mod ocr_alert_tests {
         s.privacy.redact_names = false;
         s.privacy.redact_addresses = false;
         s
+    }
+
+    #[test]
+    fn text_recognition_off_warns_only_while_private_text_is_saved_m7() {
+        let _why = br_testwhy::why!("M7: with text recognition switched off, card numbers were saved readable and no page said so; a warning shows while capture is allowed and on and a text redaction is on, and not when the user turned every text redaction off");
+        let mut s = settings_no_redact();
+        s.privacy.redact_cards = true;
+        s.capture.consented = true;
+        assert!(!ocr_off_warning(&s), "text recognition is on");
+        s.ocr.enabled = false;
+        assert!(ocr_off_warning(&s));
+        s.capture.enabled = false;
+        assert!(!ocr_off_warning(&s), "capture is off");
+        s.capture.enabled = true;
+        s.capture.consented = false;
+        assert!(!ocr_off_warning(&s), "no consent yet");
+        s.capture.consented = true;
+        s.keyframes.enabled = false;
+        s.replay.enabled = false;
+        assert!(!ocr_off_warning(&s), "no picture is saved");
+        s.replay.enabled = true;
+        assert!(ocr_off_warning(&s));
+        s.privacy.redact_cards = false;
+        assert!(!ocr_off_warning(&s), "redaction is off on purpose");
     }
 
     #[test]
@@ -9328,6 +9380,154 @@ mod tray_text_tests {
         assert_eq!(b"new".to_vec(), std::fs::read(&path).unwrap());
         assert_eq!(1, host.list_replays().iter().filter(|c| c.id == id).count());
         assert_eq!(3, host.list_replays().len());
+        host.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_status_says_when_the_drive_is_nearly_full() {
+        let _why = br_testwhy::why!("Optiplex full drive 2026-12-24: with the free space check off a full drive dropped captures while Home said Capturing; the pause below 100 MB has its own detail in the status and its own tray text, and a change from one storage reason to the other is sent to the window (review)");
+        struct NoStore;
+        impl StorageStore for NoStore {
+            fn get_storage_use(&self) -> br_contracts::StorageUse {
+                br_contracts::StorageUse { file_bytes: 0, free_bytes: 0 }
+            }
+            fn delete_for_space(&self, _batch: i32) -> i32 {
+                0
+            }
+        }
+        let base = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let home = base.join(format!("floor-status-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let core = CoreHost::create_with_hello_probe(
+            br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() },
+            false,
+        );
+        let host = AgentHost::new(
+            core,
+            AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false },
+        );
+        host.pause.clear("consent");
+        host.pause.set("storage", None);
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let told = heard.clone();
+        let _listener = host.on_status_changed(Arc::new(move |s: &AgentStatus| told.lock().unwrap().push(s.pause_detail.clone())));
+        for (min_free_gb, detail, line) in [
+            (0, Some("drive-nearly-full"), "Paused: drive nearly full"),
+            (1, None, "Paused: storage limit"),
+        ] {
+            let mut s = Settings::default();
+            s.storage.min_free_gb = min_free_gb;
+            let guard = Arc::new(StorageGuard::new(|| Some(Arc::new(NoStore) as Arc<dyn StorageStore>), move || s.clone(), || Some(0)));
+            assert!(guard.check().pause);
+            *host.storage.lock().unwrap() = Some(guard);
+            assert_eq!(detail, host.get_status().pause_detail.as_deref());
+            assert_eq!(line, host.status_line());
+            host.raise_status(false);
+            assert_eq!(Some(&detail.map(str::to_string)), heard.lock().unwrap().last(), "the window hears of the new reason");
+        }
+        host.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_panic_after_an_unlock_locks_and_deletes_nothing_m9() {
+        let _why = br_testwhy::why!("M9 review: Panic, unlock and Panic again within 10 seconds deleted the last minutes, did not lock and let capture go on while the notification said Locked; an unlock ends the first press, and the press that deletes locks first");
+        let base = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let home = base.join(format!("panic-unlock-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let core = CoreHost::create_with_hello_probe(
+            br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() },
+            false,
+        );
+        assert_eq!(None, core.settings().try_update(&serde_json::json!({"privacy": {"panicPurgeMinutes": 5}})));
+        let host = AgentHost::new(
+            core,
+            AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false },
+        );
+        let owed = || host.owed_purges.lock().unwrap().len();
+        let locked = || host.gate.is_user_locked() && host.pause.has("panic");
+        AgentControl::panic(&*host);
+        AgentControl::open_read_gate(&*host);
+        assert!(!locked());
+        AgentControl::panic(&*host);
+        assert!(locked() && owed() == 0, "a first press again");
+        host.gate.release_user_lock();
+        host.pause.clear("panic");
+        AgentControl::panic(&*host);
+        assert!(locked() && owed() == 1, "the press that deletes locks too");
+        host.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_panic_during_a_delete_still_locks_m9() {
+        let _why = br_testwhy::why!("M9 review: a Panic press while the delete of an earlier one was running did nothing, so after an unlock BetterRecall stayed open; it locks and starts no second delete");
+        let base = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let home = base.join(format!("panic-during-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let core = CoreHost::create_with_hello_probe(
+            br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() },
+            false,
+        );
+        assert_eq!(None, core.settings().try_update(&serde_json::json!({"privacy": {"panicPurgeMinutes": 5}})));
+        let host = AgentHost::new(
+            core,
+            AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false },
+        );
+        {
+            let mut p = host.panic_presses.lock().unwrap();
+            p.press(Instant::now(), 5);
+            assert_eq!(PressAction::Purge, p.press(Instant::now(), 5));
+        }
+        AgentControl::open_read_gate(&*host);
+        AgentControl::panic(&*host);
+        assert!(host.gate.is_user_locked() && host.pause.has("panic"));
+        assert_eq!(0, host.owed_purges.lock().unwrap().len(), "no second delete");
+        host.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn network_folders_are_reported_h1() {
+        let _why = br_testwhy::why!("H1: rules and unencrypted replays could be saved to a network folder while the no-network guarantee read On; the agent names the setting that does it");
+        let mut s = Settings::default();
+        s.replay.enabled = true;
+        s.gate.write_folders = vec![r"C:\Out".to_string(), r"\\server\share".to_string()];
+        assert_eq!(None, network_folder_key(&s), "Recall Gate is off");
+        s.gate.enabled = true;
+        assert_eq!(Some("gate.writeFolders"), network_folder_key(&s));
+        s.gate.write_folders.pop();
+        s.replay.export_dir = r"\\server\share".to_string();
+        s.replay.encrypt_exports = true;
+        assert_eq!(None, network_folder_key(&s), "encrypted replays do not use this folder");
+        s.replay.encrypt_exports = false;
+        assert_eq!(Some("replay.exportDir"), network_folder_key(&s));
+    }
+
+    #[test]
+    fn panic_from_the_tray_or_danger_zone_deletes_only_on_the_second_press_m9() {
+        let _why = br_testwhy::why!("M9: one click on Panic in the tray or Danger zone deleted the last minutes at once, the key needs two presses; every way now shares the presses of the key, and the first one still locks at once");
+        let base = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let home = base.join(format!("panic-two-steps-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let core = CoreHost::create_with_hello_probe(
+            br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() },
+            false,
+        );
+        assert_eq!(None, core.settings().try_update(&serde_json::json!({"privacy": {"panicPurgeMinutes": 5}})));
+        let host = AgentHost::new(
+            core,
+            AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false },
+        );
+        let owed = || host.owed_purges.lock().unwrap().len();
+        assert_eq!("Panic: lock and clear memory", host.tray_panic_text());
+        AgentControl::panic(&*host);
+        assert!(host.gate.is_user_locked() && host.pause.has("panic"));
+        assert_eq!(0, owed(), "nothing is deleted yet");
+        assert_eq!("Panic: delete the last 5 min", host.tray_panic_text());
+        AgentControl::panic(&*host);
+        assert_eq!(1, owed(), "the delete waits for the store, which is closed here");
         host.shutdown();
         let _ = std::fs::remove_dir_all(&home);
     }

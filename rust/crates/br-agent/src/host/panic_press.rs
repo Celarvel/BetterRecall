@@ -53,6 +53,10 @@ impl PanicPresses {
         }
     }
 
+    pub fn disarm(&mut self) {
+        self.armed_at = None;
+    }
+
     pub fn armed_at(&self) -> Option<Instant> {
         self.armed_at
     }

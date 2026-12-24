@@ -947,6 +947,7 @@ impl MainShell {
             }
         } else {
             self.explicit_unlock_overlay = false;
+            self.danger_view.update(cx, |d, _| d.end_panic_ask());
             self.unlock_view.update(cx, |v, cx| v.wipe_inputs(window, cx));
             self.close_recovery(window, cx);
             self.reload_active_data_page(window, cx);
@@ -1947,6 +1948,7 @@ impl Render for MainShell {
         }
         let show_banners = !self.show_intro_wizard && self.active_page != Page::Consent;
         let win_build = crate::views::edition::build();
+        let (storage_title, storage_text) = crate::mock::types::storage_bar_texts(&st);
         let show_storage_bar = storage_paused && !self.storage_bar_closed && show_banners;
         let store_reason = st
             .pause_reason
@@ -2137,6 +2139,21 @@ impl Render for MainShell {
                     tr("Cancel test"),
                     cx.listener(|this, _, _window, cx| this.cancel_bench(cx)),
                 );
+                d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
+            })
+            .when_some(self.danger_view.read(cx).panic_ask(), |d, minutes| {
+                let danger = self.danger_view.clone();
+                let bar = FluentInfoBar::new(
+                    "main-panic-bar",
+                    InfoBarSeverity::Warning,
+                    tr("BetterRecall is locked"),
+                    trf("Delete the last {0} minutes as well? Nothing is deleted if you do not answer within 10 seconds.", &[&minutes]),
+                )
+                .closable(false)
+                .available_width(bar_avail_w)
+                .action(tr("Delete"), move |_, window, cx| {
+                    danger.update(cx, |v, cx| v.run_panic(window, cx));
+                });
                 d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
             })
             .when_some(
@@ -2553,8 +2570,8 @@ impl Render for MainShell {
                         FluentInfoBar::new(
                             "main-storage-bar",
                             InfoBarSeverity::Warning,
-                            tr("Capture is paused: storage limit"),
-                            tr("Free up space on the data drive, raise the maximum size, or turn on Overwrite oldest."),
+                            storage_title,
+                            storage_text,
                         )
                         .closable(true)
                         .available_width(bar_avail_w)
@@ -3496,6 +3513,12 @@ pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
                 true,
                 false,
             ),
+            "ocr-off" => (
+                tr("Private text is saved readable").to_string(),
+                tr("Text recognition is off, so BetterRecall cannot find card numbers and other private text on screen. They stay readable in what it saves. Only password boxes in the active window can still be hidden. Turn it on in Settings > Capture & Search > Text recognition.").to_string(),
+                false,
+                false,
+            ),
             "ocr-missing-saving" => (
                 tr("Screens are saved without text redaction").to_string(),
                 crate::views::protections::no_reader_text(false, true, true).to_string(),
@@ -3706,6 +3729,17 @@ fn bench_question_shown(asks: bool, locked: bool, other_dialog: bool) -> bool {
 #[cfg(test)]
 mod warning_banner_tests {
     use super::*;
+
+    #[test]
+    fn text_recognition_off_has_its_own_banner_m7() {
+        let _why = br_testwhy::why!("M7: with text recognition switched off no page said that card numbers are saved readable; the banner says it, can be closed because off is a choice, and offers no retry");
+        let b = banners(&["ocr-off".to_string()]);
+        assert_eq!(1, b.len());
+        assert_eq!("Private text is saved readable", b[0].title);
+        assert!(b[0].message.contains("card numbers") && b[0].message.contains("password boxes"));
+        assert!(b[0].severity == InfoBarSeverity::Warning && b[0].closable && !b[0].can_reset);
+        assert!(!is_text_recognition_warning("ocr-off"));
+    }
 
     #[test]
     fn restored_settings_are_named_as_in_settings() {

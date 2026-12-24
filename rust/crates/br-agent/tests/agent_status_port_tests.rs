@@ -184,6 +184,26 @@ fn pause_sets_user_paused_and_resume_clears_it() {
 }
 
 #[test]
+fn a_pause_does_not_end_the_text_recognition_off_warning_m7() {
+    let _why = br_testwhy::why!("M7 review: the warning ended with every pause, so a banner that the user had closed came back after each pause longer than 60 seconds; it stays reported while capture is paused");
+    let dir = TempDir::new("ocr-off-pause");
+    let settings = json!({ "capture": { "consented": true, "enabled": true }, "ocr": { "enabled": false }, "privacy": { "redactCards": true } });
+    std::fs::write(dir.path().join("settings.json"), settings.to_string()).unwrap();
+    let (core, agent, _proc) = make_agent(&dir);
+    let reported = || agent.get_status().warnings.unwrap_or_default().contains(&"ocr-off".to_string());
+
+    assert!(reported());
+    agent.pause_controller().set("user", None);
+    assert!(agent.get_status().paused);
+    assert!(reported(), "paused");
+    agent.pause_controller().clear("user");
+    assert!(reported(), "resumed");
+
+    agent.shutdown();
+    core.shutdown();
+}
+
+#[test]
 fn storage_paused_status_mapping_reports_paused_with_reason_storage() {
     let _why = br_testwhy::why!("documented: storage pause sets paused=true, capturing=false, userPaused=false, and pauseReason=storage in AgentStatus (930ba66, agents.md 2.2)");
     let dir = TempDir::new("storage-paused");

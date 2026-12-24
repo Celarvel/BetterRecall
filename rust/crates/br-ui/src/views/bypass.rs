@@ -154,9 +154,10 @@ pub fn banner_message(active: &[BypassActive], programs: &[ProgramBypass], now: 
 }
 
 fn guarantee_note(s: &Settings) -> Option<&'static str> {
-    let mcp = s.mcp.enabled;
-    let cloud = s.ai.enabled && crate::mock::ai_ends_guarantee(&s.ai);
-    match (mcp, cloud) {
+    use crate::views::notices::{DataExit, data_exits};
+    let exits = data_exits(s, Default::default());
+    let cloud = exits.iter().any(|e| matches!(e, DataExit::CloudAi | DataExit::LocalCloudModel));
+    match (exits.contains(&DataExit::Mcp), cloud) {
         (true, true) => Some(tr("The no-network guarantee is already off, because MCP and cloud AI are on.")),
         (true, false) => Some(tr("The no-network guarantee is already off, because MCP is on.")),
         (false, true) => Some(tr("The no-network guarantee is already off, because cloud AI is on.")),

@@ -2,7 +2,7 @@
 // Copyright (c) Celarvel
 
 //! WinUI 3 `DangerZonePage.xaml(.cs)` port + sweep finding S8-6:
-//! - Panic flush, Export captures, Delete a time range, Delete one app, Delete everything.
+//! - Panic, Export captures, Delete a time range, Delete one app, Delete everything.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -151,6 +151,7 @@ pub struct DangerZoneView {
     on_wipe_cancelled: Option<DangerStatusCb>,
     wipe_only: bool,
     panic_busy: bool,
+    panic_ask: Option<(std::time::Instant, i32)>,
     result_bar: Option<(InfoBarSeverity, String)>,
     all_bar: Option<(InfoBarSeverity, String)>,
     result_action: Option<(String, DangerResultAction)>,
@@ -228,6 +229,7 @@ impl DangerZoneView {
             on_status_changed,
             on_wipe_cancelled,
             panic_busy: false,
+            panic_ask: None,
             wipe_only: false,
             result_bar: None,
             all_bar: None,
@@ -745,21 +747,34 @@ impl DangerZoneView {
         cx.notify();
     }
 
-    fn run_panic_flush(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn panic_ask(&self) -> Option<i32> {
+        self.panic_ask.map(|(_, minutes)| minutes)
+    }
+
+    pub fn end_panic_ask(&mut self) {
+        self.panic_ask = None;
+    }
+
+    pub fn run_panic(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.panic_busy {
             return;
         }
         self.panic_busy = true;
         cx.notify();
         let agent = self.agent.clone();
+        let minutes = agent.settings().privacy.panic_purge_minutes;
+        let asked = std::time::Instant::now();
+        let ask = (self.panic_ask.take().is_none() && minutes > 0).then_some((asked, minutes));
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx.background_spawn(async move { agent.panic_flush() }).await;
+            let armed = ask.is_some() && res.is_ok();
             let _ = weak.update_in(cx, |this, window, cx| {
                 this.panic_busy = false;
                 match res {
                     Ok(()) => {
+                        this.panic_ask = ask;
                         this.result_bar =
-                            Some((InfoBarSeverity::Success, tr("Panic flush done.").to_string()));
+                            Some((InfoBarSeverity::Success, tr("Locked and memory cleared.").to_string()));
                         (this.on_status_changed)(window, cx);
                     }
                     Err(e) => {
@@ -768,6 +783,16 @@ impl DangerZoneView {
                 }
                 cx.notify();
             });
+            if armed {
+                cx.background_executor().timer(std::time::Duration::from_secs(10).saturating_sub(asked.elapsed())).await;
+                let _ = weak.update_in(cx, |this, window, cx| {
+                    if this.panic_ask.is_some_and(|(at, _)| at == asked) {
+                        this.panic_ask = None;
+                        (this.on_status_changed)(window, cx);
+                        cx.notify();
+                    }
+                });
+            }
         })
         .detach();
     }
@@ -1377,7 +1402,7 @@ impl Render for DangerZoneView {
                                                     .min_w_0()
                                                     .gap(px(2.0))
                                                     .child(
-                                                        body_strong(tr("Panic flush"))
+                                                        body_strong(tr("Panic"))
                                                             .text_color(t.text_primary),
                                                     )
                                                     .child(
@@ -1388,10 +1413,10 @@ impl Render for DangerZoneView {
                                             .child(
                                                 FluentButton::new("danger-panic-btn")
                                                     .danger()
-                                                    .label(tr("Panic flush now"))
+                                                    .label(tr("Panic now"))
                                                     .disabled(self.panic_busy)
                                                     .on_click(cx.listener(|this, _, window, cx| {
-                                                        this.run_panic_flush(window, cx);
+                                                        this.run_panic(window, cx);
                                                     })),
                                             ),
                                     ),

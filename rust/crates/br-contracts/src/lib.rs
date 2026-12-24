@@ -91,7 +91,7 @@ pub use performance::{
 };
 pub use pipe_open::open_pipe;
 pub use privacy_guard::{
-    KEY_PROTECTION, UNLOCK_METHOD, apply_guarded_key, extract_guarded_values, guarded_key_label,
+    KEY_PROTECTION, LOCAL_CHECKED_MODEL, UNLOCK_METHOD, apply_guarded_key, extract_guarded_values, guarded_key_label,
     guarded_key_names, guarded_keys, key_protection_weaker, restore_weakened_keys, restore_weakened_keys_trusting, weakened_keys,
 };
 pub use settings::{

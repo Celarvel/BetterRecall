@@ -1218,6 +1218,7 @@ impl AgentApi for MockAgent {
             excluded_visible: false,
             bypass: st.access.active(now),
             bypass_programs: st.access.programs(now),
+            exits: Default::default(),
         }
     }
 
@@ -1428,6 +1429,10 @@ impl AgentApi for MockAgent {
             "gate.screenshotsOutConfirm" => s.gate.screenshots_out_confirm = value,
             "integrations.http" => s.integrations.http = value,
             "notifications.quietFullscreen" => s.notifications.quiet_fullscreen = value,
+            "notifications.show.replaySaved" => {
+                s.replay.notify = value;
+                s.notifications.set_on("replaySaved", value);
+            }
             k if k.starts_with("notifications.show.") => {
                 s.notifications.set_on(&k["notifications.show.".len()..], value);
             }
@@ -3093,9 +3098,9 @@ impl AgentApi for MockAgent {
             server: "Ollama".to_string(),
             version: "0.12.3".to_string(),
             models: vec![
-                LocalAiModel { id: "llama3.2:3b".to_string(), vision: false, leaves_pc: false },
-                LocalAiModel { id: "gemma3:4b".to_string(), vision: true, leaves_pc: false },
-                LocalAiModel { id: "gpt-oss:120b-cloud".to_string(), vision: false, leaves_pc: true },
+                LocalAiModel { id: "llama3.2:3b".to_string(), vision: false, leaves_pc: false, runs_here: true },
+                LocalAiModel { id: "gemma3:4b".to_string(), vision: true, leaves_pc: false, runs_here: true },
+                LocalAiModel { id: "gpt-oss:120b-cloud".to_string(), vision: false, leaves_pc: true, runs_here: false },
             ],
         })
     }
@@ -3116,7 +3121,7 @@ impl AgentApi for MockAgent {
         if request.is_empty() {
             return Err(AgentError::server("Describe what you want the AI to create or change."));
         }
-        let placeholders = ai.rule_placeholders || ai.provider != "local";
+        let placeholders = br_contracts::AiDefaults::rule_placeholders(&ai);
         let red = br_core::ai::rule_assist::redact_for_send(
             name,
             rule,

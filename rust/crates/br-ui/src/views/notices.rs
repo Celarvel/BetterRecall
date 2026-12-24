@@ -7,6 +7,7 @@ use std::sync::{Mutex, PoisonError};
 use chrono::{DateTime, Duration, Utc};
 
 use crate::i18n::tr;
+use crate::mock::types::AgentExits;
 use crate::mock::{AgentApi, AgentError, Settings};
 
 pub const SNOOZE_DAYS: i64 = 30;
@@ -47,9 +48,14 @@ pub enum DataExit {
     Integrations,
     LocalApi,
     Screenshots,
+    Mcp,
+    Ipc,
+    GatePrograms,
+    NetworkFolder,
 }
 
-pub fn data_exits(s: &Settings) -> Vec<DataExit> {
+// PRIVACY: the only list of ways out of this PC; the guarantee card, its banners and the protections list all read it.
+pub fn data_exits(s: &Settings, agent: AgentExits) -> Vec<DataExit> {
     [
         (DataExit::CloudAi, crate::mock::ai_ends_guarantee(&s.ai)),
         (DataExit::LocalCloudModel, crate::mock::local_ai_in_cloud(&s.ai)),
@@ -57,27 +63,32 @@ pub fn data_exits(s: &Settings) -> Vec<DataExit> {
         (DataExit::Integrations, integrations_reach_network(s)),
         (DataExit::LocalApi, local_api_on(s)),
         (DataExit::Screenshots, screenshots_reach_network(s)),
+        (DataExit::Mcp, s.mcp.enabled),
+        (DataExit::Ipc, s.ipc.enabled),
+        (DataExit::GatePrograms, s.gate.enabled && agent.gate_programs),
+        (DataExit::NetworkFolder, agent.network_folder.is_some()),
     ]
     .into_iter()
     .filter_map(|(exit, on)| on.then_some(exit))
     .collect()
 }
 
-// PRIVACY: Local AI and MCP clients are separate programs that can send on what they read, so neither counts as staying on this PC.
-pub fn captures_stay_here(s: &Settings) -> bool {
-    !s.ai.enabled && !s.mcp.enabled && data_exits(s).is_empty()
+// PRIVACY: Local AI is a separate program that can send on what it gets, so it does not count as staying on this PC.
+pub fn captures_stay_here(s: &Settings, agent: AgentExits) -> bool {
+    !s.ai.enabled && data_exits(s, agent).is_empty()
 }
 
 pub fn guarantee_notice_id(s: &Settings) -> Option<String> {
-    let reasons: String = data_exits(s)
+    let reasons: String = data_exits(s, AgentExits::default())
         .into_iter()
-        .map(|e| match e {
-            DataExit::CloudAi => 'c',
-            DataExit::LocalCloudModel => 'm',
-            DataExit::GateHosts => 'g',
-            DataExit::Integrations => 'i',
-            DataExit::LocalApi => 'l',
-            DataExit::Screenshots => 's',
+        .filter_map(|e| match e {
+            DataExit::CloudAi => Some('c'),
+            DataExit::LocalCloudModel => Some('m'),
+            DataExit::GateHosts => Some('g'),
+            DataExit::Integrations => Some('i'),
+            DataExit::LocalApi => Some('l'),
+            DataExit::Screenshots => Some('s'),
+            DataExit::Mcp | DataExit::Ipc | DataExit::GatePrograms | DataExit::NetworkFolder => None,
         })
         .collect();
     (!reasons.is_empty()).then(|| format!("nonet{reasons}"))
@@ -85,37 +96,47 @@ pub fn guarantee_notice_id(s: &Settings) -> Option<String> {
 
 pub struct GuaranteeStatus {
     pub on: bool,
-    pub lines: Vec<&'static str>,
-    pub group: &'static str,
+    pub lines: Vec<(&'static str, &'static str)>,
 }
 
-pub fn guarantee_status(s: &Settings) -> GuaranteeStatus {
-    let exits = data_exits(s);
+pub fn guarantee_status(s: &Settings, agent: AgentExits) -> GuaranteeStatus {
+    let exits = data_exits(s, agent);
     let shots = exits.contains(&DataExit::Screenshots);
-    let off: Vec<(&'static str, &'static str)> = exits
+    let mut off: Vec<(&'static str, &'static str)> = exits
         .iter()
         .filter(|e| !(shots && **e == DataExit::GateHosts))
         .map(|e| match e {
             DataExit::CloudAi => (tr("Off: cloud AI is on"), "ai"),
             DataExit::LocalCloudModel => (tr("Off: the Local AI model runs in the cloud"), "ai"),
-            DataExit::Screenshots => (tr("Off: Recall Gate can send screenshots to the internet"), "gate"),
-            DataExit::GateHosts => (tr("Off: Recall Gate can reach the internet"), "integrations"),
+            DataExit::Screenshots => (tr("Off: Recall Gate can send screenshots to other hosts"), "gate"),
+            DataExit::GateHosts => (tr("Off: Recall Gate can reach other hosts"), "integrations"),
             DataExit::Integrations => (tr("Off: integrations can reach the network"), "integrations"),
             DataExit::LocalApi => (tr("Off: the localhost API is on"), "integrations"),
+            DataExit::Mcp => (tr("Off: AI assistants (MCP) are allowed"), "mcp.enabled"),
+            DataExit::Ipc => (tr("Off: scripts (IPC) are allowed"), "ipc.enabled"),
+            DataExit::GatePrograms => (tr("Off: Recall Gate rules run programs or scripts"), "gate"),
+            DataExit::NetworkFolder => {
+                (tr("Off: files can be saved to a network folder"), agent.network_folder.unwrap_or("gate.writeFolders"))
+            }
         })
         .collect();
-    match off.first() {
-        Some((_, group)) => GuaranteeStatus { on: false, group, lines: off.iter().map(|(l, _)| *l).collect() },
-        None => GuaranteeStatus {
-            on: true,
-            group: "privacy",
-            lines: vec![if s.update.auto {
-                tr("On, except updates and model downloads")
-            } else {
-                tr("On, except model downloads")
-            }],
-        },
+    if s.ai.enabled && br_contracts::AiDefaults::unchecked(&s.ai) {
+        let line = if br_contracts::AiDefaults::unconfirmed(&s.ai) {
+            tr("Not confirmed: your AI server does not say where this model runs.")
+        } else {
+            tr("Not checked: your Local AI model may run in the cloud. Use Check connection in Settings.")
+        };
+        off.push((line, "ai"));
     }
+    if !off.is_empty() {
+        return GuaranteeStatus { on: false, lines: off };
+    }
+    let line = if s.update.auto {
+        tr("On, except updates and model downloads")
+    } else {
+        tr("On, except model downloads")
+    };
+    GuaranteeStatus { on: true, lines: vec![(line, "privacy")] }
 }
 
 pub fn gate_reaches_internet(s: &Settings) -> bool {
@@ -179,15 +200,21 @@ mod tests {
         s.ai.enabled = true;
         s.ai.provider = "local".to_string();
         s.ai.model = "qwen3:8b".to_string();
-        assert!(guarantee_status(&s).on);
+        let st = guarantee_status(&s, AgentExits::default());
+        assert!(!st.on && st.lines[0].0.starts_with("Not checked") && st.lines[0].1 == "ai", "H2 review: nobody asked the server yet");
+        s.ai.local_checked_model = br_contracts::AiDefaults::unconfirmed_mark(&s.ai.model, &br_contracts::AiDefaults::effective_endpoint(&s.ai));
+        let st = guarantee_status(&s, AgentExits::default());
+        assert!(!st.on && st.lines[0].0.starts_with("Not confirmed"), "H2 review: asked, but the server does not say");
+        s.ai.local_checked_model = br_contracts::AiDefaults::checked_mark(&s.ai.model, &br_contracts::AiDefaults::effective_endpoint(&s.ai));
+        assert!(guarantee_status(&s, AgentExits::default()).on);
         assert_eq!(guarantee_notice_id(&s), None);
         s.ai.model = "gpt-oss:120b-cloud".to_string();
-        let st = guarantee_status(&s);
+        let st = guarantee_status(&s, AgentExits::default());
         assert!(!st.on);
-        assert_eq!(st.group, "ai");
+        assert_eq!(st.lines[0].1, "ai");
         assert_eq!(guarantee_notice_id(&s).as_deref(), Some("nonetm"));
         s.ai.enabled = false;
-        assert!(guarantee_status(&s).on);
+        assert!(guarantee_status(&s, AgentExits::default()).on);
     }
 
     #[test]
@@ -206,5 +233,42 @@ mod tests {
         });
         let hidden = agent.settings().ui.notices_hidden;
         assert!(ids.iter().all(|id| notice_is_hidden(&hidden, id)), "{hidden}");
+    }
+
+    #[test]
+    fn every_way_out_ends_the_guarantee_h1() {
+        let _why = br_testwhy::why!("H1: the no-network guarantee read On while AI assistants (MCP), scripts (IPC), programs in rules or a network folder could take captures out; each ends it now, opens its own setting, ends the promise that captures stay here, and brings back no banner the user closed");
+        let base = Settings::default();
+        let none = AgentExits::default();
+        assert!(guarantee_status(&base, none).on && captures_stay_here(&base, none));
+        let mut gate = base.clone();
+        gate.gate.enabled = true;
+        let mut mcp = base.clone();
+        mcp.mcp.enabled = true;
+        let mut ipc = base.clone();
+        ipc.ipc.enabled = true;
+        let programs = AgentExits { gate_programs: true, ..none };
+        let folder = |key| AgentExits { network_folder: Some(key), ..none };
+        for (s, agent, key) in [
+            (&mcp, none, "mcp.enabled"),
+            (&ipc, none, "ipc.enabled"),
+            (&gate, programs, "gate"),
+            (&gate, folder("gate.writeFolders"), "gate.writeFolders"),
+            (&base, folder("replay.exportDir"), "replay.exportDir"),
+        ] {
+            let st = guarantee_status(s, agent);
+            assert!(!st.on && st.lines.len() == 1 && st.lines[0].1 == key, "{key}");
+            assert!(!captures_stay_here(s, agent), "{key}");
+            assert_eq!(None, guarantee_notice_id(s), "{key}");
+        }
+        assert!(guarantee_status(&base, programs).on, "Recall Gate is off");
+        assert!(guarantee_status(&gate, none).on);
+        let mut all = mcp.clone();
+        all.ipc.enabled = true;
+        all.ai.enabled = true;
+        all.ai.provider = "gemini".to_string();
+        let to: Vec<_> = guarantee_status(&all, none).lines.iter().map(|l| l.1).collect();
+        assert_eq!(vec!["ai", "mcp.enabled", "ipc.enabled"], to, "one Open button for each reason");
+        assert_eq!(Some("nonetc"), guarantee_notice_id(&all).as_deref());
     }
 }

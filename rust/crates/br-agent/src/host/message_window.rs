@@ -133,6 +133,7 @@ pub struct MenuStateSnapshot {
     pub on_battery: bool,
     pub has_battery: bool,
     pub bypass: Option<String>,
+    pub panic: String,
 }
 
 type InvokeFn = Box<dyn FnOnce() + Send + 'static>;
@@ -771,6 +772,7 @@ fn show_menu(inner: &WindowInner) {
                 on_battery: false,
                 has_battery: false,
                 bypass: None,
+                panic: "Panic: lock and clear memory".to_string(),
             })
     };
     // SAFETY: CreatePopupMenu takes no arguments and returns an owned HMENU destroyed below.
@@ -804,7 +806,7 @@ fn show_menu(inner: &WindowInner) {
         MF_STRING | MF_GRAYED
     };
     append(replay_flags, TrayCommand::SaveReplay as usize, Some("Save replay"));
-    append(MF_STRING, TrayCommand::Panic as usize, Some("Panic: flush memory now"));
+    append(MF_STRING, TrayCommand::Panic as usize, Some(&state.panic));
     // SAFETY: CreatePopupMenu returns an owned submenu HMENU whose ownership transfers to menu via MF_POPUP below.
     if let Ok(sub) = unsafe { CreatePopupMenu() } {
         let active_mode = br_contracts::performance::PerfMode::parse(&state.perf_mode);

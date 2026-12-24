@@ -17,6 +17,8 @@ use crate::settings::{AiDefaults, AiShare, ReadClient, Settings};
 pub const KEY_PROTECTION: &str = "security.keyProtection";
 pub const UNLOCK_METHOD: &str = "security.unlockMethod";
 
+pub const LOCAL_CHECKED_MODEL: &str = "ai.localCheckedModel";
+
 struct Guarded {
     key: &'static str,
     get: fn(&Settings) -> Value,
@@ -97,6 +99,8 @@ static GUARDED: &[Guarded] = &[
     guarded!("ai.endpoint", ai.endpoint, whole ai_endpoint_changed),
     guarded!("ai.provider", ai.provider, whole ai_provider_changed),
     guarded!("ai.localVision", ai.local_vision, on),
+    guarded!("ai.localCloudModel", ai.local_cloud_model, whole ai_cloud_mark_dropped),
+    guarded!("ai.localCheckedModel", ai.local_checked_model, whole ai_checked_mark_added),
     guarded!("ai.rulePlaceholders", ai.rule_placeholders, off),
     guarded!("ipc.enabled", ipc.enabled, on),
     guarded!("ipc.allowControl", ipc.allow_control, on),
@@ -190,6 +194,7 @@ pub fn guarded_key_label(key: &str) -> Option<&'static str> {
         "ai.endpoint" => "Endpoint",
         "ai.provider" => "Provider",
         "ai.localVision" => "Local model can read images",
+        "ai.localCloudModel" | LOCAL_CHECKED_MODEL => "Model",
         "ai.rulePlaceholders" => "Hide secrets in rules sent to Local AI",
         "ipc.enabled" => "Allow scripts (IPC)",
         "ipc.allowControl" => "Allow pause and resume",
@@ -314,6 +319,19 @@ fn ai_endpoint_changed(old: &Settings, new: &Settings) -> bool {
 
 fn ai_provider_changed(old: &Settings, new: &Settings) -> bool {
     new.ai.enabled && !new.ai.provider.eq_ignore_ascii_case(&old.ai.provider)
+}
+
+fn ai_checked_mark_added(old: &Settings, new: &Settings) -> bool {
+    let mark = &new.ai.local_checked_model;
+    *mark != old.ai.local_checked_model && !mark.is_empty() && !mark.starts_with('?')
+}
+
+fn ai_cloud_mark_dropped(old: &Settings, new: &Settings) -> bool {
+    AiDefaults::is_local(&new.ai)
+        && old.ai.model.trim() == new.ai.model.trim()
+        && AiDefaults::effective_endpoint(&old.ai) == AiDefaults::effective_endpoint(&new.ai)
+        && AiDefaults::leaves_pc(&old.ai)
+        && !AiDefaults::leaves_pc(&new.ai)
 }
 
 fn url_changed(old: &str, new: &str) -> bool {
@@ -585,6 +603,68 @@ mod tests {
         free.ai.chat_history = !free.ai.chat_history;
         free.retention.days += 1;
         assert!(weakened_keys(&s(), &free).is_empty() && weakened_keys(&free, &s()).is_empty());
+    }
+
+    #[test]
+    fn a_model_nobody_checked_does_not_count_as_local_h2() {
+        let _why = br_testwhy::why!("H2 review: a saved local model that no server was asked about counted as running on this PC, so the guarantee said On and rule secrets went out readable; it stays unchecked until the server at this address lists it as its own");
+        let mut a = s().ai;
+        a.enabled = true;
+        a.provider = AiDefaults::LOCAL.to_string();
+        a.rule_placeholders = false;
+        assert!(!AiDefaults::unchecked(&a), "no model, nothing is sent");
+        a.model = "my-alias".to_string();
+        assert!(AiDefaults::unchecked(&a) && AiDefaults::rule_placeholders(&a));
+        a.local_checked_model = AiDefaults::checked_mark(" my-alias ", &format!("{}/", AiDefaults::effective_endpoint(&a)));
+        assert!(!AiDefaults::unchecked(&a) && !AiDefaults::rule_placeholders(&a));
+        let mut b = a.clone();
+        b.model = "other".to_string();
+        assert!(AiDefaults::unchecked(&b), "another model");
+        b = a.clone();
+        b.endpoint = "http://127.0.0.1:4000/v1".to_string();
+        assert!(AiDefaults::unchecked(&b), "another server");
+        b = a;
+        b.local_cloud_model = "my-alias".to_string();
+        assert!(AiDefaults::leaves_pc(&b) && !AiDefaults::unchecked(&b), "a cloud answer wins");
+    }
+
+    #[test]
+    fn a_new_checked_mark_is_guarded_h2() {
+        let _why = br_testwhy::why!("H2 review: an edited settings file could say that a cloud model was checked and runs on this PC, so the guarantee said On; a new mark is guarded, taking it away or an unconfirmed answer is not");
+        let a = s();
+        let endpoint = AiDefaults::effective_endpoint(&a.ai);
+        let mut b = a.clone();
+        b.ai.local_checked_model = AiDefaults::checked_mark("my-alias", &endpoint);
+        assert_eq!(vec!["ai.localCheckedModel"], weakened_keys(&a, &b));
+        assert!(weakened_keys(&b, &a).is_empty());
+        let mut c = a.clone();
+        c.ai.local_checked_model = AiDefaults::unconfirmed_mark("my-alias", &endpoint);
+        assert!(weakened_keys(&a, &c).is_empty() && weakened_keys(&b, &c).is_empty());
+        assert_eq!(vec!["ai.localCheckedModel"], weakened_keys(&c, &b));
+    }
+
+    #[test]
+    fn a_model_the_server_runs_elsewhere_counts_as_leaving_h2() {
+        let _why = br_testwhy::why!("H2: the answer of the local server that a model runs elsewhere was forgotten, so the guarantee stayed On and rule secrets went out readable; ai.localCloudModel keeps it for that model, and dropping it is guarded");
+        let mut a = s();
+        a.ai.enabled = true;
+        a.ai.provider = AiDefaults::LOCAL.to_string();
+        a.ai.model = "my-alias".to_string();
+        a.ai.rule_placeholders = false;
+        a.ai.local_checked_model = AiDefaults::checked_mark("my-alias", &AiDefaults::effective_endpoint(&a.ai));
+        assert!(!AiDefaults::leaves_pc(&a.ai) && !AiDefaults::rule_placeholders(&a.ai));
+        let here = a.clone();
+        a.ai.local_cloud_model = "my-alias".to_string();
+        assert!(AiDefaults::leaves_pc(&a.ai) && AiDefaults::rule_placeholders(&a.ai));
+        assert_eq!(vec!["ai.localCloudModel"], weakened_keys(&a, &here));
+        assert!(weakened_keys(&here, &a).is_empty());
+        let mut other = a.clone();
+        other.ai.model = "qwen3:8b".to_string();
+        assert!(!AiDefaults::leaves_pc(&other.ai));
+        other.ai.local_cloud_model.clear();
+        assert!(weakened_keys(&a, &other).is_empty(), "another model needs no check for the old mark");
+        other.ai.model = "gpt-oss:120b-cloud".to_string();
+        assert!(AiDefaults::leaves_pc(&other.ai) && AiDefaults::rule_placeholders(&other.ai));
     }
 
     #[test]

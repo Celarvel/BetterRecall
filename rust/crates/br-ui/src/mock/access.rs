@@ -157,7 +157,7 @@ impl MockAccess {
         if !known {
             return Err(AgentError::server(GONE));
         }
-        if change == ReadAccessChange::End && r.denied.iter().any(|x| x.id == id) {
+        if change == ReadAccessChange::Allow || change == ReadAccessChange::End && r.denied.iter().any(|x| x.id == id) {
             self.resume();
         }
         let r = &mut self.reads;

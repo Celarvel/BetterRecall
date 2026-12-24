@@ -1664,7 +1664,7 @@ impl GateEditor {
                 match res {
                     Ok(preview) => {
                         let s = this.agent.settings();
-                        let notice = rule_assist::preview_notice(&preview.provider, &s.ai.model);
+                        let notice = rule_assist::preview_notice(&preview.provider, &s.ai);
                         let mut show = true;
                         if let Some(a) = this.assist.as_mut() {
                             a.redacted_count = preview.redacted;
