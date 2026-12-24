@@ -1341,16 +1341,6 @@ impl AgentApi for MockAgent {
         }
         let before = st.settings.clone();
         let mut candidate = st.settings.clone();
-        if matches!(key, "ai.bypassPermissions" | "mcp.bypassPermissions") {
-            if key == "ai.bypassPermissions" {
-                candidate.ai.bypass_permissions = value;
-            } else {
-                candidate.mcp.bypass_permissions = value;
-            }
-            refuse_weakened(&st, &before, &candidate)?;
-            st.settings = candidate;
-            return Ok(st.settings.clone());
-        }
         if key == "developer.mode" {
             candidate.developer.mode = value;
             refuse_weakened(&st, &before, &candidate)?;
@@ -3916,18 +3906,17 @@ mod tests {
     use crate::mock::effective_unlock_mode;
 
     #[test]
-    fn bypass_needs_a_fresh_unlock_and_tools_and_approvals_persist() {
-        let _why = br_testwhy::why!("documented: enabling mcp.bypassPermissions requires fresh presence confirmation and mcp.tools.<name> falls back to catalog defaults (agents.md 3.10, 3.12)");
+    fn full_images_need_a_fresh_unlock_and_tools_and_approvals_persist() {
+        let _why = br_testwhy::why!("documented: enabling mcp.fullImages requires fresh presence confirmation and mcp.tools.<name> falls back to catalog defaults (agents.md 3.10, 3.12)");
         let agent = MockAgent::new(MockOptions::default());
-        let err = agent.set_bool_setting("mcp.bypassPermissions", true).unwrap_err();
+        let err = agent.set_bool_setting("mcp.fullImages", true).unwrap_err();
         assert!(
             AgentErrors::is_presence_required(&err.message),
             "got {}",
             err.message
         );
         agent.unlock(None).unwrap();
-        assert!(agent.set_bool_setting("mcp.bypassPermissions", true).unwrap().mcp.bypass_permissions);
-        assert!(!agent.set_bool_setting("ai.bypassPermissions", false).unwrap().ai.bypass_permissions);
+        assert!(agent.set_bool_setting("mcp.fullImages", true).unwrap().mcp.full_images);
 
         let s = agent.set_bool_setting("mcp.tools.get_images", true).unwrap();
         assert!(s.mcp.tool_on("get_images"));

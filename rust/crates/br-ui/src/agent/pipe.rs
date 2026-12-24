@@ -812,8 +812,13 @@ impl PipeAgent {
         Ok(updated)
     }
 
-    fn settings_diff_and_send(&self, next: ui::Settings) -> Result<ui::Settings, AgentError> {
+    fn settings_diff_and_send(&self, mut next: ui::Settings) -> Result<ui::Settings, AgentError> {
         let orig = self.state.read().unwrap().settings.clone();
+        // PRIVACY: these change only through their own commands, so an older copy in an open page never writes them back.
+        next.security.bypass = orig.security.bypass.clone();
+        next.ipc.read_clients = orig.ipc.read_clients.clone();
+        next.ipc.read_blocked = orig.ipc.read_blocked.clone();
+        next.ui.bypass_notice = orig.ui.bypass_notice;
         let orig_val =
             serde_json::to_value(&orig).map_err(|e| AgentError::server(e.to_string()))?;
         let next_val =

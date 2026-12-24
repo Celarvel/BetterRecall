@@ -260,7 +260,9 @@ pub const PAGE_KEYS: &[(&str, &str)] = &[
     ("security.osIntegrity", "osIntegrity"),
     ("mcp.tools", "mcpTools"),
     ("mcp.fullImages", "mcpTools"),
-    ("mcp.bypassPermissions", "mcpTools"),
+    ("security.bypass", "mcpTools"),
+    ("ipc.readClients", "ipc"),
+    ("ipc.readBlocked", "ipc"),
     ("notifications.muted", "notifications"),
     ("gate.outsideClients", "gate"),
     ("gate.outsideBlocked", "gate"),
@@ -273,6 +275,7 @@ pub const HIDDEN_KEYS: &[&str] = &[
     "ui.donateHidden",
     "ui.noticesHidden",
     "ui.noticesSnoozed",
+    "ui.bypassNotice",
     "ui.settingsCollapsed",
     "inference.residencyEnabled",
 ];
@@ -2023,13 +2026,6 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: None, max: None, choices: &[], warning: None,
         enabled_when: Some(("ai.enabled", "true")),
     },
-    SettingDescriptor {
-        key: "ai.bypassPermissions", group: "ai", kind: SettingKind::Bool,
-        label: "Bypass Permissions",
-        description: Some("BetterRecall will not ask before sharing your history with the AI in chat. Images still ask. Turning it on needs Windows Hello or your unlock password."),
-        min: None, max: None, choices: &[], warning: None,
-        enabled_when: Some(("ai.enabled", "true")),
-    },
 ];
 
 pub fn find_descriptor(key: &str) -> Option<&'static SettingDescriptor> {
@@ -2225,9 +2221,7 @@ pub fn set_bool(s: &mut Settings, key: &str, v: bool) {
         "ai.localVision" => s.ai.local_vision = v,
         "ai.rulePlaceholders" => s.ai.rule_placeholders = v,
         "ai.fullImages" => s.ai.full_images = v,
-        "ai.bypassPermissions" => s.ai.bypass_permissions = v,
         "mcp.fullImages" => s.mcp.full_images = v,
-        "mcp.bypassPermissions" => s.mcp.bypass_permissions = v,
         k if k.starts_with("mcp.tools.") => {
             s.mcp.tools.insert(k["mcp.tools.".len()..].to_string(), v);
         }
@@ -3623,7 +3617,7 @@ mod tests {
                 "security.osIntegrity" | "mcp.tools" | "notifications.muted" => {
                     group_label(sub_of_key(key).unwrap()) == label
                 }
-                "mcp.fullImages" | "mcp.bypassPermissions" => include_str!("mcp.rs").contains(&format!("\"{label}\"")),
+                "mcp.fullImages" => include_str!("mcp.rs").contains(&format!("\"{label}\"")),
                 "gate.outsideClients" => include_str!("settings.rs").contains(&format!("\"{label}\"")),
                 "developer.mode" => include_str!("about.rs").contains(&format!("\"{label}\"")),
                 "update.auto" => include_str!("update_page.rs").contains(&format!("\"{label}\"")),

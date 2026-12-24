@@ -17,7 +17,7 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::v_flex;
 
 use crate::fluent::controls::{
-    FluentInfoBar, InfoBarSeverity, fluent_card, render_content_dialog_async, render_fluent_text_box,
+    render_content_dialog_async, render_fluent_text_box,
 };
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption};
@@ -29,48 +29,6 @@ use crate::views::presence::{DialogEpoch, DialogTicket};
 
 pub const AI_KEY: &str = "ai.bypassPermissions";
 pub const MCP_KEY: &str = "mcp.bypassPermissions";
-
-pub fn card_text(key: &str) -> &'static str {
-    if key == MCP_KEY {
-        tr("BetterRecall will not ask before an MCP client saves an instant replay. Tools that only read text never ask, even when this is off. Image tools, pausing capture, changing settings, and changing or running Recall Gate rules still ask, except running rules that you allowed to run without asking.")
-    } else {
-        tr("BetterRecall will not ask before sharing your history with the AI in chat. Images still ask.")
-    }
-}
-
-fn banner_text(key: &str) -> &'static str {
-    if key == MCP_KEY {
-        tr("MCP clients can save an instant replay without asking. Image tools, pausing capture, changing settings and changing Recall Gate rules still ask.")
-    } else {
-        tr("Chat sends captures to the AI without asking. Images still ask.")
-    }
-}
-
-pub fn red_card(t: &FluentTheme, on: bool) -> Div {
-    let card = fluent_card(t).px(px(16.0)).py(px(12.0));
-    if on {
-        card.border_color(t.system_critical)
-    } else {
-        card
-    }
-}
-
-pub fn banner(
-    id: &'static str,
-    key: &'static str,
-    width_px: f32,
-    on_turn_off: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> FluentInfoBar {
-    FluentInfoBar::new(
-        id,
-        InfoBarSeverity::Error,
-        tr("Bypass Permissions is on"),
-        banner_text(key),
-    )
-    .closable(false)
-    .available_width(width_px)
-    .action(tr("Turn off"), on_turn_off)
-}
 
 pub fn page_frame(t: &FluentTheme, on: bool, child: impl IntoElement) -> Div {
     let d = div().size_full().rounded(px(8.0)).border_2();
@@ -386,18 +344,6 @@ mod tests {
     use crate::mock::{AgentErrors, friendly_server_error};
 
     #[test]
-    fn mcp_texts_name_what_the_switch_really_skips() {
-        let _why = br_testwhy::why!("0.7.1 Optiplex: the MCP texts said that BetterRecall stops asking before it shares the history, but tools that read text never ask and the switch acts on save_replay only; a new tool that it covers needs new texts");
-        use br_contracts::mcp_tools::{MCP_TOOLS, McpApproval};
-        let skipped: Vec<&str> = MCP_TOOLS.iter().filter(|d| d.approval.bypassable()).map(|d| d.name).collect();
-        assert_eq!(vec!["save_replay"], skipped);
-        assert!(MCP_TOOLS.iter().filter(|d| d.group == "read").all(|d| d.approval == McpApproval::None));
-        for text in [super::card_text(super::MCP_KEY), super::banner_text(super::MCP_KEY)] {
-            assert!(text.contains("instant replay") && !text.contains("history"), "{text}");
-        }
-    }
-
-    #[test]
     fn no_password_left_means_no_password_box_v11() {
         let _why = br_testwhy::why!("V11 (8f057d5): without Hello and after removing password, Bypass dialog still showed a password box; must show no-password guidance (agents.md 3.12, 5)");
         use super::confirm_way;
@@ -428,9 +374,7 @@ mod tests {
         let cancelled = epoch.ticket();
         epoch.close();
         assert!(turn_on(&agent, MCP_KEY, Some("secret1"), &cancelled).unwrap().is_none());
-        assert!(!agent.settings().mcp.bypass_permissions);
-        assert!(turn_on(&agent, MCP_KEY, Some("secret1"), &epoch.ticket()).unwrap().is_some());
-        assert!(agent.settings().mcp.bypass_permissions);
+        assert!(agent.settings().security.bypass.is_empty());
     }
 
     #[test]

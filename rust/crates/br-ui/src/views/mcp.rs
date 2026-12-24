@@ -850,7 +850,6 @@ impl McpView {
 const GLYPH_REPAIR: &str = "\u{E90F}";
 const GLYPH_PERMISSIONS: &str = "\u{E8D7}";
 const GLYPH_PHOTO: &str = "\u{EB9F}";
-const GLYPH_WARNING: &str = "\u{E7BA}";
 
 const TOOL_GROUPS: [(&str, &str, &str); 5] = [
     ("read", "Read", "Search and read text. Never asks."),
@@ -864,6 +863,7 @@ pub(crate) fn tool_caption(d: &br_contracts::mcp_tools::McpToolDef) -> String {
     use br_contracts::mcp_tools::McpApproval;
     let rule = match d.approval {
         McpApproval::None => return d.name.to_string(),
+        McpApproval::AskRead => tr("asks once"),
         McpApproval::Ask => tr("asks until you choose Always"),
         McpApproval::AskImages => tr("asks every time, or allow for 15 minutes"),
         McpApproval::AskEveryCall => tr("asks every time"),
@@ -956,8 +956,6 @@ impl Render for McpView {
         if self.agent.status().locked && !self.approvals.is_empty() {
             self.approvals.clear();
         }
-        let bypass_on = self.agent.settings().mcp.bypass_permissions;
-        let viewport_w = f32::from(window.viewport_size().width).max(360.0);
         let dialog = self.bypass.render(
             "mcp-bypass-dialog",
             &t,
@@ -1193,19 +1191,6 @@ impl Render for McpView {
                             .text_color(t.text_primary)
                             .min_h(px(38.0)),
                     )
-                    .children(bypass_on.then(|| {
-                        let weak = cx.entity().downgrade();
-                        bypass::banner(
-                            "mcp-bypass-banner",
-                            bypass::MCP_KEY,
-                            (viewport_w - 400.0).clamp(300.0, 852.0),
-                            move |_, window, cx| {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.set_switch(bypass::MCP_KEY.to_string(), false, window, cx)
-                                });
-                            },
-                        )
-                    }))
                     .child(
                         fluent_card(&t).p(px(16.0)).child(
                             v_flex()
@@ -1239,7 +1224,7 @@ impl Render for McpView {
         div()
             .relative()
             .size_full()
-            .child(bypass::page_frame(&t, bypass_on, page))
+            .child(bypass::page_frame(&t, false, page))
             .children(dialog)
             .children(presence_dialog)
             .into_any_element()
@@ -1313,20 +1298,6 @@ impl McpView {
         let m = &s.mcp;
         let mut out = Vec::new();
 
-        out.push(settings_card(
-            t,
-            bypass::red_card(t, m.bypass_permissions),
-            GLYPH_WARNING,
-            "Bypass Permissions",
-            bypass::card_text(bypass::MCP_KEY).to_string(),
-            self.switch(
-                "mcp-set-bypass",
-                bypass::MCP_KEY.into(),
-                m.bypass_permissions,
-                "Bypass Permissions",
-                cx,
-            ),
-        ));
         out.push(settings_card(
             t,
             fluent_card(t).px(px(16.0)).py(px(12.0)),

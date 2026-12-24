@@ -338,8 +338,8 @@ fn single_setting_json_nests_tool_switches() {
             .unwrap()
     );
     assert_eq!(
-        serde_json::json!({"ai": {"bypassPermissions": false}}),
-        crate::agent::convert::single_setting_json("ai.bypassPermissions", serde_json::json!(false))
+        serde_json::json!({"ai": {"askEnabled": false}}),
+        crate::agent::convert::single_setting_json("ai.askEnabled", serde_json::json!(false))
             .unwrap()
     );
     assert!(crate::agent::convert::single_setting_json("mcp..x", serde_json::json!(1)).is_none());
