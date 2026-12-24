@@ -1869,7 +1869,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "storage.maxGb", group: "storage", kind: SettingKind::Int,
         label: "Maximum size (GB)",
-        description: Some("Stored captures (database and keyframes). Above this, capture pauses, or the oldest captures are deleted when overwrite is on."),
+        description: Some("Stored captures (database and keyframes). Above this, capture pauses, or the oldest captures are deleted when overwrite is on. Saved replays do not count and stay until you delete them."),
         min: Some(1.0), max: Some(20000.0), choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
@@ -1884,7 +1884,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "retention.days", group: "storage", kind: SettingKind::Int,
         label: "Keep captures for (days)",
-        description: None,
+        description: Some("Saved replays stay until you delete them."),
         min: Some(1.0), max: Some(3650.0), choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {

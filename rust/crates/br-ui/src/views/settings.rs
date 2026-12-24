@@ -6974,6 +6974,13 @@ fn edition_description(
         "privacy.denyTitlePatterns" if !on(Feature::Audio) => {
             Some("Text such as InPrivate. The screen is not captured while such a window is in front.")
         }
+        "retention.days" if !on(Feature::InstantReplay) => None,
+        "storage.maxGb" if !on(Feature::InstantReplay) => {
+            Some("Stored captures (database and keyframes). Above this, capture pauses, or the oldest captures are deleted when overwrite is on.")
+        }
+        "ai.share" if !on(Feature::ImageTools) => {
+            Some("What a chat may send about a capture. Sensitive details are redacted. BetterRecall Lite sends no images in a chat.")
+        }
         _ => description,
     }
 }
