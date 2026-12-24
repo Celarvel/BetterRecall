@@ -3103,8 +3103,9 @@ fn screens_without_text_recognition_are_saved_only_when_the_setting_is_off() {
     assert!(until(|| pipe.kept() == 1, Duration::from_secs(5)));
     assert!(pipe.ocr_not_installed() && !pipe.masks_unchecked());
     assert!(!cs.masks().contains(&CaptureService::MASK_EVERYTHING));
+    pipe.track_monitors(&[0, 1]);
     pipe.hide_until_read();
-    assert!(!pipe.hidden_monitors().is_empty(), "W2: the model may have been installed since the last try");
+    assert_eq!(2, pipe.hidden_monitors().len(), "W2: the model may have been installed since the last try");
     pipe.post(white_grab(0, 64, 32, None, 10, None));
     assert!(until(|| pipe.hidden_monitors().is_empty(), Duration::from_secs(5)), "merge of D-15: a new redaction would keep the replay black for good, because no read ever comes");
     assert!(!cs.masks().contains(&CaptureService::MASK_EVERYTHING));
@@ -3113,7 +3114,7 @@ fn screens_without_text_recognition_are_saved_only_when_the_setting_is_off() {
     pipe.post(non_forced_grab(0, 64, 32, 0, true, false, None));
     assert!(until(|| pipe.redact_dropped() == 1, Duration::from_secs(5)));
     assert_eq!(kept, pipe.kept());
-    assert_eq!(vec![0], pipe.hidden_monitors(), "O-COVER: a failed read hides the whole screen");
+    assert_eq!(vec![0], pipe.hidden_monitors(), "O-COVER: a failed read hides the whole screen, and only that one: the screens hidden before the try without the model must not come back");
     assert!(!pipe.ocr_not_installed() && pipe.masks_unchecked(), "dropped screens and an open replay would follow different rules");
     reader.set_answer(|| Err(WorkerError::Reply("Model not installed: ocr.".to_string())));
     pipe.post(non_forced_grab(0, 64, 32, 255, true, false, None));
