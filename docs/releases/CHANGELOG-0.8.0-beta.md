@@ -239,6 +239,36 @@ Collected in `docs\v0.8.0-plan.md` section 4.
 - **I9** `1b72ca31` `d9ce22af` (review): An install folder behind a link is updated in its real place.
 - **F3** (sandbox test of Lite) `d0cf76d9`: With only the data left on the PC, the first page is titled "BetterRecall Data Found" instead of "BetterRecall Is Already Installed". F1, F2, F4, F5 and F6 of that test are in 0.7.1 too and listed there.
 
+## Bypass, read approval and conflicting features (2026-12-24 and 25)
+
+Decisions of the user (D-24 to D-34), and a check of features that contradict each other. Each part had a separate review, and the faults it found are fixed.
+
+### New
+
+- **Pause below 100 MB** `2d62a8d1` `9efb43a5` (D-24): A fixed floor pauses capture and says so, also with `storage.minFreeGb = 0`.
+- **Bypass permissions** (D-27, D-29, D-34) `3692b5fa` `f505c788` `dadca55f` `5c37a1df`: One switch per kind of question (programs, MCP, MCP pictures, Recall Gate, AI, AI pictures) and a master switch, off by default. 5, 10, 30, 60 minutes, 5 hours, 12 hours, 1 day or "Until I turn it off". Turning on needs a fresh identity check, 5 hours or more a second confirmation. State is signed. A lock doesn't end it, the panic key does. Replaces the two old switches (`fc8c157b`).
+- **Offer after 5 approvals in a minute** (D-33): counted per program, approvals only. Block, or allow only this program for 5 minutes.
+- **Approval before other programs read** (D-26) `f505c788` `86420c9d`: pipe, localhost API, command line and MCP. One list of allowed, temporary, denied and blocked programs. `ipc.allowClients` only lets a program connect (`2726b7c6`).
+
+### Found by the reviews of these parts
+
+- An ended bypass came back after a restart when `settings.json` could not be written `df1a6e28`; an end recorded in the future ended every later one `339353b7`.
+- `node -r other.js app.js`, `cmd /c name`, `python -i`, `powershell -NoExit` and a replaced script host passed as an approved script `f0c2a6f5` `1c676058`.
+- A denied program could open one question after another. 3 denials in a row stop new questions for 10 minutes; the page can end that `86340c1a` `2149b648`.
+
+### Features that contradicted each other
+
+- **H1** `9008865b` `601516c7` `618b4ec9`: One list of ways out for the no-network guarantee: MCP, IPC, localhost API, programs in rules, network folders.
+- **H2** `ac808eee` `7b6424b5` `3d13404c` `5a195aea` `cab97e6e` `60256113`: A Local AI model counts as local only with proof from the server. "Not checked" and "Not confirmed" are shown until then, and rule secrets go out as placeholders.
+- **H3** `a07137dc` `0c075db7`: Texts say who can go on reading after a lock.
+- **H4** `8678d39d` `1bdc60ac` `d29633e1`: AI clients get placeholders for secrets in rules and can't move, copy or read them. Rules with web requests, public events or control steps are saved in the editor only (`721c552b`).
+- **M1** `83b4c8ad` `579798f2`: Picture prompts say when redaction is off or partly on. A change of redaction ends "Allow for 15 minutes".
+- **M3** (D-30) `c0204bbe` `93271285`: MCP text answers hide private values as AI Ask does.
+- **M5, M6, M14, M15** `fee0a692` `a8299072` `db39e09a`: Own rules may pause, resume, save a replay and free the graphics card. `thumb` and `timeline` steps are refused.
+- **M7** `b0bab844` `eb48dd9a`: Banner while text recognition is off.
+- **M9** `153f4ea4` `00fb4944` `c3cf6848`: Panic key, tray and button delete the last minutes only on a second press within 10 seconds, and every press locks.
+- **M11, L1 to L9** `3c00ed7b` `20f39653` `a66567fa` `e9d07134` `219a416b` `73eda7e4` `1c66c654`: true texts for replays, Describe, devices, notifications, protections and exclusions.
+
 ## Tests and texts
 
 - `50cc8af8` `fa95d31f` `cd321d03` `f4d87e76` `10fb80b9` `9915b2b7` `d2a8f43b` `97d92812` `f80c0c18`: Tests no longer depend on the load of the PC.
