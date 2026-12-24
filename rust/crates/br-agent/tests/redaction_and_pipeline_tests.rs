@@ -331,6 +331,38 @@ fn boxes_cover_the_first_character_next_to_a_narrow_neighbour() {
 }
 
 #[test]
+fn numbers_with_a_long_dash_are_found_and_ranges_are_not() {
+    let _why = br_testwhy::why!("O-DASH: text recognition reads some hyphens as longer dashes, so a card number, social security number, id or birth date written with hyphens got no black bar; a long dash between two digits now counts as a hyphen, ranges of years, times and amounts stay readable");
+    let d = RedactionOptions::from_privacy(&PrivacySettings::default());
+    let read = |t: &str| Redactor::apply(&[ocr_line(t, 0, 0, 20, None)], &[], d, "").text;
+    for dash in ['\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}', '\u{FE63}', '\u{FF0D}'] {
+        for (t, want) in [
+            ("pay 5336~6342-7540~1271 now", "pay now"),
+            ("pay 5336~6342~7540~1271 now", "pay now"),
+            ("by 259~93-4545 from", "by from"),
+            ("ID number: 12~3456~789 ok", "ID number: ok"),
+            ("Date of birth: 12~03~1991 ok", "Date of birth: ok"),
+        ] {
+            assert_eq!(want, read(&t.replace('~', &dash.to_string())), "{dash:?} {t}");
+        }
+        for t in [
+            "open 2020~2024 and 2021~2023",
+            "from 10:00~12:30 and 14~16",
+            "years 2018~2019 2019~2028",
+            "pay 4539~5781~2046~9984 now",
+            "costs 3000~3500 4000~4502 each",
+            "sums 2000000~3000003 total",
+            "passport valid 2020~2030",
+            "ask~uncharacteristically long words",
+            "pages 100~120, 5~6",
+        ] {
+            let t = t.replace('~', &dash.to_string());
+            assert_eq!(t, read(&t), "{dash:?}");
+        }
+    }
+}
+
+#[test]
 fn entities_redact_names_and_addresses_by_setting() {
     let _why = br_testwhy::why!("PRIVACY: NER person and address spans must be redacted only when privacy.redactNames or privacy.redactAddresses is enabled (agents.md 3.2)");
     let d = RedactionOptions::from_privacy(&PrivacySettings::default());
