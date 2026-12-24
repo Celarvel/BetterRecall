@@ -202,7 +202,7 @@ def cmd_pack(a: argparse.Namespace) -> None:
     out = Path(a.out).resolve()
     layout = out / "layout"
     trust = Path(a.trust).resolve()
-    sign, stub = tools_of(out)
+    sign, _ = tools_of(out)
     info = json.loads((out / "build-info.json").read_text(encoding="utf-8"))
     version = info["version"]
     if version != read_version():
@@ -218,7 +218,7 @@ def cmd_pack(a: argparse.Namespace) -> None:
          "--version", version])
     run([str(sign), "verify", str(layout), "--trust", str(trust)])
     setup_out = out / f"BetterRecall-Setup-{version}.exe"
-    run([str(sign), "pack", "--stub", str(stub), "--layout", str(layout), "--version", version,
+    run([str(sign), "pack", "--stub", str(layout / SETUP_EXE), "--layout", str(layout), "--version", version,
          "--out", str(setup_out), "--trust", str(trust)])
     info["exes"] = exe_records(layout)
     (out / "build-info.json").write_text(json.dumps(info, indent=1) + "\n", encoding="utf-8")
