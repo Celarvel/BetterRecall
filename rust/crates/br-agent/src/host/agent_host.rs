@@ -3247,6 +3247,11 @@ impl AgentHost {
         }
     }
 
+    fn at_storage_floor(&self) -> bool {
+        self.pause.has("storage")
+            && self.storage.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|g| g.at_floor())
+    }
+
     fn storage_check(&self) {
         let Some(_gate) = crate::util::try_lock_recover(&self.storage_gate, "storage_gate") else {
             return;
@@ -3280,18 +3285,7 @@ impl AgentHost {
             AgentLog::info("capture resumed: storage back within limits");
         }
         if d.notify {
-            let st = self.settings().storage;
-            let body = if d.why == "disk" {
-                format!(
-                    "Less than {} GB free on the data drive. Capture is paused until there is room.",
-                    st.min_free_gb
-                )
-            } else {
-                format!(
-                    "Stored captures reached {} GB. Capture is paused; raise the limit or turn on overwrite.",
-                    st.max_gb
-                )
-            };
+            let body = d.note(&self.settings().storage);
             self.notify(Notification::CapturePaused, "BetterRecall paused", &body, None);
         }
         self.raise_status(false);
@@ -4593,6 +4587,7 @@ impl AgentHost {
             "panic" => "Paused after panic: unlock to resume".to_string(),
             "fullscreen" => "Paused: fullscreen".to_string(),
             "bench" => "Paused: testing this PC".to_string(),
+            "storage" if self.at_storage_floor() => "Paused: drive nearly full".to_string(),
             "storage" => "Paused: storage limit".to_string(),
             "mcp" => {
                 let by = self
@@ -7147,6 +7142,8 @@ impl AgentControl for AgentHost {
                     "Paused by {}",
                     self.mcp_paused_by.lock().unwrap_or_else(|e| e.into_inner())
                 ))
+            } else if self.at_storage_floor() {
+                Some(br_contracts::StorageSettings::FLOOR_PAUSE_DETAIL.to_string())
             } else {
                 None
             },
@@ -9188,6 +9185,47 @@ mod tray_text_tests {
         assert_eq!(b"new".to_vec(), std::fs::read(&path).unwrap());
         assert_eq!(1, host.list_replays().iter().filter(|c| c.id == id).count());
         assert_eq!(3, host.list_replays().len());
+        host.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_status_says_when_the_drive_is_nearly_full() {
+        let _why = br_testwhy::why!("Optiplex full drive 2026-12-24: with the free space check off a full drive dropped captures while Home said Capturing; the pause below 100 MB has its own detail in the status and its own tray text");
+        struct NoStore;
+        impl StorageStore for NoStore {
+            fn get_storage_use(&self) -> br_contracts::StorageUse {
+                br_contracts::StorageUse { file_bytes: 0, free_bytes: 0 }
+            }
+            fn delete_for_space(&self, _batch: i32) -> i32 {
+                0
+            }
+        }
+        let base = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let home = base.join(format!("floor-status-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let core = CoreHost::create_with_hello_probe(
+            br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() },
+            false,
+        );
+        let host = AgentHost::new(
+            core,
+            AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false },
+        );
+        host.pause.clear("consent");
+        host.pause.set("storage", None);
+        for (min_free_gb, detail, line) in [
+            (0, Some("drive-nearly-full"), "Paused: drive nearly full"),
+            (1, None, "Paused: storage limit"),
+        ] {
+            let mut s = Settings::default();
+            s.storage.min_free_gb = min_free_gb;
+            let guard = Arc::new(StorageGuard::new(|| Some(Arc::new(NoStore) as Arc<dyn StorageStore>), move || s.clone(), || Some(0)));
+            assert!(guard.check().pause);
+            *host.storage.lock().unwrap() = Some(guard);
+            assert_eq!(detail, host.get_status().pause_detail.as_deref());
+            assert_eq!(line, host.status_line());
+        }
         host.shutdown();
         let _ = std::fs::remove_dir_all(&home);
     }

@@ -1866,7 +1866,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "storage.minFreeGb", group: "storage", kind: SettingKind::Int,
         label: "Keep free on the data drive (GB)",
-        description: Some("Below this, capture pauses, or the oldest captures are deleted when overwrite is on. 0 turns the check off."),
+        description: Some("Below this, capture pauses, or the oldest captures are deleted when overwrite is on. 0 turns this off; capture then pauses only below 100 MB."),
         min: Some(0.0), max: Some(10000.0), choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {

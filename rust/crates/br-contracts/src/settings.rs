@@ -632,6 +632,12 @@ pub struct StorageSettings {
     pub overwrite: bool,
 }
 
+impl StorageSettings {
+    pub const FLOOR_MB: i64 = 100;
+    pub const FLOOR_RESUME_MB: i64 = 200;
+    pub const FLOOR_PAUSE_DETAIL: &'static str = "drive-nearly-full";
+}
+
 impl Default for StorageSettings {
     fn default() -> Self {
         Self {

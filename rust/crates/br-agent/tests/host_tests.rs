@@ -1376,6 +1376,49 @@ fn reusable_free_pages_count_as_free_space() {
 }
 
 #[test]
+fn a_nearly_full_drive_pauses_also_with_the_free_space_check_off() {
+    let _why = br_testwhy::why!("Optiplex full drive 2026-12-24, decided by the user: with storage.minFreeGb 0 a full drive dropped every capture without a word; below 100 MB capture pauses, resumes at 200 MB, deletes nothing, and does not count the free pages in the store, because the write-ahead log, the log and new files need room on the drive");
+    let (gb, mb) = (StorageGuard::GB, 1024 * 1024);
+    let guard = |min_free_gb: i32, disk: Option<i64>, live: i64| {
+        let store = FakeStore::new();
+        {
+            let mut st = store.inner.lock().unwrap();
+            st.storage_use = StorageUse { file_bytes: live + 5 * gb, free_bytes: 5 * gb };
+            st.deletable = 100_000;
+            st.freed_per_row = 1024 * 1024;
+        }
+        let free = Arc::new(Mutex::new(disk));
+        let mut s = Settings::default();
+        s.storage.min_free_gb = min_free_gb;
+        s.storage.overwrite = true;
+        let (given, asked) = (store.clone(), free.clone());
+        let g = StorageGuard::new(
+            move || Some(given.clone() as Arc<dyn StorageStore>),
+            move || s.clone(),
+            move || *asked.lock().unwrap(),
+        );
+        (g, store, free)
+    };
+
+    let (g, store, free) = guard(0, Some(100 * mb), 19 * gb + 500 * mb);
+    assert!(!g.check().pause);
+    *free.lock().unwrap() = Some(100 * mb - 1);
+    let d = g.check();
+    assert!(d.pause && d.notify && g.at_floor());
+    assert_eq!(("floor", 0), (d.why, d.deleted));
+    assert!(d.note(&StorageSettings::default()).contains("less than 100 MB free"));
+    *free.lock().unwrap() = Some(200 * mb - 1);
+    let d = g.check();
+    assert!(d.pause && !d.notify, "still paused, told once");
+    *free.lock().unwrap() = Some(200 * mb);
+    assert!(!g.check().pause, "resumes, although the store is within 1 GB of its size limit");
+    assert_eq!(0, store.inner.lock().unwrap().delete_calls);
+
+    assert!(!guard(0, None, gb).0.check().pause, "free space unknown");
+    assert!(!guard(1, Some(0), gb).0.check().pause, "with the check on, free pages count as before");
+}
+
+#[test]
 fn over_size_pauses_without_overwrite() {
     let _why = br_testwhy::why!("documented: StorageGuard pauses with reason size when store live bytes exceed storage.maxGb and storage.overwrite is off (agents.md 3.2)");
     let gb = StorageGuard::GB;
