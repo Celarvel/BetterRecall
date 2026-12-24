@@ -556,7 +556,7 @@ impl Render for UpdateView {
                         .child(
                             FluentButton::new("update-check-btn")
                                 .label(tr("Check for updates"))
-                                .disabled(busy)
+                                .disabled(busy || br_core::install_integrity::is_eval_build())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.check_now(cx);
                                 })),
