@@ -3819,6 +3819,17 @@ mod warning_banner_tests {
     }
 
     #[test]
+    fn a_closed_text_recognition_off_banner_stays_closed_through_a_long_pause_m7() {
+        let _why = br_testwhy::why!("M7 review: a closed banner is forgotten 60 seconds after its code disappears; the agent reports ocr-off through a pause, so the closed banner does not come back");
+        let t0 = std::time::Instant::now();
+        let mut closed = vec![("ocr-off".to_string(), t0)];
+        for minute in 1..=5 {
+            update_closed_warnings(&mut closed, &["ocr-off".to_string()], t0 + CLOSED_WARNING_GRACE * minute + std::time::Duration::from_secs(1));
+            assert_eq!(1, closed.len(), "after {minute} min");
+        }
+    }
+
+    #[test]
     fn replay_text_banners_have_reasoned_severity() {
         let _why = br_testwhy::why!("documented: replay-text-behind/starting are closable informational banners while replay-text-unchecked is an Error text-recognition warning (agents.md 3.12)");
         let codes: Vec<String> = ["replay-text-behind", "replay-text-starting", "replay-text-unchecked"]

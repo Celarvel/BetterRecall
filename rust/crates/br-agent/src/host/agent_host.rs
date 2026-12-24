@@ -5024,7 +5024,7 @@ impl AgentHost {
             if self.keyframes().is_some_and(|k| k.entities_missing()) {
                 list.push("ner-unavailable".to_string());
             }
-        } else if ocr_off_warning(capture_running, &s) {
+        } else if ocr_off_warning(&s) {
             list.push("ocr-off".to_string());
         }
         if self.core.keys().tpm_key_at_risk() {
@@ -8252,9 +8252,10 @@ pub fn ocr_missing_warning(not_installed: bool, s: &Settings) -> bool {
     not_installed && ocr_failure_drops_keyframes(s)
 }
 
-// PRIVACY: with text recognition switched off, screens are saved with readable private text, so the user must see it while a text redaction is on. No warning when every text redaction is off, because that is the user's choice.
-pub fn ocr_off_warning(capture_running: bool, s: &Settings) -> bool {
-    capture_running
+// PRIVACY: with text recognition switched off, screens are saved with readable private text, so the user must see it while a text redaction is on. No warning when every text redaction is off, because that is the user's choice. A pause does not end it, or a closed warning would come back after every pause.
+pub fn ocr_off_warning(s: &Settings) -> bool {
+    s.capture.consented
+        && s.capture.enabled
         && !s.ocr.enabled
         && (s.keyframes.enabled || s.replay.enabled)
         && ocr_failure_drops_keyframes(s)
@@ -8456,20 +8457,26 @@ mod ocr_alert_tests {
 
     #[test]
     fn text_recognition_off_warns_only_while_private_text_is_saved_m7() {
-        let _why = br_testwhy::why!("M7: with text recognition switched off, card numbers were saved readable and no page said so; a warning shows while capture saves screens and a text redaction is on, and not when the user turned every text redaction off");
+        let _why = br_testwhy::why!("M7: with text recognition switched off, card numbers were saved readable and no page said so; a warning shows while capture is allowed and on and a text redaction is on, and not when the user turned every text redaction off");
         let mut s = settings_no_redact();
         s.privacy.redact_cards = true;
-        assert!(!ocr_off_warning(true, &s), "text recognition is on");
+        s.capture.consented = true;
+        assert!(!ocr_off_warning(&s), "text recognition is on");
         s.ocr.enabled = false;
-        assert!(ocr_off_warning(true, &s));
-        assert!(!ocr_off_warning(false, &s), "capture is paused");
+        assert!(ocr_off_warning(&s));
+        s.capture.enabled = false;
+        assert!(!ocr_off_warning(&s), "capture is off");
+        s.capture.enabled = true;
+        s.capture.consented = false;
+        assert!(!ocr_off_warning(&s), "no consent yet");
+        s.capture.consented = true;
         s.keyframes.enabled = false;
         s.replay.enabled = false;
-        assert!(!ocr_off_warning(true, &s), "no picture is saved");
+        assert!(!ocr_off_warning(&s), "no picture is saved");
         s.replay.enabled = true;
-        assert!(ocr_off_warning(true, &s));
+        assert!(ocr_off_warning(&s));
         s.privacy.redact_cards = false;
-        assert!(!ocr_off_warning(true, &s), "redaction is off on purpose");
+        assert!(!ocr_off_warning(&s), "redaction is off on purpose");
     }
 
     #[test]
