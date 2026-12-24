@@ -4528,7 +4528,7 @@ impl SettingsShellView {
                             .py(px(10.0))
                             .rounded(px(4.0))
                             .bg(t.control_fill_secondary)
-                            .child(body(crate::views::detail_pane::breakable(&token)).text_color(t.text_primary)),
+                            .child(body(crate::views::detail_pane::breakable(token)).text_color(t.text_primary)),
                     )
                     .child(
                         FluentButton::new("settings-local-api-copy")
