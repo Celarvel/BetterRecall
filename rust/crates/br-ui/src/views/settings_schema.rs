@@ -1552,7 +1552,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "security.unlockTimeoutMin", group: "security", kind: SettingKind::Int,
         label: "MCP and command line stay unlocked for (minutes)",
-        description: Some("While \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on, this time does not stop AI apps and scripts: they can read your history until you press Lock or the panic key. While it is off, they can read it this long after each unlock."),
+        description: Some("While \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on, this time does not stop AI apps and scripts: they can read your history until you press Lock or the panic key. Its end still stops running requests and ends \"Allow for 15 minutes\". While it is off, they can read it this long after each unlock."),
         min: Some(1.0), max: Some(1440.0), choices: &[], warning: None,
         enabled_when: Some(("ipc.workWhileLocked", "false")),
     },
