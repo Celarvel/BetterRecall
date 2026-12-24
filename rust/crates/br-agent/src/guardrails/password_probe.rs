@@ -22,6 +22,7 @@ pub struct PasswordFieldProbe {
     uia: IUIAutomation,
     cond: IUIAutomationCondition,
     boxes: PasswordBoxes,
+    behind: PasswordBoxes,
     last_ms: f64,
 }
 
@@ -156,6 +157,7 @@ impl PasswordFieldProbe {
             uia,
             cond,
             boxes: PasswordBoxes::default(),
+            behind: PasswordBoxes::default(),
             last_ms: 0.0,
         })
     }
@@ -165,18 +167,45 @@ impl PasswordFieldProbe {
     }
 
     pub fn failed(&self) -> bool {
-        self.boxes.failed()
+        self.boxes.failed() || self.behind.failed()
     }
 
+    // PRIVACY: a bubble or dialog in front leaves the window that owns it visible, so that window is searched too. It is one more window at the same pace, only while such a popup is in front.
     pub fn find_for(&mut self, hwnd: isize, title: &str) -> Option<Vec<Rect>> {
-        let Self { uia, cond, boxes, last_ms } = self;
-        let bounds = WindowInspector::try_get_bounds(hwnd);
-        boxes.find(&|| (tick_count64(), liveness_now_ms()), hwnd, title, bounds, || {
-            let t0 = Instant::now();
-            let r = Self::probe(uia, cond, hwnd);
-            *last_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            r
-        })
+        let Self { uia, cond, boxes, behind, last_ms } = self;
+        let mut ms = None;
+        let mut search = |boxes: &mut PasswordBoxes, hwnd: isize, title: &str| {
+            let bounds = WindowInspector::try_get_bounds(hwnd);
+            boxes.find(&|| (tick_count64(), liveness_now_ms()), hwnd, title, bounds, || {
+                let t0 = Instant::now();
+                let r = Self::probe(uia, cond, hwnd);
+                *ms.get_or_insert(0.0) += t0.elapsed().as_secs_f64() * 1000.0;
+                r
+            })
+        };
+        let front = search(boxes, hwnd, title);
+        let owner = WindowInspector::titled_owner(hwnd).filter(|(h, _)| WindowInspector::is_shown(*h));
+        let back = match owner {
+            Some((h, t)) => search(behind, h, &t),
+            None => {
+                *behind = PasswordBoxes::default();
+                None
+            }
+        };
+        if let Some(ms) = ms {
+            *last_ms = ms;
+        }
+        Self::joined(front, back)
+    }
+
+    fn joined(front: Option<Vec<Rect>>, back: Option<Vec<Rect>>) -> Option<Vec<Rect>> {
+        match (front, back) {
+            (Some(mut f), Some(b)) => {
+                f.extend(b.into_iter().filter(|r| !f.contains(r)).collect::<Vec<_>>());
+                Some(f)
+            }
+            (f, b) => f.or(b),
+        }
     }
 
     fn probe(uia: &IUIAutomation, cond: &IUIAutomationCondition, hwnd: isize) -> Option<Vec<Rect>> {
