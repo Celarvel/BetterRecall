@@ -198,12 +198,11 @@ fn lost_digit_spans(t: &str, taken: &[(usize, usize)]) -> Vec<(usize, usize)> {
             at += g.len() + 1;
         }
         let size = |g: &(usize, usize)| g.1 - g.0;
+        let long = |g: &(usize, usize)| size(g) > 2;
+        let first_long = groups.iter().position(long).unwrap_or(groups.len());
+        let last_long = groups.iter().rposition(long).unwrap_or(0);
         for (i, w) in groups.windows(4).enumerate() {
-            let after = &groups[i + 4..];
-            if groups[..i].iter().any(|g| size(g) > 2)
-                || after.first().is_some_and(|g| size(g) > 3)
-                || after.iter().skip(1).any(|g| size(g) > 2)
-            {
+            if first_long < i || last_long > i + 4 || groups.get(i + 4).is_some_and(|g| size(g) > 3) {
                 continue;
             }
             let (from, to) = (w[0].0, w[3].1);
