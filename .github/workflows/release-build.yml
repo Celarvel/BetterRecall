@@ -220,8 +220,8 @@ jobs:
           path: ${{ runner.temp }}\out\symbols
           retention-days: 14
           if-no-files-found: error
-      - name: Conformance layout (same sources and target folder, no trust chain)
-        run: python Scripts/dev_build.py --only Agent,Cli,Mcp,Worker --out "${{ runner.temp }}\conformance-layout"
+      - name: Conformance layout (same sources, target folder and compiler flags, no trust chain)
+        run: python Scripts/ci_release.py release-flags -- python Scripts/dev_build.py --only Agent,Cli,Mcp,Worker --out "${{ runner.temp }}\conformance-layout"
       - name: Conformance tests (real agent and worker)
         continue-on-error: ${{ needs.setup.outputs.trust == 'test' }}
         env:
@@ -230,7 +230,7 @@ jobs:
           BR_TEST_TMP: ${{ runner.temp }}\br-test-tmp
           BR_TEST_LOG_DIR: ${{ runner.temp }}\br-test-logs
           BR_TEST_PASS_MINUTES: "15"
-        run: python Scripts/run_tests.py --release -p br-conformance
+        run: python Scripts/ci_release.py release-flags -- python Scripts/run_tests.py --release -p br-conformance
       - name: Conformance test log
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

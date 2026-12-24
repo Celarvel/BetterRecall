@@ -8,6 +8,7 @@ r"""CI halves of the release build (docs\ci-release-pipeline.md); none of them t
   python Scripts/ci_release.py pack --out OUT --trust DIR --sig FILE --expect-run ID --expect-kind K --expect-integrity SHA
   python Scripts/ci_release.py update --out OUT [--require-authenticode]
   python Scripts/ci_release.py check-request --file ci-request.json --parent SHA
+  python Scripts/ci_release.py release-flags -- COMMAND ...
   python Scripts/ci_release.py --self-test
 
 trust      lays out the public trust chains as trust\ (classical) and trust-pq\ (hybrid): the test chain from
@@ -21,6 +22,8 @@ seal       runs on OUT\layout and OUT\tools from `build_installer.py --ci-stage 
 pack       copies the release-key signature in, checks it and the layout against the trust chain, packs the
            installer and writes its notices.
 update     writes the unsigned update.json for the packed installer.
+release-flags  runs COMMAND with the compiler flags of a release build (build_env.shipped_env), so the conformance
+           layout and its tests reuse the crates of the release build instead of compiling them all again.
 """
 from __future__ import annotations
 
@@ -257,6 +260,24 @@ def cmd_check_request(a: argparse.Namespace) -> None:
     print("\n".join(lines))
 
 
+def release_flags_env(env: dict[str, str]) -> dict[str, str]:
+    import build_env
+    import dev_build
+    return build_env.shipped_env(env, dev_build.cargo_target_dir(env))
+
+
+def cmd_release_flags(a: argparse.Namespace) -> None:
+    cmd = a.command[1:] if a.command[:1] == ["--"] else a.command
+    if not cmd:
+        raise SystemExit("ci_release: release-flags needs a command after --")
+    if cmd[0] == "python":
+        cmd = [sys.executable, *cmd[1:]]
+    print("+", " ".join(cmd), flush=True)
+    r = subprocess.run(cmd, env=release_flags_env(dict(os.environ)))
+    if r.returncode != 0:
+        raise SystemExit(f"ci_release: failed ({r.returncode}): {' '.join(cmd)}")
+
+
 def _self_test() -> None:
     good = {"format": 1, "version": "0.7.0-beta", "buildRunId": "123", "buildCommit": "a" * 40,
             "trustKind": "test", "integritySha256": "b" * 64}
@@ -309,12 +330,14 @@ def main() -> None:
     c = sub.add_parser("check-request")
     c.add_argument("--file", required=True)
     c.add_argument("--parent", required=True)
+    f = sub.add_parser("release-flags")
+    f.add_argument("command", nargs=argparse.REMAINDER)
     a = ap.parse_args()
     if a.self_test:
         _self_test()
         return
     handlers = {"trust": cmd_trust, "test-dlls": cmd_test_dlls, "seal": cmd_seal, "pack": cmd_pack,
-                "update": cmd_update, "check-request": cmd_check_request}
+                "update": cmd_update, "check-request": cmd_check_request, "release-flags": cmd_release_flags}
     if a.cmd not in handlers:
         ap.error("missing command")
     try:
