@@ -3471,7 +3471,12 @@ impl AgentHost {
     }
 
     fn panic_notify(&self, text: &str) {
-        self.notify(Notification::Panic, "BetterRecall", text, None);
+        let text = if self.core.settings().bypass_end_unsaved() {
+            format!("{text} Bypass permissions are off, but this could not be saved yet and may not last after a restart.")
+        } else {
+            text.to_string()
+        };
+        self.notify(Notification::Panic, "BetterRecall", &text, None);
     }
 
     fn panic_tip(&self, tip: &str) {
