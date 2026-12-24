@@ -88,6 +88,8 @@ AI tools can read and change rules through the MCP tools in the Recall Gate grou
 
 BetterRecall checks GitHub Releases every 12 hours and installs a signed update while you are away from the PC. To do it yourself, turn off Install updates automatically in Settings > Diagnostic & Feedback > About and use Check for updates and Install there. Uninstall from Windows Settings > Apps > BetterRecall; the uninstaller asks whether to keep your history. If you choose to delete everything and a file is still open in another program, the last page lists what is left. Close that program and delete it yourself.
 
+If About names "Claude - Evaluation Build Only" as the signer, this is a test build without updates. Install a release from GitHub over it; your data and settings are kept.
+
 ## Developer Mode
 
 Developer Mode (Settings > Diagnostic & Feedback > About > Developer Mode) is for testing BetterRecall without clicking through security prompts. Turning it on takes three steps in order:
