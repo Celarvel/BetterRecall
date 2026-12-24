@@ -5164,7 +5164,7 @@ impl AgentHost {
             if self.keyframes().is_some_and(|k| k.entities_missing()) {
                 list.push("ner-unavailable".to_string());
             }
-        } else if ocr_off_warning(capture_running, &s) {
+        } else if ocr_off_warning(&s) {
             list.push("ocr-off".to_string());
         }
         if self.core.keys().tpm_key_at_risk() {
@@ -8534,8 +8534,9 @@ fn replay_off_note(edition: &str) -> (&'static str, &'static str) {
 }
 
 // PRIVACY: with text recognition switched off, screens are saved with readable private text, so the user must see it while a text redaction is on. No warning when every text redaction is off, because that is the user's choice.
-pub fn ocr_off_warning(capture_running: bool, s: &Settings) -> bool {
-    capture_running
+pub fn ocr_off_warning(s: &Settings) -> bool {
+    s.capture.consented
+        && s.capture.enabled
         && !s.ocr.enabled
         && (s.keyframes.enabled || s.replay.enabled)
         && ocr_failure_drops_keyframes(s)
@@ -8727,24 +8728,6 @@ mod isolation_alert_tests {
 mod ocr_alert_tests {
     use super::*;
 
-    #[test]
-    fn text_recognition_off_warns_only_while_private_text_is_saved_m7() {
-        let _why = br_testwhy::why!("M7: with text recognition switched off, card numbers were saved readable and no page said so; a warning shows while capture saves screens and a text redaction is on, and not when the user turned every text redaction off");
-        let mut s = settings_no_redact();
-        s.ocr.enabled = false;
-        s.keyframes.enabled = true;
-        assert!(!ocr_off_warning(true, &s));
-        s.privacy.redact_cards = true;
-        assert!(ocr_off_warning(true, &s) && !ocr_off_warning(false, &s));
-        s.keyframes.enabled = false;
-        s.replay.enabled = false;
-        assert!(!ocr_off_warning(true, &s));
-        s.replay.enabled = true;
-        assert!(ocr_off_warning(true, &s));
-        s.ocr.enabled = true;
-        assert!(!ocr_off_warning(true, &s));
-    }
-
     fn settings_no_redact() -> Settings {
         let mut s = Settings::default();
         s.privacy.redact_passwords = false;
@@ -8756,6 +8739,30 @@ mod ocr_alert_tests {
         s.privacy.redact_names = false;
         s.privacy.redact_addresses = false;
         s
+    }
+
+    #[test]
+    fn text_recognition_off_warns_only_while_private_text_is_saved_m7() {
+        let _why = br_testwhy::why!("M7: with text recognition switched off, card numbers were saved readable and no page said so; a warning shows while capture is allowed and on and a text redaction is on, and not when the user turned every text redaction off");
+        let mut s = settings_no_redact();
+        s.privacy.redact_cards = true;
+        s.capture.consented = true;
+        assert!(!ocr_off_warning(&s), "text recognition is on");
+        s.ocr.enabled = false;
+        assert!(ocr_off_warning(&s));
+        s.capture.enabled = false;
+        assert!(!ocr_off_warning(&s), "capture is off");
+        s.capture.enabled = true;
+        s.capture.consented = false;
+        assert!(!ocr_off_warning(&s), "no consent yet");
+        s.capture.consented = true;
+        s.keyframes.enabled = false;
+        s.replay.enabled = false;
+        assert!(!ocr_off_warning(&s), "no picture is saved");
+        s.replay.enabled = true;
+        assert!(ocr_off_warning(&s));
+        s.privacy.redact_cards = false;
+        assert!(!ocr_off_warning(&s), "redaction is off on purpose");
     }
 
     #[test]
@@ -9240,13 +9247,6 @@ mod tray_text_tests {
     }
 
     #[test]
-    fn network_folders_are_reported_h1() {
-        let _why = br_testwhy::why!("H1: rules and unencrypted replays could be saved to a network folder while the no-network guarantee read On; the agent names the setting that does it");
-        let mut s = Settings::default();
-        s.replay.enabled = true;
-        s.gate.write_folders = vec![r"C:\Out".to_string(), r"\\server\share".to_string()];
-        assert_eq!(None, network_folder_key(&s), "Recall Gate is off");
-    #[test]
     fn a_panic_after_an_unlock_locks_and_deletes_nothing_m9() {
         let _why = br_testwhy::why!("M9 review: Panic, unlock and Panic again within 10 seconds deleted the last minutes, did not lock and let capture go on while the notification said Locked; an unlock ends the first press, and the press that deletes locks first");
         let base = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
@@ -9276,6 +9276,13 @@ mod tray_text_tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    #[test]
+    fn network_folders_are_reported_h1() {
+        let _why = br_testwhy::why!("H1: rules and unencrypted replays could be saved to a network folder while the no-network guarantee read On; the agent names the setting that does it");
+        let mut s = Settings::default();
+        s.replay.enabled = true;
+        s.gate.write_folders = vec![r"C:\Out".to_string(), r"\\server\share".to_string()];
+        assert_eq!(None, network_folder_key(&s), "Recall Gate is off");
         s.gate.enabled = true;
         assert_eq!(Some("gate.writeFolders"), network_folder_key(&s));
         s.gate.write_folders.pop();
