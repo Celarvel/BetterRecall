@@ -62,6 +62,12 @@ use crate::views::update_page::SettingsChangedCallback;
 
 pub type ShowLauncherCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
+const DIALOG_PAGE_MIN_H: f32 = 640.0;
+
+fn fold_banners(dialog: bool, folded: bool, page_h: f32) -> bool {
+    dialog && (folded || page_h < DIALOG_PAGE_MIN_H)
+}
+
 fn banner_stack_max_h(viewport_h: f32) -> f32 {
     let host_h = (viewport_h - crate::fluent::title_bar::FLUENT_TITLE_BAR_HEIGHT).max(0.0);
     (host_h * 0.25).max((host_h * 0.5).min(216.0))
@@ -112,6 +118,7 @@ pub struct MainShell {
     offline_bar_closed: bool,
     store_bar_closed: bool,
     banner_scroll: gpui::ScrollHandle,
+    banners_folded: bool,
     closed_warnings: Vec<(String, std::time::Instant)>,
     reindex_dismissed: bool,
     last_reindex: Option<crate::mock::ReindexStatus>,
@@ -575,6 +582,7 @@ impl MainShell {
             offline_bar_closed: false,
             store_bar_closed: false,
             banner_scroll: gpui::ScrollHandle::new(),
+            banners_folded: false,
             closed_warnings: Vec::new(),
             reindex_dismissed: false,
             last_reindex: None,
@@ -2553,6 +2561,7 @@ impl Render for MainShell {
             shell_settings.inference.fake,
             br_core::install_integrity::is_release_build(),
         );
+        let folded = self.banners_folded;
         let page_area = div()
             .flex_1()
             .min_w_0()
@@ -2570,7 +2579,27 @@ impl Render for MainShell {
                 }
                 d.child(self.render_donate(&t, cx))
             })
-            .when_some(bench_question, |d, q| d.child(q));
+            .when_some(bench_question, |d, q| d.child(q))
+            .child({
+                let shell = cx.entity().downgrade();
+                gpui::canvas(
+                    move |bounds, window, cx| {
+                        let dialog = crate::fluent::controls::modal_shown(window);
+                        let fold = fold_banners(dialog, folded, f32::from(bounds.size.height));
+                        if fold != folded {
+                            window.defer(cx, move |_, cx| {
+                                let _ = shell.update(cx, |this, cx| {
+                                    this.banners_folded = fold;
+                                    cx.notify();
+                                });
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0()
+            });
         let content_host = v_flex()
             .id("content-host")
             .size_full()
@@ -2597,6 +2626,7 @@ impl Render for MainShell {
                         .pt(px(9.0))
                         .px(px(24.0))
                         .flex_shrink_0()
+                        .when(folded, |d| d.pt(px(0.0)).h_0().overflow_hidden())
                         .child(bar.closable(false).available_width(bar_avail_w)),
                 )
             })
@@ -2606,6 +2636,7 @@ impl Render for MainShell {
                         .pt(px(9.0))
                         .px(px(24.0))
                         .flex_shrink_0()
+                        .when(folded, |d| d.pt(px(0.0)).h_0().overflow_hidden())
                         .child(
                             FluentInfoBar::new(
                                 "main-fake-inference-bar",
@@ -2632,6 +2663,7 @@ impl Render for MainShell {
                             .w_full()
                             .flex_shrink_0()
                             .max_h(px(banner_stack_max_h(f32::from(window.viewport_size().height))))
+                            .when(folded, |d| d.max_h(px(0.0)).overflow_hidden())
                             .tab_group()
                             .child(banner_stack)
                             .child(
@@ -3577,6 +3609,15 @@ mod warning_banner_tests {
             let shown = banners(&[code.to_string()]);
             assert!(shown[0].message.ends_with(end), "{}", shown[0].message);
         }
+    }
+
+    #[test]
+    fn banners_make_room_for_a_dialog_in_a_small_page() {
+        let _why = br_testwhy::why!("0.7.1 Optiplex: at 516x488 with a banner above and 'Newer models are installed' below, Change password had only its two buttons left; the banners fold while a dialog is open and come back when it closes");
+        assert!(fold_banners(true, false, 112.0), "room between two banners");
+        assert!(fold_banners(true, true, 900.0), "stays folded while the dialog is open");
+        assert!(!fold_banners(false, true, 400.0), "comes back when the dialog closes");
+        assert!(!fold_banners(true, false, 700.0), "a tall page keeps its banners");
     }
 
     #[test]
