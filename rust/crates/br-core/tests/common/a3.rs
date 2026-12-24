@@ -318,6 +318,12 @@ pub struct FakeAgent {
     pub mcp_prompts: Mutex<Vec<String>>,
     pub mcp_client_key: Mutex<Option<String>>,
     pub gate_caller_key: Mutex<Option<String>>,
+    pub outside: Mutex<Option<br_core::ipc::gate_callers::OutsideCaller>>,
+    pub approve_reads: AtomicBool,
+    pub process_created: std::sync::atomic::AtomicU64,
+    pub hold_prompt: AtomicBool,
+    pub prompt_password: Mutex<Option<String>>,
+    pub offered: Mutex<Vec<Vec<br_core::ipc::mcp_gate::McpApprovalAnswer>>>,
     pub gate_calls: Mutex<Vec<br_core::GateCall>>,
     pub mcp_details: Mutex<Vec<String>>,
     pub lock_during_prompt: AtomicBool,
@@ -385,6 +391,7 @@ impl FakeAgent {
                 amd_ep: None,
                 fallbacks: None,
                 excluded_visible: false,
+                bypass: None, bypass_programs: None,
             }),
             replays: Mutex::new(Vec::new()),
             full_report: Mutex::new(None),
@@ -395,6 +402,12 @@ impl FakeAgent {
             mcp_prompts: Mutex::new(Vec::new()),
             mcp_client_key: Mutex::new(None),
             gate_caller_key: Mutex::new(None),
+            outside: Mutex::new(None),
+            approve_reads: AtomicBool::new(true),
+            process_created: Default::default(),
+            hold_prompt: AtomicBool::new(false),
+            prompt_password: Mutex::new(None),
+            offered: Mutex::new(Vec::new()),
             gate_calls: Mutex::new(Vec::new()),
             mcp_details: Mutex::new(Vec::new()),
             lock_during_prompt: AtomicBool::new(false),
@@ -585,6 +598,10 @@ impl AgentControl for FakeAgent {
             .ok_or(AgentError::NotSupported)
     }
 
+    fn process_created(&self, _pid: i32) -> Option<u64> {
+        Some(self.process_created.load(Ordering::Acquire)).filter(|c| *c != 0)
+    }
+
     fn mcp_client(&self, _server_pid: i32) -> br_core::ipc::mcp_gate::McpClientInfo {
         let key = self.mcp_client_key.lock().unwrap().clone();
         br_core::ipc::mcp_gate::McpClientInfo {
@@ -599,10 +616,16 @@ impl AgentControl for FakeAgent {
         &self,
         _client_pid: i32,
         _created: Option<u64>,
-        _image: &str,
+        image: &str,
     ) -> br_core::ipc::gate_callers::OutsideCaller {
+        if let Some(caller) = self.outside.lock().unwrap().clone() {
+            return caller;
+        }
         let Some(key) = self.gate_caller_key.lock().unwrap().clone() else {
-            return br_core::ipc::gate_callers::OutsideCaller::unknown();
+            return br_core::ipc::gate_callers::OutsideCaller {
+                image: image.to_string(),
+                ..br_core::ipc::gate_callers::OutsideCaller::unknown()
+            };
         };
         br_core::ipc::gate_callers::OutsideCaller {
             info: br_core::ipc::mcp_gate::McpClientInfo {
@@ -612,6 +635,9 @@ impl AgentControl for FakeAgent {
                 check: br_core::ipc::mcp_gate::McpClientCheck::Signed,
             },
             once_key: Some(key),
+            image: image.to_string(),
+            process: None,
+            via_cli: false,
         }
     }
 
@@ -624,7 +650,15 @@ impl AgentControl for FakeAgent {
         &self,
         req: &br_core::ipc::mcp_gate::McpApprovalRequest,
         abandoned: &dyn Fn() -> bool,
-    ) -> br_core::ipc::mcp_gate::McpApprovalAnswer {
+    ) -> br_core::ipc::mcp_gate::McpApprovalReply {
+        use br_core::ipc::mcp_gate::{McpApprovalAnswer, McpApprovalReply};
+        if req.approval == br_contracts::mcp_tools::McpApproval::AskRead
+            && self.approve_reads.load(Ordering::Acquire)
+        {
+            return McpApprovalAnswer::For15Minutes.into();
+        }
+        self.offered.lock().unwrap().push(req.answers());
+        let shown = std::time::Instant::now();
         self.mcp_details.lock().unwrap().push(req.detail.clone().unwrap_or_default());
         self.mcp_prompts.lock().unwrap().push(format!(
             "{}|{}|{}",
@@ -632,6 +666,9 @@ impl AgentControl for FakeAgent {
             req.client.display,
             req.client.claim.clone().unwrap_or_default()
         ));
+        while self.hold_prompt.load(Ordering::Acquire) && !abandoned() && shown.elapsed().as_secs() < 20 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         if self.lock_during_prompt.load(Ordering::Acquire) {
             let pipes = self.pipes_unlocked.lock().unwrap().replace(false);
             self.status.lock().unwrap().locked = true;
@@ -641,10 +678,10 @@ impl AgentControl for FakeAgent {
         }
         self.abandoned_seen
             .store(abandoned(), Ordering::Release);
-        self.mcp_answer
-            .lock()
-            .unwrap()
-            .unwrap_or(br_core::ipc::mcp_gate::McpApprovalAnswer::Deny)
+        McpApprovalReply {
+            answer: self.mcp_answer.lock().unwrap().unwrap_or(McpApprovalAnswer::Deny),
+            password: self.prompt_password.lock().unwrap().clone().map(zeroize::Zeroizing::new),
+        }
     }
 
     fn lock(&self) {
@@ -1100,6 +1137,7 @@ impl VerbFixture {
         let store_open = Arc::new(AtomicBool::new(true));
         let st_clone = store.clone();
         let open_clone = store_open.clone();
+        let_test_programs_read(&settings);
         let p = Arc::new(CommandProcessor::new(CommandDeps {
             settings: settings.clone(),
             store: Arc::new(move || {
@@ -1124,6 +1162,7 @@ impl VerbFixture {
             chat_http: None,
             chat_providers: None,
         }));
+        p.attach();
 
         Self {
             _t: t,
@@ -1146,7 +1185,9 @@ impl VerbFixture {
     }
 
     pub fn mcp() -> ClientSession {
-        ClientSession::new(PipeKind::Mcp, 102, r"C:\app\betterrecall-mcp.exe")
+        let mut s = ClientSession::new(PipeKind::Mcp, 102, r"C:\app\betterrecall-mcp.exe");
+        s.set_created_for_test(1);
+        s
     }
 
     pub fn call(
@@ -1158,4 +1199,13 @@ impl VerbFixture {
         assert!(!r.line.contains('\n'));
         Envelope::parse(&r.line).unwrap()
     }
+}
+
+pub fn let_test_programs_read(settings: &SettingsStore) {
+    if settings.load_error().is_some() {
+        return;
+    }
+    let me = std::env::current_exe().unwrap();
+    let list = serde_json::json!([r"C:\tools\client.exe", me.to_string_lossy()]);
+    assert_eq!(None, settings.try_update(&serde_json::json!({ "ipc": { "allowClients": list } })));
 }

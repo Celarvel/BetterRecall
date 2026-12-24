@@ -110,6 +110,7 @@ impl ChatHarness {
             image_redactor: redactor,
             text_redactor: ChatDeps::default_text_redactor(),
             audit: ChatDeps::noop_audit(),
+            bypass: Default::default(),
         }));
 
         Self {
@@ -1767,6 +1768,7 @@ fn answer_with_hook_before_the_save(
         image_redactor: None,
         text_redactor: ChatDeps::default_text_redactor(),
         audit: ChatDeps::noop_audit(),
+        bypass: Default::default(),
     });
     h.provider.push(ScriptProvider::search_in("alpha", "a.exe"));
     let mut evs = Vec::new();

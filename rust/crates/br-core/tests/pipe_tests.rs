@@ -103,6 +103,7 @@ struct PipeFixture {
     agent: Arc<FakeAgent>,
     embedder: Arc<FakeEmbedder>,
     pipes: PipeManager,
+    processor: Arc<CommandProcessor>,
 }
 
 impl PipeFixture {
@@ -112,6 +113,7 @@ impl PipeFixture {
         let home = TempHome::new(Some("dpapi"));
         let tag = test_pipe_name("pt");
         let settings = Arc::new(SettingsStore::load(home.path()));
+        common::a3::let_test_programs_read(&settings);
         assert!(
             settings
                 .try_update(&serde_json::json!({"ipc": {"enabled": true}}))
@@ -145,11 +147,12 @@ impl PipeFixture {
             chat_http: None,
             chat_providers: None,
         }));
+        processor.attach();
         let tag_for_names = tag.clone();
         let st_for_pm = store.clone();
         let pipes = PipeManager::new(
             settings.clone(),
-            processor,
+            processor.clone(),
             Path::new(r"C:\NotTheInstallDir"),
             Arc::new(move || Some(st_for_pm.clone())),
             Some(Arc::new(move |k, s| match k {
@@ -160,6 +163,7 @@ impl PipeFixture {
         );
         pipes.start();
         Self {
+            processor,
             _store_tmp: store_tmp,
             store,
             _home: home,
@@ -507,6 +511,31 @@ fn subscribe_status_and_captures_streams() {
         ev
     );
     assert!(!ev.contains("SECRET"));
+}
+
+#[test]
+fn a_capture_stream_ends_with_its_approval() {
+    let _why = br_testwhy::why!("0.8.0 D-26: a program that subscribed to captures went on receiving them after its approval for 15 minutes had ended; the stream closes with the approval");
+    let f = PipeFixture::new();
+    f.settings.try_update(&serde_json::json!({ "ipc": { "allowClients": [] } }));
+    f.agent.process_created.store(7, Ordering::Release);
+    *f.agent.outside.lock().unwrap() = Some(br_core::ipc::gate_callers::OutsideCaller {
+        process: Some("process:1:7".into()),
+        ..br_core::ipc::gate_callers::OutsideCaller::unknown()
+    });
+    let mut c = f.connect(PipeKind::Public);
+    let ask = |c: &mut PipeClient| c.request("subscribe captures", &CancelToken::none()).unwrap().unwrap();
+    assert!(ask(&mut c).contains("approval_pending"));
+    let t = Instant::now();
+    while !ask(&mut c).contains("subscribed") {
+        assert!(t.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(20));
+    }
+    let mut ui = br_core::ClientSession::new(PipeKind::Ui, 1, "ui.exe");
+    let line = f.processor.handle(&mut ui, "read-access end r1", &CancelToken::none()).line;
+    assert!(Envelope::parse(&line).unwrap().0, "{line}");
+    let end = c.read_line_timeout(Duration::from_secs(5), &CancelToken::none());
+    assert!(matches!(end, Ok(None)), "{end:?}");
 }
 
 #[test]

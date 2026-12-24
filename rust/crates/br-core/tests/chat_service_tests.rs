@@ -369,6 +369,7 @@ fn chat_service_first_share_asks_then_approves_and_remembers() {
         image_redactor: None,
         text_redactor: ChatDeps::default_text_redactor(),
         audit: ChatDeps::noop_audit(),
+        bypass: Default::default(),
     });
 
     let mut evs1 = Vec::new();
@@ -468,6 +469,7 @@ fn chat_service_deny_and_failed_turn_rollback_and_history_off() {
         image_redactor: None,
         text_redactor: ChatDeps::default_text_redactor(),
         audit: ChatDeps::noop_audit(),
+        bypass: Default::default(),
     });
 
     let mut evs = Vec::new();
@@ -981,6 +983,7 @@ fn stop_during_tool_search_emits_no_approval_s4_2() {
         image_redactor: None,
         text_redactor: ChatDeps::default_text_redactor(),
         audit: ChatDeps::noop_audit(),
+        bypass: Default::default(),
     }));
     svc_slot.set(Arc::downgrade(&svc)).unwrap();
 
@@ -1026,6 +1029,7 @@ fn chat_continued_after_history_on_is_listed_once_with_all_messages_s4_5() {
         image_redactor: None,
         text_redactor: ChatDeps::default_text_redactor(),
         audit: ChatDeps::noop_audit(),
+        bypass: Default::default(),
     });
     let mut evs = Vec::new();
     svc.send(None, "first question", &mut |e| evs.push(e), &CancelToken::none(), None);
