@@ -1841,6 +1841,9 @@ impl AgentApi for PipeAgent {
         let run = self.new_run_client();
         let res = WireAgentApi::new(&run).ai_probe(target, key, &ct);
         run.close();
+        if res.is_ok() {
+            let _ = self.refresh_settings();
+        }
         res
     }
 
@@ -1849,6 +1852,9 @@ impl AgentApi for PipeAgent {
         let run = self.new_run_client();
         let res = WireAgentApi::new(&run).ai_detect(&ct);
         run.close();
+        if res.is_ok() {
+            let _ = self.refresh_settings();
+        }
         res
     }
 
