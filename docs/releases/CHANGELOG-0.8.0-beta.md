@@ -297,8 +297,9 @@ Decisions of the user (D-24 to D-34), and a check of features that contradict ea
 
 ## Checked
 
-- Code: `99d99c30`; later commits change docs only.
-- Full run at `de1475fb` (same code): 3303 passed, 0 failed, 23 ignored; clippy clean; conformance 45 passed, 0 failed.
+- Code: `d559608c`; later commits change docs only.
+- Full run at `d559608c`: 3305 passed, 0 failed, 23 ignored; clippy clean; conformance 45 passed, 0 failed.
+- Full run at `de1475fb` (code `99d99c30`): 3303 passed, 0 failed, 23 ignored; clippy clean; conformance 45 passed, 0 failed.
 - Full run at `1760db32`: 3295 passed, 5 failed, 23 ignored; clippy clean. The 5 are conformance tests that read from outside and now need an approval; adapted in `daf7a9eb`, conformance 45 passed, 0 failed.
 - Full run at `86001547` (before bypass and read approval): 3208 passed, 0 failed, 23 ignored; clippy clean; conformance 45 passed, 0 failed. `ocr_slower_than_the_timeout_gets_a_longer_wait_and_keyframes_are_kept` failed once under full load and passed alone.
 - The three fixes of the last Optiplex round of 0.7.1 are in: `3d60931e` (time asleep is not reading time), `3cb26835` `9aa3b2c1` (known password boxes stay after a failed search), `88b6403a` (free space of the data folder). Not checked on a PC yet.
