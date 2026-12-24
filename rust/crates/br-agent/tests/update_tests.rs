@@ -730,6 +730,87 @@ fn an_automatic_update_download_waits_for_an_unmetered_connection() {
 }
 
 #[test]
+fn an_update_for_a_withdrawn_key_downloads_on_a_metered_connection_with_one_notice() {
+    let _why = br_testwhy::why!("D-18 an update that replaces a withdrawn signing key waited on a metered connection; it downloads, the user is told once per version, also after a restart, and a connection that becomes metered does not stop it; with automatic updates off nothing is downloaded");
+    use br_agent::host::metered::Connection;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = TempDir::new("upd-metered-revoked");
+    let (a, b) = (KeyPair::generate(), KeyPair::generate());
+    let install = dir.path().join("install");
+    fs::create_dir_all(&install).unwrap();
+    let files = br#"{"format":1,"version":"0.2.0","files":[]}"#;
+    fs::write(install.join(br_integrity::INTEGRITY_JSON), files).unwrap();
+    fs::write(install.join(br_integrity::INTEGRITY_SIG_JSON), sign_manifest(files, &a.priv_pem).unwrap()).unwrap();
+    let mut chain = TestChain::new(&[(&a, "Alice (@alice)"), (&b, "Bob (@bob)")], FAR);
+    let root = root_of(&chain);
+    chain.next(FAR, |tf| set_status(tf, &a.id, KeyStatus::Revoked));
+    let server = LocalHttpServer::start(HashMap::new());
+    serve_trust(&server, &chain, 2, 2);
+    serve_release(&server, "0.3.0", &b, false);
+    let now = Utc.with_ymd_and_hms(2026, 11, 22, 12, 0, 0).unwrap();
+    let metered = Arc::new(AtomicBool::new(true));
+    let notices = Mutex::new(Vec::new());
+    let start = || {
+        let host = make_test_host(&dir);
+        host.set_update_test_config(Some(k3_config(&server, &root, "0.2.0", None)));
+        let probe = metered.clone();
+        host.updater().metered().set_probe_for_test(
+            Arc::new(move || if probe.load(Ordering::SeqCst) { Connection::Metered } else { Connection::Free }),
+            Duration::from_millis(10),
+        );
+        host
+    };
+    let step = |host: &br_agent::host::AgentHost, auto: bool| {
+        host.updater().auto_step_with(
+            now,
+            &|| (60_000, false),
+            auto,
+            &|v, bytes| notices.lock().unwrap().push((v.to_string(), bytes)),
+            &CancelToken::none(),
+        )
+    };
+    let state = DataPaths::updates_dir(&dir.path().join("home")).join("state.json");
+    let forget_download = || {
+        let mut v: serde_json::Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+        v["downloaded"] = serde_json::Value::Null;
+        fs::write(&state, v.to_string()).unwrap();
+        fs::remove_dir_all(state.parent().unwrap().join("0.3.0")).unwrap();
+    };
+
+    let host = start();
+    assert_eq!(step(&host, false), AutoStepOutcome::Disabled);
+    assert_eq!(step(&host, true), AutoStepOutcome::Downloaded);
+    assert!(host.updater().installed_key_revoked());
+    assert_eq!(vec![("0.3.0".to_string(), 12)], *notices.lock().unwrap());
+    host.shutdown();
+    drop(host);
+
+    forget_download();
+    let host = start();
+    assert!(!host.updater().status(true).waits_for_unmetered);
+    assert_eq!(step(&host, true), AutoStepOutcome::Downloaded);
+    assert_eq!(1, notices.lock().unwrap().len());
+    host.shutdown();
+    drop(host);
+
+    forget_download();
+    metered.store(false, Ordering::SeqCst);
+    let asset = "/releases/download/v0.3.0/Setup.exe";
+    server.set_slow(asset, 4, Duration::from_millis(1500));
+    let before = server.request_paths().iter().filter(|p| *p == asset).count();
+    let host = start();
+    thread::scope(|s| {
+        s.spawn(|| {
+            until(|| server.request_paths().iter().filter(|p| *p == asset).count() > before, Duration::from_secs(20));
+            metered.store(true, Ordering::SeqCst);
+        });
+        assert_eq!(step(&host, true), AutoStepOutcome::Downloaded);
+    });
+    assert!(server.request_paths().iter().filter(|p| *p == asset).count() > before + 1);
+    host.shutdown();
+}
+
+#[test]
 fn an_update_download_that_the_user_starts_runs_on_a_metered_connection() {
     let _why = br_testwhy::why!("D-7 the automatic update download waits on a metered connection; the one that the user starts must not wait");
     let dir = TempDir::new("upd-metered-user");
@@ -2468,14 +2549,14 @@ fn a_pause_during_the_download_stops_the_silent_install() {
     };
     assert_eq!(measure(), (IDLE, false));
     let t0 = Utc.with_ymd_and_hms(2026, 11, 22, 12, 0, 0).unwrap();
-    let out = host.updater().auto_step_with(t0, &measure, true, &CancelToken::none());
+    let out = host.updater().auto_step_with(t0, &measure, true, &|_, _| {}, &CancelToken::none());
     assert_eq!(out, AutoStepOutcome::Downloaded);
     assert!(launches.lock().unwrap().is_empty(), "no install while paused");
 
     host.resume("user");
     let resumed = || host.idle_and_busy_for_auto_update(IDLE);
     let later = t0 + chrono::Duration::minutes(15);
-    let out = host.updater().auto_step_with(later, &resumed, true, &CancelToken::none());
+    let out = host.updater().auto_step_with(later, &resumed, true, &|_, _| {}, &CancelToken::none());
     assert_eq!(out, AutoStepOutcome::Applied);
     assert_eq!(launches.lock().unwrap().len(), 1);
     host.shutdown();

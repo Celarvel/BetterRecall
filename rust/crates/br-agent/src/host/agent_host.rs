@@ -5301,6 +5301,7 @@ impl AgentHost {
                         Utc::now(),
                         &|| h.idle_and_busy_for_auto_update(crate::native::idle_milliseconds()),
                         auto_on,
+                        &|version, bytes| h.notify_security_update(version, bytes),
                         &ct,
                     );
                     if h.release_key_revoked() != was_revoked {
@@ -5317,6 +5318,15 @@ impl AgentHost {
                 thread: Some(t),
             });
         }
+    }
+
+    fn notify_security_update(&self, version: &str, bytes: u64) {
+        self.notify(
+            Notification::SecurityUpdate,
+            "Security update",
+            &security_update_text(version, bytes),
+            None,
+        );
     }
 
     fn stop_auto_updater(&self) {
@@ -8150,10 +8160,18 @@ pub fn is_balloon_quiet_state(state: UserNotificationState) -> bool {
     )
 }
 
+fn security_update_text(version: &str, bytes: u64) -> String {
+    format!(
+        "BetterRecall {version} ({} MB) is downloading on a metered connection, because the key that signed the installed version has been withdrawn.",
+        bytes.div_ceil(1_000_000)
+    )
+}
+
 pub fn balloon_click_page_for(kind: Notification) -> &'static str {
     match kind {
         Notification::ReplaySaved | Notification::ReplayFailed => "replays",
         Notification::RecallGate => "gate",
+        Notification::SecurityUpdate => "settings:update",
         _ => "home",
     }
 }

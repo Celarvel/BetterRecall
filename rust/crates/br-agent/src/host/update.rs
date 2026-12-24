@@ -128,6 +128,8 @@ struct PersistedState {
     failed_at: Option<DateTime<Utc>>,
     #[serde(default)]
     last_install_handled_utc: Option<String>,
+    #[serde(default)]
+    metered_notice_version: Option<String>,
 }
 
 impl PersistedState {
@@ -376,6 +378,7 @@ impl UpdateManager {
             && st.can_install
             && st.downloaded_version != st.latest_version
             && !matches!(st.state.as_str(), "downloading" | "applying")
+            && !self.installed_key_revoked()
             && self.metered.is_metered();
         st
     }
@@ -1228,7 +1231,7 @@ impl UpdateManager {
         auto_enabled: bool,
         ct: &CancelToken,
     ) -> AutoStepOutcome {
-        self.auto_step_with(now, &|| (idle_ms, is_busy), auto_enabled, ct)
+        self.auto_step_with(now, &|| (idle_ms, is_busy), auto_enabled, &|_, _| {}, ct)
     }
 
     // PRIVACY: `idle_and_busy` is asked again right before the install, because a check or download before it can take minutes.
@@ -1237,6 +1240,7 @@ impl UpdateManager {
         now: DateTime<Utc>,
         idle_and_busy: &dyn Fn() -> (i64, bool),
         auto_enabled: bool,
+        on_metered_download: &dyn Fn(&str, u64),
         ct: &CancelToken,
     ) -> AutoStepOutcome {
         if !auto_enabled || !self.has_trust_root() || ct.is_cancelled() {
@@ -1287,19 +1291,35 @@ impl UpdateManager {
             if idle_and_busy().1 {
                 return AutoStepOutcome::Deferred;
             }
-            if self.metered.is_metered() {
+            let metered = self.metered.is_metered();
+            if metered && !self.installed_key_revoked() {
                 AgentLog::info("auto-update: the download waits for an unmetered connection");
                 return AutoStepOutcome::Deferred;
             }
             let mut last_phase = String::new();
-            let (res, stopped) = self
-                .metered
-                .run_unmetered("update", ct, |ct| self.download_at(now, &mut |p| last_phase = p.phase, ct));
+            let (res, stopped) = if metered {
+                let mut emit = |p: UpdateProgress| {
+                    if p.phase == "downloading"
+                        && last_phase != "downloading"
+                        && let Some(version) = self.take_metered_notice(latest_ver.as_deref())
+                    {
+                        on_metered_download(&version, p.total_bytes);
+                    }
+                    last_phase = p.phase;
+                };
+                (self.download_at(now, &mut emit, ct), false)
+            } else {
+                self.metered
+                    .run_unmetered("update", ct, |ct| self.download_at(now, &mut |p| last_phase = p.phase, ct))
+            };
             if let Err(e) = res {
                 AgentLog::warn(&format!("auto-update download refused: {e}"));
                 return AutoStepOutcome::Deferred;
             }
             if stopped && last_phase == "cancelled" {
+                if self.installed_key_revoked() {
+                    return self.auto_step_with(now, idle_and_busy, auto_enabled, on_metered_download, ct);
+                }
                 return AutoStepOutcome::Deferred;
             }
             if last_phase != "done" {
@@ -1323,6 +1343,20 @@ impl UpdateManager {
                 AutoStepOutcome::Failed
             }
         }
+    }
+
+    fn take_metered_notice(&self, version: Option<&str>) -> Option<String> {
+        let version = version?;
+        let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        if rt.persisted.metered_notice_version.as_deref() == Some(version) {
+            return None;
+        }
+        AgentLog::info(&format!(
+            "auto-update: {version} replaces a withdrawn signing key and downloads on a metered connection"
+        ));
+        rt.persisted.metered_notice_version = Some(version.to_string());
+        let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
+        Some(version.to_string())
     }
 
     fn effective_config(&self) -> EffectiveConfig {
