@@ -372,6 +372,45 @@ fn numbers_with_a_long_dash_are_found_and_ranges_are_not() {
 }
 
 #[test]
+fn a_card_number_with_one_lost_digit_is_found() {
+    let _why = br_testwhy::why!("O-LOST: text recognition can drop one of several equal digits in a row, so a grouped card number was read with 15 digits and got no black bar; four groups of four with one digit missing now count as a card if repeating a digit of the short group gives a valid number");
+    let d = RedactionOptions::from_privacy(&PrivacySettings::default());
+    let read = |t: &str| Redactor::apply(&[ocr_line(t, 0, 0, 20, None)], &[], d, "").text;
+    for (t, want) in [
+        ("jungle 4111 1111 1111 111 kettle", "jungle kettle"),
+        ("jungle 4111 1111 111 1111 kettle", "jungle kettle"),
+        ("jungle 4111 111 1111 1111 kettle", "jungle kettle"),
+        ("jungle 555-5555-5555-4444 kettle", "jungle kettle"),
+        ("jungle 5555-5555-5555-444, kettle", "jungle , kettle"),
+        ("jungle 5555\u{2013}5555-555\u{2014}4444 kettle", "jungle kettle"),
+        ("card 4012 888 8888 1881 124 12/27", "card 124 12/27"),
+        ("\u{5361}\u{53F7}4111 1111 1111 111\u{6709}\u{6548}", "\u{5361}\u{53F7} \u{6709}\u{6548}"),
+        ("4111 1111 1111 1111 123", "123"),
+        ("3782 822463 10005", ""),
+    ] {
+        assert_eq!(want, read(t), "{t}");
+    }
+    for t in [
+        "sum 4111 1111 1111 112 total",
+        "sum 1111 1111 1111 111 total",
+        "sum 4111 1111 1111 11 total",
+        "sum 4111 111 1111 111 total",
+        "sum 4111-1111 1111 111 total",
+        "sum 411111111111111 total",
+        "sum 4111 1111 1111 111 1111 total",
+        "sum 4111 1111 1111 111.50 total",
+        "sum 0.4111 1111 1111 111 total",
+        "hash a4111-1111-1111-111 total",
+        "years 2019 2020 2021 202 total",
+    ] {
+        assert_eq!(t, read(t), "stays readable");
+    }
+    assert_eq!(vec![(7, 25)], Redactor::string_spans("jungle 4111 1111 111 1111 kettle", d), "one bar over all four groups");
+    let title = Redactor::apply(&[], &[], d, "pay 4111 1111 1111 111 now").title;
+    assert_eq!("pay now", title);
+}
+
+#[test]
 fn entities_redact_names_and_addresses_by_setting() {
     let _why = br_testwhy::why!("PRIVACY: NER person and address spans must be redacted only when privacy.redactNames or privacy.redactAddresses is enabled (agents.md 3.2)");
     let d = RedactionOptions::from_privacy(&PrivacySettings::default());
