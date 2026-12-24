@@ -149,6 +149,7 @@ pub struct WizardInit {
     pub cli_edition: Option<Edition>,
     pub upgrade_detected: bool,
     pub installed: bool,
+    pub kept_data: bool,
 }
 
 impl Default for WizardInit {
@@ -168,6 +169,7 @@ impl Default for WizardInit {
             cli_edition: None,
             upgrade_detected: false,
             installed: false,
+            kept_data: false,
         }
     }
 }
@@ -191,6 +193,7 @@ pub struct WizardModel {
     pub upgrade: bool,
     pub can_upgrade: bool,
     pub installed: bool,
+    pub kept_data: bool,
     pub start: StartChoice,
 }
 
@@ -223,10 +226,11 @@ impl WizardModel {
         Self {
             edition,
             install_choice,
-            edition_locked: !fresh && !upgrade && !init.installed && init.cli_edition.is_none(),
+            edition_locked: !fresh && !upgrade && !init.installed && !init.kept_data && init.cli_edition.is_none(),
             upgrade,
             can_upgrade: upgrade,
             installed: init.installed,
+            kept_data: init.kept_data,
             start: if upgrade { StartChoice::Upgrade } else { StartChoice::Full },
             action: init.action,
             licence_found: init.licence_found,
@@ -262,7 +266,7 @@ impl WizardModel {
         }
         pages.extend(match self.start {
             StartChoice::Upgrade => pages_for_upgrade(),
-            StartChoice::Full => pages_for(Action::Install, system_check || self.installed),
+            StartChoice::Full => pages_for(Action::Install, system_check || self.installed || self.kept_data),
             StartChoice::Uninstall => pages_for(Action::Uninstall, false),
         });
         pages
@@ -394,7 +398,7 @@ impl WizardModel {
     }
 
     pub fn edition_for_install(&self) -> Option<Edition> {
-        let full_blocked = (self.upgrade || self.installed)
+        let full_blocked = (self.upgrade || self.installed || self.kept_data)
             && self.edition == Edition::Full
             && self.install_choice != InstallChoice::Both;
         (!self.edition_locked && !full_blocked).then_some(self.edition)
@@ -662,6 +666,26 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn data_left_on_the_pc_does_not_lock_the_edition() {
+        let _why = br_testwhy::why!("F4 0.8.0 Lite sandbox: with only the data left the System page said that an upgrade keeps the installed edition, although nothing was installed, so Full could not be chosen; the kept edition is preselected and can be changed");
+        let init = WizardInit {
+            fresh_install: false,
+            kept_data: true,
+            windows_build: 26100,
+            installed_edition: Edition::Lite,
+            ..Default::default()
+        };
+        let mut m = WizardModel::new(init);
+        assert!(!m.edition_locked && m.edition == Edition::Lite);
+        assert!(m.pages_from_start(false).contains(&PageId::SystemCheck));
+        m.pick_edition(IDC_SYSCHECK_FULL);
+        assert_eq!(Some(Edition::Full), m.edition_for_install());
+        let old = WizardModel::new(WizardInit { windows_build: 19045, installed_edition: Edition::Full, ..init });
+        assert_eq!(None, old.edition_for_install(), "Windows 10 keeps the edition of the data");
+        assert!(WizardModel::new(WizardInit { kept_data: false, ..init }).edition_locked);
+    }
 
     #[test]
     fn back_arrow_hidden_where_back_is_dead_and_finish_shown_on_end_pages() {

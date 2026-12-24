@@ -615,17 +615,20 @@ impl FluentApp {
     }
 
     fn start_remaining_check(&mut self) {
-        if (!self.model.upgrade && !self.model.installed) || self.current_remaining_check().is_some() {
+        if self.current_remaining_check().is_some() {
             return;
         }
         self.remaining = None;
+        let models_dir = resolve_models_dir(&self.ctx.home);
+        if !self.model.upgrade && !self.model.installed && !models_dir.is_dir() {
+            return;
+        }
         let (Some(set), Some(catalog)) = (
             crate::edition::model_set_for(self.model.model_mode, self.model.edition),
             self.catalog.clone(),
         ) else {
             return;
         };
-        let models_dir = resolve_models_dir(&self.ctx.home);
         let planned = match self.planned_for() {
             Some(p) => p.clone(),
             None => br_fetch::Selection::load(&models_dir),
@@ -3076,6 +3079,10 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
             _ => false,
         },
         installed: args.action == Action::Install && installed_version.is_some(),
+        kept_data: args.action == Action::Install
+            && installed_version.is_none()
+            && !fresh_install
+            && !ctx.install_dir.exists(),
     });
     let system_check = show_system_check(args.action, fresh_install, hardware_warns, choice);
     let page_ids = match args.action {
