@@ -20,8 +20,8 @@ use windows::Win32::System::Memory::{
     GetProcessWorkingSetSizeEx, SETPROCESSWORKINGSETSIZEEX_FLAGS, SetProcessWorkingSetSizeEx,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, ProcessDynamicCodePolicy, ProcessImageLoadPolicy,
-    ProcessStrictHandleCheckPolicy, SetProcessMitigationPolicy,
+    GetCurrentProcess, ProcessDynamicCodePolicy, ProcessExtensionPointDisablePolicy,
+    ProcessImageLoadPolicy, ProcessStrictHandleCheckPolicy, SetProcessMitigationPolicy,
 };
 use windows::core::PCWSTR;
 
@@ -83,6 +83,18 @@ impl MemoryIsolation {
             unsafe {
                 SetProcessMitigationPolicy(
                     ProcessImageLoadPolicy,
+                    (&raw const flags).cast::<c_void>(),
+                    std::mem::size_of::<u32>(),
+                )
+            }
+            .is_ok()
+        });
+        step("extension-points", || {
+            let flags: u32 = 0x1;
+            // SAFETY: flags is a valid 4-byte PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY value matching the byte size passed.
+            unsafe {
+                SetProcessMitigationPolicy(
+                    ProcessExtensionPointDisablePolicy,
                     (&raw const flags).cast::<c_void>(),
                     std::mem::size_of::<u32>(),
                 )
