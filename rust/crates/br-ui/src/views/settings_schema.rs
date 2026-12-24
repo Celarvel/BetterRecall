@@ -1968,7 +1968,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "ai.rulePlaceholders", group: "ai", kind: SettingKind::Bool,
         label: "Hide secrets in rules sent to Local AI",
-        description: Some("AI Rule Assist replaces tokens, header values, web address details and match patterns with placeholders before sending. Cloud providers, and models that are not checked, always get placeholders."),
+        description: Some("AI Rule Assist replaces tokens, header values, web address details and match patterns with placeholders before sending. Cloud providers, and models that are not confirmed to run on this PC, always get placeholders."),
         min: None, max: None, choices: &[], warning: None,
         enabled_when: Some(("ai.provider", "local")),
     },

@@ -3019,9 +3019,9 @@ impl AgentApi for MockAgent {
             server: "Ollama".to_string(),
             version: "0.12.3".to_string(),
             models: vec![
-                LocalAiModel { id: "llama3.2:3b".to_string(), vision: false, leaves_pc: false },
-                LocalAiModel { id: "gemma3:4b".to_string(), vision: true, leaves_pc: false },
-                LocalAiModel { id: "gpt-oss:120b-cloud".to_string(), vision: false, leaves_pc: true },
+                LocalAiModel { id: "llama3.2:3b".to_string(), vision: false, leaves_pc: false, runs_here: true },
+                LocalAiModel { id: "gemma3:4b".to_string(), vision: true, leaves_pc: false, runs_here: true },
+                LocalAiModel { id: "gpt-oss:120b-cloud".to_string(), vision: false, leaves_pc: true, runs_here: false },
             ],
         })
     }

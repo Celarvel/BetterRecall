@@ -702,6 +702,7 @@ pub struct LocalAiModel {
     pub id: String,
     pub vision: bool,
     pub leaves_pc: bool,
+    pub runs_here: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]

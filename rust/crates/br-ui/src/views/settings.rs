@@ -3831,15 +3831,11 @@ impl SettingsShellView {
     fn remember_where_model_runs(&mut self) {
         let model = self.editor.working.ai.model.trim().to_string();
         let leaves = self.model_leaves_pc(&model) && !br_contracts::AiDefaults::local_model_leaves_pc(&model, "");
-        let here = self
-            .local_probe
-            .as_ref()
-            .filter(|p| p.models.iter().any(|m| m.id == model && !m.leaves_pc))
-            .map(|p| br_contracts::AiDefaults::checked_mark(&model, &p.endpoint));
+        let mark = self.local_probe.as_ref().map(|p| local_model_mark(p, &model));
         let ai = &mut self.editor.working.ai;
         if leaves {
             ai.local_checked_model = String::new();
-        } else if let Some(mark) = here {
+        } else if let Some(mark) = mark {
             ai.local_checked_model = mark;
         }
         ai.local_cloud_model = if leaves { model } else { String::new() };
@@ -6815,6 +6811,14 @@ mod u29_tests {
         assert!(super::stack_controls(640.0));
         assert!(!super::stack_controls(641.0));
         assert!(!super::stack_controls(1200.0));
+    }
+}
+
+fn local_model_mark(p: &crate::mock::LocalAiProbe, model: &str) -> String {
+    if p.models.iter().any(|m| m.id == model && m.runs_here && !m.leaves_pc) {
+        br_contracts::AiDefaults::checked_mark(model, &p.endpoint)
+    } else {
+        br_contracts::AiDefaults::unconfirmed_mark(model, &p.endpoint)
     }
 }
 

@@ -694,36 +694,61 @@ impl DescribeRedactor for StubRedactor {
 }
 
 #[test]
-fn check_connection_remembers_a_model_that_runs_here_h2() {
-    let _why = br_testwhy::why!("H2 review: the guarantee said On for a local model nobody had checked; Check connection stores that the server lists the saved model as its own, and an answer that it runs elsewhere takes that away");
+fn check_connection_needs_proof_that_a_model_runs_here_h2() {
+    let _why = br_testwhy::why!("H2 review: Check connection counted a cloud model behind LiteLLM (owner openai) or an Ollama remote model as running on this PC, so the guarantee said On; only a known local engine, or Ollama without a remote host, proves it");
+    use br_contracts::AiDefaults;
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().unwrap().port();
-    let owner = std::sync::Arc::new(std::sync::Mutex::new("library"));
-    let seen = owner.clone();
+    let answers = std::sync::Arc::new(std::sync::Mutex::new((String::new(), None::<String>)));
+    let seen = answers.clone();
     std::thread::spawn(move || {
         for c in listener.incoming() {
             let Ok(mut c) = c else { return };
             let mut buf = [0u8; 4096];
-            let _ = c.read(&mut buf);
-            let body = json!({"object": "list", "data": [{"id": "my-alias", "owned_by": *seen.lock().unwrap()}]}).to_string();
-            let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let n = c.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let (models, tags) = seen.lock().unwrap().clone();
+            let body = match (&tags, req.split(' ').nth(1).unwrap_or("")) {
+                (_, "/v1/models") => models,
+                (Some(_), "/api/version") => r#"{"version":"0.12.3"}"#.to_string(),
+                (Some(t), "/api/tags") => t.clone(),
+                _ => String::new(),
+            };
+            let status = if body.is_empty() { "404 Not Found" } else { "200 OK" };
+            let _ = write!(c, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         }
     });
-    let f = CmdFixture::with_options("dpapi", true, None);
+    let f = CmdFixture::new();
     let mut ui_s = CmdFixture::ui_sess();
-    let unchecked = || br_contracts::AiDefaults::unchecked(&f.settings.current().ai);
     f.set(json!({"ai": {"enabled": true, "provider": "local", "model": "my-alias", "endpoint": format!("http://127.0.0.1:{port}/v1")}}));
-    assert!(unchecked());
-    assert!(f.call(&mut ui_s, "ai probe").0);
-    assert!(!unchecked());
-    *owner.lock().unwrap() = "litellm";
-    assert!(f.call(&mut ui_s, "ai probe").0);
-    assert!(unchecked(), "the server says it runs elsewhere now");
-    *owner.lock().unwrap() = "library";
-    f.set(json!({"ai": {"model": "other"}}));
-    assert!(f.call(&mut ui_s, "ai probe").0);
-    assert!(unchecked(), "the server does not list this model");
+    let owned = |o: serde_json::Value| json!({"data": [{"id": "my-alias", "owned_by": o}]}).to_string();
+    let tag = |host: &str| Some(json!({"models": [{"name": "my-alias", "remote_host": host}]}).to_string());
+    let other = Some(json!({"models": [{"name": "other"}]}).to_string());
+    for (models, tags, here, asked) in [
+        (owned(json!("openai")), None, false, true),
+        (owned(json!(null)), None, false, true),
+        (owned(json!("llamacpp")), None, true, false),
+        (owned(json!("library")), None, false, true),
+        (owned(json!("litellm")), None, false, false),
+        (owned(json!("library")), tag(""), true, false),
+        (owned(json!("library")), tag("https://ollama.com:443"), false, false),
+        (owned(json!("library")), other, false, true),
+        (String::new(), tag(""), true, false),
+        (json!({"data": [{"id": "other", "owned_by": "llamacpp"}]}).to_string(), None, false, true),
+    ] {
+        *answers.lock().unwrap() = (models.clone(), tags.clone());
+        assert!(f.call(&mut ui_s, "ai probe").0);
+        let ai = f.settings.current().ai.clone();
+        assert_eq!((here, asked), (!AiDefaults::unchecked(&ai), AiDefaults::unconfirmed(&ai)), "{models} {tags:?}");
+    }
+
+    let mark = |m: &str| AiDefaults::checked_mark(m, &format!("http://127.0.0.1:{port}/v1"));
+    let set = |m: &str| format!("settings set {}", json!({"ai": {"model": m, "localCheckedModel": mark(m)}}));
+    let err = f.err(&mut ui_s, &set("my-alias")).expect("not proven any more");
+    assert!(err.contains("ai.localCheckedModel"), "{err}");
+    assert!(f.call(&mut ui_s, &set("other")).0, "the agent's own check needs no Hello");
+    assert!(!AiDefaults::unchecked(&f.settings.current().ai));
 }
 
 #[test]

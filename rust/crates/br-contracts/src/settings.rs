@@ -365,12 +365,21 @@ impl AiDefaults {
         a.rule_placeholders || Self::leaves_pc(a) || Self::unchecked(a)
     }
 
-    // PRIVACY: a Local AI model counts as running on this PC only after the server at this address listed it as its own.
+    // PRIVACY: a Local AI model counts as running on this PC only after the server at this address proved it.
     pub fn unchecked(a: &AiSettings) -> bool {
         Self::is_local(a)
             && !a.model.trim().is_empty()
             && !Self::leaves_pc(a)
             && a.local_checked_model != Self::checked_mark(&a.model, &Self::effective_endpoint(a))
+    }
+
+    pub fn unconfirmed(a: &AiSettings) -> bool {
+        Self::unchecked(a)
+            && a.local_checked_model == Self::unconfirmed_mark(&a.model, &Self::effective_endpoint(a))
+    }
+
+    pub fn unconfirmed_mark(model: &str, endpoint: &str) -> String {
+        format!("? {}", Self::checked_mark(model, endpoint))
     }
 
     pub fn checked_mark(model: &str, endpoint: &str) -> String {

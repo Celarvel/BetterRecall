@@ -121,7 +121,12 @@ pub fn guarantee_status(s: &Settings, agent: AgentExits) -> GuaranteeStatus {
         })
         .collect();
     if s.ai.enabled && br_contracts::AiDefaults::unchecked(&s.ai) {
-        off.push((tr("Not checked: your Local AI model may run in the cloud. Use Check connection in Settings."), "ai"));
+        let line = if br_contracts::AiDefaults::unconfirmed(&s.ai) {
+            tr("Not confirmed: your AI server does not say where this model runs.")
+        } else {
+            tr("Not checked: your Local AI model may run in the cloud. Use Check connection in Settings.")
+        };
+        off.push((line, "ai"));
     }
     if !off.is_empty() {
         return GuaranteeStatus { on: false, lines: off };
@@ -197,6 +202,9 @@ mod tests {
         s.ai.model = "qwen3:8b".to_string();
         let st = guarantee_status(&s, AgentExits::default());
         assert!(!st.on && st.lines[0].0.starts_with("Not checked") && st.lines[0].1 == "ai", "H2 review: nobody asked the server yet");
+        s.ai.local_checked_model = br_contracts::AiDefaults::unconfirmed_mark(&s.ai.model, &br_contracts::AiDefaults::effective_endpoint(&s.ai));
+        let st = guarantee_status(&s, AgentExits::default());
+        assert!(!st.on && st.lines[0].0.starts_with("Not confirmed"), "H2 review: asked, but the server does not say");
         s.ai.local_checked_model = br_contracts::AiDefaults::checked_mark(&s.ai.model, &br_contracts::AiDefaults::effective_endpoint(&s.ai));
         assert!(guarantee_status(&s, AgentExits::default()).on);
         assert_eq!(guarantee_notice_id(&s), None);
