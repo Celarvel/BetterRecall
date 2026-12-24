@@ -601,6 +601,7 @@
  "Downloading SigLIP 2…": "Téléchargement de SigLIP 2…",
  "Downloading model versions: {0} of {1}": "Téléchargement des versions des modèles : {0} sur {1}",
  "Downloading model versions…": "Téléchargement des versions des modèles…",
+ "Downloading on a metered connection, because the key that signed the installed version has been withdrawn.": "Téléchargement en cours sur une connexion limitée, car la clé qui a signé la version installée a été révoquée.",
  "Downloading the AMD driver from Windows.": "Téléchargement du pilote AMD depuis Windows.",
  "Downloads": "Téléchargements",
  "Downloads - File Explorer": "Downloads - File Explorer",

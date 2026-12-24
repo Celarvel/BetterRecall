@@ -601,6 +601,7 @@
  "Downloading SigLIP 2…": "Загрузка SigLIP 2…",
  "Downloading model versions: {0} of {1}": "Загрузка версий моделей: {0} из {1}",
  "Downloading model versions…": "Загрузка версий моделей…",
+ "Downloading on a metered connection, because the key that signed the installed version has been withdrawn.": "Загружается через лимитное подключение, потому что ключ, которым подписана установленная версия, отозван.",
  "Downloading the AMD driver from Windows.": "Скачивание драйвера AMD из Windows.",
  "Downloads": "Загрузки",
  "Downloads - File Explorer": "Downloads - File Explorer",

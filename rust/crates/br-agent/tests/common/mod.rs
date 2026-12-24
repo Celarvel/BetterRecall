@@ -1546,6 +1546,7 @@ struct HttpServerState {
     slow_path: Option<(String, usize, Duration)>,
     stall_once: Option<(String, usize, Duration)>,
     ignore_range: Vec<String>,
+    cut_at: Option<(String, usize)>,
     bad_content_range: Vec<String>,
     requests: Vec<RecordedReq>,
 }
@@ -1635,6 +1636,10 @@ impl LocalHttpServer {
             .push(path.to_string());
     }
 
+    pub fn cut_at(&self, path: &str, offset: usize) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).cut_at = Some((path.to_string(), offset));
+    }
+
     pub fn bad_content_range(&self, path: &str) {
         self.state
             .lock()
@@ -1706,7 +1711,7 @@ fn serve_http_one(mut stream: TcpStream, state: &Arc<Mutex<HttpServerState>>) {
         }
     }
 
-    let (data_opt, slow, stall, ignore_range, bad_range) = {
+    let (data_opt, slow, stall, cut, ignore_range, bad_range) = {
         let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
         let slow = st
             .slow_path
@@ -1720,7 +1725,8 @@ fn serve_http_one(mut stream: TcpStream, state: &Arc<Mutex<HttpServerState>>) {
         };
         let ignore_range = st.ignore_range.iter().any(|p| p == &path);
         let bad_range = st.bad_content_range.iter().any(|p| p == &path);
-        (st.files.get(&path).cloned(), slow, stall, ignore_range, bad_range)
+        let cut = st.cut_at.as_ref().filter(|(p, _)| p == &path).map(|(_, at)| *at);
+        (st.files.get(&path).cloned(), slow, stall, cut, ignore_range, bad_range)
     };
 
     let record = |status: u16| {
@@ -1768,6 +1774,12 @@ fn serve_http_one(mut stream: TcpStream, state: &Arc<Mutex<HttpServerState>>) {
         "{status_line}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
         slice.len()
     );
+    if let Some(at) = cut {
+        let start = data.len() - slice.len();
+        let _ = stream.write_all(&slice[..at.saturating_sub(start).min(slice.len())]);
+        let _ = stream.flush();
+        return;
+    }
     if let Some((first_bytes, hold)) = stall {
         let split = first_bytes.min(slice.len());
         let _ = stream.write_all(&slice[..split]);

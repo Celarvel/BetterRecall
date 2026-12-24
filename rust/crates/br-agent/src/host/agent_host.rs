@@ -478,6 +478,7 @@ pub struct AgentHost {
     capture_stall_balloon: Mutex<(bool, Option<Instant>)>,
     balloon_click_page: Mutex<&'static str>,
     notify_held: AtomicU32,
+    security_notice: Mutex<Option<(String, u64)>>,
     ocr_auto_fetch_tried: Mutex<HashSet<Vec<String>>>,
     ocr_auto_fetch_failed: Mutex<Option<OcrFetchFailed>>,
     edition_fetches: Mutex<Vec<&'static str>>,
@@ -551,6 +552,7 @@ impl AgentHost {
         self.check_capture_stall_balloon();
         self.check_fallbacks();
         self.flush_held_notifications();
+        self.flush_security_notice();
     }
 
     fn can_notify(&self) -> bool {
@@ -909,6 +911,7 @@ impl AgentHost {
             capture_stall_balloon: Mutex::new((false, None)),
             balloon_click_page: Mutex::new("home"),
             notify_held: AtomicU32::new(0),
+            security_notice: Mutex::new(None),
             ocr_auto_fetch_tried: Mutex::new(HashSet::new()),
             ocr_auto_fetch_failed: Mutex::new(None),
             edition_fetches: Mutex::new(Vec::new()),
@@ -5320,13 +5323,41 @@ impl AgentHost {
         }
     }
 
-    fn notify_security_update(&self, version: &str, bytes: u64) {
-        self.notify(
-            Notification::SecurityUpdate,
-            "Security update",
-            &security_update_text(version, bytes),
-            None,
-        );
+    #[doc(hidden)]
+    pub fn notify_security_update(&self, version: &str, bytes: u64) {
+        *self.security_notice.lock().unwrap_or_else(|e| e.into_inner()) = Some((version.to_string(), bytes));
+        self.flush_security_notice();
+    }
+
+    fn flush_security_notice(&self) {
+        let page = balloon_click_page_for(Notification::SecurityUpdate);
+        self.flush_security_notice_with(&Self::fullscreen_now, &|title, body| self.show_balloon(title, body, page));
+    }
+
+    #[doc(hidden)]
+    pub fn flush_security_notice_with(&self, fullscreen: &dyn Fn() -> bool, show: &dyn Fn(&str, &str) -> bool) {
+        let mut slot = self.security_notice.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((version, bytes)) = slot.as_ref() else {
+            return;
+        };
+        let Some(done) = self.updater.is_downloaded(version) else {
+            return;
+        };
+        let kind = Notification::SecurityUpdate;
+        let ns = self.settings().notifications;
+        let fullscreen = ns.quiet_fullscreen && ns.is_on(kind) && fullscreen();
+        let told = match br_contracts::notifications::decide_for(&ns, kind, fullscreen) {
+            NotifyDecision::Muted => {
+                AgentLog::info(&format!("notification muted: {}", kind.id()));
+                true
+            }
+            NotifyDecision::Held => false,
+            NotifyDecision::Show => show("Security update", &security_update_text(version, *bytes, done)),
+        };
+        if told {
+            self.updater.metered_notice_told(version);
+            *slot = None;
+        }
     }
 
     fn stop_auto_updater(&self) {
@@ -8160,9 +8191,10 @@ pub fn is_balloon_quiet_state(state: UserNotificationState) -> bool {
     )
 }
 
-fn security_update_text(version: &str, bytes: u64) -> String {
+fn security_update_text(version: &str, bytes: u64, done: bool) -> String {
+    let what = if done { "was downloaded" } else { "is downloading" };
     format!(
-        "BetterRecall {version} ({} MB) is downloading on a metered connection, because the key that signed the installed version has been withdrawn.",
+        "BetterRecall {version} ({} MB) {what} on a metered connection, because the key that signed the installed version has been withdrawn.",
         bytes.div_ceil(1_000_000)
     )
 }

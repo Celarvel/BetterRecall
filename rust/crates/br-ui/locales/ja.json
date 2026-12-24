@@ -601,6 +601,7 @@
  "Downloading SigLIP 2…": "SigLIP 2 をダウンロード中…",
  "Downloading model versions: {0} of {1}": "モデルバージョンをダウンロード中: {0} / {1}",
  "Downloading model versions…": "モデルバージョンをダウンロード中…",
+ "Downloading on a metered connection, because the key that signed the installed version has been withdrawn.": "インストール済みのバージョンに署名したキーが失効したため、従量制課金接続でダウンロードしています。",
  "Downloading the AMD driver from Windows.": "Windows から AMD ドライバーをダウンロードしています。",
  "Downloads": "ダウンロード",
  "Downloads - File Explorer": "Downloads - File Explorer",

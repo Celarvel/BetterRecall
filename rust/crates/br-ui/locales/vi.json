@@ -601,6 +601,7 @@
  "Downloading SigLIP 2…": "Đang tải SigLIP 2…",
  "Downloading model versions: {0} of {1}": "Đang tải các phiên bản mô hình: {0} / {1}",
  "Downloading model versions…": "Đang tải các phiên bản mô hình…",
+ "Downloading on a metered connection, because the key that signed the installed version has been withdrawn.": "Đang tải xuống qua kết nối giới hạn dung lượng vì khóa dùng để ký phiên bản đã cài đặt đã bị thu hồi.",
  "Downloading the AMD driver from Windows.": "Đang tải trình điều khiển AMD từ Windows.",
  "Downloads": "Tải xuống",
  "Downloads - File Explorer": "Downloads - File Explorer",

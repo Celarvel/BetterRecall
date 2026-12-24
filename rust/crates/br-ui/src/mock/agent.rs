@@ -3402,6 +3402,7 @@ fn build_update_status(st: &MockState) -> UpdateStatus {
         installed_signed_by: Some("Jane Doe (@jdoe)".to_string()),
         latest_signed_by: Some("Jane Doe (@jdoe)".to_string()),
         waits_for_unmetered: false,
+        metered_download: false,
     }
 }
 

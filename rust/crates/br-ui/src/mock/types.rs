@@ -989,6 +989,7 @@ pub struct UpdateStatus {
     pub installed_signed_by: Option<String>,
     pub latest_signed_by: Option<String>,
     pub waits_for_unmetered: bool,
+    pub metered_download: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
