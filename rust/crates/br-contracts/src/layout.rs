@@ -443,6 +443,10 @@ impl DataPaths {
         Self::updates_dir(home).join("trust-pq")
     }
 
+    pub fn trust_eval_dir(home: &Path) -> PathBuf {
+        Self::updates_dir(home).join("trust-eval")
+    }
+
     pub fn logs_dir(home: &Path) -> PathBuf {
         home.join("logs")
     }

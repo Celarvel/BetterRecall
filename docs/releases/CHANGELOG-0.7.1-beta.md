@@ -355,7 +355,7 @@ IDs: F15 and F16 continue the sandbox test. G1, G2, G6 to G8, T1, T2 and U2 to U
 
 ## Not done or deferred
 
-- Hand-check builds (`docs\v0.7.1-plan.md` section 2): planned, not started.
+- Hand-check builds (`docs\v0.7.1-plan.md` section 2): built, not yet checked on a test machine.
 - R11 of sweep 20, second test (`a_crash_with_both_lanes_busy_blames_the_first_op_of_each_lane`): 1500 runs without a failure, cause not found, nothing changed.
 - H8 of sweep 20 was already fixed in 0.7.0. E6 and F9 of sweep 21 were refuted.
 - B16: the worker in Lite uses 1029 to 1287 MB where its limit is 1024 MB. Open. It does not grow: 1031 MB after 1 minute, 1035 MB after 30 minutes of work (`735c5c33`, Optiplex).

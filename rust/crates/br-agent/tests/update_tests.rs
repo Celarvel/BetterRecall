@@ -2976,3 +2976,68 @@ fn an_installer_that_stays_blocked_is_reported_and_then_downloaded_again() {
     assert_eq!(launches.lock().unwrap().len(), 1);
     host.shutdown();
 }
+
+#[test]
+fn an_evaluation_build_never_checks_downloads_or_applies() {
+    let _why = br_testwhy::why!("D-21: hand-check builds must stay what was built; no update request, download or install, also not of an update that a release downloaded before, and that state is left for the release");
+    let dir = TempDir::new("d21-eval");
+    let updates = DataPaths::updates_dir(&dir.path().join("home"));
+    fs::create_dir_all(updates.join("0.3.0")).unwrap();
+    fs::write(updates.join("0.3.0").join("Setup.exe"), b"staged").unwrap();
+    let state = br#"{"lastCheck":"2026-12-01T00:00:00Z","latest":{"version":"0.3.0"},"downloaded":"0.3.0"}"#;
+    fs::write(updates.join("state.json"), state).unwrap();
+    let host = make_test_host(&dir);
+    let key = KeyPair::generate();
+    let chain = TestChain::new(&[(&key, br_integrity::EVAL_OWNER)], FAR);
+    let server = LocalHttpServer::start(HashMap::new());
+    serve_release(&server, "0.3.0", &key, false);
+    let (launches, hook) = make_launcher();
+    let mut config = k3_config(&server, &root_of(&chain), "0.2.0", None);
+    config.launcher = Some(hook);
+    host.set_update_test_config(Some(config));
+    host.updater().cleanup_on_start();
+
+    let st = host.update_status().unwrap();
+    assert_eq!(st.reason.as_deref(), Some(br_agent::host::update::EVAL_BUILD_REASON));
+    assert!(!st.can_install && !st.available && st.downloaded_version.is_none() && st.latest_version.is_none());
+    assert_eq!(st.state, "idle");
+    let refused = |r: Result<(), AgentError>| {
+        assert!(matches!(r, Err(AgentError::InvalidOperation(m)) if m == br_agent::host::update::EVAL_BUILD_REASON));
+    };
+    refused(host.update_check(&CancelToken::none()).map(|_| ()));
+    refused(host.update_download(&mut |p| panic!("{p:?}"), &CancelToken::none()));
+    refused(host.update_apply().map(|_| ()));
+    let step = host.updater().auto_step(Utc::now(), i64::MAX, false, true, &CancelToken::none());
+    assert_eq!(step, AutoStepOutcome::Disabled);
+
+    assert!(server.requests().is_empty(), "{:?}", server.request_paths());
+    assert!(launches.lock().unwrap().is_empty());
+    assert_eq!(fs::read(updates.join("state.json")).unwrap(), state);
+    assert!(updates.join("0.3.0").join("Setup.exe").is_file());
+    assert!(!updates.join("trust").exists() && !updates.join("trust-eval").exists());
+    host.shutdown();
+}
+
+#[test]
+fn a_release_refuses_an_update_and_trust_file_of_the_evaluation_chain() {
+    let _why = br_testwhy::why!("D-21: a leaked evaluation key must give no control over release installs; its update.json and trust-2.json on the release feed are refused");
+    let dir = TempDir::new("d21-release");
+    let host = make_test_host(&dir);
+    let (release, eval) = (KeyPair::generate(), KeyPair::generate());
+    let release_chain = TestChain::new(&[(&release, "Alice (@alice)")], FAR);
+    let mut eval_chain = TestChain::new(&[(&eval, br_integrity::EVAL_OWNER)], FAR);
+    eval_chain.next(FAR, |_| {});
+    let server = LocalHttpServer::start(HashMap::new());
+    serve_trust(&server, &eval_chain, 2, 2);
+    serve_release(&server, "0.3.0", &eval, false);
+    host.set_update_test_config(Some(k3_config(&server, &root_of(&release_chain), "0.2.0", None)));
+
+    let st = host.update_check(&CancelToken::none()).unwrap();
+    assert!(!st.available && st.latest_version.is_none(), "{st:?}");
+    assert_eq!((st.state.as_str(), st.trust_version), ("error", Some(1)));
+    assert!(!trust_dir(&dir).join("trust-2.json").exists());
+    let _ = host.update_download(&mut |_| {}, &CancelToken::none());
+    assert!(!server.request_paths().iter().any(|p| p.ends_with("Setup.exe")), "{:?}", server.request_paths());
+    assert!(host.update_apply().is_err());
+    host.shutdown();
+}
