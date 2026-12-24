@@ -1422,7 +1422,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "inference.runtime", group: "index", kind: SettingKind::Choice,
         label: "Runtime and device",
-        description: Some("Where the search model runs. A choice that does not work on this PC falls back to Automatic."),
+        description: Some("Where the search model runs. Automatic follows Device in Settings > Inference & Performance > Processor and graphics. A choice that does not work on this PC falls back to Automatic."),
         min: None, max: None, choices: engine_choice::CHOICES_RUNTIME, warning: None,
         enabled_when: None,
     },
@@ -2420,8 +2420,10 @@ pub fn set_string(s: &mut Settings, key: &str, v: String) {
         "inference.embeddingModel" => s.inference.embedding_model = v,
         "inference.runtime" => {
             let (runtime, device) = engine_choice::split_runtime_pair(&v);
+            if device.is_some() || s.inference.runtime != "auto" {
+                s.inference.device = device.unwrap_or_else(|| "auto".to_string());
+            }
             s.inference.runtime = runtime;
-            s.inference.device = device.unwrap_or_else(|| "auto".to_string());
         }
         "privacy.nsfwGpuAdapter" => s.privacy.nsfw_gpu_adapter = v,
         "ocr.engine" => s.ocr.engine = v,
