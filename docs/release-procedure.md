@@ -26,6 +26,8 @@ Output in `artifacts\release\`: `BetterRecall-Setup-<version>.exe`, its notices 
 
 An unsigned build without `--dev` has its own folder from 0.7.1 on, `artifacts\release-unsigned\`, so it never replaces the signed Setup. `build_installer.py` refuses an unsigned build into a folder that holds `update*.json`, and it refuses `--payload-version` for a signed build. In 0.7.0 and older, an unsigned build still writes to `artifacts\release\`: build the signed release last.
 
+Which path: hand-test rounds (checks on the dev machine) use the PC build above, signed once, locally only. Releases use CI (once `docs\ci-release-pipeline.md` is merged and set up): sign on the PC -> SignPath on CI -> sign on the PC, all from one `python Scripts/ci_sign.py release` run (asks the passphrase once, starts and waits for both CI runs, signs both files); approve the `release-signing` review on GitHub when it asks. The files land in `artifacts\release-ci\<version>\` and go through sections 3 to 6 like a PC build. Keep the `symbols\` folder in there for crash reports (`Scripts\symbolize_crash.py`); it is not a release asset. The PC build stays the fallback for a release if CI is down.
+
 ## 3. Test
 
 1. Windows Sandbox install test: `python Scripts/sandbox_installer_test.py` (fresh install, upgrade from the previous release, Modify, uninstall with and without data).

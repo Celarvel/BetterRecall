@@ -391,3 +391,61 @@ fn key_check_refuses_a_key_not_allowed_on_the_version_channel() {
     assert!(!stable.status.success());
     assert!(String::from_utf8_lossy(&stable.stderr).contains("stable channel"));
 }
+
+#[test]
+fn verify_file_refuses_the_signature_of_a_revoked_or_retired_key() {
+    let _why = br_testwhy::why!("CI review 2026-12-22: release-pack's only gate accepted an integrity.json signed with a revoked or retired release key; verify-file takes active keys only");
+    let tmp = TempDir::new("verifyrevoked");
+    let d = &tmp.path;
+    let (root_priv, root_pub, _) = keygen(d, "root", Some("root"));
+    let (a_priv, a_pub, a_id) = keygen(d, "a", Some("release"));
+    let (_, b_pub, _) = keygen(d, "b", Some("release"));
+    let run = |args: &[&str]| {
+        let out = run_br_sign(args);
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let s = |p: &Path| p.to_str().unwrap().to_string();
+    let file = d.join("integrity.json");
+    let layout = d.join("layout");
+    fs::create_dir_all(&layout).unwrap();
+    fs::write(layout.join("a.txt"), b"x").unwrap();
+    let (ok, err) = run(&["manifest", &s(&layout), "--version", "1.0.0-beta", "--unsigned"]);
+    assert!(ok, "{err}");
+    fs::copy(layout.join("integrity.json"), &file).unwrap();
+
+    for (name, how) in [
+        ("revoked", vec!["--revoke", a_id.as_str(), "--reason", "compromised"]),
+        ("retired", vec!["--retire", a_id.as_str()]),
+    ] {
+        let trust = d.join(name);
+        let (ok, err) = run(&[
+            "trust", "init", "--root", &s(&root_pub), "--threshold", "1", "--release", &s(&a_pub), "--owner",
+            "Alice (@alice)", "--expires", "2030-01-01T00:00:00Z", "--out", &s(&trust),
+        ]);
+        assert!(ok, "{err}");
+        let (ok, err) = run(&["trust", "sign", "--key", &s(&root_priv), &s(&trust.join("trust-1.json"))]);
+        assert!(ok, "{err}");
+        let (ok, err) = run(&[
+            "sign-file", &s(&file), "--kind", "integrity", "--key", &s(&a_priv), "--trust", &s(&trust),
+            "--version", "1.0.0-beta",
+        ]);
+        assert!(ok, "{err}");
+        let verify = ["verify-file", &s(&file), "--kind", "integrity", "--trust", &s(&trust)].map(str::to_string);
+        let verify: Vec<&str> = verify.iter().map(String::as_str).collect();
+        let (ok, err) = run(&verify);
+        assert!(ok, "an active key is accepted: {err}");
+
+        let prev = s(&trust.join("trust-1.json"));
+        let (b, out) = (s(&b_pub), s(&trust));
+        let mut next = vec!["trust", "next", "--prev", &prev, "--add-release", &b, "--owner", "Bob (@bob)"];
+        next.extend(how);
+        next.extend(["--out", &out]);
+        let (ok, err) = run(&next);
+        assert!(ok, "{err}");
+        let (ok, err) = run(&["trust", "sign", "--key", &s(&root_priv), &s(&trust.join("trust-2.json"))]);
+        assert!(ok, "{err}");
+        let (ok, err) = run(&verify);
+        assert!(!ok, "a {name} key was accepted");
+        assert!(err.contains(name), "{err}");
+    }
+}

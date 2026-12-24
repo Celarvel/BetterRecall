@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SignPath artifact configuration for release-pack's installer-unsigned artifact (draft: check it in the
+     SignPath project before the first release). The payload trailer sits before the certificate table, so
+     Authenticode signing keeps the installer readable (docs/release-signing.md). -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file path="BetterRecall-Setup-*.exe" max-matches="1"><authenticode-sign /></pe-file>
+  </zip-file>
+</artifact-configuration>

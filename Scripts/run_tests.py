@@ -17,9 +17,17 @@ Build folder, job count and incremental builds come from build_env.py.
 Tests named in Scripts/timing_tests.txt are skipped in the main pass and run afterwards one at a
 time, since they need exact timing. Failed tests are rerun alone once; a test that passes alone
 is reported as FLAKY (congestion), not FAILED. Use --no-retry to turn that off.
+A test program that crashes is listed as CRASHED and always fails the run.
+A pass (one cargo run) that takes longer than BR_TEST_PASS_MINUTES (default 90) is stopped with
+everything it started, the tests that were still running are listed as HUNG, and the run fails.
 
-Prints a summary (passed, failed, flaky, failing test names) and the log path.
-Exit 0 when every test passed, 1 on failures, 2 when cargo itself failed.
+The conformance tests (br-conformance) need a built layout (BR_LAYOUT_DIR or artifacts\\dev) and skip
+themselves without one; the summary says how many did. BR_REQUIRE_LAYOUT=1 makes them fail instead.
+
+Prints a summary (passed, failed, flaky, crashed, failing test names) and the log path.
+Exit 0 when every test passed, 1 on failures, 2 when a test program crashed, a pass
+was stopped at its time limit or cargo itself failed.
+--self-test checks the parser of cargo's output.
 """
 
 import argparse
@@ -28,6 +36,7 @@ import os
 import re
 import subprocess
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -35,7 +44,7 @@ import build_env as shared_env  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 RUST = ROOT / "rust"
-LOG_DIR = Path(r"K:\scratch\br-test-logs")
+LOG_DIR = Path(os.environ.get("BR_TEST_LOG_DIR") or r"K:\scratch\br-test-logs")
 
 CREATE_NO_WINDOW = 0x08000000
 BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
@@ -43,6 +52,12 @@ BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
 RESULT_RE = re.compile(r"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored")
 FAILED_RE = re.compile(r"^test (\S+) \.\.\. FAILED$")
 FAILED_LIST_RE = re.compile(r"^    (\S+)$")
+TARGET_RE = re.compile(r"^\s+(?:Running|Doc-tests) \S")
+TARGET_FAILED_RE = re.compile(r"error: [^`]* to rerun pass `(.+)`$")
+NO_LAYOUT_RE = re.compile(r"br-conformance: skipped \S+: ")
+SLOW_RE = re.compile(r"^test (\S+) .*has been running for over")
+STARTED_RE = re.compile(r"^test (\S+) .*\.\.\. ?(\S*)")
+BAD_EXIT_RE = re.compile(r"^  process didn't exit successfully: .*\((exit code: [^)]*)\)$")
 
 
 def build_env(slot: str = "dev", debug_info: bool = False) -> dict:
@@ -66,7 +81,7 @@ def timing_tests() -> list[str]:
 
 
 def base_cmd(args) -> list[str]:
-    cmd = ["cargo", "test", "--color", "never"]
+    cmd = ["cargo", "test", "--color", "never", *(["--release"] if args.release else [])]
     if args.package:
         for p in args.package:
             cmd += ["-p", p]
@@ -80,12 +95,17 @@ def base_cmd(args) -> list[str]:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-p", "--package", action="append", default=[], help="crate to test (repeatable); default: whole workspace")
+    ap.add_argument("--release", action="store_true", help="release build of the tests")
     ap.add_argument("--fail-fast", action="store_true", help="stop at the first failing test binary")
     ap.add_argument("--no-retry", action="store_true", help="do not rerun failed tests one at a time")
+    ap.add_argument("--self-test", action="store_true", help="check the output parser and exit")
     ap.add_argument("--slot", choices=shared_env.SLOTS, default="dev", help="build folder, for builds at the same time")
     ap.add_argument("--debug-info", action="store_true", help="build with debug info")
     ap.add_argument("rest", nargs=argparse.REMAINDER, help="after --: arguments passed to cargo test")
     args = ap.parse_args()
+    if args.self_test:
+        self_test()
+        return 0
 
     rest = args.rest[1:] if args.rest[:1] == ["--"] else args.rest
     filtered = any(not r.startswith("-") for r in rest)
@@ -104,27 +124,36 @@ def main() -> int:
     if timing:
         passes.append(("timing", base_cmd(args) + ["--"] + timing + ["--test-threads=1"]))
 
-    passed = failed = ignored = 0
+    passed = failed = ignored = no_layout = 0
     failing: list[str] = []
     crashed: list[str] = []
+    hung: list[str] = []
     code = 0
     with open(log_path, "w", encoding="utf-8", errors="replace") as log:
         for label, cmd in passes:
-            p, f, i, names, ended, c = run_pass(cmd, env, log, label)
-            crashed += ended
-            passed += p
-            failed += f
-            ignored += i
-            failing += [n for n in names if n not in failing]
-            if not names:
-                code = code or c
+            r = run_pass(cmd, env, log, label)
+            passed += r.passed
+            failed += r.failed
+            ignored += r.ignored
+            no_layout += r.no_layout
+            failing += [n for n in r.failing if n not in failing]
+            crashed += r.crashed
+            if r.crashed or not r.failing:
+                code = code or r.code
+            if r.hung:
+                hung = r.hung
+                break
         flaky: list[str] = []
-        if failing and not args.no_retry and len(failing) <= 40:
+        if failing and not hung and not args.no_retry and len(failing) <= 40:
             still: list[str] = []
-            for name in failing:
+            for i, name in enumerate(failing):
                 cmd = base_cmd(args) + ["--", name, "--exact", "--test-threads=1"]
-                p, f, _, names, _, _ = run_pass(cmd, env, log, f"retry {name}")
-                if p > 0 and f == 0 and not names:
+                r = run_pass(cmd, env, log, f"retry {name}")
+                if r.hung:
+                    hung = r.hung
+                    still += failing[i:]
+                    break
+                if r.passed > 0 and r.failed == 0 and r.code == 0:
                     flaky.append(name)
                 else:
                     still.append(name)
@@ -133,14 +162,21 @@ def main() -> int:
             failing = still
 
     print(f"passed {passed}, failed {max(failed, len(failing))}, ignored {ignored}")
+    if no_layout:
+        print(f"NOT RUN {no_layout} conformance tests counted as passed: no built layout (BR_LAYOUT_DIR)")
     for name in flaky:
         print(f"FLAKY {name} (failed in the full run, passed alone)")
     for name in failing:
         print(f"FAILED {name}")
-    for name in crashed:
-        print(f"CRASHED {name}: the program ended early, its other tests did not run")
+    for target in crashed:
+        print(f"CRASHED {target}: the program ended early, its other tests did not run")
+    for name in hung:
+        print(f"HUNG {name}")
     print(f"log: {log_path}")
-    if failing or crashed:
+    if hung:
+        print(f"stopped after {pass_minutes():g} minutes (BR_TEST_PASS_MINUTES); the remaining tests did not run")
+        return 2
+    if failing:
         return 1
     if code != 0:
         print(f"cargo exited with {code}; see the log")
@@ -148,56 +184,193 @@ def main() -> int:
     return 0
 
 
-def run_pass(cmd: list[str], env: dict, log, label: str):
+@dataclass
+class Pass:
+    passed: int = 0
+    failed: int = 0
+    ignored: int = 0
+    no_layout: int = 0
+    failing: list[str] = field(default_factory=list)
+    crashed: list[str] = field(default_factory=list)
+    hung: list[str] = field(default_factory=list)
+    code: int = 0
+
+
+def pass_minutes() -> float:
+    return float(os.environ.get("BR_TEST_PASS_MINUTES") or 90)
+
+
+def kill_tree(proc: subprocess.Popen) -> None:
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, creationflags=CREATE_NO_WINDOW)
+    proc.kill()
+    proc.wait()
+
+
+def run_pass(cmd: list[str], env: dict, log, label: str) -> Pass:
     flags = CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0
-    passed = failed = ignored = 0
-    failing: list[str] = []
-    crashed: list[str] = []
-    in_failures_list = False
-    program = ""
     log.write(f"== {label}: " + " ".join(cmd) + "\n")
     log.flush()
-    proc = subprocess.Popen(
-        cmd,
-        cwd=RUST,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        creationflags=flags,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    assert proc.stdout is not None
-    for line in proc.stdout:
-        log.write(line)
-        log.flush()
-        s = line.rstrip("\r\n")
-        if s.lstrip().startswith("Running "):
-            program = s.split("(")[0].split("Running ", 1)[1].strip()
-        elif s.startswith("note: test exited abnormally"):
-            crashed.append(program)
+    start = os.path.getsize(log.name)
+    limit = pass_minutes() * 60
+    with open(log.name, "ab") as out:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=RUST,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            creationflags=flags,
+        )
+        try:
+            code = proc.wait(timeout=limit)
+            timed_out = False
+        except subprocess.TimeoutExpired:
+            kill_tree(proc)
+            code, timed_out = 1, True
+    with open(log.name, "rb") as f:
+        f.seek(start)
+        text = f.read().decode("utf-8", errors="replace")
+    log.seek(0, os.SEEK_END)
+    r = parse_output(text)
+    r.code = code
+    if timed_out:
+        r.hung = still_running(text)
+    return r
+
+
+def still_running(text: str) -> list[str]:
+    target = "cargo (no test program was running)"
+    last = ""
+    slow: list[str] = []
+    for s in text.splitlines():
+        if TARGET_RE.match(s):
+            target, last, slow = s.strip(), "", []
+            continue
+        m = SLOW_RE.match(s)
+        if m:
+            slow.append(m.group(1))
+            continue
+        m = STARTED_RE.match(s)
+        if m:
+            last = f"last finished test: {m.group(1)}"
+            if m.group(1) in slow:
+                slow.remove(m.group(1))
+            if not m.group(2):
+                slow.append(m.group(1))
+    return [f"{name} in {target}" for name in slow] or [f"{target} {last}".strip()]
+
+
+def parse_output(text: str) -> Pass:
+    r = Pass(no_layout=len(NO_LAYOUT_RE.findall(text)))
+    in_failures_list = has_result = False
+    named: set[str] = set()
+    target = ""
+
+    def add(name: str) -> None:
+        named.add(name)
+        if name not in r.failing:
+            r.failing.append(name)
+
+    for s in text.splitlines():
+        if TARGET_RE.match(s):
+            in_failures_list = has_result = False
+            named.clear()
+            target = ""
+            continue
         m = RESULT_RE.match(s)
         if m:
-            passed += int(m.group(1))
-            failed += int(m.group(2))
-            ignored += int(m.group(3))
+            r.passed += int(m.group(1))
+            r.failed += int(m.group(2))
+            r.ignored += int(m.group(3))
             in_failures_list = False
+            has_result = True
+            continue
+        m = TARGET_FAILED_RE.search(s)
+        if m:
+            target = m.group(1)
+            if not (has_result and named):
+                r.crashed.append(target)
+            continue
+        m = BAD_EXIT_RE.match(s)
+        if m and target:
+            if target in r.crashed:
+                r.crashed.remove(target)
+            r.crashed.append(f"{target} ({m.group(1)})")
             continue
         m = FAILED_RE.match(s)
-        if m and m.group(1) not in failing:
-            failing.append(m.group(1))
+        if m:
+            add(m.group(1))
             continue
         if s == "failures:":
             in_failures_list = True
             continue
         if in_failures_list:
             m = FAILED_LIST_RE.match(s)
-            if m and m.group(1) not in failing:
-                failing.append(m.group(1))
-    code = proc.wait()
-    return passed, failed, ignored, failing, crashed, code
+            if m:
+                add(m.group(1))
+    return r
+
+
+def self_test() -> None:
+    flaky = """
+     Running tests\\host_tests.rs (target\\debug\\deps\\host_tests-1.exe)
+
+running 2 tests
+test one ... ok
+test two ... FAILED
+
+failures:
+    two
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+error: test failed, to rerun pass `-p br-agent --test host_tests`
+"""
+    crash = """
+     Running tests\\engine_tests.rs (target\\debug\\deps\\engine_tests-1.exe)
+
+running 9 tests
+test three ... ok
+error: test failed, to rerun pass `-p br-worker --test engine_tests`
+
+Caused by:
+  process didn't exit successfully: `target\\debug\\deps\\engine_tests-1.exe --skip a (b)` (exit code: 0xc0000005, STATUS_ACCESS_VIOLATION)
+note: test exited abnormally; to see the full output pass --no-capture to the harness.
+"""
+    tail = """
+error: 2 targets failed:
+    `-p br-agent --test host_tests`
+    `-p br-worker --test engine_tests`
+"""
+    want = "-p br-worker --test engine_tests (exit code: 0xc0000005, STATUS_ACCESS_VIOLATION)"
+    r = parse_output(flaky + tail)
+    assert (r.passed, r.failed, r.failing, r.crashed) == (1, 1, ["two"], []), r
+    for text in (flaky + crash + tail, crash + flaky + tail):
+        r = parse_output(text)
+        assert r.failing == ["two"] and r.crashed == [want], \
+            f"s20 C3: a crash next to a failed test was lost: {r}"
+    one_thread = crash.replace("three ... ok\nerror:", "three ... error:")
+    assert one_thread != crash
+    r = parse_output(flaky + one_thread + tail)
+    assert r.failing == ["two"] and r.crashed == [want], \
+        f"s20 C3: with --test-threads=1 cargo's error follows the test name on one line; the crash was lost: {r}"
+    silent = flaky.replace("test two ... FAILED", "").split("failures:")[0] + flaky.split("0.10s")[1]
+    assert parse_output(silent).crashed == ["-p br-agent --test host_tests"], \
+        "s20 C3: a program that ends without a result line counts as crashed"
+    late = flaky + crash.split("engine_tests`\n", 1)[1]
+    assert parse_output(late).crashed == [want.replace("br-worker --test engine", "br-agent --test host")], \
+        "s20 C3: a crash after the summary line counts as crashed"
+    skips = "br-conformance: skipped a_b: no built layout\ntest a_b ... br-conformance: skipped main: no built layout\nok\n"
+    assert parse_output(skips).no_layout == 2, "s20 D39: conformance tests without a layout are counted"
+    head = "     Running tests\\a.rs (a-1.exe)\n\nrunning 3 tests\n"
+    where = " in Running tests\\a.rs (a-1.exe)"
+    many = head + "test x has been running for over 60 seconds\ntest y has been running for over 60 seconds\ntest x ... ok\n"
+    assert still_running(many) == ["y" + where], still_running(many)
+    assert still_running(head + "test x ... ok\ntest z ... ") == ["z" + where], "s20 C6: the hung test is named"
+    assert still_running(head + "test x ... ok\n")[0].endswith("last finished test: x")
+    print("run_tests self-test ok")
 
 
 if __name__ == "__main__":

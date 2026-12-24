@@ -29,6 +29,7 @@ use windows::Win32::System::Pipes::{
 use windows::core::PCWSTR;
 
 pub const LAYOUT_ENV: &str = "BR_LAYOUT_DIR";
+pub const REQUIRE_LAYOUT_ENV: &str = "BR_REQUIRE_LAYOUT";
 
 pub fn repo_root() -> PathBuf {
     let p = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -89,13 +90,24 @@ pub fn assert_layout_version(layout: &Path, exe: &Path) {
     );
 }
 
+pub fn skip_without_layout(why: &str) {
+    skip_or_fail(std::env::var(REQUIRE_LAYOUT_ENV).is_ok_and(|v| v.trim() == "1"), why);
+}
+
+pub fn skip_or_fail(required: bool, why: &str) {
+    assert!(!required, "{REQUIRE_LAYOUT_ENV}=1 but {why}");
+    let current = thread::current();
+    let test = current.name().unwrap_or("a test");
+    let _ = writeln!(io::stderr(), "br-conformance: skipped {test}: {why}");
+}
+
 #[macro_export]
 macro_rules! require_layout {
     () => {
         match $crate::worker::layout_dir() {
             Ok(d) => d,
             Err(why) => {
-                eprintln!("skipped: {why}");
+                $crate::worker::skip_without_layout(&why);
                 return;
             }
         }
