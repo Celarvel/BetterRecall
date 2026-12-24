@@ -133,6 +133,12 @@ pub fn string_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
                 out.push(sp);
             }
         }
+        for m in pat.iban_lost_digit.find_iter(t).flatten() {
+            if let Some(len) = lost_digit_iban(m.as_str(), &t[m.end()..]) {
+                let base = byte_to_char(&c2b, m.start());
+                out.push((base, base + len));
+            }
+        }
         for m in pat.ssn.find_iter(t).flatten() {
             let sp = (byte_to_char(&c2b, m.start()), byte_to_char(&c2b, m.end()));
             taken.push(sp);
@@ -601,6 +607,35 @@ pub fn iban_span(candidate: &str) -> Option<usize> {
     None
 }
 
+// PRIVACY: Text recognition can drop a digit of an IBAN, and then the check number says nothing. The country, its length minus one, the groups of four and, where the country has no letters in it, only digits are left to go by.
+fn lost_digit_iban(candidate: &str, rest: &str) -> Option<usize> {
+    let &(_, want, letters) = IBAN_SHAPES.iter().find(|s| candidate.starts_with(s.0))?;
+    let bytes = candidate.as_bytes();
+    let mut n = 0;
+    let mut cuts = Vec::new();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b' ' {
+            cuts.push(n);
+            continue;
+        }
+        n += 1;
+        if n < want - 1 {
+            continue;
+        }
+        let end = i + 1;
+        let next = bytes.get(end).copied().or_else(|| rest.bytes().next());
+        if next.is_some_and(|c| c.is_ascii_alphanumeric() || c == b'_') {
+            return None;
+        }
+        let digits = count_digits(&candidate[..end]);
+        let enough = if letters { digits * 2 >= n } else { digits + 2 == n };
+        let whole = cuts.iter().take_while(|&&c| c % 4 == 0).count();
+        let grouped = cuts[whole..].iter().all(|&c| c % 4 == 3);
+        return (enough && grouped).then_some(end);
+    }
+    None
+}
+
 fn id_values_from(t: &str, from_char: usize) -> Vec<(usize, usize)> {
     let find = |t: &str| {
         let c2b = char_byte_map(t);
@@ -717,6 +752,27 @@ fn mod97(iban: &str) -> i32 {
     r
 }
 
+const IBAN_SHAPES: &[(&str, usize, bool)] = &[
+    ("AD", 24, true), ("AE", 23, false), ("AL", 28, true), ("AT", 20, false), ("AZ", 28, true),
+    ("BA", 20, false), ("BE", 16, false), ("BG", 22, true), ("BH", 22, true), ("BI", 27, false),
+    ("BR", 29, true), ("BY", 28, true), ("CH", 21, true), ("CR", 22, false), ("CY", 28, true),
+    ("CZ", 24, false), ("DE", 22, false), ("DJ", 27, false), ("DK", 18, false), ("DO", 28, true),
+    ("EE", 20, false), ("EG", 29, false), ("ES", 24, false), ("FI", 18, false), ("FK", 18, true),
+    ("FO", 18, false), ("FR", 27, true), ("GB", 22, true), ("GE", 22, true), ("GI", 23, true),
+    ("GL", 18, false), ("GR", 27, true), ("GT", 28, true), ("HN", 28, true), ("HR", 21, false),
+    ("HU", 28, false), ("IE", 22, true), ("IL", 23, false), ("IQ", 23, true), ("IS", 26, false),
+    ("IT", 27, true), ("JO", 30, true), ("KW", 30, true), ("KZ", 20, true), ("LB", 28, true),
+    ("LC", 32, true), ("LI", 21, true), ("LT", 20, false), ("LU", 20, true), ("LV", 21, true),
+    ("LY", 25, false), ("MC", 27, true), ("MD", 24, true), ("ME", 22, false), ("MK", 19, true),
+    ("MN", 20, false), ("MR", 27, false), ("MT", 31, true), ("MU", 30, true), ("NI", 28, true),
+    ("NL", 18, true), ("NO", 15, false), ("OM", 23, true), ("PK", 24, true), ("PL", 28, false),
+    ("PS", 29, true), ("PT", 25, false), ("QA", 29, true), ("RO", 24, true), ("RS", 22, false),
+    ("RU", 33, true), ("SA", 24, true), ("SC", 31, true), ("SD", 18, false), ("SE", 24, false),
+    ("SI", 19, false), ("SK", 24, false), ("SM", 27, true), ("SO", 23, false), ("ST", 25, false),
+    ("SV", 28, true), ("TL", 23, false), ("TN", 24, false), ("TR", 26, true), ("UA", 29, true),
+    ("VA", 22, false), ("VG", 24, true), ("XK", 20, false), ("YE", 30, true),
+];
+
 fn iban_countries() -> &'static HashSet<&'static str> {
     static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
     SET.get_or_init(|| {
@@ -737,6 +793,7 @@ fn iban_countries() -> &'static HashSet<&'static str> {
 struct Patterns {
     card_candidate: Regex,
     iban_candidate: Regex,
+    iban_lost_digit: Regex,
     ssn: Regex,
     email: Regex,
     phone_candidate: Regex,
@@ -797,6 +854,7 @@ fn patterns() -> &'static Patterns {
         Patterns {
             card_candidate: r(r"(?<!\d)\d(?:[ \-]?\d){12,}(?!\d)"),
             iban_candidate: r(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]){11,32}"),
+            iban_lost_digit: r(r"(?<![A-Za-z0-9])[A-Z]{2}\d(?:[ ]?[A-Z0-9]){11,32}"),
             ssn: r(r"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)"),
             email: r(r"[\p{L}\p{N}._%+\-]+@[\p{L}\p{N}\-]+(?:\.[\p{L}\p{N}\-]+)*\.\p{L}{2,}"),
             phone_candidate: r(r"(?<![\p{L}\p{N}])(?:\+|00)?\(?\d[\d ().\-]{6,}\d(?![\p{L}\p{N}])"),
