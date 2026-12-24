@@ -463,6 +463,7 @@ impl Default for CachedState {
                 installed_signed_by: None,
                 latest_signed_by: None,
                 waits_for_unmetered: false,
+                metered_download: false,
             },
             connection: AgentErrorKind::None,
             agent_exited: false,

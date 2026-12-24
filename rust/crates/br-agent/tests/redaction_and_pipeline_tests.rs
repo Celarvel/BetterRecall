@@ -3109,6 +3109,7 @@ fn screens_without_text_recognition_are_saved_only_when_the_setting_is_off() {
     pipe.post(white_grab(0, 64, 32, None, 10, None));
     assert!(until(|| pipe.hidden_monitors().is_empty(), Duration::from_secs(5)), "merge of D-15: a new redaction would keep the replay black for good, because no read ever comes");
     assert!(!cs.masks().contains(&CaptureService::MASK_EVERYTHING));
+    assert!(until(|| pipe.kept() == 2, Duration::from_secs(5)));
     let kept = pipe.kept();
     reader.set_answer(|| Err(WorkerError::Transport("Worker pipe closed.".to_string())));
     pipe.post(non_forced_grab(0, 64, 32, 0, true, false, None));
