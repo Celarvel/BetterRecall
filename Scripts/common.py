@@ -9,6 +9,7 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+EVAL_ENV = "BR_EVAL_BUILD"  # set by build_installer.py --handcheck
 
 
 def sha256_file(path: Path) -> str:
@@ -25,7 +26,7 @@ def run(cmd: list[str], env: dict[str, str], cwd: Path = ROOT) -> None:
 
 def strip_trust_root_env(env: dict[str, str], *also: str) -> dict[str, str]:
     """A copy of `env` without the trust and release-key variables (any letter case, as on Windows) and without `also`."""
-    targets = {"BR_TRUST_ROOT", "BR_RELEASE_PUBKEY", "BETTERRECALLRELEASEPUBKEY", *also}
+    targets = {"BR_TRUST_ROOT", "BR_RELEASE_PUBKEY", "BETTERRECALLRELEASEPUBKEY", EVAL_ENV, *also}
     return {k: v for k, v in env.items() if k.upper() not in targets}
 
 

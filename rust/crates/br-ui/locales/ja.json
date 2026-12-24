@@ -2074,6 +2074,7 @@
  "This history belongs to another Windows account": "この履歴は別の Windows アカウントのものです",
  "This image will be sent to {0} (model {1}, {2}). The text that comes back is shown here and not saved.": "この画像は {0} (モデル {1}、{2}) に送信されます。返されたテキストはここに表示されるのみで保存されません。",
  "This is a script host: Allow trusts this script, and any program on your account that can start it. Allow once is safer.": "これはスクリプト ホストです。[許可] は、このスクリプトと、それを起動できるアカウント上のすべてのプログラムを信頼します。[今回のみ許可] の方が安全です。",
+ "This is an evaluation build, so updates are off. Install a release to get updates.": "これは評価用ビルドのため、更新はオフです。更新を受け取るにはリリース版をインストールしてください。",
  "This is the current shortcut.": "現在のショートカットと同じです。",
  "This is what will be sent": "送信される内容",
  "This key can't be used. Press another one.": "このキーは使用できません。別のキーを押してください。",

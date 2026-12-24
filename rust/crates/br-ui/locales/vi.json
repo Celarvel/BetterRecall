@@ -2074,6 +2074,7 @@
  "This history belongs to another Windows account": "Lịch sử này thuộc tài khoản Windows khác",
  "This image will be sent to {0} (model {1}, {2}). The text that comes back is shown here and not saved.": "Ảnh này sẽ được gửi tới {0} (mô hình {1}, {2}). Văn bản trả về chỉ hiển thị tại đây và không được lưu.",
  "This is a script host: Allow trusts this script, and any program on your account that can start it. Allow once is safer.": "Đây là trình chạy tập lệnh: Cho phép sẽ tin cậy tập lệnh này và mọi chương trình trong tài khoản của bạn có thể khởi chạy nó. Cho phép một lần an toàn hơn.",
+ "This is an evaluation build, so updates are off. Install a release to get updates.": "Đây là bản dựng đánh giá nên tính năng cập nhật đã tắt. Hãy cài đặt bản phát hành để nhận bản cập nhật.",
  "This is the current shortcut.": "Đây là phím tắt hiện tại.",
  "This is what will be sent": "Đây là nội dung sẽ được gửi",
  "This key can't be used. Press another one.": "Không thể dùng phím này. Hãy nhấn phím khác.",

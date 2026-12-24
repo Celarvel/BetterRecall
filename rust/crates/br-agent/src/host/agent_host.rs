@@ -5383,7 +5383,7 @@ impl AgentHost {
     }
 
     fn sync_auto_updater(self: &Arc<Self>) {
-        let want = self.settings().update.auto && self.updater.has_trust_root();
+        let want = self.settings().update.auto && self.updater.can_install();
         let mut slot = self
             .auto_update_thread
             .lock()

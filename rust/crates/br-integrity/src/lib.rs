@@ -26,6 +26,9 @@ use windows::Win32::System::SystemInformation::GetSystemTime;
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 use windows::core::PCWSTR;
 
+mod eval;
+pub use eval::EVAL_OWNER;
+
 pub const INTEGRITY_JSON: &str = "integrity.json";
 pub const INTEGRITY_SIG_JSON: &str = "integrity.sig.json";
 pub const INSTALL_MARKER: &str = ".install";
@@ -89,8 +92,15 @@ impl TrustRoot {
             .unwrap_or(false)
     }
 
+    pub fn is_eval(&self) -> bool {
+        TrustFile::from_bytes(&self.trust_bytes)
+            .is_ok_and(|t| t.keys.values().any(|k| k.owner.as_deref() == Some(EVAL_OWNER)))
+    }
+
     pub fn local_trust_dir(&self, home: &Path) -> PathBuf {
-        if self.is_pq() {
+        if self.is_eval() {
+            DataPaths::trust_eval_dir(home)
+        } else if self.is_pq() {
             DataPaths::trust_pq_dir(home)
         } else {
             DataPaths::trust_dir(home)
@@ -120,6 +130,11 @@ pub fn embedded_trust_root() -> Option<TrustRoot> {
 
 pub fn is_release_build() -> bool {
     EMBEDDED_TRUST_ROOT.is_some()
+}
+
+pub fn is_eval_build() -> bool {
+    static EVAL: OnceLock<bool> = OnceLock::new();
+    *EVAL.get_or_init(|| embedded_trust_root().is_some_and(|r| r.is_eval()))
 }
 
 pub fn startup_key_revoked() -> bool {

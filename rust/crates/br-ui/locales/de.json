@@ -2074,6 +2074,7 @@
  "This history belongs to another Windows account": "Dieser Verlauf gehört zu einem anderen Windows-Konto",
  "This image will be sent to {0} (model {1}, {2}). The text that comes back is shown here and not saved.": "Dieses Bild wird an {0} (Modell {1}, {2}) gesendet. Der zurückgegebene Text wird nur hier angezeigt und nicht gespeichert.",
  "This is a script host: Allow trusts this script, and any program on your account that can start it. Allow once is safer.": "Dies ist ein Skript-Host: Erlauben vertraut diesem Skript und jedem Programm in Ihrem Konto, das es starten kann. Einmal erlauben ist sicherer.",
+ "This is an evaluation build, so updates are off. Install a release to get updates.": "Dies ist ein Evaluierungs-Build, daher sind Updates aus. Installieren Sie ein Release, um Updates zu erhalten.",
  "This is the current shortcut.": "Das ist das aktuelle Kürzel.",
  "This is what will be sent": "Das wird gesendet",
  "This key can't be used. Press another one.": "Diese Taste kann nicht verwendet werden. Drücken Sie eine andere.",

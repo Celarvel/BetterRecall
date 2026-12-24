@@ -599,7 +599,7 @@ impl Render for UpdateView {
                         .child(
                             FluentButton::new("update-check-btn")
                                 .label(tr("Check for updates"))
-                                .disabled(busy)
+                                .disabled(busy || br_core::install_integrity::is_eval_build())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.check_now(cx);
                                 })),
@@ -626,7 +626,7 @@ impl Render for UpdateView {
                 })
                 .when(!st.can_install, |d| {
                     d.when_some(st.reason.clone(), |d2, reason| {
-                        d2.child(caption(reason).text_color(t.text_secondary))
+                        d2.child(caption(crate::agent_text::agent_text(&reason)).text_color(t.text_secondary))
                     })
                 })
                 .when_some(progress_line, |d, (frac, text)| {
