@@ -66,7 +66,7 @@ pub fn key_feature(key: &str) -> Option<Feature> {
         k if k.starts_with("privacy.nsfw") => Feature::NsfwFilter,
         "privacy.redactNames" | "privacy.redactAddresses" => Feature::NameRedaction,
         "inference.imageTokens" | "inference.embeddingModel" => Feature::ImageSearch,
-        "ai.fullImages" | "mcp.fullImages" => Feature::ImageTools,
+        "ai.fullImages" | "ai.chatMaxImages" | "mcp.fullImages" => Feature::ImageTools,
         "security.excludeOwnWindows" => Feature::ExcludeOwnWindows,
         k if k.starts_with("capture.") && k != "capture.consented" => Feature::ScreenCapture,
         _ => return None,

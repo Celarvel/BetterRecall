@@ -5496,6 +5496,21 @@ impl SettingsShellView {
                     .into_any_element(),
                 );
             }
+            if self.editor.working.ai.provider == br_contracts::AiDefaults::OPEN_AI
+                && br_contracts::is_loopback_endpoint(self.editor.working.ai.endpoint.trim())
+            {
+                cards.push(
+                    FluentInfoBar::new(
+                        "settings-ai-use-local",
+                        InfoBarSeverity::Informational,
+                        tr("This server is on this PC"),
+                        tr("Choose Local AI as the provider to check the connection and keep the no-network guarantee, unless its model runs in the cloud."),
+                    )
+                    .closable(false)
+                    .available_width(settings_bar_w)
+                    .into_any_element(),
+                );
+            }
             cards.push(
                 if local {
                     FluentInfoBar::new(

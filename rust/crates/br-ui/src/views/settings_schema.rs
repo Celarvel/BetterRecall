@@ -1228,13 +1228,13 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "privacy.denyProcesses", group: "privacy", kind: SettingKind::StringList,
         label: "Never capture these apps",
-        description: Some("Process names, such as KeePass.exe. Screen and speech are not captured while one of these apps is in front. Sound such an app plays in the background can still be captured by system audio."),
+        description: Some("Process names, such as KeePass.exe. Screen and speech are not captured while one of these apps is in front. Its sound is left out of transcripts and muted in replays, also in the background."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
         key: "privacy.denyPathPrefixes", group: "privacy", kind: SettingKind::StringList,
         label: "Never capture apps in these folders",
-        description: Some("Full folder paths. Screen and speech are not captured while an app started from inside them is in front. Sound such an app plays in the background can still be captured by system audio."),
+        description: Some("Full folder paths. Screen and speech are not captured while an app started from inside them is in front. Its sound is left out of transcripts and muted in replays, also in the background."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
