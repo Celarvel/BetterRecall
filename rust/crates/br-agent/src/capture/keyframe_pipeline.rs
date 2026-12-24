@@ -27,7 +27,7 @@ use crate::capture::image_codec::ImageCodec;
 use crate::capture::keyframe_encoder::KeyframeEncoder;
 use crate::capture::output_capture::KeyframeGrab;
 use crate::guardrails::GuardrailPolicy;
-use crate::native::{Rect, current_thread_cpu_ms, tick_count64};
+use crate::native::{Rect, current_thread_cpu_ms, liveness_now_ms, tick_count64};
 use crate::privacy::{PixelBox, RedactionMasks, RedactionOptions, Redactor};
 use crate::seams::{KeyframeDropCounts, KeyframeSubsystem};
 use crate::security::MemoryIsolation;
@@ -479,6 +479,7 @@ struct PipelineInner {
     hold_per_monitor: AtomicUsize,
     hold_max_age_ms: AtomicI64,
     now_ms: Mutex<ClockFn>,
+    awake_ms: Mutex<ClockFn>,
     held_total: AtomicI64,
     hold_recovered: AtomicI64,
     hold_dropped_full: AtomicI64,
@@ -1109,6 +1110,7 @@ impl KeyframePipeline {
             hold_per_monitor: AtomicUsize::new(Self::HOLD_PER_MONITOR),
             hold_max_age_ms: AtomicI64::new(Self::HOLD_MAX_AGE_MS),
             now_ms: Mutex::new(Arc::new(tick_count64)),
+            awake_ms: Mutex::new(Arc::new(liveness_now_ms)),
             held_total: AtomicI64::new(0),
             hold_recovered: AtomicI64::new(0),
             hold_dropped_full: AtomicI64::new(0),
@@ -1642,6 +1644,10 @@ impl KeyframePipeline {
             .store(max_age_ms.max(1), Ordering::Release);
     }
 
+    pub fn set_awake_clock_for_test(&self, awake_ms: Arc<dyn Fn() -> i64 + Send + Sync>) {
+        *self.inner.awake_ms.lock().unwrap_or_else(|e| e.into_inner()) = awake_ms;
+    }
+
     pub fn set_clock_for_test(&self, now_ms: Arc<dyn Fn() -> i64 + Send + Sync>) {
         *self.inner.now_ms.lock().unwrap_or_else(|e| e.into_inner()) = now_ms;
     }
@@ -2084,9 +2090,10 @@ fn run_ocr_for_grab(
 ) -> OcrReadOutcome {
     let cpu0 = current_thread_cpu_ms();
     let warm = reader.is_ready();
-    let ocr_sw = Instant::now();
+    let awake_ms = inner.awake_ms.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let started = awake_ms();
     let outcome = read_ocr(inner, reader, g, ner_wanted, ct);
-    let ocr_ms = ocr_sw.elapsed().as_secs_f64() * 1000.0;
+    let ocr_ms = (awake_ms() - started).max(0) as f64;
     inner.last_ocr_ms.store(ocr_ms.to_bits(), Ordering::Relaxed);
     if warm && outcome.result.is_some() && !outcome.first && !ct.is_cancelled() {
         inner.note_ocr_time(ocr_ms);
