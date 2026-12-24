@@ -232,7 +232,7 @@ IDs: `D-` = decision of the user on 2026-12-23; `F` = sandbox test of Lite; `B` 
 - **D-10** `14a36a9a` `7895183a`: "Next" without a password in the guide asks once; "Set a password" is the default button. Not asked while Windows Hello works.
 - **D-11** `d8a73eda` `1343671e` `1ce759e4` `4a507be4`: Values filled into PowerShell `args` count as plain text. They may not name a BetterRecall folder or registry key, or `reg.exe`. Scripts that can run a value, and interpreters, keep the full scan. A user's own helper script called by its bare name is not recognised as one.
 - **D-11b** `edfad3a5`: An unknown battery reading keeps the last level.
-- **D-18** `f573512a`: An automatic update that replaces a withdrawn signing key downloads on a metered connection too, with one notification per version (`securityUpdate`, can be turned off). With automatic updates off it does not.
+- **D-18** `f573512a`: An automatic update that replaces a withdrawn signing key downloads on a metered connection too, with one notification per version (`securityUpdate`, can be turned off). With automatic updates off it does not. The Version card gives the reason while it downloads. After two failed downloads of a version, also across restarts, it waits like the others; a download that breaks off and resumes does not count. A notification that full screen held back comes later.
 
 ### Sandbox test of Lite
 
