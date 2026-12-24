@@ -32,7 +32,7 @@ version = "0.8.0-beta"
 edition = "2024"
 authors = ["Celarvel"]
 
-# Argon2id (64 MiB, 3 passes) and AES-GCM are unusably slow unoptimised; keep debug builds and tests quick.
+# Argon2id (64 MiB, 3 passes), scrypt (br-sign key files) and AES-GCM are unusably slow unoptimised; keep debug builds and tests quick.
 [profile.dev.package.argon2]
 opt-level = 3
 [profile.dev.package.blake2]
@@ -42,6 +42,12 @@ opt-level = 3
 [profile.dev.package.aes-gcm]
 opt-level = 3
 [profile.dev.package.ghash]
+opt-level = 3
+[profile.dev.package.scrypt]
+opt-level = 3
+[profile.dev.package.salsa20]
+opt-level = 3
+[profile.dev.package.pbkdf2]
 opt-level = 3
 
 [workspace.lints.clippy]

@@ -1,0 +1,319 @@
+# Run A of the release pipeline (docs/ci-release-pipeline.md): tests, the release layout and its unsigned
+# integrity.json. No private key is ever here; the maintainer signs integrity.json on his PC with
+# Scripts/ci_sign.py seal, which pushes release-sigs/<version>-<run> and starts release-pack.yml on main.
+# Started by hand only (Actions > release-build > Run workflow). A push to ci/dry-run runs it with the
+# throwaway test trust chain (ci/test-trust) and without the checks job (CI minutes: 2000 a month), so
+# pipeline changes can be tried before they reach main. A push whose commit message holds "[ci checks]"
+# also runs checks; "[ci checks-only]" runs checks and nothing else.
+# With trust "release" the seal job runs in the environment release-signing (required reviewer) and,
+# once the SIGNPATH_* variables exist there, has SignPath Foundation Authenticode-sign the layout first.
+name: release-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      trust:
+        description: Trust chain embedded in the build
+        type: choice
+        options: [release, test]
+        default: release
+  push:
+    branches: [ci/dry-run]
+
+permissions: {}
+
+concurrency:
+  group: release-build-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+  PYTHONUTF8: "1"
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      trust: ${{ steps.kind.outputs.trust }}
+    steps:
+      - id: kind
+        name: Pick the trust chain
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_TRUST: ${{ inputs.trust }}
+          REF: ${{ github.ref }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ "$EVENT" = push ]; then t=test; else t="$INPUT_TRUST"; fi
+          case "$t" in test|release) ;; *) echo "::error::unknown trust '$t'"; exit 1 ;; esac
+          if [ "$t" = release ]; then
+            if [ "$REF" != refs/heads/main ]; then
+              echo "::error::release builds run from main only (this is $REF)"; exit 1
+            fi
+            if ! rules=$(gh api "repos/$REPO/environments/release-signing" \
+              --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers | length] | add // 0'); then
+              echo "GitHub API answer: $rules"
+              rules=0
+            fi
+            case "$rules" in ''|*[!0-9]*) rules=0 ;; esac
+            if [ "$rules" -lt 1 ]; then
+              echo "::error::environment release-signing with a required reviewer is missing or could not be read (see the API answer above; setup: docs/ci-release-pipeline.md section 8)"
+              exit 1
+            fi
+          fi
+          echo "trust=$t" >> "$GITHUB_OUTPUT"
+          echo "Trust chain: $t" >> "$GITHUB_STEP_SUMMARY"
+
+  checks:
+    needs: setup
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ci checks')
+    runs-on: windows-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Paths
+        run: |
+          "CARGO_TARGET_DIR=$env:GITHUB_WORKSPACE\rust\target" >> $env:GITHUB_ENV
+          "BR_TEST_TMP=$env:RUNNER_TEMP\br-test-tmp" >> $env:GITHUB_ENV
+          "BR_TEST_LOG_DIR=$env:RUNNER_TEMP\br-test-logs" >> $env:GITHUB_ENV
+          "BR_NATIVE_DIR=$env:RUNNER_TEMP\native" >> $env:GITHUB_ENV
+      - name: Toolchain
+        working-directory: rust
+        run: rustup show active-toolchain; rustup component add clippy
+      - name: sccache (content-hashed compiler cache)
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.22.0
+      - name: sccache on
+        run: |
+          "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
+          "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
+          "SCCACHE_IDLE_TIMEOUT=0" >> $env:GITHUB_ENV
+      - name: Download cache (GenAI zip, NuGet packages; both SHA-pinned)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}\genai-cache
+            artifacts\nuget
+          key: downloads-${{ hashFiles('Scripts/native_deps.py', 'Scripts/models/common.py') }}
+      - name: Cargo cache (dependencies, debug)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/dry-run' }}
+      - name: Native DLLs for the test binaries
+        run: |
+          python Scripts/models/stage_genai_runtime.py --cache "${{ runner.temp }}\genai-cache"
+          python Scripts/ci_release.py test-dlls --out "$env:BR_NATIVE_DIR"
+      - name: i18n catalog
+        run: |
+          python -X utf8 Scripts/i18n_catalog.py check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -X utf8 Scripts/i18n_catalog.py setup-check
+      - name: Clippy
+        working-directory: rust
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests
+        env:
+          BR_TEST_PASS_MINUTES: "45"
+        run: python Scripts/run_tests.py
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats
+      - name: Test log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-log
+          path: ${{ runner.temp }}\br-test-logs
+          retention-days: 7
+          if-no-files-found: ignore
+
+  build:
+    needs: setup
+    if: ${{ !contains(github.event.head_commit.message, '[ci checks-only]') }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      layout_artifact_id: ${{ steps.layout.outputs.artifact-id }}
+    env:
+      TRUST_KIND: ${{ needs.setup.outputs.trust }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Paths
+        run: |
+          "CARGO_TARGET_DIR=$env:RUNNER_TEMP\target-release" >> $env:GITHUB_ENV
+          "OUT=$env:RUNNER_TEMP\out" >> $env:GITHUB_ENV
+      - name: Toolchain
+        working-directory: rust
+        run: rustup show active-toolchain
+      - name: sccache (content-hashed compiler cache; test builds only, a release compiles everything itself)
+        if: env.TRUST_KIND != 'release'
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.22.0
+      - name: sccache on
+        if: env.TRUST_KIND != 'release'
+        run: |
+          "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
+          "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
+          "SCCACHE_IDLE_TIMEOUT=0" >> $env:GITHUB_ENV
+      - name: Download cache (GenAI zip, NuGet packages; both SHA-pinned)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}\genai-cache
+            artifacts\nuget
+          key: downloads-${{ hashFiles('Scripts/native_deps.py', 'Scripts/models/common.py') }}
+      - name: OpenVINO GenAI runtime
+        run: python Scripts/models/stage_genai_runtime.py --cache "${{ runner.temp }}\genai-cache"
+      - name: Trust chain
+        run: python Scripts/ci_release.py trust --kind "$env:TRUST_KIND" --out "${{ runner.temp }}\trust"
+      - name: Build the layout
+        run: python Scripts/build_installer.py --trust "${{ runner.temp }}\trust\trust-pq" --ci-stage layout --out "$env:OUT"
+      - name: Disk
+        if: always()
+        run: Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free -AutoSize
+      - name: sccache stats
+        if: always() && env.TRUST_KIND != 'release'
+        run: sccache --show-stats
+      - id: layout
+        name: Upload the layout (SignPath input)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: layout-unsigned
+          path: ${{ runner.temp }}\out\layout
+          retention-days: 3
+          if-no-files-found: error
+      - name: Upload tools and build stamp
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tools
+          path: |
+            ${{ runner.temp }}\out\tools
+            ${{ runner.temp }}\out\build-stamp.json
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Upload the symbols (PDBs of the shipped exes, for symbolize_crash.py)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: symbols
+          path: ${{ runner.temp }}\out\symbols
+          retention-days: 14
+          if-no-files-found: error
+      - name: Conformance layout (same sources and target folder, no trust chain)
+        run: python Scripts/dev_build.py --only Agent,Cli,Mcp,Worker --out "${{ runner.temp }}\conformance-layout"
+      - name: Conformance tests (real agent and worker)
+        continue-on-error: ${{ needs.setup.outputs.trust == 'test' }}
+        env:
+          BR_LAYOUT_DIR: ${{ runner.temp }}\conformance-layout
+          BR_REQUIRE_LAYOUT: "1"
+          BR_TEST_TMP: ${{ runner.temp }}\br-test-tmp
+          BR_TEST_LOG_DIR: ${{ runner.temp }}\br-test-logs
+          BR_TEST_PASS_MINUTES: "15"
+        run: python Scripts/run_tests.py --release -p br-conformance
+      - name: Conformance test log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: conformance-log
+          path: ${{ runner.temp }}\br-test-logs
+          retention-days: 7
+          if-no-files-found: ignore
+
+  seal:
+    needs: [setup, checks, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.checks.result == 'success' || needs.setup.outputs.trust == 'test') }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    environment: ${{ needs.setup.outputs.trust == 'release' && 'release-signing' || '' }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      TRUST_KIND: ${{ needs.setup.outputs.trust }}
+      SIGNPATH_ON: ${{ needs.setup.outputs.trust == 'release' && vars.SIGNPATH_ORGANIZATION_ID != '' && vars.SIGNPATH_LAYOUT_CONFIG != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Paths
+        run: '"OUT=$env:RUNNER_TEMP\out" >> $env:GITHUB_ENV'
+      - name: Download the layout
+        if: env.SIGNPATH_ON != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: layout-unsigned
+          path: ${{ runner.temp }}\out\layout
+      - name: SignPath (Authenticode, layout binaries)
+        if: env.SIGNPATH_ON == 'true'
+        uses: signpath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_LAYOUT_CONFIG }}
+          github-artifact-id: ${{ needs.build.outputs.layout_artifact_id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ runner.temp }}\out\layout
+      - name: Authenticode note
+        if: env.SIGNPATH_ON != 'true'
+        run: echo "::warning::SignPath is not configured or this is a test build; the layout binaries are not Authenticode-signed."
+      - name: Download tools and build stamp
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tools
+          path: ${{ runner.temp }}\out
+      - name: Seal (unsigned integrity.json)
+        env:
+          COMMIT: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          $auth = @(); if ($env:SIGNPATH_ON -eq 'true') { $auth = @('--require-authenticode') }
+          python Scripts/ci_release.py seal --out "$env:OUT" --trust-kind "$env:TRUST_KIND" --commit "$env:COMMIT" --run-id "$env:RUN_ID" @auth
+          New-Item -ItemType Directory -Force "$env:OUT\request" | Out-Null
+          Copy-Item "$env:OUT\layout\integrity.json", "$env:OUT\build-info.json" "$env:OUT\request\"
+          Get-Content "$env:OUT\build-info.json" | Add-Content $env:GITHUB_STEP_SUMMARY
+      - name: Attest integrity.json
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}\out\request\integrity.json
+      - name: Upload seal-layout (input of release-pack)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: seal-layout
+          path: |
+            ${{ runner.temp }}\out\layout
+            ${{ runner.temp }}\out\tools
+            ${{ runner.temp }}\out\build-info.json
+            ${{ runner.temp }}\out\build-stamp.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Upload seal-request (for ci_sign.py seal)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: seal-request
+          path: ${{ runner.temp }}\out\request
+          retention-days: 7
+          if-no-files-found: error

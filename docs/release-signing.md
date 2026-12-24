@@ -38,6 +38,16 @@ That means the installed `<install>\BetterRecall-Setup.exe` is unsigned in 0.4, 
 
 **1.0 follow-up**: sign `br-installer.exe` *before* step 2 (so `integrity.json` hashes a signed stub), record its original `CheckSum` and `IMAGE_DIRECTORY_ENTRY_SECURITY` values (or embed them in the trailer), and restore them when copying the stub—while also copying the stub's own certificate table—so the installed `BetterRecall-Setup.exe` retains a valid Authenticode signature.
 
+## What in the app depends on the signature
+
+Checked 2026-12-22 in the code (every use of the trust root, the signer and `WinVerifyTrust`):
+
+- **Release key.** The signer's name is only shown (About, updates, `betterrecall --version`, install log), never compared. Features depend on whether a trust chain is embedded (`br_integrity::is_release_build`), not on which one. The state of the key matters on purpose: a retired key can start and install but not update, a revoked key shows a warning. Another trust chain means another root: such a build refuses updates signed under ours, and ours refuses its updates.
+- **Windows signature.** BetterRecall never requires one on its own files; it checks them by hash. One difference: the Recall Gate allow-list remembers `betterrecall.exe` by hash when it is unsigned (asks again after every update) and by signer name when it is signed (asks once). To be fixed before the first SignPath build: `docs/v0.7.1-plan.md` R15.
+- **Windows itself** treats signed files differently (SmartScreen, Smart App Control, virus scanners). That is the purpose of the signature.
+
+Test: the same build unsigned and with a throwaway Windows signature on its 5 programs and 4 codec DLLs; the 45 end-to-end tests of agent and worker passed on both. The certificate was not trusted by Windows, so R15 comes from the code, not from this test. The user interface is not part of these tests.
+
 ## Relation to the release key (`docs/key-trust.md`)
 
 Authenticode and BetterRecall's ECDSA P-256 release key serve different layers and complement each other:

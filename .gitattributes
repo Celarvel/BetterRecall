@@ -2,3 +2,5 @@
 tests/fixtures/integrity/** -text
 # Vendored third-party crates: keep the published bytes.
 rust/vendor/** -text
+# Trust chain files (CI dry-run chain and pins): exact bytes are hashed and signed.
+ci/** -text

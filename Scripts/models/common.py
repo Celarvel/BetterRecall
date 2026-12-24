@@ -101,6 +101,7 @@ GENAI_RUNTIME = {
     "sha256": "437dc85e0fa60d2231b28f323c9b06ee27bc5eb4d3285fb266f9dd5fb012d0b8",
     "licence": "Apache-2.0", "approx_mb": 254,
 }
+GENAI_PIN_FILE = "staged-from.sha256"
 
 
 def sha256(path: Path) -> str:
