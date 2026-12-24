@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use br_contracts::bypass::BypassFeature;
 use br_contracts::{
     AiDefaults, AiShare, CaptureKind, ChatDetail, ChatEvent, ChatMessage, ChatRecord, ChatSource,
     ChatSummary, SearchHit, SearchMode, SearchRequest, Settings, ThumbData,
@@ -49,6 +50,7 @@ pub struct ChatDeps {
     pub image_redactor: Option<Arc<dyn DescribeRedactor>>,
     pub text_redactor: Arc<dyn TextRedactor>,
     pub audit: AuditFn,
+    pub bypass: Arc<crate::bypass::Bypass>,
 }
 
 impl ChatDeps {
@@ -1346,7 +1348,8 @@ impl ChatService {
                 .iter()
                 .flatten()
                 .any(|p| p.hits.iter().any(|h| h.image.is_some()));
-            let bypass = ai.bypass_permissions && !has_images;
+            let feature = if has_images { BypassFeature::AiImages } else { BypassFeature::Ai };
+            let bypass = self.d.bypass.on(feature);
             if bypass && shares_data && (!approved || !unseen.is_empty()) {
                 let n = plans
                     .iter()
@@ -1354,7 +1357,7 @@ impl ChatService {
                     .flat_map(|p| &p.hits)
                     .filter(|h| !h.ref_id.is_empty())
                     .count();
-                (turn.audit)("chat bypass", n as i32, "");
+                (turn.audit)(&format!("chat bypass {}", feature.id()), n as i32, "");
             }
             if !bypass && shares_data && (!approved || !unseen.is_empty()) {
                 let mut token_bytes = [0u8; 16];

@@ -17,6 +17,7 @@ pub mod pipe_manager;
 pub mod pipe_server;
 pub mod pipe_stream;
 pub mod process_info;
+pub mod read_access;
 
 pub use agent_presence::AgentPresence;
 pub use audit_throttle::AuditThrottle;

@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use br_contracts::bypass::{BYPASS_KEY, BypassFeature, BypassTerms};
 use br_contracts::{
     DataPaths, KEY_PROTECTION, Settings, UNLOCK_METHOD, extract_guarded_values, key_protection_weaker,
     restore_weakened_keys_trusting,
@@ -153,7 +154,12 @@ impl SettingsGuard {
         db: Option<&EncryptedStore>,
     ) -> GuardCheckOutcome {
         let changing = settings_store.approved(KEY_PROTECTION);
+        drop_unsigned_bypass(home, keys, settings_store, db);
         let outcome = Self::reconcile(home, keys, settings_store, db);
+        if matches!(outcome, GuardCheckOutcome::BadMac | GuardCheckOutcome::FirstUseWritten) {
+            end_bypass(settings_store, "its signature is missing or damaged");
+        }
+        load_bypass(home, keys, settings_store, db);
         if !changing
             && matches!(
                 outcome,
@@ -163,6 +169,17 @@ impl SettingsGuard {
             show_passphrase_in_use(home, keys, settings_store, db);
         }
         outcome
+    }
+
+    // PRIVACY: a stored bypass needs its signature in Developer Mode too, where the rest of the guard is off.
+    pub fn settle_bypass(
+        home: &Path,
+        keys: &KeyVault,
+        settings_store: &SettingsStore,
+        db: Option<&EncryptedStore>,
+    ) {
+        drop_unsigned_bypass(home, keys, settings_store, db);
+        load_bypass(home, keys, settings_store, db);
     }
 
     fn reconcile(
@@ -441,6 +458,75 @@ impl SettingsGuard {
             GuardCheckOutcome::Unchanged
         }
     }
+}
+
+fn end_bypass(settings: &SettingsStore, why: &str) {
+    if settings.current().security.bypass.is_empty() && settings.bypass().active().is_empty() {
+        return;
+    }
+    Log::warn(&format!("bypass permissions ended: {why}"));
+    if let Err(e) = settings.end_bypass(&BypassFeature::ALL) {
+        Log::warn_err("bypass: end not saved, tried again", &e);
+    }
+}
+
+// PRIVACY: an old file copy can be put back, so the signed value counts only with a valid copy in the encrypted history beside it.
+fn signed_bypass(home: &Path, subkey: &[u8], db: &EncryptedStore) -> Option<BypassTerms> {
+    let raw = db.get_meta(GUARD_META_KEY).ok().flatten()?;
+    verify_guard_json(&raw, subkey).ok()?;
+    let newest = newest_valid(home, subkey, Some(db))?;
+    BypassTerms::deserialize(newest.values.get(BYPASS_KEY)?).ok()
+}
+
+// PRIVACY: runs before the baseline is written, so a bypass from an edited settings.json is never signed as a first use.
+fn drop_unsigned_bypass(
+    home: &Path,
+    keys: &KeyVault,
+    settings: &SettingsStore,
+    db: Option<&EncryptedStore>,
+) {
+    if settings.load_error().is_some()
+        || settings.bypass().loaded()
+        || settings.current().security.bypass.is_empty()
+    {
+        return;
+    }
+    let Ok(subkey) = keys.derive(GUARD_KEY_LABEL) else {
+        return;
+    };
+    let signed = match db {
+        Some(db) => signed_bypass(home, &subkey, db).is_some(),
+        None => newest_valid(home, &subkey, None).is_some_and(|g| g.values.contains_key(BYPASS_KEY)),
+    };
+    if !signed {
+        end_bypass(settings, "it was never signed");
+    }
+}
+
+fn load_bypass(
+    home: &Path,
+    keys: &KeyVault,
+    settings: &SettingsStore,
+    db: Option<&EncryptedStore>,
+) {
+    let Some(db) = db else {
+        return;
+    };
+    if settings.load_error().is_some() || settings.bypass().loaded() {
+        return;
+    }
+    let Ok(subkey) = keys.derive(GUARD_KEY_LABEL) else {
+        return;
+    };
+    let stored = settings.current().security.bypass;
+    if !stored.is_empty() {
+        if signed_bypass(home, &subkey, db).as_ref() != Some(&stored) {
+            end_bypass(settings, "the stored value is not the signed one");
+        } else if settings.bypass().clock_went_back(db) {
+            end_bypass(settings, "the PC clock was set back");
+        }
+    }
+    settings.bypass().load(&settings.current().security.bypass);
 }
 
 fn read_guard_file(path: &Path) -> std::io::Result<String> {

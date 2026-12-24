@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::ipc::mcp_gate::{McpClientCheck, McpClientInfo};
+use crate::program_bypass::ProgramId;
 
 pub const ONCE_TTL: Duration = Duration::from_secs(120);
 pub const PROMPT_TTL: Duration = Duration::from_secs(600);
@@ -23,6 +24,9 @@ pub const TOAST_GAP: Duration = Duration::from_secs(30);
 pub struct OutsideCaller {
     pub info: McpClientInfo,
     pub once_key: Option<String>,
+    pub image: String,
+    pub process: Option<String>,
+    pub via_cli: bool,
 }
 
 impl OutsideCaller {
@@ -30,6 +34,9 @@ impl OutsideCaller {
         Self {
             info: McpClientInfo::unknown(),
             once_key: None,
+            image: String::new(),
+            process: None,
+            via_cli: false,
         }
     }
 }
@@ -37,6 +44,7 @@ impl OutsideCaller {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallerVerdict {
     Allowed,
+    Bypassed,
     Prompted,
     Blocked,
     Unidentified,
@@ -77,6 +85,8 @@ pub struct PendingCaller {
     pub image: String,
     #[serde(skip)]
     pub once_key: Option<String>,
+    #[serde(skip)]
+    pub who: Option<ProgramId>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -116,6 +126,7 @@ impl GateCallers {
         once_key: Option<&str>,
         pinned: &[String],
         blocked: &[String],
+        bypass: bool,
     ) -> (CallerVerdict, Option<PendingCaller>) {
         let now = Instant::now();
         if let Some(key) = info.key.as_deref() {
@@ -136,6 +147,9 @@ impl GateCallers {
         }
         if info.check == McpClientCheck::Unknown || info.check == McpClientCheck::RelayCopy {
             return (CallerVerdict::Unidentified, None);
+        }
+        if bypass {
+            return (CallerVerdict::Bypassed, None);
         }
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         pending.retain(|p| p.since.is_some_and(|t| now.duration_since(t) < PROMPT_TTL));
@@ -163,6 +177,7 @@ impl GateCallers {
             since: Some(now),
             image: image.to_string(),
             once_key: once_key.map(str::to_string),
+            who: None,
         };
         pending.push(p.clone());
         (CallerVerdict::Prompted, Some(p))
@@ -178,6 +193,26 @@ impl GateCallers {
         let skipped = t.1;
         *t = (Some(now), 0);
         Some(skipped)
+    }
+
+    pub fn set_program(&self, id: &str, who: Option<ProgramId>) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = pending.iter_mut().find(|p| p.id == id) {
+            p.who = who;
+        }
+    }
+
+    // PRIVACY: a block also takes back an open question and an unused Allow once.
+    pub fn forget(&self, who: &ProgramId) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let mut once = self.once.lock().unwrap_or_else(|e| e.into_inner());
+        for p in pending.iter().filter(|p| p.who.as_ref() == Some(who)) {
+            if let Some(k) = &p.once_key {
+                once.remove(&once_id(k, &p.image));
+            }
+        }
+        pending.retain(|p| p.who.as_ref() != Some(who));
+        once.retain(|(k, _), _| *k != who.id);
     }
 
     pub fn pending(&self) -> Vec<PendingCaller> {
@@ -275,10 +310,10 @@ mod tests {
     fn caller_flood_keeps_first_prompt() {
         let _why = br_testwhy::why!("s17 verified 2026-12-21: a flood of new callers from one host no longer evicts an earlier Allow prompt, and toasts are spaced 30 s apart");
         let g = GateCallers::new();
-        let (_, first) = g.check(&caller("real"), r"C:\real.exe", None, &[], &[]);
+        let (_, first) = g.check(&caller("real"), r"C:\real.exe", None, &[], &[], false);
         let first = first.expect("first caller gets a prompt");
         for i in 0..40 {
-            let _ = g.check(&caller(&format!("flood{i}")), r"C:\py\python.exe", None, &[], &[]);
+            let _ = g.check(&caller(&format!("flood{i}")), r"C:\py\python.exe", None, &[], &[], false);
         }
         let pending = g.pending();
         assert!(pending.iter().any(|p| p.id == first.id));
@@ -292,7 +327,7 @@ mod tests {
         let _why = br_testwhy::why!("s20 B6: Allow once was tied to the process that asked, so curl, scripts and inline code were refused again on every new run; the grant is tied to the caller key plus the program file and lets one call through");
         const IMAGE: &str = r"C:\tools\python.exe";
         let ask = |g: &GateCallers, info: &McpClientInfo, image: &str, once: &str| {
-            g.check(info, image, Some(once), &[], &[]).0
+            g.check(info, image, Some(once), &[], &[], false).0
         };
         let inline = McpClientInfo { key: None, ..caller("python running inline:ab") };
         for info in [caller("script:one"), inline] {
