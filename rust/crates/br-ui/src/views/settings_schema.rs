@@ -1535,7 +1535,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "security.foregroundRelockMin", group: "security", kind: SettingKind::IntChoice,
         label: "Relock while open after",
-        description: Some("Time with no mouse or keyboard input while a BetterRecall window is open, even behind other programs."),
+        description: Some("Time with no mouse or keyboard input while a BetterRecall window is open, even behind other programs. AI apps and scripts can go on reading while \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on."),
         min: None, max: None, choices: CHOICES_FG_RELOCK, warning: None, enabled_when: None,
     },
     SettingDescriptor {
