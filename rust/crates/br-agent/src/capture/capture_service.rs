@@ -1009,6 +1009,9 @@ impl CaptureService {
             masks.push(Self::MASK_EVERYTHING);
             return masks;
         }
+        if Self::text_masks_needed(&s) {
+            masks.extend(self.hidden_rects(&unchecked.hidden));
+        }
         if !unchecked.any() || !Self::text_masks_needed(&s) {
             return masks;
         }
@@ -1026,6 +1029,20 @@ impl CaptureService {
             masks.push(b);
         }
         masks
+    }
+
+    // PRIVACY: a hidden monitor that is not in the list hides everything.
+    fn hidden_rects(&self, hidden: &[i32]) -> Vec<Rect> {
+        let st = self.outputs.lock().unwrap_or_else(|e| e.into_inner());
+        hidden
+            .iter()
+            .map(|&m| {
+                st.outputs.iter().map(|o| o.info()).find(|i| i.index == m).map_or(
+                    Self::MASK_EVERYTHING,
+                    |i| Rect::new(i.left, i.top, i.left + i.width, i.top + i.height),
+                )
+            })
+            .collect()
     }
 
     fn foreground_on_unchecked_monitor(&self, w: Rect, unchecked: &UncheckedMonitors) -> bool {
