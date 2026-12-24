@@ -118,6 +118,7 @@ jobs:
       - name: Native DLLs for the test binaries
         run: |
           python Scripts/models/stage_genai_runtime.py --cache "${{ runner.temp }}\genai-cache"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python Scripts/ci_release.py test-dlls --out "$env:BR_NATIVE_DIR"
       - name: i18n catalog
         run: |

@@ -1,6 +1,6 @@
 # CI release pipeline (GitHub Actions)
 
-Written 2026-12-21. Status: implemented on branch `ci/pipeline`, dry-run with throwaway test keys only (report: `docs\ci-dry-run-report.md`). The real release key, the real trust files' private halves and SignPath are wired in by the maintainer (steps in section 8). Gate: `docs\v0.8.0-plan.md` section 0 (pipeline moved into CI before 0.8.0 work starts).
+Written 2026-12-21. Status: merged into `main` on 2026-12-24, dry-run with throwaway test keys only (report: `docs\ci-dry-run-report.md`). The real release key, the real trust files' private halves and SignPath are wired in by the maintainer (steps in section 8). Gate: `docs\v0.8.0-plan.md` section 0 (pipeline moved into CI before 0.8.0 work starts).
 
 ## 1. Goals and rules
 
