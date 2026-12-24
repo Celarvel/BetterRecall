@@ -1430,6 +1430,10 @@ impl AgentApi for MockAgent {
             "gate.screenshotsOutConfirm" => s.gate.screenshots_out_confirm = value,
             "integrations.http" => s.integrations.http = value,
             "notifications.quietFullscreen" => s.notifications.quiet_fullscreen = value,
+            "notifications.show.replaySaved" => {
+                s.replay.notify = value;
+                s.notifications.set_on("replaySaved", value);
+            }
             k if k.starts_with("notifications.show.") => {
                 s.notifications.set_on(&k["notifications.show.".len()..], value);
             }

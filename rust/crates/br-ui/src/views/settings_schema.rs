@@ -270,6 +270,8 @@ pub const PAGE_KEYS: &[(&str, &str)] = &[
 pub const HIDDEN_KEYS: &[&str] = &[
     "ui.onboarded",
     "ui.donateShown",
+    "replay.notify",
+    "ai.localCloudModel",
     "ui.donateHidden",
     "ui.noticesHidden",
     "ui.noticesSnoozed",
@@ -1179,12 +1181,6 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "replay.notify", group: "replay", kind: SettingKind::Bool,
-        label: "Notify after saving",
-        description: Some("Shows a notification. Clicking it opens the replay list."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
-    },
-    SettingDescriptor {
         key: "replay.searchable", group: "replay", kind: SettingKind::Bool,
         label: "Search saved replays",
         description: Some("When a replay is saved, a frame every few seconds is added to search as a Replay match that opens the replay at that moment."),
@@ -1713,8 +1709,8 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "notifications.show.replaySaved", group: "notifications", kind: SettingKind::Bool,
         label: "Replay saved",
-        description: Some("An instant replay was saved. Instant replay > Notify after saving must also be on."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: Some(("replay.notify", "true")),
+        description: Some("An instant replay was saved. Clicking it opens the replay list."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
         key: "notifications.show.replayFailed", group: "notifications", kind: SettingKind::Bool,
@@ -2210,6 +2206,10 @@ pub fn set_bool(s: &mut Settings, key: &str, v: bool) {
         "gate.screenshotsOutConfirm" => s.gate.screenshots_out_confirm = v,
         "integrations.http" => s.integrations.http = v,
         "notifications.quietFullscreen" => s.notifications.quiet_fullscreen = v,
+        "notifications.show.replaySaved" => {
+            s.replay.notify = v;
+            s.notifications.set_on("replaySaved", v);
+        }
         k if k.starts_with("notifications.show.") => {
             s.notifications.set_on(&k["notifications.show.".len()..], v);
         }
@@ -3594,6 +3594,43 @@ mod tests {
         let shown = descriptors_in_group("notifications").filter(|d| d.key.starts_with("notifications.show.")).count();
         assert_eq!(br_contracts::notifications::NOTIFICATIONS.len(), shown);
         assert!(get_bool(&Settings::default(), "notifications.quietFullscreen"));
+    }
+
+    #[test]
+    fn replay_saved_has_one_switch_that_keeps_the_old_choice_l5() {
+        let _why = br_testwhy::why!("L5: two switches on two pages had to be on for the Replay saved notification; one switch shows what is in effect, so a user who had turned off Notify after saving stays without it, and turning it on works at once");
+        let key = "notifications.show.replaySaved";
+        assert!(find_descriptor("replay.notify").is_none());
+        let mut s = Settings::default();
+        s.replay.notify = false;
+        assert!(!get_bool(&s, key) && find_descriptor(key).unwrap().is_enabled(&s));
+        set_bool(&mut s, key, true);
+        assert!(s.replay.notify && get_bool(&s, key));
+        s.notifications.set_on("replaySaved", false);
+        assert!(!get_bool(&s, key));
+    }
+
+    #[test]
+    fn automatic_runtime_keeps_the_device_of_the_other_page_l4() {
+        let _why = br_testwhy::why!("L4: with Device set to CPU, choosing Automatic again under Runtime and device put Device back to Automatic without a word");
+        let mut s = Settings::default();
+        set_string(&mut s, "inference.device", "cpu".to_string());
+        set_string(&mut s, "inference.runtime", "auto".to_string());
+        assert_eq!("cpu", s.inference.device);
+        set_string(&mut s, "inference.runtime", "openvino:gpu".to_string());
+        set_string(&mut s, "inference.runtime", "auto".to_string());
+        assert_eq!("auto", s.inference.device, "the device of the pair goes with it");
+    }
+
+    #[test]
+    fn a_new_answer_about_the_same_model_can_be_saved_h2() {
+        let _why = br_testwhy::why!("H2: when the local server says that the saved model runs elsewhere, Save must be offered, so the question about the guarantee is asked and the answer is kept");
+        let mut e = SettingsEditor::new(Settings::default());
+        assert!(e.changed_keys().is_empty());
+        e.working.ai.local_cloud_model = "my-alias".to_string();
+        assert_eq!(vec!["ai.model"], e.changed_keys());
+        e.working.ai.model = "my-alias".to_string();
+        assert_eq!(vec!["ai.model"], e.changed_keys());
     }
 
     #[test]

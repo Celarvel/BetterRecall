@@ -132,6 +132,7 @@ impl Settings {
             "gate.screenshotsOutConfirm" => self.gate.screenshots_out_confirm,
             "integrations.http" => self.integrations.http,
             "notifications.quietFullscreen" => self.notifications.quiet_fullscreen,
+            "notifications.show.replaySaved" => self.replay.notify && self.notifications.id_on("replaySaved"),
             k if k.starts_with("notifications.show.") => self.notifications.id_on(&k["notifications.show.".len()..]),
             "integrations.webhooks" => self.integrations.webhooks,
             "integrations.homeAssistant" => self.integrations.home_assistant,
