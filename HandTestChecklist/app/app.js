@@ -10,6 +10,9 @@ const STATUSES = [
   ["ai", "AI assisted testing"],
 ];
 
+const PRIORITIES = ["High", "Medium", "Low"];
+const rank = (it) => (PRIORITIES.indexOf(it.priority) + PRIORITIES.length + 1) % (PRIORITIES.length + 1);
+
 const page = location.pathname.match(/hand-testing-checklist-(.+)-(\d+)\.html$/);
 const state = { data: null, filter: "all", timer: null, dataUrl: "", imgUrl: "" };
 
@@ -68,6 +71,7 @@ function renderSummary() {
   counts.replaceChildren(
     ...STATUSES.map(([v, label]) => el("span", { class: "c-" + v }, `${label}: ${items.filter((i) => i.status === v).length}`)),
     el("span", { class: "c-open" }, `Not tested: ${items.length - done}`),
+    ...PRIORITIES.filter((p) => items.some((i) => i.priority === p)).map((p) => el("span", {}, `${p} left: ${items.filter((i) => i.priority === p && !i.status).length}`)),
   );
   const toc = document.getElementById("toc");
   toc.replaceChildren(
@@ -190,7 +194,7 @@ function renderItem(it) {
   if (it.steps) dl.append(el("dt", {}, "Steps"), el("dd", {}, it.steps));
   if (it.expect) dl.append(el("dt", {}, "Expected"), el("dd", {}, it.expect));
   card.append(
-    el("div", { class: "item-head" }, el("span", { class: "item-title" }, it.title), it.source ? el("span", { class: "item-source" }, it.source) : null),
+    el("div", { class: "item-head" }, it.priority ? el("span", { class: "prio prio-" + it.priority.toLowerCase() }, it.priority) : null, el("span", { class: "item-title" }, it.title), it.source ? el("span", { class: "item-source" }, it.source) : null),
     dl,
     opts,
     note,
@@ -235,6 +239,7 @@ async function load() {
     const r = await fetch(state.dataUrl, { cache: "no-store" });
     if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
     state.data = await r.json();
+    for (const s of state.data.sections) s.items.sort((a, b) => rank(a) - rank(b));
   } catch (e) {
     document.getElementById("error").hidden = false;
     document.getElementById("error").textContent = "Could not load the checklist: " + e.message;

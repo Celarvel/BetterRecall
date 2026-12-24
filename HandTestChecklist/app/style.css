@@ -171,3 +171,9 @@ textarea:focus { border-bottom-color: var(--accent); }
   .item { border-left-color: CanvasText; }
   .opt[aria-pressed="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
 }
+
+.prio + .item-title { margin-right: auto; }
+.prio { flex: none; font-size: 12px; line-height: 16px; padding: 1px 8px; border-radius: 4px; border: 1px solid currentColor; }
+.prio-high { color: var(--fix); }
+.prio-medium { color: var(--defer); }
+.prio-low { color: var(--text-2); }
