@@ -1407,6 +1407,20 @@ fn make_storage_guard(
 }
 
 #[test]
+fn free_space_is_that_of_the_data_folder_not_of_the_drive_letter() {
+    let _why = br_testwhy::why!("Optiplex full drive 2026-12-24, found in the code: with the data folder on a mounted volume or behind a link the storage check read the free space of the drive letter, so it never paused; the folder itself is asked, and the drive only when that fails");
+    let ask = |known: &'static [(&'static str, i64)]| {
+        StorageGuard::free_of_folder_or_root(r"C:\data", r"C:\", |p| known.iter().find(|(k, _)| *k == p).map(|&(_, n)| n))
+    };
+    assert_eq!(Some(5), ask(&[(r"C:\data", 5), (r"C:\", 900)]));
+    assert_eq!(Some(900), ask(&[(r"C:\", 900)]));
+    assert_eq!(None, ask(&[]));
+    let dir = TempDir::new("free-of-folder");
+    assert!(StorageGuard::free_bytes_of(dir.path()).is_some());
+    assert!(StorageGuard::free_bytes_of(&dir.path().join("missing").join("deep")).is_some());
+}
+
+#[test]
 fn low_disk_pauses_once_and_resumes_with_margin() {
     let _why = br_testwhy::why!("documented: StorageGuard pauses once when free disk drops below storage.minFreeGb and resumes only above the resume margin (agents.md 3.2)");
     let gb = StorageGuard::GB;
