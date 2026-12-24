@@ -1336,8 +1336,11 @@ impl AgentHost {
                 });
                 if let Some(ask) = page.strip_prefix(PROGRAM_ASK_CLICK) {
                     if let Some(h) = host {
-                        h.side_windows
-                            .start(|| UiLauncher::spawn(&install_dir, &["--program-ask", ask]));
+                        h.side_windows.start(|| {
+                            let child = UiLauncher::spawn(&install_dir, &["--program-ask", ask])?;
+                            h.ui_tether.end_with_agent(&child);
+                            Some(child)
+                        });
                     }
                     return;
                 }
@@ -1981,7 +1984,8 @@ impl AgentHost {
         let ui = *self.hello_owner.lock().unwrap_or_else(|e| e.into_inner());
         let owner = ui
             .filter(|&(h, p)| p > 0 && window_pid(h) == Some(p as u32))
-            .map(|(_, p)| p as u32);
+            .map(|(_, p)| p as u32)
+            .filter(|&p| !self.side_windows.holds(p));
         let last = self.last_ui_pid.load(Ordering::Acquire);
         owner
             .or_else(|| (last != 0 && is_ui_process(last)).then_some(last))

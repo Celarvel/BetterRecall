@@ -4,6 +4,7 @@
 //! Ties the resident UI to the agent so a quit or End Task on either one ends both; a crashed UI is started again once.
 
 use std::ffi::c_void;
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::process::Child;
 use std::sync::{Arc, Mutex};
@@ -143,6 +144,18 @@ impl UiTether {
             pid: Arc::new(AtomicU32::new(0)),
             job,
         }
+    }
+
+    pub fn end_with_agent(&self, child: &Child) -> bool {
+        let Some(ref job) = self.job else {
+            return false;
+        };
+        // SAFETY: the handle belongs to child, which outlives the call, and a spawned child's handle has full access.
+        let ok = unsafe { job.assign(HANDLE(child.as_raw_handle())) };
+        if !ok {
+            AgentLog::warn("side window not in the job object: it could outlive the agent");
+        }
+        ok
     }
 
     pub fn tracked(&self) -> u32 {
@@ -331,6 +344,30 @@ mod tests {
         }
         assert!(!side.holds(pid), "a closed side window is forgotten");
         assert!(!side.start(|| None));
+    }
+
+    #[test]
+    fn a_small_question_window_ends_with_its_agent() {
+        let _why = br_testwhy::why!("review of 0934aa90: a question window left over from an earlier agent could be tied to the next agent as its main window and end it; it now ends with the agent that opened it");
+        let tether = UiTether::new();
+        let mut child = std::process::Command::new("cmd")
+            .args(["/d", "/c", "pause"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(tether.end_with_agent(&child));
+        assert_eq!(0, tether.tracked(), "it is not the main window");
+        assert!(child.try_wait().unwrap().is_none(), "it runs as long as the agent does");
+        drop(tether);
+        for _ in 0..100 {
+            if child.try_wait().unwrap().is_some() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        panic!("the window outlived its agent");
     }
 
     #[test]
