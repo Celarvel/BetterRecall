@@ -535,6 +535,10 @@ impl MessageWindow {
     }
 
     pub fn notify_raw(&self, title: &str, text: &str) {
+        self.set_notification(title, text);
+    }
+
+    fn set_notification(&self, title: &str, text: &str) {
         if !self.inner.icon_added.load(Ordering::Acquire) {
             return;
         }
@@ -547,6 +551,10 @@ impl MessageWindow {
         unsafe {
             let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
         }
+    }
+
+    pub fn take_back_notification(&self) {
+        self.set_notification("", "");
     }
 
     pub fn dispose(&self) {

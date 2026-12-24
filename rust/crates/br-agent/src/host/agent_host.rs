@@ -447,6 +447,7 @@ pub struct AgentHost {
     store_open_done: Mutex<Weak<EncryptedStore>>,
     privacy_guard_notice: Mutex<Option<(bool, Vec<String>)>>,
     bypass_notice_shown: AtomicBool,
+    bypass_balloon: AtomicBool,
     setup_lowered: AtomicBool,
     last_tpm_health_check: Mutex<Option<DateTime<Utc>>>,
     os_integrity: Arc<OsIntegrityService>,
@@ -707,6 +708,14 @@ impl AgentHost {
         }
     }
 
+    fn take_balloon_back(&self) {
+        let win = self.window.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(win) = win {
+            let win2 = win.clone();
+            win.invoke(move || win2.take_back_notification());
+        }
+    }
+
     fn show_balloon(&self, title: &str, body: &str, click_page: &str) -> bool {
         let Some(win) = self
             .window
@@ -719,6 +728,7 @@ impl AgentHost {
         if !win.can_notify() {
             return false;
         }
+        self.bypass_balloon.store(false, Ordering::Release);
         *self
             .balloon_click_page
             .lock()
@@ -913,6 +923,7 @@ impl AgentHost {
             store_open_done: Mutex::new(Weak::new()),
             privacy_guard_notice: Mutex::new(None),
             bypass_notice_shown: AtomicBool::new(false),
+            bypass_balloon: AtomicBool::new(false),
             setup_lowered: AtomicBool::new(false),
             last_tpm_health_check: Mutex::new(None),
             os_integrity,
@@ -4544,10 +4555,16 @@ impl AgentHost {
                 "BetterRecall asks again",
                 &format!("The time without asking is over: {}.", names.join(", ")),
             );
+            self.bypass_balloon.store(true, Ordering::Release);
             self.raise_status(true);
         }
-        if self.settings().ui.bypass_notice && !self.bypass_notice_shown.swap(true, Ordering::AcqRel) {
+        let on = !self.core.settings().bypass().active().is_empty();
+        if self.settings().ui.bypass_notice && !self.bypass_notice_shown.swap(true, Ordering::AcqRel) && !on {
             self.notify(Notification::Privacy, "Bypass permissions was turned off", BYPASS_NOTICE_TEXT, Some("settings:security"));
+            self.bypass_balloon.store(true, Ordering::Release);
+        }
+        if on && tick.timed_out.is_empty() && self.bypass_balloon.swap(false, Ordering::AcqRel) {
+            self.take_balloon_back();
         }
         if !tick.programs_ended.is_empty() {
             self.audit_agent(&format!("bypass ended time program ({})", tick.programs_ended.join(", ")));
