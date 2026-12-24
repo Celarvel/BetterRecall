@@ -489,6 +489,11 @@ def _self_test() -> None:
         assert out_dir_problem(Path(td), True)
         assert out_dir_problem(Path(td), False) == ""
 
+    # D-21 review: --skip-build of a release copied the evaluation MCP program left in the shared folder into its layout.
+    for env in ({}, {"CARGO_TARGET_DIR": r"C:\t\cargo"}):
+        own = {"CARGO_TARGET_DIR": str(handcheck_target_dir(env))}
+        assert not crt_static_target_dir(own).is_relative_to(dev_build.cargo_target_dir(env)), own
+
     good = {"components": [{"id": "a", "bytes": 3, "files": [
         {"path": "x", "size": 1, "sha256": "ab" * 32}, {"path": "y", "size": 2, "sha256": "cd" * 32}]}]}
     assert catalog_problems(good) == []
@@ -509,6 +514,12 @@ def _strip_trust_root_env(env: dict[str, str]) -> dict[str, str]:
 
 def default_out_dir(dev: bool, handcheck: bool = False) -> Path:
     return ROOT / "artifacts" / ("handcheck" if handcheck else "release-dev" if dev else "release")
+
+
+def handcheck_target_dir(env: dict[str, str]) -> Path:
+    """Own cargo folder: a release build or re-sign never finds a program built for a hand-check build."""
+    target = dev_build.cargo_target_dir(env)
+    return target.with_name(target.name + "-handcheck")
 
 
 def out_dir_problem(out_dir: Path, handcheck: bool) -> str:
@@ -618,6 +629,7 @@ def main() -> None:
         env["CARGO_TARGET_DIR"] = str(shared_env.target_dir(env=env))
         print("build_installer: DEV build (Developer Mode on, Debug logs, own windows captured)", flush=True)
     if a.handcheck:
+        env["CARGO_TARGET_DIR"] = str(handcheck_target_dir(env))
         env[handcheck_keys.release_keys.PASS_ENV] = eval_passphrase
         print("build_installer: HAND-CHECK build (evaluation key, no updates, not a release)", flush=True)
     signtool: Path | None = None
@@ -755,6 +767,7 @@ def main() -> None:
         # Include BetterRecall-Setup.exe in the layout before signing so integrity.json hashes it;
         # br-sign pack skips it when zipping because br-installer copies it from its own stub bytes.
         shutil.copy2(installer_stub, layout_setup)
+        assert_exes_embed_trust([layout_setup], trust_dir)
         run(
             [
                 str(sign_exe),
@@ -791,7 +804,7 @@ def main() -> None:
         str(sign_exe),
         "pack",
         "--stub",
-        str(installer_stub),
+        str(layout_setup if signed else installer_stub),
         "--layout",
         str(layout_dir),
         "--version",
