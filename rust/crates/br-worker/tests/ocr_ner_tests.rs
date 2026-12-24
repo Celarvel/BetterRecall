@@ -1111,7 +1111,7 @@ fn long_lines_are_read_in_overlapping_parts_without_lost_or_double_characters() 
     };
     let long: Vec<usize> = (0..268).map(|i| if (120..150).contains(&i) { 10 } else { 1 + i * 7 % 15 }).collect();
     let short: Vec<usize> = (0..12).map(|i| 1 + i * 4 % 15).collect();
-    let mut ocr = PaddleOcr::new(backend, gpu, &manifest, &rec_spec, None, None).unwrap();
+    let mut ocr = PaddleOcr::new(backend, gpu, &manifest, &rec_spec[0], None, None).unwrap();
     for shift in [0usize, 3, 7, 11] {
         let mut rgb = vec![255u8; w * h * 3];
         let texts = [draw(&mut rgb, &long, 40 + shift, 80..144), draw(&mut rgb, &short, 40, 250..322)];
