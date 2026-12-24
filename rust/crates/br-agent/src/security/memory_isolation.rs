@@ -247,6 +247,12 @@ fn step(name: &str, action: impl FnOnce() -> bool) {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(format!("{name} (error {err})"));
-        AgentLog::warn(&format!("isolation {name} failed ({err})"));
+        let msg = format!("isolation {name} failed ({err})");
+        // PRIVACY: the two steps that drive a user alert log at error so the detail is visible at the default log level; the other mitigations are defence in depth and stay at warn.
+        if name == "process-dacl" || name == "wer-exclusion" {
+            AgentLog::error(&msg);
+        } else {
+            AgentLog::warn(&msg);
+        }
     }
 }
