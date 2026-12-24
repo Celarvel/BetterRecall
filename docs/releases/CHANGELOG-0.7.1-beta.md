@@ -232,7 +232,7 @@ IDs: `D-` = decision of the user on 2026-12-23; `F` = sandbox test of Lite; `B` 
 - **D-10** `14a36a9a` `7895183a`: "Next" without a password in the guide asks once; "Set a password" is the default button. Not asked while Windows Hello works.
 - **D-11** `d8a73eda` `1343671e` `1ce759e4` `4a507be4`: Values filled into PowerShell `args` count as plain text. They may not name a BetterRecall folder or registry key, or `reg.exe`. Scripts that can run a value, and interpreters, keep the full scan. A user's own helper script called by its bare name is not recognised as one.
 - **D-11b** `edfad3a5`: An unknown battery reading keeps the last level.
-- **D-18** `f573512a`: An automatic update that replaces a withdrawn signing key downloads on a metered connection too, with one notification per version (`securityUpdate`, can be turned off). With automatic updates off it does not. The Version card gives the reason while it downloads. After two failed downloads of a version, also across restarts, it waits like the others; a download that breaks off and resumes does not count. A notification that full screen held back comes later.
+- **D-18** `f573512a` `e1a50d2a` `787ea8b8`: An automatic update that replaces a withdrawn signing key downloads on a metered connection too, with one notification per version (`securityUpdate`, can be turned off). With automatic updates off it does not. The Version card gives the reason while it downloads. After two downloads of a version that loaded data for nothing, also across restarts, it waits like the others. A download that breaks off and resumes does not count, nor does an attempt that loaded nothing. A notification that full screen held back comes later.
 
 ### Sandbox test of Lite
 
@@ -345,6 +345,15 @@ IDs: F15 and F16 continue the sandbox test. G1, G2, G6 to G8, T1, T2 and U2 to U
 - **T1** (low) `4051b309`: So do the numbers in the reasons on the test page.
 - **G7** (low) `29759e0a`: In Lite, or when image speed was not measured, the test page no longer says that a device embeds an image in 0 ms.
 - **F15** (low) `f81c60a8`: In Lite, "Encrypt saved replays" shows its saved value, greyed, and no warning about plain MP4 files.
+
+### Sandbox test of 0.8.0 in Lite, faults that 0.7.1 had too
+
+- **F5** (medium) `918e0375`: The window comes back after an update when it was open before. Setup and the agent both asked for Home, and the second request hid it again. Clicking a notification no longer hides it either.
+- **F2** (low) `a1251dd3`: Changing the edition in Setup with "Install models later" downloads nothing by itself; the app offers the missing models. A change with a model download, or in the app, fetches as before.
+- **F4** (low) `f7071d30`: With only the data left on the PC, Setup lets you choose the edition, and the Ready page lists only the models that are missing.
+- **F6** (low) `4064c5e4`: `betterrecall ipc resume` and the MCP tool `resume_capture` report an error while the pause after the panic key lasts, exit code 1. A Recall Gate step that resumes fails then, too.
+- **F1** (low) `b1467da2`: The language setting no longer says that Setup stays in English.
+- `39fb863e`: The replay page of Lite has no benchmark link.
 
 ## Tests and texts
 

@@ -819,7 +819,7 @@ State-changing verbs (need `ipc.allowControl`):
 | Verb | Request | `data` | Notes |
 |---|---|---|---|
 | `pause` | `pause` or `pause <seconds>` | `null` | Without seconds, pauses until `resume`. Seconds from 1 to `ipc.maxPauseS` |
-| `resume` | `resume` | `null` | Clears the IPC pause only. A pause the user set (tray, hotkey, UI) stays until the user resumes; the answer is `null` either way, so check `status`. Does not override a guardrail pause (lock, deny list) |
+| `resume` | `resume` | `null` | Clears the IPC pause only. A pause the user set (tray, hotkey, UI) stays until the user resumes; the answer is `null` either way, so check `status`. After the panic key the answer is an error until BetterRecall is unlocked. Does not override a guardrail pause (lock, deny list) |
 | `purge` | `purge last <seconds>`, `purge range <from> <to>`, `purge app <name>` | `{"confirm":"<token>","rows":1234}` | Step 1 of 2. Also needs `ipc.allowPurge` |
 | `purge confirm` | `purge confirm <token>` | `{"purged":1234}` | Token is single use, bound to the connection, valid 30 s |
 | `gpu yield` | `gpu yield <seconds> [name]` | as `gpu` | 0.4.5: asks BetterRecall to give the GPU away (an add-on about to load models). Seconds 1 to 86400; `name` (up to 64 characters) shows in the app. Ends through the same hold and cooldown as a detected program: at least a minute after the request ends, and longer if the yield keeps starting and stopping |
