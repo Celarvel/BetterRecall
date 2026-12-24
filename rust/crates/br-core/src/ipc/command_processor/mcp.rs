@@ -369,7 +369,9 @@ impl CommandProcessor {
             }),
             "gate_get" => match args.get("rule").and_then(Value::as_str) {
                 Some(rule) if gate_rule_name_ok(rule) => {
-                    self.mcp_gate_call(GateCall::GetRule { rule: rule.to_string() })
+                    let res = self.mcp_gate_call(GateCall::GetRule { rule: rule.to_string() });
+                    self.audit(s, &format!("mcp gate_get \"{rule}\" ({label})"), i32::from(res.is_ok()), "");
+                    res
                 }
                 _ => Err(Self::ERR_GATE_RULE_NAME.to_string()),
             },
