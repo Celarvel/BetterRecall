@@ -83,7 +83,7 @@ fn is_long_dash(c: char) -> bool {
     matches!(c, '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{FE58}' | '\u{FE63}' | '\u{FF0D}')
 }
 
-// PRIVACY: Text recognition reads some hyphens as longer dashes. Only a dash between two digits is changed, one character for one, so character positions stay valid.
+// PRIVACY: Text recognition reads some hyphens as longer dashes. Only a dash between two digits is changed, one character for one, so character positions stay valid. Hits in this text are only added to those in the original, so nothing is covered less.
 fn plain_dashes(t: &str) -> Cow<'_, str> {
     if !t.contains(is_long_dash) {
         return Cow::Borrowed(t);
@@ -114,17 +114,11 @@ pub fn string_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut taken: Vec<(usize, usize)> = Vec::new();
 
-    let plain = plain_dashes(t);
-    let plain_c2b = char_byte_map(&plain);
     if o.cards {
-        for m in pat.card_candidate.find_iter(&plain).flatten() {
-            let base = byte_to_char(&plain_c2b, m.start());
+        for m in pat.card_candidate.find_iter(t).flatten() {
+            let base = byte_to_char(&c2b, m.start());
             for (off, len) in card_spans(m.as_str()) {
                 let sp = (base + off, base + off + len);
-                let read = &plain[plain_c2b[sp.0]..plain_c2b[sp.1]];
-                if t[c2b[sp.0]..c2b[sp.1]].contains(is_long_dash) && (read.contains(' ') || !split_card(&[read])) {
-                    continue;
-                }
                 taken.push(sp);
                 out.push(sp);
             }
@@ -139,8 +133,8 @@ pub fn string_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
                 out.push(sp);
             }
         }
-        for m in pat.ssn.find_iter(&plain).flatten() {
-            let sp = (byte_to_char(&plain_c2b, m.start()), byte_to_char(&plain_c2b, m.end()));
+        for m in pat.ssn.find_iter(t).flatten() {
+            let sp = (byte_to_char(&c2b, m.start()), byte_to_char(&c2b, m.end()));
             taken.push(sp);
             out.push(sp);
         }
@@ -182,6 +176,33 @@ pub fn string_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
             }
         }
     }
+    out.extend(long_dash_spans(t, o));
+    out
+}
+
+fn long_dash_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let Cow::Owned(plain) = plain_dashes(t) else {
+        return out;
+    };
+    let pat = patterns();
+    let c2b = char_byte_map(&plain);
+    if o.cards {
+        for m in pat.card_candidate.find_iter(&plain).flatten() {
+            let base = byte_to_char(&c2b, m.start());
+            for (off, len) in card_spans(m.as_str()) {
+                let read = &plain[c2b[base + off]..c2b[base + off + len]];
+                if !read.contains(' ') && split_card(&[read]) {
+                    out.push((base + off, base + off + len));
+                }
+            }
+        }
+    }
+    if o.ids {
+        for m in pat.ssn.find_iter(&plain).flatten() {
+            out.push((byte_to_char(&c2b, m.start()), byte_to_char(&c2b, m.end())));
+        }
+    }
     out
 }
 
@@ -203,13 +224,14 @@ impl LabelHits {
         if self.next_all {
             out.push((0, next.chars().count()));
         }
-        if self.next_id
-            && let Some(v) = id_value_from(next, 0)
-        {
-            out.push(v);
+        if self.next_id {
+            out.extend(id_values_from(next, 0));
         }
         if self.next_dates {
             out.extend(dates(next, 0));
+            if let Cow::Owned(plain) = plain_dashes(next) {
+                out.extend(dates(&plain, 0));
+            }
         }
         out
     }
@@ -269,8 +291,9 @@ pub fn label_spans(t: &str, o: RedactionOptions) -> LabelHits {
     if o.ids {
         for m in pat.id_label.find_iter(t).flatten() {
             let s = skip_separators(t, &c2b, byte_to_char(&c2b, m.end()));
-            if let Some(v) = id_value_from(t, s) {
-                hits.spans.push(v);
+            let values = id_values_from(t, s);
+            if !values.is_empty() {
+                hits.spans.extend(values);
             } else if s >= char_len {
                 hits.next_id = true;
             }
@@ -280,12 +303,16 @@ pub fn label_spans(t: &str, o: RedactionOptions) -> LabelHits {
     if o.birth_dates
         && let Ok(Some(bm)) = pat.birth_label.find(t)
     {
-        let mut found = dates(t, byte_to_char(&c2b, bm.end()));
-        if found.is_empty() {
-            found = dates(t, 0);
-        }
+        let near = |t: &str| {
+            let found = dates(t, byte_to_char(&c2b, bm.end()));
+            if found.is_empty() { dates(t, 0) } else { found }
+        };
+        let found = near(t);
         hits.next_dates = found.is_empty();
         hits.spans.extend(found);
+        if let Cow::Owned(plain) = plain_dashes(t) {
+            hits.spans.extend(near(&plain));
+        }
     }
     hits
 }
@@ -503,26 +530,26 @@ pub fn iban_span(candidate: &str) -> Option<usize> {
     None
 }
 
-fn id_value_from(t: &str, from_char: usize) -> Option<(usize, usize)> {
+fn id_values_from(t: &str, from_char: usize) -> Vec<(usize, usize)> {
     let find = |t: &str| {
         let c2b = char_byte_map(t);
         let m = patterns().id_value.find_from_pos(t, c2b[from_char]).ok().flatten()?;
         let at = (byte_to_char(&c2b, m.start()), byte_to_char(&c2b, m.end()));
         (count_digits(m.as_str()) >= 5).then_some((at, is_year_range(m.as_str())))
     };
-    match find(&plain_dashes(t)) {
-        Some((_, true)) if t.contains(is_long_dash) => find(t).map(|v| v.0),
-        v => v.map(|v| v.0),
+    let mut out: Vec<(usize, usize)> = find(t).map(|v| v.0).into_iter().collect();
+    if let Cow::Owned(plain) = plain_dashes(t) {
+        out.extend(find(&plain).filter(|v| !v.1).map(|v| v.0));
     }
+    out
 }
 
 pub fn dates(t: &str, from_char: usize) -> Vec<(usize, usize)> {
     let pat = patterns();
-    let plain = plain_dashes(t);
-    let c2b = char_byte_map(&plain);
+    let c2b = char_byte_map(t);
     let mut out = Vec::new();
     for r in pat.date_regexes() {
-        for m in r.find_iter(&plain).flatten() {
+        for m in r.find_iter(t).flatten() {
             let s = byte_to_char(&c2b, m.start());
             if s >= from_char {
                 out.push((s, byte_to_char(&c2b, m.end())));

@@ -332,7 +332,7 @@ fn boxes_cover_the_first_character_next_to_a_narrow_neighbour() {
 
 #[test]
 fn numbers_with_a_long_dash_are_found_and_ranges_are_not() {
-    let _why = br_testwhy::why!("O-DASH: text recognition reads some hyphens as longer dashes, so a card number, social security number, id or birth date written with hyphens got no black bar; a long dash between two digits now counts as a hyphen, ranges of years, times and amounts stay readable");
+    let _why = br_testwhy::why!("O-DASH: text recognition reads some hyphens as longer dashes, so a card number, social security number, id or birth date written with hyphens got no black bar; a long dash between two digits now counts as a hyphen, ranges of years, times and amounts stay readable and a number found without that stays found (D1)");
     let d = RedactionOptions::from_privacy(&PrivacySettings::default());
     let read = |t: &str| Redactor::apply(&[ocr_line(t, 0, 0, 20, None)], &[], d, "").text;
     for dash in ['\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}', '\u{FE63}', '\u{FF0D}'] {
@@ -358,6 +358,15 @@ fn numbers_with_a_long_dash_are_found_and_ranges_are_not() {
         ] {
             let t = t.replace('~', &dash.to_string());
             assert_eq!(t, read(&t), "{dash:?}");
+        }
+        for (t, want) in [
+            ("4111 1111 1111 1111~3", "~3"),
+            ("4111 1111 1111 1111~18", "~18"),
+            ("26~4111 1111 1111 1111", "26~"),
+            ("Date of birth: 5~12-03-1991", "Date of birth:"),
+        ] {
+            let read = read(&t.replace('~', &dash.to_string()));
+            assert_eq!(want.replace('~', &dash.to_string()), read, "{dash:?} {t}: found before, still found");
         }
     }
 }
