@@ -154,7 +154,7 @@ pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionL
     if crate::views::notices::captures_stay_here(s) {
         push(
             "local-only",
-            tr("Your captures stay on this PC unless you turn on AI Features, the MCP server, or web requests and integrations in Recall Gate.").to_string(),
+            tr("Your captures stay on this PC unless you turn on AI Features, the MCP server, scripts (IPC), or web requests and integrations in Recall Gate.").to_string(),
             "ai.enabled",
         );
     }
