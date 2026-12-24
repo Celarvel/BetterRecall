@@ -1671,6 +1671,15 @@ impl LocalHttpServer {
             .slow_path = None;
     }
 
+    pub fn remove_file(&self, path: &str) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).files.remove(path);
+    }
+
+    pub fn stop_listening(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(&self.addr);
+    }
+
     pub fn requests(&self) -> Vec<RecordedReq> {
         self.state
             .lock()
@@ -1794,6 +1803,9 @@ fn serve_http_one(mut stream: TcpStream, state: &Arc<Mutex<HttpServerState>>) {
         let start = data.len() - slice.len();
         let _ = stream.write_all(&slice[..at.saturating_sub(start).min(slice.len())]);
         let _ = stream.flush();
+        if let Some((_, delay)) = slow {
+            thread::sleep(delay);
+        }
         return;
     }
     if let Some((first_bytes, hold)) = stall {
