@@ -25,6 +25,7 @@ use crate::fluent::typography::{body, body_strong, caption};
 use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, AgentErrorKind, AgentErrors, AgentStatus, Settings, friendly_error_text};
 use crate::prompt_guard::AllowDelay;
+use crate::views::detail_pane::breakable;
 use crate::views::presence::{PresenceCall, PresencePrompt};
 
 pub const NO_METHOD_TEXT: &str =
@@ -44,6 +45,13 @@ pub(crate) fn error_is_one_of(message: &str, raw: &[&str]) -> bool {
     raw.iter().any(|r| {
         message.contains(r) || message == crate::mock::friendly_server_error(Some(r))
     })
+}
+
+pub type Shown = Option<(Vec<BypassActive>, Vec<ProgramBypass>, bool, AgentErrorKind)>;
+
+pub fn shown(agent: &dyn AgentApi) -> Shown {
+    let st = agent.status();
+    Some((st.bypass, st.bypass_programs, st.locked, agent.connection_state()))
 }
 
 pub fn feature_on(st: &AgentStatus, features: &[BypassFeature]) -> bool {
@@ -615,7 +623,7 @@ impl Render for BypassView {
                             .min_w_0()
                             .gap(px(2.0))
                             .child(body(trf("Only {0}", &[&p.name])).text_color(t.text_primary))
-                            .when(!p.display.is_empty(), |d| d.child(caption(p.display.clone()).text_color(t.text_secondary)))
+                            .when(!p.display.is_empty(), |d| d.child(caption(breakable(&p.display)).text_color(t.text_secondary)))
                             .child(caption(kinds_text(&p.kinds, &p.what)).text_color(t.text_secondary))
                             .child(caption(on_text(Some(p.until), now)).text_color(t.system_critical)),
                     )
@@ -638,6 +646,16 @@ impl Render for BypassView {
 mod tests {
     use super::*;
     use crate::mock::friendly_server_error;
+
+    #[test]
+    fn the_end_of_a_bypass_is_seen_as_a_change() {
+        let _why = br_testwhy::why!("0.8.0 sandbox low C: nobody told the Security page that a bypass had ended, so it kept its old height and the old switch; the shell compares this value on every status and redraws the pages");
+        let agent = crate::mock::MockAgent::new(crate::mock::MockOptions { bypass: true, ..Default::default() });
+        let on = shown(&agent);
+        assert!(on == shown(&agent));
+        agent.bypass_off(&[]).unwrap();
+        assert!(on != shown(&agent));
+    }
 
     #[test]
     fn friendly_and_wire_errors_both_match() {
