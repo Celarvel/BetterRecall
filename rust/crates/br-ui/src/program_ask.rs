@@ -24,6 +24,7 @@ use crate::mock::{AgentApi, AgentError};
 use crate::motion;
 use crate::prompt_guard::{self, AllowDelay, Prompt, PromptWindow, answer};
 use crate::views::bypass::kinds_text;
+use crate::views::detail_pane::breakable;
 use crate::views::presence::{PresenceCall, PresencePrompt};
 
 pub const FLAG: &str = "--program-ask";
@@ -181,7 +182,7 @@ impl Render for AskView {
             Ok(ask) => {
                 text = text
                     .child(subtitle(heading(ask)).text_color(t.text_primary))
-                    .when(!ask.display.is_empty(), |d| d.child(caption(ask.display.clone()).text_color(t.text_secondary)))
+                    .when(!ask.display.is_empty(), |d| d.child(caption(breakable(&ask.display)).text_color(t.text_secondary)))
                     .child(body(trf("It asked to: {0}.", &[&kinds_text(&ask.kinds, &ask.what)])).text_color(t.text_primary))
                     .child(
                         caption(if ask.rule {

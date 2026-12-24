@@ -60,6 +60,7 @@ pub struct McpApprovalRequest {
     pub detail: Option<String>,
     pub via_cli: bool,
     pub keep: KeepCheck,
+    pub pass_wait: Option<i32>,
 }
 
 // PRIVACY: "Always allow" needs this check of the user; without a method it is not offered.

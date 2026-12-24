@@ -7,19 +7,21 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use br_contracts::mcp_prompt::PromptText;
+use br_core::CommandProcessor;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
 use serde::Deserialize;
 
-use crate::fluent::controls::{FluentButton, render_fluent_text_box};
+use crate::fluent::controls::{FluentButton, dialog_error, render_fluent_text_box};
 use crate::fluent::title_bar::{FLUENT_TITLE_BAR_HEIGHT, FluentTitleBar};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption, subtitle};
 use crate::i18n::{self, tr, trf};
+use crate::mock::{AgentErrorKind, AgentErrors, friendly_error_text};
 use crate::motion;
 use crate::prompt_guard::{self, AllowDelay, Prompt, PromptWindow, answer};
 
@@ -53,6 +55,7 @@ pub struct PromptSpec {
     pub language: String,
     pub text: Option<PromptText>,
     pub keep_needs: KeepNeeds,
+    pub pass_wait: Option<i32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +91,8 @@ struct RawSpec {
     text: Option<PromptText>,
     #[serde(default)]
     keep_needs: Option<String>,
+    #[serde(default)]
+    pass_wait: Option<i32>,
 }
 
 pub fn parse_spec(json: &str) -> Result<PromptSpec, String> {
@@ -119,6 +124,7 @@ pub fn parse_spec(json: &str) -> Result<PromptSpec, String> {
     if !(1_000..=300_000).contains(&raw.timeout_ms) {
         return Err("bad request: time limit".into());
     }
+    let seen_always = seen.contains(&"always");
     let keep_needs = match raw.keep_needs.as_deref() {
         None => KeepNeeds::Nothing,
         Some("hello") => KeepNeeds::Hello,
@@ -142,6 +148,7 @@ pub fn parse_spec(json: &str) -> Result<PromptSpec, String> {
         accent: raw.accent,
         language: raw.language,
         text: raw.text,
+        pass_wait: raw.pass_wait.filter(|_| keep_needs == KeepNeeds::Password && seen_always),
         keep_needs,
     })
 }
@@ -202,12 +209,18 @@ pub fn window_height(spec: &PromptSpec) -> f32 {
     (content + buttons).clamp(260.0, 640.0)
 }
 
+fn pass_error_text(wait: i32) -> String {
+    let error = if wait > 0 { CommandProcessor::err_too_many(wait) } else { AgentErrors::WRONG_PASSWORD.to_string() };
+    friendly_error_text(AgentErrorKind::Server, Some(&error))
+}
+
 struct PromptView {
     spec: PromptSpec,
     deny_focus: FocusHandle,
     allow: AllowDelay,
     pass_input: Entity<InputState>,
     pass_open: bool,
+    pass_error: Option<String>,
     _enter: Subscription,
 }
 
@@ -216,12 +229,16 @@ impl PromptView {
         let pass_input = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("Unlock password")));
         let enter = cx.subscribe_in(&pass_input, window, |this, _, ev: &InputEvent, _, cx| match ev {
             InputEvent::PressEnter { .. } => this.send_password(cx),
-            InputEvent::Change => cx.notify(),
+            InputEvent::Change => {
+                this.pass_error = None;
+                cx.notify();
+            }
             _ => {}
         });
         Self {
             pass_input,
-            pass_open: false,
+            pass_open: spec.pass_wait.is_some(),
+            pass_error: spec.pass_wait.map(pass_error_text),
             _enter: enter,
             spec,
             deny_focus: cx.focus_handle().tab_stop(true),
@@ -249,6 +266,7 @@ impl PromptView {
 
     fn close_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pass_open = false;
+        self.pass_error = None;
         self.pass_input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
         window.focus(&self.deny_focus, cx);
         cx.notify();
@@ -261,6 +279,7 @@ impl PromptView {
             .child(subtitle(tr("Confirm it is you")).text_color(t.text_primary))
             .child(body(tr("Always allow needs your unlock password.")).text_color(t.text_primary))
             .child(render_fluent_text_box("approval-password", &self.pass_input, false, true, None, window, cx))
+            .children(self.pass_error.as_ref().map(|e| dialog_error(e.clone(), t)))
             .into_any_element();
         let buttons = h_flex()
             .w_full()
@@ -292,6 +311,10 @@ impl PromptWindow for PromptView {
 
     fn refuse_focus(&self) -> FocusHandle {
         self.deny_focus.clone()
+    }
+
+    fn first_focus(&self, cx: &App) -> FocusHandle {
+        if self.pass_open { self.pass_input.focus_handle(cx) } else { self.refuse_focus() }
     }
 }
 
@@ -545,6 +568,22 @@ mod tests {
         long.answers[0].label = "Dieses Programm immer zulassen".into();
         assert!(stacked(&long), "a long label gets its own row instead of being cut");
         assert!(window_height(&long) >= window_height(&shown));
+    }
+
+    #[test]
+    fn a_wrong_password_opens_the_password_step_with_the_reason() {
+        let _why = br_testwhy::why!("0.8.0 sandbox low A: after a wrong password the question came back without a word; passWait says wrong (0) or how long to wait");
+        let spec = |extra: &str| {
+            parse_spec(&format!(
+                r#"{{"main":"m","body":"b","answers":[{{"id":"always","label":"Always allow"}},{{"id":"deny","label":"No"}}],"timeoutMs":60000{extra}}}"#
+            ))
+            .unwrap()
+        };
+        assert_eq!(Some(0), spec(r#","keepNeeds":"password","passWait":0"#).pass_wait);
+        assert_eq!(None, spec(r#","keepNeeds":"password""#).pass_wait);
+        assert_eq!(None, spec(r#","keepNeeds":"hello","passWait":0"#).pass_wait);
+        assert_eq!("That password is not correct.", pass_error_text(0));
+        assert_eq!("Too many wrong tries. Try again in 30 s.", pass_error_text(30));
     }
 
     #[test]

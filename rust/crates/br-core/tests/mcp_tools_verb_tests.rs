@@ -561,6 +561,7 @@ fn lock_voids_open_prompt_and_ends_grants() {
         detail: None,
         via_cli: false,
         keep: br_core::ipc::mcp_gate::KeepCheck::No,
+        pass_wait: None,
     };
     assert!(!req(None).answers().contains(&McpApprovalAnswer::For15Minutes));
     assert!(req(Some("k")).answers().contains(&McpApprovalAnswer::For15Minutes));

@@ -22,6 +22,7 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption};
 use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, AuditEntry, format_date_time_upper_g};
+use crate::views::detail_pane::breakable;
 
 fn audit_narrow_widths(narrow: bool) -> (f32, f32) {
     if narrow { (80.0, 0.0) } else { (120.0, 120.0) }
@@ -334,6 +335,23 @@ impl Render for AuditView {
                     crate::motion::FAST,
                 )
                 .into_any_element()
+            })
+            .when_some(self.selected_idx.and_then(|i| self.entries.get(i)), |d, e| {
+                d.child(
+                    v_flex()
+                        .id("audit-selected")
+                        .w_full()
+                        .flex_shrink_0()
+                        .max_h(px(120.0))
+                        .overflow_y_scroll()
+                        .px(px(16.0))
+                        .py(px(8.0))
+                        .gap(px(2.0))
+                        .border_t_1()
+                        .border_color(t.card_stroke_default)
+                        .child(body(breakable(&e.verb)).text_color(t.text_primary))
+                        .child(caption(breakable(&e.client_image)).text_color(t.text_secondary)),
+                )
             })
     }
 }

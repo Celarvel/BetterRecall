@@ -54,6 +54,10 @@ pub struct Prompt {
 pub trait PromptWindow: Render {
     fn allow_delay(&mut self) -> &mut AllowDelay;
     fn refuse_focus(&self) -> FocusHandle;
+
+    fn first_focus(&self, _cx: &App) -> FocusHandle {
+        self.refuse_focus()
+    }
 }
 
 struct Answered;
@@ -122,7 +126,7 @@ pub fn run<V: PromptWindow>(prompt: Prompt, build: impl FnOnce(&mut Window, &mut
                 });
                 let view = cx.new(|cx| build(window, cx));
                 view.update(cx, |v, cx| watch(v, window, cx));
-                let focus = view.read(cx).refuse_focus();
+                let focus = view.read(cx).first_focus(cx);
                 if let Some(hwnd) = platform::hwnd_from_window(window) {
                     platform::show_hwnd(hwnd);
                 }

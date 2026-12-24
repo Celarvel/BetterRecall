@@ -124,6 +124,7 @@ pub struct MainShell {
     closed_warnings: Vec<(String, std::time::Instant)>,
     reindex_dismissed: bool,
     last_reindex: Option<crate::mock::ReindexStatus>,
+    last_bypass: crate::views::bypass::Shown,
     ocr_retry_busy: bool,
     ocr_models_missing: bool,
     last_warning_codes: Vec<String>,
@@ -600,6 +601,7 @@ impl MainShell {
             closed_warnings: Vec::new(),
             reindex_dismissed: false,
             last_reindex: None,
+            last_bypass: Default::default(),
             ocr_retry_busy: false,
             ocr_models_missing: false,
             last_warning_codes: Vec::new(),
@@ -809,9 +811,22 @@ impl MainShell {
             self.chat_view.update(cx, |v, cx| v.on_pictures_changed(cx));
         }
         self.last_reindex = now;
+        self.refresh_bypass(cx);
         self.on_bench_changed(window, cx);
         self.refresh_gate_callers(cx);
         cx.notify();
+    }
+
+    fn refresh_bypass(&mut self, cx: &mut Context<Self>) {
+        let now = crate::views::bypass::shown(self.agent.as_ref());
+        if now == self.last_bypass {
+            return;
+        }
+        self.last_bypass = now;
+        self.bypass_view.update(cx, |_, cx| cx.notify());
+        self.mcp_view.update(cx, |_, cx| cx.notify());
+        self.mcp_settings_view.update(cx, |_, cx| cx.notify());
+        self.chat_view.update(cx, |_, cx| cx.notify());
     }
 
     fn refresh_gate_callers(&mut self, cx: &mut Context<Self>) {
@@ -898,6 +913,7 @@ impl MainShell {
 
     pub fn on_connection_changed(&mut self, cx: &mut Context<Self>) {
         start::note_connection(self.agent.connection_state());
+        self.refresh_bypass(cx);
         cx.notify();
     }
 
