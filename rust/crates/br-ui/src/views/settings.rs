@@ -496,15 +496,8 @@ fn new_secret_hints(passphrase: bool) -> [&'static str; 2] {
 }
 
 fn drops_on_leave(d: Option<&SettingsDialog>, passphrase_waits: bool) -> bool {
-    passphrase_waits
-        || matches!(
-            d,
-            Some(
-                SettingsDialog::PresencePrompt { .. }
-                    | SettingsDialog::PassphrasePrompt { .. }
-                    | SettingsDialog::PassphraseRescue { .. }
-            )
-        )
+    // PRIVACY: the recovery code is shown once and is already in force, so only the user closes it.
+    passphrase_waits || d.is_some_and(|d| !matches!(d, SettingsDialog::RecoveryShow { .. }))
 }
 
 fn dialog_drops_on_lock(d: &SettingsDialog) -> bool {
@@ -1211,19 +1204,19 @@ impl SettingsShellView {
     pub fn on_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.visit.close();
         self.stop_status_retry();
-        if drops_on_leave(self.dialog.as_ref(), self.new_passphrase.is_some()) {
-            self.cancel_dialog(window, cx);
-        }
         self.cancel_page_presence(window, cx);
         self.clear_unsaved_keys(window, cx);
 
     }
 
-    // PRIVACY: a change that waits for a check on one settings page must not be applied from another page.
+    // PRIVACY: a change that waits for a check on one settings page must not be applied from another page, and its dialogs stay with it.
     fn cancel_page_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if drops_on_leave(self.dialog.as_ref(), self.new_passphrase.is_some()) {
+            self.cancel_dialog(window, cx);
+        }
         self.cancel_outside_presence(window, cx);
         cx.defer_in(window, |this, window, cx| {
-            this.models_view.update(cx, |v, cx| v.cancel_presence(window, cx));
+            this.models_view.update(cx, |v, cx| v.drop_prompts(window, cx));
             this.os_integrity_view.update(cx, |v, cx| v.drop_prompts(window, cx));
         });
     }
@@ -4535,7 +4528,7 @@ impl SettingsShellView {
                             .py(px(10.0))
                             .rounded(px(4.0))
                             .bg(t.control_fill_secondary)
-                            .child(body(token.clone()).text_color(t.text_primary)),
+                            .child(body(crate::views::detail_pane::breakable(&token)).text_color(t.text_primary)),
                     )
                     .child(
                         FluentButton::new("settings-local-api-copy")
@@ -7392,6 +7385,22 @@ mod s19_lock_tests {
         assert!(drops_on_leave(Some(&SettingsDialog::PresencePrompt { error: None }), false));
         assert!(!drops_on_leave(None, false));
         assert!(!drops_on_leave(Some(&SettingsDialog::RecoveryShow { code: "x".into() }), false));
+    }
+
+    #[test]
+    fn leaving_a_settings_page_closes_its_dialogs_r5_8() {
+        let _why = br_testwhy::why!("0.8.0 r5 8: 'Turn on Recall Gate?' and 'Your API token' stayed open when the page changed; every settings dialog but the one with a new recovery code closes with its page");
+        for d in [
+            SettingsDialog::ConfirmGateEnable,
+            SettingsDialog::ConfirmLocalApiEnable,
+            SettingsDialog::LocalApiTokenShow { token: "x".into() },
+            SettingsDialog::LocalApiTokenReplace,
+            SettingsDialog::PasswordSet { is_change: true, error: None },
+            SettingsDialog::PasswordRemove { error: None },
+            SettingsDialog::RecoveryReplace,
+        ] {
+            assert!(drops_on_leave(Some(&d), false), "{d:?}");
+        }
     }
 
     #[test]

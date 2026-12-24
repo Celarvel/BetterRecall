@@ -279,6 +279,15 @@ impl GateView {
         cx.notify();
     }
 
+    // PRIVACY: a check that waits ends with the page; rule text in the editor is the user's work and stays.
+    pub fn drop_prompts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_presence.is_some() {
+            self.cancel_presence(None, window, cx);
+        } else if !matches!(self.dialog, None | Some(GateDialog::Editor { .. } | GateDialog::LockedNotice)) {
+            self.close_dialog(window, cx);
+        }
+    }
+
     pub fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(
             self.dialog,
@@ -1068,6 +1077,7 @@ impl GateView {
     fn open_presence_dialog(&mut self, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.presence_input.update(cx, |i, cx| {
             i.set_value(String::new(), window, cx);
+            i.set_placeholder(tr("Unlock password"), window, cx);
             i.focus(window, cx);
         });
         self.dialog = Some(GateDialog::Presence { error });
@@ -1077,7 +1087,6 @@ impl GateView {
         let lines = review_lines(message);
         if lines.is_empty() {
             self.start_presence(window, cx);
-            i.set_placeholder(tr("Unlock password"), window, cx);
             return;
         }
         self.dialog = Some(GateDialog::Review { lines });

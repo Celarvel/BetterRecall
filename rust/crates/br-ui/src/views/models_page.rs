@@ -1108,6 +1108,18 @@ impl ModelsView {
         .detach();
     }
 
+    pub fn drop_prompts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = [
+            self.confirm_dialog.take().is_some(),
+            self.remove_dialog.take().is_some(),
+            self.edition_dialog.take().is_some(),
+        ];
+        if open.contains(&true) {
+            cx.notify();
+        }
+        self.cancel_presence(window, cx);
+    }
+
     pub fn cancel_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.presence.is_waiting() {
             PresencePrompt::cancel(
