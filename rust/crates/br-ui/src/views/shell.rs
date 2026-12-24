@@ -1948,7 +1948,7 @@ impl Render for MainShell {
             }
         }
         let warnings: Vec<WarningBanner> = if show_banners && !is_offline {
-            let lite = st.warnings.iter().any(|c| matches!(c.as_str(), "ocr-missing" | "ocr-missing-saving"))
+            let lite = st.warnings.iter().any(|c| matches!(c.as_str(), "ocr-missing" | "ocr-missing-saving" | "ocr-windows-language-saving"))
                 && !crate::views::edition::is_on(br_contracts::Feature::InstantReplay, &self.agent.settings());
             warning_banners(&st.warnings, win_build)
                 .into_iter()
@@ -3331,8 +3331,9 @@ fn without_replays(mut w: WarningBanner) -> WarningBanner {
     if w.code == "ocr-missing" {
         w.message = tr("Text recognition cannot run: its model (OCR) is not installed. Download it in Settings > Inference & Performance > Models.").to_string();
     }
-    if w.code == "ocr-missing-saving" {
-        w.message = crate::views::protections::no_reader_text(false, true, false).to_string();
+    if matches!(w.code.as_str(), "ocr-missing-saving" | "ocr-windows-language-saving") {
+        let windows = w.code == "ocr-windows-language-saving";
+        w.message = crate::views::protections::no_reader_text(windows, true, false).to_string();
     }
     w
 }
@@ -3791,10 +3792,12 @@ mod warning_banner_tests {
     #[test]
     fn the_banner_names_readable_replays_only_where_they_exist() {
         let _why = br_testwhy::why!("0.8.0: with 'Save only with text recognition' off and no text recognition the red banner named only saved pictures, but saved replays are readable too; Lite has no replays and keeps the text without them");
-        let b = banners(&["ocr-missing-saving".to_string()]).remove(0);
-        assert!(b.message.contains("saved pictures and saved replays"), "{}", b.message);
-        let lite = without_replays(b);
-        assert!(lite.message.contains("saved pictures") && !lite.message.contains("replays"), "{}", lite.message);
+        for code in ["ocr-missing-saving", "ocr-windows-language-saving"] {
+            let b = banners(&[code.to_string()]).remove(0);
+            assert!(b.message.contains("saved pictures and saved replays"), "{}", b.message);
+            let lite = without_replays(b);
+            assert!(lite.message.contains("saved pictures") && !lite.message.contains("replays"), "{}", lite.message);
+        }
     }
 
     #[test]

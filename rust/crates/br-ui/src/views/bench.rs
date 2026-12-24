@@ -1928,12 +1928,14 @@ impl Render for BenchView {
                             .min_w_0()
                             .text_color(t.text_secondary),
                     )
-                    .child(
-                        caption(tr("A run may switch the search model. Your history is then indexed again in the background, which can take a while."))
-                            .w_full()
-                            .min_w_0()
-                            .text_color(t.text_secondary),
-                    )
+                    .when(crate::views::edition::is_on(br_contracts::Feature::ImageSearch, &self.agent.settings()), |d| {
+                        d.child(
+                            caption(tr("A run may switch the search model. Your history is then indexed again in the background, which can take a while."))
+                                .w_full()
+                                .min_w_0()
+                                .text_color(t.text_secondary),
+                        )
+                    })
                     .child(
                         h_flex()
                             .gap(px(8.0))
