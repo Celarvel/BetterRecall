@@ -1238,6 +1238,32 @@ fn parts_join_where_both_read_the_same_characters() {
 }
 
 #[test]
+fn parts_with_a_wide_gap_at_the_seam_are_joined_with_a_space() {
+    let _why = br_testwhy::why!("O-WIDE V2: when the overlap of two parts was an empty gap and neither part reported a space, the texts were joined directly (12 + 4111 gave 124111) and the card number after the gap was not found; a gap wider than the line height now becomes one space");
+    let part = |text: &str, first: f64, from: f64, to: f64| PartRead {
+        from,
+        to,
+        confidence: 0.9,
+        glyphs: text
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| Glyph { ch, start: first + i as f64 * 10.0 + 2.0, end: first + i as f64 * 10.0 + 8.0 })
+            .collect(),
+    };
+    let join = |right: &str, at: f64| {
+        OcrMath::join_parts(&[part("sum 12", 0.0, 0.0, 130.0), part(right, at, 50.0, 300.0)], 7, 300, 20)
+    };
+    let (text, _, cuts) = join("4111 1111", 130.0);
+    assert_eq!("sum 12 4111 1111", text);
+    assert_eq!(text.len() + 1, cuts.len());
+    assert!(cuts.windows(2).all(|c| c[0] < c[1]), "{cuts:?}");
+    assert_eq!((65, 139), (cuts[6], cuts[7]), "the space fills the gap");
+    assert_eq!("sum 12 4111", join(" 4111", 120.0).0, "a read space is not doubled");
+    let near = OcrMath::join_parts(&[part("sum 12", 0.0, 0.0, 70.0), part("41", 70.0, 50.0, 300.0)], 7, 300, 20);
+    assert_eq!("sum 1241", near.0, "characters next to each other stay together");
+}
+
+#[test]
 fn only_lines_over_the_reading_width_are_split() {
     let _why = br_testwhy::why!("O-WIDE: lines that fit the 3200 px reading width must stay whole so they read exactly as before; longer ones are split into parts that fit and overlap by four line heights");
     for (w, h) in [(1280, 20), (1333, 20), (300, 40), (4, 3), (3200, 48)] {
