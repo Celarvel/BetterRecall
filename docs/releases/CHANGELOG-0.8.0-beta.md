@@ -256,6 +256,14 @@ Decisions of the user (D-24 to D-34), and a check of features that contradict ea
 - `node -r other.js app.js`, `cmd /c name`, `python -i`, `powershell -NoExit` and a replaced script host passed as an approved script `f0c2a6f5` `1c676058`.
 - A denied program could open one question after another. 3 denials in a row stop new questions for 10 minutes; the page can end that `86340c1a` `2149b648`.
 
+### Seen in the sandbox (2026-12-25)
+
+- (low) `32bbb7aa`: A wrong password at "Always allow" went back to the first question without a word. It now says so and asks again.
+- (low) `fa44ad1c`: A long program path ran under the buttons of the program list.
+- (low) `e77eb97e`: The Security page kept an empty strip after a bypass ended by itself.
+- (low) `3820b5e4`: The notice about the old bypass switch stayed on screen while a new bypass was on.
+- (low, 0.7.x too) `05db9add`: The audit log cut off long requests. The selected row is shown in full below the list.
+
 ### Features that contradicted each other
 
 - **H1** `9008865b` `601516c7` `618b4ec9`: One list of ways out for the no-network guarantee: MCP, IPC, localhost API, programs in rules, network folders.
