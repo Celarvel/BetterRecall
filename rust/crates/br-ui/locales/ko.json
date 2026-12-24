@@ -1957,7 +1957,7 @@
  "Time": "시간",
  "Time after BetterRecall is closed to the tray or minimized. Instant locks as soon as you close or minimize it. AI apps and scripts can go on reading while \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on.": "트레이로 닫거나 최소화한 후 경과 시간입니다. 즉시는 닫거나 최소화하자마자 잠급니다. \"BetterRecall이 자동 잠금될 때도 스크립트, MCP 및 Recall Gate 계속 작동\"이(가) 켜져 있는 동안 AI 앱과 스크립트는 계속 읽을 수 있습니다.",
  "Time between keyframes while the screen changes.": "화면이 변할 때 키프레임 간 시간 간격입니다.",
- "Time with no mouse or keyboard input while a BetterRecall window is open, even behind other programs.": "다른 창 뒤에 있어도 BetterRecall 창이 열린 상태에서 마우스·키보드 입력이 없는 시간입니다.",
+ "Time with no mouse or keyboard input while a BetterRecall window is open, even behind other programs. AI apps and scripts can go on reading while \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on.": "다른 창 뒤에 있어도 BetterRecall 창이 열린 상태에서 마우스·키보드 입력이 없는 시간입니다. \"BetterRecall이 자동 잠금될 때도 스크립트, MCP 및 Recall Gate 계속 작동\"이(가) 켜져 있는 동안 AI 앱과 스크립트는 계속 읽을 수 있습니다.",
  "Time, app and site only": "시간, 앱, 사이트만",
  "Timeline": "타임라인",
  "Timeout": "시간 제한",

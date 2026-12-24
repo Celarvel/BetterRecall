@@ -1957,7 +1957,7 @@
  "Time": "Thời gian",
  "Time after BetterRecall is closed to the tray or minimized. Instant locks as soon as you close or minimize it. AI apps and scripts can go on reading while \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on.": "Thời gian sau khi đóng xuống khay hoặc thu nhỏ BetterRecall. Ngay lập tức sẽ khóa ngay khi bạn đóng hoặc thu nhỏ. Ứng dụng AI và tập lệnh có thể tiếp tục đọc khi \"Giữ tập lệnh, MCP và Recall Gate hoạt động khi BetterRecall tự khóa\" đang bật.",
  "Time between keyframes while the screen changes.": "Thời gian giữa các khung hình chính khi màn hình thay đổi.",
- "Time with no mouse or keyboard input while a BetterRecall window is open, even behind other programs.": "Thời gian không thao tác chuột hoặc bàn phím khi cửa sổ BetterRecall đang mở, kể cả ở nền sau.",
+ "Time with no mouse or keyboard input while a BetterRecall window is open, even behind other programs. AI apps and scripts can go on reading while \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on.": "Thời gian không thao tác chuột hoặc bàn phím khi cửa sổ BetterRecall đang mở, kể cả ở nền sau. Ứng dụng AI và tập lệnh có thể tiếp tục đọc khi \"Giữ tập lệnh, MCP và Recall Gate hoạt động khi BetterRecall tự khóa\" đang bật.",
  "Time, app and site only": "Chỉ thời gian, app và trang",
  "Timeline": "Dòng thời gian",
  "Timeout": "Thời gian chờ tối đa",

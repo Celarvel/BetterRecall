@@ -1957,7 +1957,7 @@
  "Time": "Hora",
  "Time after BetterRecall is closed to the tray or minimized. Instant locks as soon as you close or minimize it. AI apps and scripts can go on reading while \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on.": "Tempo após fechar na bandeja ou minimizar. Imediato bloqueia na mesma hora. Apps de IA e scripts podem continuar lendo enquanto \"Manter scripts, MCP e Recall Gate funcionando quando o BetterRecall bloqueia automaticamente\" estiver ativado.",
  "Time between keyframes while the screen changes.": "Tempo entre quadros-chave enquanto a tela muda.",
- "Time with no mouse or keyboard input while a BetterRecall window is open, even behind other programs.": "Tempo sem uso de mouse ou teclado com janela do BetterRecall aberta, mesmo em segundo plano.",
+ "Time with no mouse or keyboard input while a BetterRecall window is open, even behind other programs. AI apps and scripts can go on reading while \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on.": "Tempo sem uso de mouse ou teclado com janela do BetterRecall aberta, mesmo em segundo plano. Apps de IA e scripts podem continuar lendo enquanto \"Manter scripts, MCP e Recall Gate funcionando quando o BetterRecall bloqueia automaticamente\" estiver ativado.",
  "Time, app and site only": "Só hora, app e site",
  "Timeline": "Linha do tempo",
  "Timeout": "Tempo limite",

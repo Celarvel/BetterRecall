@@ -1957,7 +1957,7 @@
  "Time": "时间",
  "Time after BetterRecall is closed to the tray or minimized. Instant locks as soon as you close or minimize it. AI apps and scripts can go on reading while \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on.": "BetterRecall 关闭到托盘或最小化后的等待时间。“立即”会在关闭或最小化时马上锁定。“BetterRecall 自动锁定时继续运行脚本、MCP 和 Recall Gate”开启时，AI 应用和脚本可以继续读取。",
  "Time between keyframes while the screen changes.": "屏幕变化时关键帧之间的时间间隔。",
- "Time with no mouse or keyboard input while a BetterRecall window is open, even behind other programs.": "BetterRecall 窗口打开（即使位于其他程序后方）且无键鼠操作的最长时间。",
+ "Time with no mouse or keyboard input while a BetterRecall window is open, even behind other programs. AI apps and scripts can go on reading while \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on.": "BetterRecall 窗口打开（即使位于其他程序后方）且无键鼠操作的最长时间。“BetterRecall 自动锁定时继续运行脚本、MCP 和 Recall Gate”开启时，AI 应用和脚本可以继续读取。",
  "Time, app and site only": "仅时间、应用和网站",
  "Timeline": "时间线",
  "Timeout": "超时",
