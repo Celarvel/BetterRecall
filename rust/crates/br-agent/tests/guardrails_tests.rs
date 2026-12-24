@@ -327,7 +327,7 @@ fn query_answers_on_this_session() {
 
 #[test]
 fn failed_password_search_returns_null() {
-    let _why = br_testwhy::why!("SAFETY: PasswordFieldProbe::find on a nonexistent HWND must return None cleanly without COM failure or panic");
+    let _why = br_testwhy::why!("SAFETY: PasswordFieldProbe::find_for on a nonexistent HWND must return None cleanly without COM failure or panic");
     let handle = thread::spawn(|| {
         // SAFETY: initializes COM as MTA on this spawned test thread for UI Automation.
         let com = unsafe {
@@ -806,7 +806,7 @@ fn a_failed_password_search_keeps_the_boxes_of_the_same_window_for_a_while() {
     let known = Some(vec![field]);
     let clock = std::cell::Cell::new(0i64);
     let tried = std::cell::Cell::new(0);
-    let now = || clock.get();
+    let now = || (clock.get(), clock.get());
     let look = |b: &mut PasswordBoxes, at: i64, hwnd: isize, title: &str, bounds: Option<Rect>, answer: Option<Vec<Rect>>| {
         clock.set(at);
         b.find(&now, hwnd, title, bounds, || {
@@ -839,6 +839,41 @@ fn a_failed_password_search_keeps_the_boxes_of_the_same_window_for_a_while() {
     let mut b = found();
     look(&mut b, 6_000, 1, "Inbox", place, None);
     assert_eq!(None, look(&mut b, 7_000, 1, "Inbox", place, None), "another page");
+}
+
+#[test]
+fn time_asleep_does_not_age_the_kept_password_boxes() {
+    let _why = br_testwhy::why!("review of the failed password search: the minute for which known boxes stay counted time asleep, so the first failed search after a hibernate dropped them, the case the boxes are kept for; it counts time awake, and a search still runs right after waking");
+    let place = Some(Rect::new(0, 0, 800, 600));
+    let known = Some(vec![Rect::new(10, 10, 90, 30)]);
+    let clock = std::cell::Cell::new((0i64, 0i64));
+    let tried = std::cell::Cell::new(0);
+    let look = |b: &mut PasswordBoxes, at: (i64, i64), bounds: Option<Rect>, asleep: i64, answer: Option<Vec<Rect>>| {
+        clock.set(at);
+        b.find(&|| clock.get(), 1, "Sign in", bounds, || {
+            tried.set(tried.get() + 1);
+            let (ticks, awake) = clock.get();
+            clock.set((ticks + asleep, awake));
+            answer
+        })
+    };
+
+    let mut b = PasswordBoxes::default();
+    look(&mut b, (0, 0), place, 0, known.clone());
+    assert_eq!(known, look(&mut b, (300_000, 1_000), place, 0, None), "asleep between two searches");
+    assert_eq!(2, tried.get(), "a search right after waking");
+    assert_eq!(known, look(&mut b, (358_999, 59_999), place, 0, None));
+    assert_eq!(None, look(&mut b, (359_000, 60_000), place, 0, None), "60 s awake");
+
+    let mut b = PasswordBoxes::default();
+    look(&mut b, (0, 0), place, 0, known.clone());
+    assert_eq!(known, look(&mut b, (5_000, 5_000), place, 300_000, None), "asleep during the search");
+    assert_eq!(known, look(&mut b, (305_500, 5_500), place, 0, None));
+    assert_eq!(None, look(&mut b, (360_000, 60_000), place, 0, None), "60 s awake");
+
+    let mut b = PasswordBoxes::default();
+    look(&mut b, (0, 0), None, 0, known.clone());
+    assert_eq!(None, look(&mut b, (5_000, 5_000), None, 0, None), "a window without a known place");
 }
 
 #[test]
