@@ -6,7 +6,7 @@
 use std::ffi::c_void;
 use std::path::Path;
 use std::process::Child;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::Duration;
@@ -98,6 +98,27 @@ pub fn wait_for_restarted_ui(
         let tick = left.min(CONNECT_TICK);
         thread::sleep(tick);
         left -= tick;
+    }
+}
+
+#[derive(Default)]
+pub struct SideWindows(Mutex<Vec<Child>>);
+
+impl SideWindows {
+    pub fn start(&self, spawn: impl FnOnce() -> Option<Child>) -> bool {
+        let mut open = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        open.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+        let child = spawn();
+        let started = child.is_some();
+        open.extend(child);
+        started
+    }
+
+    pub fn holds(&self, pid: u32) -> bool {
+        let mut open = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let held = open.iter().any(|c| c.id() == pid);
+        open.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+        held
     }
 }
 
@@ -284,6 +305,32 @@ mod tests {
         assert!(!ui_exit_ends_agent(&tracked, 0));
         assert!(ui_exit_ends_agent(&tracked, 40));
         assert!(!ui_exit_ends_agent(&tracked, 40));
+    }
+
+    #[test]
+    fn a_small_question_window_is_not_the_main_window() {
+        let _why = br_testwhy::why!("0.8.0 Optiplex 04:08: closing the 'asked 5 times in a minute' window ended BetterRecall, because the agent tied itself to it like to the main window; windows the agent starts as side windows are known by their process");
+        let side = SideWindows::default();
+        let mut pid = 0;
+        assert!(side.start(|| {
+            let child = std::process::Command::new("cmd")
+                .args(["/d", "/c", "ping -n 3 127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .ok();
+            pid = child.as_ref().map_or(0, Child::id);
+            child
+        }));
+        assert!(side.holds(pid), "the open side window is known");
+        assert!(!side.holds(pid + 1), "any other process may be the main window");
+        for _ in 0..200 {
+            if !side.holds(pid) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        assert!(!side.holds(pid), "a closed side window is forgotten");
+        assert!(!side.start(|| None));
     }
 
     #[test]

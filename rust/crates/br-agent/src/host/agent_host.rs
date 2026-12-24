@@ -411,6 +411,7 @@ pub struct AgentHost {
     window: Mutex<Option<Arc<MessageWindow>>>,
     hello_owner: Mutex<Option<(isize, i32)>>,
     last_ui_pid: AtomicU32,
+    side_windows: crate::host::ui_tether::SideWindows,
     ui_tether: crate::host::ui_tether::UiTether,
     ui_restarted_at: Mutex<Option<i64>>,
     ui_restart_pid: AtomicU32,
@@ -891,6 +892,7 @@ impl AgentHost {
             window: Mutex::new(None),
             hello_owner: Mutex::new(None),
             last_ui_pid: AtomicU32::new(0),
+            side_windows: crate::host::ui_tether::SideWindows::default(),
             ui_tether: crate::host::ui_tether::UiTether::new(),
             ui_restarted_at: Mutex::new(None),
             ui_restart_pid: AtomicU32::new(0),
@@ -1325,14 +1327,18 @@ impl AgentHost {
             let me = Arc::downgrade(self);
             let install_dir = self.opt.install_dir.clone();
             window.set_on_balloon_clicked(Arc::new(move || {
-                let page = me.upgrade().map_or_else(|| "home".to_string(), |h| {
+                let host = me.upgrade();
+                let page = host.as_ref().map_or_else(|| "home".to_string(), |h| {
                     std::mem::replace(
                         &mut *h.balloon_click_page.lock().unwrap_or_else(|e| e.into_inner()),
                         "home".to_string(),
                     )
                 });
                 if let Some(ask) = page.strip_prefix(PROGRAM_ASK_CLICK) {
-                    UiLauncher::start(&install_dir, &["--program-ask", ask]);
+                    if let Some(h) = host {
+                        h.side_windows
+                            .start(|| UiLauncher::spawn(&install_dir, &["--program-ask", ask]));
+                    }
                     return;
                 }
                 UiLauncher::start(&install_dir, &["--page", &page, InstallLayout::UI_SHOW_FLAG]);
@@ -7472,7 +7478,7 @@ impl AgentControl for AgentHost {
     }
 
     fn note_ui_pid(&self, pid: i32) {
-        if pid > 0 {
+        if pid > 0 && !self.side_windows.holds(pid as u32) {
             self.last_ui_pid.store(pid as u32, Ordering::Release);
         }
     }
@@ -7484,6 +7490,7 @@ impl AgentControl for AgentHost {
         if pid == 0
             || self.ui_tether.tracked() == pid
             || self.quit_requested_at.load(Ordering::Acquire) != 0
+            || self.side_windows.holds(pid)
             || !is_ui_process(pid)
         {
             return;
