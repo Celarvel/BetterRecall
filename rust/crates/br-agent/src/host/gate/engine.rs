@@ -6341,24 +6341,26 @@ step = [{ sleep = "3s" }, { notify = { text = "other" } }]
         let rig = Rig::new("own-run", &rules.concat());
         let ran = |source: &str, rule: &str, by: &str| {
             rig.host.commands.lock().unwrap().clear();
+            let runs = || (rig.engine.history(rule).len(), rig.engine.history(by).len());
+            let before = runs();
             rig.engine.run_from(rule, false, source, None, None).unwrap();
             let t = Instant::now();
             loop {
-                if let Some((name, outside)) = rig.host.commands.lock().unwrap().first() {
-                    assert_eq!(by, name);
-                    return *outside;
+                let now = runs();
+                if now.0 > before.0 && now.1 > before.1 && rig.engine.list().iter().all(|r| r.running == 0) {
+                    break;
                 }
-                assert!(t.elapsed() < Duration::from_secs(20), "{rule} sent no command");
+                assert!(t.elapsed() < Duration::from_secs(60), "{rule} did not finish");
                 thread::sleep(Duration::from_millis(10));
             }
+            let sent = rig.host.commands.lock().unwrap().clone();
+            assert_eq!(by, sent[0].0);
+            sent[0].1
         };
         for (rule, by) in [("own", "own"), ("branch", "branch"), ("caller", "called"), ("sender", "heard")] {
             assert!(!ran("ui", rule, by), "{rule}");
-            thread::sleep(Duration::from_millis(100));
             assert!(ran("outside", rule, by), "{rule}");
-            thread::sleep(Duration::from_millis(100));
             assert!(ran("mcp", rule, by), "{rule}");
-            thread::sleep(Duration::from_millis(100));
         }
         rig.host.commands.lock().unwrap().clear();
         assert_eq!(rig.engine.emit_outside("m", MessageOrigin::Outside, None), Ok(1));
