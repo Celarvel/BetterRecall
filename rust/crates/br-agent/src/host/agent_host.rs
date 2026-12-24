@@ -3372,7 +3372,7 @@ impl AgentHost {
         AgentLog::info(&format!("panic press: {action:?}"));
         let me = self.clone();
         move || match action {
-            PressAction::Ignore => {}
+            PressAction::Ignore => me.panic_lock(),
             PressAction::LockOnly => {
                 me.panic_lock();
                 me.panic_notify("BetterRecall is locked. Memory cleared.");
@@ -9272,6 +9272,34 @@ mod tray_text_tests {
         host.pause.clear("panic");
         AgentControl::panic(&*host);
         assert!(locked() && owed() == 1, "the press that deletes locks too");
+        host.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_panic_during_a_delete_still_locks_m9() {
+        let _why = br_testwhy::why!("M9 review: a Panic press while the delete of an earlier one was running did nothing, so after an unlock BetterRecall stayed open; it locks and starts no second delete");
+        let base = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let home = base.join(format!("panic-during-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let core = CoreHost::create_with_hello_probe(
+            br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() },
+            false,
+        );
+        assert_eq!(None, core.settings().try_update(&serde_json::json!({"privacy": {"panicPurgeMinutes": 5}})));
+        let host = AgentHost::new(
+            core,
+            AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false },
+        );
+        {
+            let mut p = host.panic_presses.lock().unwrap();
+            p.press(Instant::now(), 5);
+            assert_eq!(PressAction::Purge, p.press(Instant::now(), 5));
+        }
+        AgentControl::open_read_gate(&*host);
+        AgentControl::panic(&*host);
+        assert!(host.gate.is_user_locked() && host.pause.has("panic"));
+        assert_eq!(0, host.owed_purges.lock().unwrap().len(), "no second delete");
         host.shutdown();
         let _ = std::fs::remove_dir_all(&home);
     }
