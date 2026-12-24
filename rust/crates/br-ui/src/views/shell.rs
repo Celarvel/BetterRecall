@@ -3302,13 +3302,13 @@ pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
             ),
             "replay-text-unchecked" => (
                 tr("Replay cannot check screen text right now").to_string(),
-                tr("Text recognition is not working, so the replay cannot find what to hide. Every screen it cannot read is hidden completely in the replay until it works again.").to_string(),
+                tr("Text recognition is not working, so the replay cannot find what to hide. Until it works again, the replay hides the window in front, and hides a screen completely once reading it has failed.").to_string(),
                 true,
                 false,
             ),
             "replay-text-behind" => (
                 tr("Replay is catching up on screen text").to_string(),
-                tr("Text recognition is behind because the PC is busy. Until it catches up, every screen it could not read in time is hidden completely in the replay.").to_string(),
+                tr("Text recognition is behind because the PC is busy. Until it catches up, the replay hides the window in front, and hides a screen completely once reading it has failed or took too long.").to_string(),
                 false,
                 false,
             ),
