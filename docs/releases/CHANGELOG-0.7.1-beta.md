@@ -226,12 +226,13 @@ IDs: `D-` = decision of the user on 2026-12-23; `F` = sandbox test of Lite; `B` 
 - **D-3** `a1291763` `4d29cbfa`: `security.unlockMethod`, `security.osIntegrity`, `ai.localVision`, `ai.rulePlaceholders` and `update.auto` are in the privacy guard. The unlock method asks in both directions and has its own neutral notice.
 - **D-5** `b91a80d6` `b2b0d6cb` `2444dffa`: A crashed window starts again once, hidden and locked; capture goes on. A second crash within 10 minutes, or no connection within 60 s, ends both. Quit, End Task, Setup, updates and sign-out are no crash. A lock during a Windows Hello prompt holds.
 - **D-6** `93e28947` `011967fc` `38a67e1b` `a6fc84cf`: The window tries the next graphics adapter, then software drawing (WARP). `gpui_ce_windows` is in `rust/vendor` for this and in the licence list.
-- **D-7** `9c38745e` `b2b0d6cb`: Automatic update and model downloads wait on a metered connection. Checks, downloads started by the user and the files of a chosen model or edition run. A failed automatic model download is tried again after 1, 5, 15, 60, then every 360 minutes.
+- **D-7** `9c38745e` `b2b0d6cb`: Automatic update and model downloads wait on a metered connection. Checks, downloads started by the user and the files of a chosen model or edition run. A failed automatic model download is tried again after 1, 5, 15, 60, then every 360 minutes. Exception: D-18.
 - **D-8** `33152d68` `6d0b7412`: The theme picked in Setup is used by a new install only.
 - **D-9** `20ac3a41`: Leaving the passphrase asks once, for the passphrase. It confirms one change to one value, once, within 60 s and until a lock.
 - **D-10** `14a36a9a` `7895183a`: "Next" without a password in the guide asks once; "Set a password" is the default button. Not asked while Windows Hello works.
 - **D-11** `d8a73eda` `1343671e` `1ce759e4` `4a507be4`: Values filled into PowerShell `args` count as plain text. They may not name a BetterRecall folder or registry key, or `reg.exe`. Scripts that can run a value, and interpreters, keep the full scan. A user's own helper script called by its bare name is not recognised as one.
 - **D-11b** `edfad3a5`: An unknown battery reading keeps the last level.
+- **D-18** `f573512a`: An automatic update that replaces a withdrawn signing key downloads on a metered connection too, with one notification per version (`securityUpdate`, can be turned off). With automatic updates off it does not.
 
 ### Sandbox test of Lite
 
@@ -364,7 +365,6 @@ IDs: F15 and F16 continue the sandbox test. G1, G2, G6 to G8, T1, T2 and U2 to U
 - Limit: if you put an old `keys\recovery.bin` back after "Delete everything", Settings says "A recovery code is set.", but that code does not open the new history.
 - Low, open: "Set a password" in the question of D-10 leaves the focus on Next, not in the password box.
 - G3: a window process ended by another program with an error code counts as a crash and comes back once. Stays as it is.
-- An update that replaces a withdrawn signing key also waits on a metered connection; the warning is shown.
 - Findings moved to 0.8.x with the reason: `docs\v0.7.1-plan.md` section 3 and `docs\v0.8.0-plan.md` section 4.
 
 ## Checked
