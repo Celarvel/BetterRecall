@@ -5471,6 +5471,9 @@ impl AgentHost {
                 AgentLog::warn_err("privacy.log append failed", &e.to_string());
             }
         }
+        if before.inference.edition != edition {
+            self.forget_models_later();
+        }
         self.snapshot_without_listener();
         AgentLog::info(&format!("edition {edition} (from Setup)"));
         true
@@ -5491,9 +5494,15 @@ impl AgentHost {
         let mark = (!missing.is_empty()).then(|| edition.as_str().to_string());
         if let Err(e) = br_contracts::ModelFileList::update(&DataPaths::models_needed(&self.opt.home), |l| {
             let mut changed = l.later != mark;
+            if changed {
+                l.drop_later(|_| true);
+            }
             l.later.clone_from(&mark);
             for id in &missing {
-                changed |= l.add(id, &[]);
+                if l.add(id, &[]) {
+                    l.later_added.insert(id.clone());
+                    changed = true;
+                }
             }
             changed
         }) {
@@ -5517,7 +5526,21 @@ impl AgentHost {
 
     fn forget_models_later(&self) {
         if let Err(e) = br_contracts::ModelFileList::update(&DataPaths::models_needed(&self.opt.home), |l| {
-            l.later.take().is_some()
+            let dropped = l.drop_later(|_| true);
+            l.later.take().is_some() || dropped
+        }) {
+            AgentLog::warn(&format!("models-needed.json: {e}"));
+        }
+    }
+
+    fn settle_models_later(&self, models_dir: &std::path::Path, catalog: &br_fetch::Catalog) {
+        let pending = self.is_edition_set_pending();
+        let states = br_fetch::installed_state(models_dir, catalog);
+        let complete =
+            |id: &str| states.iter().any(|(c, st)| c == id && *st == br_fetch::ComponentState::Complete);
+        if let Err(e) = br_contracts::ModelFileList::update(&DataPaths::models_needed(&self.opt.home), |l| {
+            let dropped = l.drop_later(complete);
+            (!pending && l.later.take().is_some()) || dropped
         }) {
             AgentLog::warn(&format!("models-needed.json: {e}"));
         }
@@ -5937,7 +5960,8 @@ impl AgentHost {
         let mut failures = 0;
         loop {
             let missing = self.missing_ocr_scripts();
-            if missing.is_empty() {
+            let edition = br_contracts::Edition::parse(&self.core.settings().current().inference.edition);
+            if missing.is_empty() || self.models_later(edition) {
                 return;
             }
             if self.updater.metered().holds("ocr") {
@@ -7923,9 +7947,7 @@ impl AgentControl for AgentHost {
         }
         if held_done.is_some() {
             self.updater.metered().models_changed();
-            if !self.is_edition_set_pending() {
-                self.forget_models_later();
-            }
+            self.settle_models_later(&models_dir, &catalog);
         }
         if res.is_ok() {
             if ["lite", "full"].iter().any(|t| target.eq_ignore_ascii_case(t)) {

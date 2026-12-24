@@ -4018,6 +4018,10 @@ fn models_later_is_handed_over_with_an_edition_change_only() {
     run(ModelMode::Later, Some(Edition::Lite), false);
     assert_eq!(Some("1".to_string()), value());
     clear();
+    run(ModelMode::Later, Some(Edition::Full), true);
+    assert_eq!(Some("1".to_string()), value(), "a silent Setup with /edition and the kept 'later'");
+    run(ModelMode::Later, Some(Edition::Lite), false);
+    clear();
     run(ModelMode::Later, Some(Edition::Lite), false);
     run(ModelMode::Later, None, true);
     run(ModelMode::Minimal, None, true);

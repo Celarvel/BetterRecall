@@ -1633,13 +1633,15 @@ fn an_automatic_model_download_waits_for_an_unmetered_connection() {
 
 #[test]
 fn an_edition_change_in_setup_with_models_later_downloads_nothing_by_itself() {
-    let _why = br_testwhy::why!("F2 0.8.0 Lite sandbox: Setup Full -> Lite with 'Install models later' says that nothing is downloaded now, and the app loaded the whole Lite set 5 s after its start; the set is offered instead, also after a restart, and a change without 'later' still loads it");
+    let _why = br_testwhy::why!("F2 0.8.0 Lite sandbox: Setup Full -> Lite with 'Install models later' says that nothing is downloaded now, and the app loaded the whole Lite set 5 s after its start; the set is offered instead, also after a restart, and a change without 'later' still loads it; review L1 to L3: missing text recognition files were loaded 90 s after the start, and the offer outlived a change back or the download");
     let dir = TempDir::new("setup-later");
     let lite_embedder = br_fetch::LITE_EMBEDDER;
     let filter = br_contracts::nsfw::FILTER_COMPONENT;
     let m = |id: &str| format!(r#"{{"id":"{id}"}}"#).into_bytes();
-    let parts = [("embeddinggemma-2", "full"), (lite_embedder, "lite"), (filter, "lite")];
+    let parts = [("embeddinggemma-2", "full"), (lite_embedder, "lite"), (filter, "lite"), ("ocr", "lite")];
+    let script = b"script";
     let server = LocalHttpServer::start(parts.iter().map(|(id, _)| (format!("/{id}/manifest.json"), m(id))).collect());
+    server.set_file("/ocr/rec-th.onnx", script.to_vec());
     let models = DataPaths::models_dir(&dir.path().join("home"), &br_contracts::Settings::default());
     fs::create_dir_all(models.join("embeddinggemma-2")).unwrap();
     fs::write(models.join("embeddinggemma-2").join("manifest.json"), m("embeddinggemma-2")).unwrap();
@@ -1651,7 +1653,10 @@ fn an_edition_change_in_setup_with_models_later_downloads_nothing_by_itself() {
             bytes: m(id).len() as u64,
             files: vec![catalog_file("manifest.json", &m(id))],
         };
-        host.set_catalog_for_test(Some(make_test_catalog(&server.base_url(), parts.map(comp).to_vec())));
+        let mut comps = parts.map(comp).to_vec();
+        comps[3].bytes += script.len() as u64;
+        comps[3].files.push(catalog_file("rec-th.onnx", script));
+        host.set_catalog_for_test(Some(make_test_catalog(&server.base_url(), comps)));
         host.set_on_worker_restart_for_test(Some(Arc::new(|_| {})));
         assert!(core.settings().try_update(&serde_json::json!({ "privacy": { "nsfwFilter": true } })).is_none());
         host
@@ -1664,9 +1669,24 @@ fn an_edition_change_in_setup_with_models_later_downloads_nothing_by_itself() {
     let host = start();
     host.apply_ocr_choice();
     assert!(host.fetch_nsfw_models());
+    fs::create_dir_all(models.join("ocr")).unwrap();
+    fs::write(models.join("ocr").join("manifest.json"), m("ocr")).unwrap();
+    host.fetch_missing_ocr_scripts();
     assert!(server.requests().is_empty(), "{:?}", server.request_paths());
-    let offered: Vec<String> = host.models_list().unwrap().needed.into_iter().map(|n| n.id).collect();
-    assert!(offered.contains(&lite_embedder.to_string()) && offered.contains(&filter.to_string()), "{offered:?}");
+    let offered = || host.models_list().unwrap().needed.into_iter().map(|n| n.id).collect::<Vec<String>>();
+    let lite_set = [lite_embedder, filter, "ocr"];
+    assert!(lite_set.iter().all(|id| offered().iter().any(|o| o == id)), "{:?}", offered());
+    host.apply_setup_edition("full");
+    assert!(!offered().contains(&lite_embedder.to_string()), "back to Full: {:?}", offered());
+    host.apply_setup_edition("lite");
+    assert!(host.apply_setup_models_later(true));
+    host.models_download("lite", &mut |_| {}, &CancelToken::none()).unwrap();
+    fs::remove_dir_all(models.join(filter)).unwrap();
+    assert!(offered().is_empty(), "removed later: {:?}", offered());
+    fs::remove_dir_all(models.join(lite_embedder)).unwrap();
+    fs::create_dir_all(models.join("embeddinggemma-2")).unwrap();
+    fs::write(models.join("embeddinggemma-2").join("manifest.json"), m("embeddinggemma-2")).unwrap();
+    assert!(host.apply_setup_models_later(true));
     host.models_download("needed", &mut |_| {}, &CancelToken::none()).unwrap();
     assert!(models.join(lite_embedder).join("manifest.json").is_file());
     assert!(host.models_list().unwrap().needed.is_empty());
