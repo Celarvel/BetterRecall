@@ -18,6 +18,8 @@ pub struct ModelFileList {
     pub components: BTreeMap<String, BTreeSet<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub later: Option<String>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub later_added: BTreeSet<String>,
 }
 
 impl ModelFileList {
@@ -29,7 +31,7 @@ impl ModelFileList {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.components.is_empty() && self.later.is_none()
+        self.components.is_empty() && self.later.is_none() && self.later_added.is_empty()
     }
 
     // LOCK: The agent and the worker both change these lists; reload, change and save under one lock file, or one of them loses the other's entry.
@@ -51,6 +53,15 @@ impl ModelFileList {
     pub fn save(&self, path: &Path) -> io::Result<()> {
         let json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
         atomic_file::write_unsynced(path, &json)
+    }
+
+    pub fn drop_later(&mut self, drops: impl Fn(&str) -> bool) -> bool {
+        let gone: Vec<String> = self.later_added.iter().filter(|id| drops(id)).cloned().collect();
+        for id in &gone {
+            self.later_added.remove(id);
+            self.components.remove(id);
+        }
+        !gone.is_empty()
     }
 
     pub fn add(&mut self, component: &str, files: &[&str]) -> bool {

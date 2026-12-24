@@ -662,7 +662,8 @@ where
         registry::write_model_mode(ctx, effective_mode_after)?;
         let models_later = opts.model_mode == ModelMode::Later;
         let new_edition = opts.edition.is_some_and(|e| e != installed_edition(ctx));
-        if !opts.skip_model_download && (new_edition || !models_later) {
+        let tell_app = if models_later { new_edition } else { !opts.skip_model_download };
+        if tell_app {
             registry::write_models_later(ctx, models_later)?;
         }
         if let Some(e) = opts.edition {
