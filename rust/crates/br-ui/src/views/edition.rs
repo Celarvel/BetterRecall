@@ -127,6 +127,10 @@ pub fn key_reason(key: &str, s: &Settings) -> Option<String> {
     key_feature(key).and_then(|f| reason_text(feature(f, s)))
 }
 
+pub fn shows_bench_link(group: &str, s: &Settings) -> bool {
+    group == "inference" || (group == "replay" && edition(s) == Edition::Full)
+}
+
 pub fn audio_models_reason(key: &str, s: &Settings, models_missing: bool) -> Option<String> {
     let audio_key = key == "audio.system" || key == "audio.mic";
     (audio_key && models_missing && hears(s) && !s.get_bool(key).unwrap_or(false))
@@ -163,6 +167,15 @@ pub fn group_banner(group: &str, s: &Settings) -> Option<(bool, String, String)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_replay_page_of_lite_has_no_benchmark_link() {
+        let _why = br_testwhy::why!("0.8.0 Lite sandbox: the Instant replay page of Lite offered 'Open benchmark' above rows that Lite does not have; the benchmark gives no replay advice there (L5)");
+        let mut s = Settings::default();
+        assert!(shows_bench_link("inference", &s) && shows_bench_link("replay", &s) && !shows_bench_link("audio", &s));
+        s.inference.edition = "lite".to_string();
+        assert!(shows_bench_link("inference", &s) && !shows_bench_link("replay", &s));
+    }
 
     #[test]
     fn audio_switch_is_greyed_with_reason_when_models_missing() {

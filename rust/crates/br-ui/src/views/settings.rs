@@ -5596,7 +5596,7 @@ impl SettingsShellView {
             );
         }
 
-        if matches!(group, "inference" | "replay") {
+        if crate::views::edition::shows_bench_link(group, &self.agent.settings()) {
             cards.push(self.render_bench_link_card(t));
         }
 
