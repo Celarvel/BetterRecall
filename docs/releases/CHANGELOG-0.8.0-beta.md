@@ -237,6 +237,7 @@ Collected in `docs\v0.8.0-plan.md` section 4.
 
 - **I8** `413abe0e` `d9ce22af` (review): New files are written to the drive before they replace the old ones and before the app is closed.
 - **I9** `1b72ca31` `d9ce22af` (review): An install folder behind a link is updated in its real place.
+- **F3** (sandbox test of Lite) `d0cf76d9`: With only the data left on the PC, the first page is titled "BetterRecall Data Found" instead of "BetterRecall Is Already Installed". F1, F2, F4, F5 and F6 of that test are in 0.7.1 too and listed there.
 
 ## Tests and texts
 
