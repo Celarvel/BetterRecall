@@ -10,7 +10,7 @@ use br_contracts::{PrivacySettings, Settings};
 use br_agent::guardrails::{
     AudioGate, AudioVerdict, BadgeResult, BrowserBadgeDetector, DeniedTrail, GrabApproval,
     GuardDecision, GuardReason, GuardSnapshot, GuardrailPolicy, GuardrailService, MonitorTop,
-    PasswordFieldProbe, WindowInfo,
+    PasswordBoxes, PasswordFieldProbe, WindowInfo,
 };
 use br_agent::native::Rect;
 use br_agent::native::{session_locked, session_locked_now};
@@ -338,7 +338,7 @@ fn failed_password_search_returns_null() {
         }
         .is_ok();
         let mut p = PasswordFieldProbe::new().expect("PasswordFieldProbe::new");
-        let res = p.find(0x7FFF_0F01);
+        let res = p.find_for(0x7FFF_0F01, "");
         drop(p);
         if com {
             // SAFETY: paired with CoInitializeEx on this thread after `p` is dropped.
@@ -796,6 +796,49 @@ fn password_fields_are_searched_while_a_protected_window_is_visible() {
     assert!(GuardrailService::password_fields_wanted(&GuardDecision::deny(GuardReason::DisplayAffinity)));
     assert!(!GuardrailService::password_fields_wanted(&GuardDecision::deny(GuardReason::DenyProcess)));
     assert!(!GuardrailService::password_fields_wanted(&GuardDecision::deny(GuardReason::SessionLocked)));
+}
+
+#[test]
+fn a_failed_password_search_keeps_the_boxes_of_the_same_window_for_a_while() {
+    let _why = br_testwhy::why!("Optiplex hibernate 2026-12-24: one failed search dropped the password boxes already known and looked again only 5 s later, so the fields were saved and recorded without a box; the boxes stay for the same window, title and place for up to a minute, and three quick tries follow before the 5 s pace returns");
+    let field = Rect::new(10, 10, 90, 30);
+    let place = Some(Rect::new(0, 0, 800, 600));
+    let known = Some(vec![field]);
+    let clock = std::cell::Cell::new(0i64);
+    let tried = std::cell::Cell::new(0);
+    let now = || clock.get();
+    let look = |b: &mut PasswordBoxes, at: i64, hwnd: isize, title: &str, bounds: Option<Rect>, answer: Option<Vec<Rect>>| {
+        clock.set(at);
+        b.find(&now, hwnd, title, bounds, || {
+            tried.set(tried.get() + 1);
+            answer
+        })
+    };
+    let found = || {
+        let mut b = PasswordBoxes::default();
+        assert_eq!(known, look(&mut b, 0, 1, "Sign in", place, known.clone()));
+        assert!(!b.failed());
+        assert_eq!(known, look(&mut b, 5_000, 1, "Sign in", place, None));
+        assert!(b.failed());
+        b
+    };
+
+    let mut b = found();
+    tried.set(0);
+    for at in (5_500..60_000).step_by(500) {
+        assert_eq!(known, look(&mut b, at, 1, "Sign in", place, None), "{at}");
+    }
+    assert_eq!(3 + 10, tried.get(), "three quick tries, then every 5 s");
+    assert_eq!(None, look(&mut b, 60_000, 1, "Sign in", place, None), "not for ever");
+    assert_eq!(known, look(&mut b, 65_000, 1, "Sign in", place, known.clone()));
+    assert!(!b.failed());
+
+    assert_eq!(None, look(&mut found(), 5_500, 1, "Sign in", Some(Rect::new(50, 0, 850, 600)), None), "moved");
+    assert_eq!(None, look(&mut found(), 5_500, 1, "Sign in", None, None), "closed");
+    assert_eq!(None, look(&mut found(), 5_500, 2, "Sign in", place, None), "another window");
+    let mut b = found();
+    look(&mut b, 6_000, 1, "Inbox", place, None);
+    assert_eq!(None, look(&mut b, 7_000, 1, "Inbox", place, None), "another page");
 }
 
 #[test]

@@ -8,7 +8,7 @@ pub mod service;
 pub mod window_inspector;
 
 pub use browser_badge::BrowserBadgeDetector;
-pub use password_probe::PasswordFieldProbe;
+pub use password_probe::{PasswordBoxes, PasswordFieldProbe};
 pub use policy::{BadgeResult, GuardDecision, GuardReason, GuardrailPolicy, WindowInfo};
 pub use service::{
     AudioGate, AudioVerdict, DeniedTrail, FgEvent, GrabApproval, GuardrailService,

@@ -741,7 +741,7 @@ fn run_guardrails(inner: Arc<GuardInner>) {
                 inner
                     .last_password_ms
                     .store(p.last_ms().to_bits(), Ordering::Release);
-                if secrets.is_none() {
+                if p.failed() {
                     let count = inner
                         .password_probe_failures
                         .fetch_add(1, Ordering::AcqRel)
@@ -750,8 +750,13 @@ fn run_guardrails(inner: Arc<GuardInner>) {
                     let prev = inner.password_warn_at.load(Ordering::Acquire);
                     if GuardrailService::warn_due(prev, now) {
                         inner.password_warn_at.store(now, Ordering::Release);
+                        let masked = if secrets.as_ref().is_some_and(|b| !b.is_empty()) {
+                            "only the password fields found before are masked"
+                        } else {
+                            "its password fields are not masked"
+                        };
                         AgentLog::warn(&format!(
-                            "password field search failed for the window in front (UI Automation); its password fields are not masked ({count} failures so far)"
+                            "password field search failed for the window in front (UI Automation); {masked} ({count} failures so far)"
                         ));
                     }
                 }
