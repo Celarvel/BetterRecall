@@ -529,6 +529,33 @@ impl AgentHost {
                 super::fallbacks::clear("capture-wgc");
             }
         }
+        // PRIVACY: tell the user when a memory-isolation step that protects captured screens did not take effect.
+        if self.settings().security.memory_isolation {
+            let skipped = MemoryIsolation::skipped();
+            if skipped.iter().any(|e| e.starts_with("process-dacl")) {
+                super::fallbacks::set(
+                    "isolation-process-dacl",
+                    "process memory is not locked down",
+                    None,
+                    1,
+                );
+            }
+            if skipped.iter().any(|e| e.starts_with("wer-exclusion")) {
+                super::fallbacks::set("isolation-wer", "crash reports are not opted out", None, 1);
+            }
+            if self
+                .capture()
+                .and_then(|c| c.engine())
+                .is_some_and(|e| e.any_ring_lock_failed())
+            {
+                super::fallbacks::set(
+                    "isolation-replay-lock",
+                    "replay video can be paged to disk",
+                    None,
+                    1,
+                );
+            }
+        }
         let fb_gen = super::fallbacks::generation();
         if self.fallback_gen_seen.swap(fb_gen, Ordering::AcqRel) != fb_gen {
             self.raise_status(true);
