@@ -2723,6 +2723,173 @@ fn c2_replay_masks_the_foreground_while_text_masks_are_unchecked_and_warns() {
     pipe.stop();
 }
 
+fn cover_rig(settings: &Arc<Mutex<Settings>>, reader: &Arc<SwitchReader>) -> (Arc<KeyframePipeline>, Arc<CaptureService>, Arc<GuardrailService>) {
+    let (s1, s2) = (settings.clone(), settings.clone());
+    let store = FakeStore::new();
+    let masks = Arc::new(RedactionMasks::new());
+    let guard = make_guard();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(store.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s1.lock().unwrap().clone()),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(masks.clone()),
+        None,
+    );
+    let cs = CaptureService::new(
+        Arc::new(move || s2.lock().unwrap().clone()),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard.clone(),
+        Some(pipe.clone()),
+        Some(masks),
+        false,
+    );
+    (pipe, cs, guard)
+}
+
+fn cover_screens(cs: &CaptureService, pipe: &KeyframePipeline, screens: &[(i32, i32)]) {
+    let list = screens
+        .iter()
+        .map(|&(index, left)| {
+            Arc::new(OutputCapture::new(
+                OutputInfo {
+                    index,
+                    device_name: format!(r"\\.\DISPLAY{}", index + 1),
+                    adapter_luid: 1,
+                    vendor_id: 0x8086,
+                    adapter_name: "gpu".to_string(),
+                    left,
+                    top: -40_000,
+                    width: 1920,
+                    height: 1080,
+                    monitor: 0,
+                    refresh_hz: 60,
+                },
+                cs.devices().clone(),
+                Arc::new(|_| {}),
+            ))
+        })
+        .collect();
+    cs.set_outputs_for_test(list, false);
+    pipe.track_monitors(&screens.iter().map(|s| s.0).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_screen_that_could_not_be_read_is_hidden_as_a_whole() {
+    let _why = br_testwhy::why!("O-COVER: after a read that timed out or failed, the replay hid only the window in front, so a small window in front showed the unread page beside it without bars, and a front window on another screen left the unread screen open; the whole screen is hidden until it was read");
+    let settings = Arc::new(Mutex::new(Settings::default()));
+    let reader = SwitchReader::new();
+    let (pipe, cs, guard) = cover_rig(&settings, &reader);
+    let masks = || {
+        guard.set_snapshot_for_test(fresh_snap(HashMap::new(), GuardDecision::ALLOWED));
+        cs.masks()
+    };
+    let (left, right) = (Rect::new(-50_000, -40_000, -48_080, -38_920), Rect::new(-48_080, -40_000, -46_160, -38_920));
+    let read = |monitor: i32, fill: u8| {
+        let calls = reader.calls.load(Ordering::Acquire);
+        pipe.post(non_forced_grab(monitor, 64, 32, fill, true, false, None));
+        assert!(until(|| reader.calls.load(Ordering::Acquire) > calls, Duration::from_secs(5)));
+    };
+    let ok = || {
+        Ok(OcrResult { lines: Vec::new(), engine: "fake".to_string(), ms: 1.0, entities_missing: false, model: None })
+    };
+    cover_screens(&cs, &pipe, &[(0, -50_000), (1, -48_080)]);
+    read(0, 255);
+    read(1, 255);
+    assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)));
+    assert!(!masks().contains(&left) && !masks().contains(&right), "both read");
+
+    for timed_out in [false, true] {
+        reader.set_worker_free(false);
+        reader.set_answer(move || Err(if timed_out { WorkerError::Cancelled } else { WorkerError::Transport("Worker pipe closed.".to_string()) }));
+        read(1, 10 + u8::from(timed_out));
+        assert!(until(|| pipe.monitor_unchecked(1), Duration::from_secs(5)));
+        assert!(masks().contains(&right), "timed out {timed_out}: the whole unread screen");
+        assert!(!masks().contains(&left), "the read screen stays as it is");
+        settings.lock().unwrap().ocr.enabled = false;
+        assert!(!masks().contains(&right), "text recognition off");
+        settings.lock().unwrap().ocr.enabled = true;
+        let before = settings.lock().unwrap().privacy.clone();
+        settings.lock().unwrap().privacy = PrivacySettings {
+            redact_passwords: false,
+            redact_cards: false,
+            redact_ids: false,
+            redact_birth_dates: false,
+            redact_emails: false,
+            redact_phones: false,
+            redact_names: false,
+            redact_addresses: false,
+            ..before.clone()
+        };
+        assert!(!masks().contains(&right), "nothing is to be redacted");
+        settings.lock().unwrap().privacy = before;
+        assert!(masks().contains(&right));
+        reader.set_answer(ok);
+        read(1, 100 + u8::from(timed_out));
+        assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)));
+        assert!(!masks().contains(&right), "read again");
+    }
+
+    reader.set_answer(|| Err(WorkerError::Reply("Model loading: ocr".to_string())));
+    read(1, 40);
+    assert!(until(|| pipe.monitor_unchecked(1), Duration::from_secs(5)));
+    assert!(!masks().contains(&right), "a model that loads is a start, not a failed read");
+    reader.set_answer(|| Err(WorkerError::Transport("Worker pipe closed.".to_string())));
+    read(1, 50);
+    assert!(until(|| masks().contains(&right), Duration::from_secs(5)));
+    cover_screens(&cs, &pipe, &[(0, -50_000)]);
+    assert!(masks().contains(&left) && !masks().contains(&right), "screens are numbered again after one was unplugged");
+    cover_screens(&cs, &pipe, &[]);
+    assert!(masks().contains(&CaptureService::MASK_EVERYTHING), "no screen is known");
+    cover_screens(&cs, &pipe, &[(0, -50_000), (1, -48_080)]);
+    assert!(masks().contains(&left) && masks().contains(&right));
+    reader.set_answer(ok);
+    read(0, 70);
+    read(1, 70);
+    assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)));
+    assert!(!masks().contains(&left) && !masks().contains(&right));
+    pipe.mark_all_unchecked();
+    assert!(!masks().contains(&left) && !masks().contains(&right), "after a start only the window in front is hidden");
+    pipe.stop();
+}
+
+#[test]
+fn a_held_picture_does_not_mark_the_screen_as_read_while_a_newer_one_waits() {
+    let _why = br_testwhy::why!("O-LATE: a held picture of page A was read again while page B already waited; that marked the screen as read and the replay showed page B without bars; the screen stays unread until the newer picture was read, which happens next, also on a screen that never stands still");
+    let settings = Arc::new(Mutex::new(Settings::default()));
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let (pipe, _cs, _guard) = cover_rig(&settings, &reader);
+    pipe.track_monitors(&[0]);
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    assert!(until(|| pipe.held_count() == 1, Duration::from_secs(5)));
+
+    let empty = || OcrResult { lines: Vec::new(), engine: "fake".to_string(), ms: 1.0, entities_missing: false, model: None };
+    let (step, during) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(Vec::new())));
+    let (step2, during2, weak) = (step.clone(), during.clone(), Arc::downgrade(&pipe));
+    reader.set_answer(move || {
+        let p = weak.upgrade().expect("pipeline");
+        let n = step2.fetch_add(1, Ordering::AcqRel);
+        during2.lock().unwrap().push(p.monitor_unchecked(0));
+        if n < 3 {
+            p.post(white_grab(0, 64, 32, None, 2 + n as u64, Some(60 * n as u8)));
+        }
+        Ok(empty())
+    });
+    reader.set_worker_free(true);
+    assert!(until(|| step.load(Ordering::Acquire) == 4, Duration::from_secs(10)));
+    assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)), "every picture was read");
+    assert_eq!(
+        vec![true, true, false, false],
+        *during.lock().unwrap(),
+        "unread while the held picture and page B are read, then checked although a newer picture always waits"
+    );
+    assert_eq!(1, pipe.hold_recovered());
+    assert!(until(|| pipe.kept() == 4, Duration::from_secs(5)), "all pictures are saved");
+    pipe.stop();
+}
+
 #[test]
 fn replay_stays_black_without_the_ocr_model_and_only_one_banner_says_so() {
     let _why = br_testwhy::why!("B17 / user decision 2026-12-23: without the OCR model replays showed text nobody had checked; the whole picture is masked while a text redaction is on, and the ocr-missing banner replaces the replay text warning");
@@ -2854,8 +3021,11 @@ fn screens_without_text_recognition_are_saved_only_when_the_setting_is_off() {
     pipe.post(non_forced_grab(0, 64, 32, 0, true, false, None));
     assert!(until(|| pipe.redact_dropped() == 1, Duration::from_secs(5)));
     assert_eq!(kept, pipe.kept());
-    assert!(pipe.hidden_monitors().is_empty(), "W1: a later read error would make whole screens black again");
+    assert_eq!(vec![0], pipe.hidden_monitors(), "O-COVER: a failed read hides the whole screen");
     assert!(!pipe.ocr_not_installed() && pipe.masks_unchecked(), "dropped screens and an open replay would follow different rules");
+    reader.set_answer(|| Err(WorkerError::Reply("Model not installed: ocr.".to_string())));
+    pipe.post(non_forced_grab(0, 64, 32, 255, true, false, None));
+    assert!(until(|| pipe.hidden_monitors().is_empty() && !pipe.masks_unchecked(), Duration::from_secs(5)), "W1: the next try without the model ends it");
     pipe.stop();
 }
 
