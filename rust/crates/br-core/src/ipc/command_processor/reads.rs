@@ -238,8 +238,9 @@ impl CommandProcessor {
             detail: None,
             via_cli: who.via_cli,
             keep: self.keep_check(),
+            pass_wait: None,
         };
-        let McpApprovalReply { answer, password } = self.d.agent.mcp_approve(&req, &ended);
+        let (answer, sure) = self.ask_user(s, &req, &ended, ct);
         let label = who.info.label();
         let note = |what: &str, n: i32| self.audit(s, &format!("read-access {what} ({label})"), n, "");
         // PRIVACY: an answer that comes with a lock, a switched off way in or a closed connection decides nothing.
@@ -255,8 +256,7 @@ impl CommandProcessor {
                 true
             }
             McpApprovalAnswer::Always => {
-                let sure = self.confirm_lasting(s, req.keep, password, ct) && !ended();
-                let saved = sure && self.keep_reader(s, &who.info);
+                let saved = sure && !ended() && self.keep_reader(s, &who.info);
                 note(if saved { "always" } else { "always not confirmed" }, i32::from(saved));
                 self.read_access.stop_waiting(who);
                 if saved {
@@ -287,6 +287,29 @@ impl CommandProcessor {
             (true, hello) if self.uses_password() || !hello => KeepCheck::Password,
             (_, true) => KeepCheck::Hello,
             _ => KeepCheck::No,
+        }
+    }
+
+    // PRIVACY: a wrong password allows nothing and is asked again in the password step; the password store sets the waiting time between tries.
+    pub(super) fn ask_user(
+        &self,
+        s: &ClientSession,
+        req: &McpApprovalRequest,
+        abandoned: &dyn Fn() -> bool,
+        ct: &CancelToken,
+    ) -> (McpApprovalAnswer, bool) {
+        let mut req = req.clone();
+        loop {
+            let McpApprovalReply { answer, password } = self.d.agent.mcp_approve(&req, abandoned);
+            if answer != McpApprovalAnswer::Always || !req.answers().contains(&answer) || abandoned() {
+                return (answer, false);
+            }
+            let typed = password.is_some();
+            let sure = self.confirm_lasting(s, req.keep, password, ct);
+            if sure || !typed || req.keep != KeepCheck::Password || ct.is_cancelled() || abandoned() {
+                return (answer, sure);
+            }
+            req.pass_wait = Some(self.d.password.as_ref().map_or(0, |p| p.retry_after_seconds()));
         }
     }
 

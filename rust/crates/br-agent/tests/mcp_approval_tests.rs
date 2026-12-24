@@ -50,6 +50,7 @@ fn fluent_prompt_request_and_answers_v27() {
         detail: None,
         via_cli: false,
         keep: KeepCheck::Hello,
+        pass_wait: None,
     };
     let v: serde_json::Value =
         serde_json::from_str(&fluent_request_json(&req, "system", "mauve", "de")).unwrap();
@@ -97,6 +98,7 @@ fn fluent_prompt_without_ui_exe_keeps_the_abandoned_rule_v27() {
         detail: None,
         via_cli: false,
         keep: KeepCheck::Hello,
+        pass_wait: None,
     };
     let dir = std::path::Path::new(r"C:\nowhere-betterrecall-v27");
     let answer = McpPrompter::default().ask(
@@ -155,6 +157,7 @@ fn prompt_names_the_verified_program_first_and_the_claim_second() {
         detail: None,
         via_cli: false,
         keep: KeepCheck::Hello,
+        pass_wait: None,
     };
     let (main, body) = prompt_text(&req);
     assert_eq!("Claude wants to get screenshots from your history", main);
@@ -173,6 +176,7 @@ fn prompt_names_the_verified_program_first_and_the_claim_second() {
         detail: None,
         via_cli: false,
         keep: KeepCheck::Hello,
+        pass_wait: None,
     };
     let (main, body) = prompt_text(&req);
     assert_eq!("An unknown program wants to pause capture", main);
@@ -190,6 +194,7 @@ fn body_for(client: McpClientInfo) -> String {
         detail: None,
         via_cli: false,
         keep: KeepCheck::Hello,
+        pass_wait: None,
     })
     .1
 }
@@ -393,6 +398,7 @@ fn unknown_clients_get_per_request_prompts_only() {
             detail: None,
             via_cli: false,
             keep: KeepCheck::Hello,
+            pass_wait: None,
         };
         assert_eq!(
             vec![McpApprovalAnswer::Once, McpApprovalAnswer::Deny],
@@ -415,6 +421,7 @@ fn unknown_clients_get_per_request_prompts_only() {
         detail: None,
         via_cli: false,
         keep: KeepCheck::Hello,
+        pass_wait: None,
     };
     assert!(!req.answers().contains(&McpApprovalAnswer::For15Minutes));
 }
@@ -433,6 +440,7 @@ fn read_request(key: Option<&str>, keep: KeepCheck, via_cli: bool) -> McpApprova
         detail: None,
         via_cli,
         keep,
+        pass_wait: None,
     }
 }
 

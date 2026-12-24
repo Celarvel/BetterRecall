@@ -223,10 +223,14 @@ fn always_and_block_are_lasting_and_checked() {
 #[test]
 fn the_password_answer_is_checked() {
     let _why = br_testwhy::why!("0.8.0 L8: on a PC that unlocks with the password, Always allow must be refused without the right one");
-    let f = fixture();
-    f.password.set(PortFixture::PASSWORD).unwrap();
-    f.set_settings(json!({"security": {"unlockMethod": "password"}}));
+    let with_password = || {
+        let f = fixture();
+        f.password.set(PortFixture::PASSWORD).unwrap();
+        f.set_settings(json!({"security": {"unlockMethod": "password"}}));
+        f
+    };
     for typed in [None, Some("wrong")] {
+        let f = with_password();
         *f.agent.prompt_password.lock().unwrap() = typed.map(str::to_string);
         answer(&f, McpApprovalAnswer::Always);
         let before = prompts(&f);
@@ -234,8 +238,33 @@ fn the_password_answer_is_checked() {
         settled(&f, before + 1);
         assert!(f.current_settings().ipc.read_clients.is_empty(), "{typed:?}");
     }
+    let f = with_password();
     *f.agent.prompt_password.lock().unwrap() = Some(PortFixture::PASSWORD.to_string());
     assert_eq!(None, ask(&f, McpApprovalAnswer::Always));
+}
+
+#[test]
+fn a_wrong_password_is_asked_again_and_keeps_the_waiting_time() {
+    let _why = br_testwhy::why!("0.8.0 sandbox low A: a wrong password for Always allow brought back the first question without a word; the window is told and opens in the password step, and the waiting time after wrong tries holds there too");
+    let f = fixture();
+    f.password.set(PortFixture::PASSWORD).unwrap();
+    f.set_settings(json!({"security": {"unlockMethod": "password"}}));
+    *f.agent.prompt_password.lock().unwrap() = Some("wrong".to_string());
+    *f.agent.prompt_retry.lock().unwrap() = Some(PortFixture::PASSWORD.to_string());
+    assert_eq!(None, ask(&f, McpApprovalAnswer::Always));
+    assert_eq!(vec![0], *f.agent.pass_waits.lock().unwrap());
+    assert_eq!(1, f.current_settings().ipc.read_clients.len());
+
+    let f = fixture();
+    f.password.set(PortFixture::PASSWORD).unwrap();
+    f.set_settings(json!({"security": {"unlockMethod": "password"}}));
+    while f.password.verify(Some("wrong")) == br_core::PasswordCheck::Wrong {}
+    *f.agent.prompt_password.lock().unwrap() = Some(PortFixture::PASSWORD.to_string());
+    answer(&f, McpApprovalAnswer::Always);
+    let _ = code(&f, SEARCH);
+    settled(&f, 1);
+    assert!(f.agent.pass_waits.lock().unwrap()[0] > 0, "the right password does not end the waiting time");
+    assert!(f.current_settings().ipc.read_clients.is_empty());
 }
 
 #[test]

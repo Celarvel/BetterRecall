@@ -326,6 +326,8 @@ pub struct FakeAgent {
     pub offered: Mutex<Vec<Vec<br_core::ipc::mcp_gate::McpApprovalAnswer>>>,
     pub gate_calls: Mutex<Vec<br_core::GateCall>>,
     pub mcp_details: Mutex<Vec<String>>,
+    pub pass_waits: Mutex<Vec<i32>>,
+    pub prompt_retry: Mutex<Option<String>>,
     pub gate_rule: Mutex<Option<String>>,
     pub lock_during_prompt: AtomicBool,
     pub lock_during_replay_list: AtomicBool,
@@ -413,6 +415,8 @@ impl FakeAgent {
             offered: Mutex::new(Vec::new()),
             gate_calls: Mutex::new(Vec::new()),
             mcp_details: Mutex::new(Vec::new()),
+            pass_waits: Mutex::new(Vec::new()),
+            prompt_retry: Mutex::new(None),
             gate_rule: Mutex::new(None),
             lock_during_prompt: AtomicBool::new(false),
             lock_during_replay_list: AtomicBool::new(false),
@@ -690,6 +694,12 @@ impl AgentControl for FakeAgent {
             && self.approve_reads.load(Ordering::Acquire)
         {
             return McpApprovalAnswer::For15Minutes.into();
+        }
+        if let Some(wait) = req.pass_wait {
+            self.pass_waits.lock().unwrap().push(wait);
+            let retry = self.prompt_retry.lock().unwrap().take();
+            let answer = if retry.is_some() { McpApprovalAnswer::Always } else { McpApprovalAnswer::Deny };
+            return McpApprovalReply { answer, password: retry.map(zeroize::Zeroizing::new) };
         }
         self.offered.lock().unwrap().push(req.answers());
         let shown = std::time::Instant::now();

@@ -22,7 +22,7 @@ use crate::ai::cloud_describer::OutgoingImage;
 use crate::cancel::CancelToken;
 use crate::core_json::CoreJson;
 use crate::program_bypass::{AskKind, ProgramId};
-use crate::ipc::mcp_gate::{McpApprovalAnswer, McpApprovalReply, McpApprovalRequest, McpClientInfo};
+use crate::ipc::mcp_gate::{McpApprovalAnswer, McpApprovalRequest, McpClientInfo};
 use crate::ipc::pipe_stream::PipeStream;
 use crate::log::Log;
 use crate::store::EncryptedStore;
@@ -176,6 +176,7 @@ impl CommandProcessor {
             detail,
             via_cli: false,
             keep: self.keep_check(),
+            pass_wait: None,
         };
         // LOCK: capture pipe_lock_epoch before blocking on user approval; re-check after so a lock during the prompt cancels the grant.
         let epoch = self.pipe_lock_epoch.load(Ordering::SeqCst);
@@ -187,12 +188,9 @@ impl CommandProcessor {
         let peer = s.peer.clone();
         let hung_up = || ct.is_cancelled() || peer.as_ref().is_some_and(PipeStream::peer_gone);
         let abandoned = || hung_up() || locked_since() || turned_off();
-        let McpApprovalReply { mut answer, password } = self.d.agent.mcp_approve(&req, &abandoned);
+        let (mut answer, sure) = self.ask_user(s, &req, &abandoned, ct);
         // PRIVACY: "Always allow" is saved only after Windows Hello or the password.
-        if answer == McpApprovalAnswer::Always
-            && req.answers().contains(&answer)
-            && !self.confirm_lasting(s, req.keep, password, ct)
-        {
+        if answer == McpApprovalAnswer::Always && !sure {
             answer = McpApprovalAnswer::Deny;
         }
         let (locked, off) = (locked_since(), turned_off());
