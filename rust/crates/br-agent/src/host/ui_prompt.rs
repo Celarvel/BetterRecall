@@ -3,7 +3,7 @@
 
 //! Runs the UI program for one question (screenshot send, MCP approval) and reads its one-line answer within a time limit.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
@@ -19,13 +19,13 @@ use crate::util::AgentLog;
 const POLL: Duration = Duration::from_millis(100);
 const START_GRACE: Duration = Duration::from_secs(5);
 const EXIT_WAIT: Duration = Duration::from_secs(2);
-const MAX_ANSWER: u64 = 256;
+const MAX_ANSWER: usize = 2048;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum PromptOutcome {
     Unavailable,
     Ended(Option<ExitStatus>),
-    Answer(String),
+    Answer(Zeroizing<String>),
     Cancelled,
     TimedOut,
 }
@@ -79,7 +79,7 @@ fn ask(
         finish(&mut child, Duration::ZERO);
         return PromptOutcome::Unavailable;
     };
-    let (tx, rx) = mpsc::channel::<String>();
+    let (tx, rx) = mpsc::channel::<Zeroizing<String>>();
     let talker = thread::Builder::new()
         .name("BetterRecall.UiPrompt".to_string())
         .spawn(move || {
@@ -88,8 +88,7 @@ fn ask(
             }
             drop(stdin);
             drop(payload);
-            let mut line = String::new();
-            if BufReader::new(stdout.take(MAX_ANSWER)).read_line(&mut line).is_ok() && !line.is_empty() {
+            if let Some(line) = read_answer(stdout) {
                 let _ = tx.send(line);
             }
         });
@@ -123,6 +122,22 @@ fn ask(
             }
         }
     }
+}
+
+// PRIVACY: the answer can hold the unlock password, so every buffer it passes through is wiped.
+fn read_answer(mut from: impl Read) -> Option<Zeroizing<String>> {
+    let mut buf = Zeroizing::new(vec![0u8; MAX_ANSWER]);
+    let mut len = 0;
+    while len < buf.len() && !buf[..len].contains(&b'\n') {
+        match from.read(&mut buf[len..]) {
+            Ok(0) => break,
+            Ok(n) => len += n,
+            Err(_) => return None,
+        }
+    }
+    let end = buf[..len].iter().position(|b| *b == b'\n').map_or(len, |i| i + 1);
+    let line = std::str::from_utf8(&buf[..end]).ok()?;
+    (!line.is_empty()).then(|| Zeroizing::new(line.to_string()))
 }
 
 fn finish(child: &mut Child, grace: Duration) -> Option<ExitStatus> {
@@ -173,7 +188,7 @@ mod tests {
             Duration::from_secs(40),
             &|| false,
         );
-        assert_eq!(stays, PromptOutcome::Answer("send\r\n".to_string()));
+        assert_eq!(stays, PromptOutcome::Answer(Zeroizing::new("send\r\n".to_string())));
         assert!(t.elapsed() < Duration::from_secs(45), "{:?}", t.elapsed());
 
         let gone = ask(powershell("exit 3"), payload(1 << 20), Duration::from_secs(40), &|| false);

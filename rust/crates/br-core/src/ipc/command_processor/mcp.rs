@@ -21,7 +21,8 @@ use crate::ai::{BasicTextRedactor, rule_assist};
 use crate::ai::cloud_describer::OutgoingImage;
 use crate::cancel::CancelToken;
 use crate::core_json::CoreJson;
-use crate::ipc::mcp_gate::{McpApprovalRequest, McpClientInfo};
+use crate::program_bypass::{AskKind, ProgramId};
+use crate::ipc::mcp_gate::{McpApprovalAnswer, McpApprovalReply, McpApprovalRequest, McpClientInfo};
 use crate::ipc::pipe_stream::PipeStream;
 use crate::log::Log;
 use crate::store::EncryptedStore;
@@ -38,6 +39,7 @@ const SNIPPET_CONTEXT_BYTES: usize = 2048;
 
 impl CommandProcessor {
     pub const ERR_TOOL_OFF: &'static str = "This tool is turned off in BetterRecall.";
+    pub const ERR_CLIENT_BLOCKED: &'static str = "This program is not allowed to use BetterRecall.";
     pub const ERR_TOOL_DENIED: &'static str = "The user did not allow this request.";
     pub const ERR_TOOL_LOCKED: &'static str =
         "BetterRecall was locked before this request could run. Try again after unlocking.";
@@ -58,7 +60,6 @@ impl CommandProcessor {
                 .map(|d| d.name.to_string())
                 .collect(),
             full_images: m.full_images,
-            bypass_permissions: m.bypass_permissions,
         }
     }
 
@@ -81,7 +82,7 @@ impl CommandProcessor {
     }
 
     pub const USAGE_MCP_APPROVALS: &'static str =
-        "Usage: mcp-approvals | mcp-approvals remove <client>";
+        "Usage: mcp-approvals | mcp-approvals remove <client> | mcp-approvals end <id>";
 
     pub(super) fn mcp_approvals_verb(&self, s: &ClientSession, rest: &str) -> Reply {
         let rest = rest.trim();
@@ -89,11 +90,16 @@ impl CommandProcessor {
             return Reply::err(locked);
         }
         if rest.is_empty() {
-            return Reply::ok(
-                CoreJson::to_string(&json!({ "items": self.mcp_gate.standing() })).unwrap(),
-            );
+            return self.mcp_approvals_reply();
         }
         let (sub, client) = super::split_verb(rest);
+        if sub.eq_ignore_ascii_case("end") && !client.trim().is_empty() {
+            if !self.mcp_gate.end_temporary(client.trim()) {
+                return Reply::err("That approval has ended already.");
+            }
+            self.audit(s, "mcp-approvals end", 1, "");
+            return self.mcp_approvals_reply();
+        }
         if !sub.eq_ignore_ascii_case("remove") || client.trim().is_empty() {
             return Reply::err(Self::USAGE_MCP_APPROVALS);
         }
@@ -104,7 +110,13 @@ impl CommandProcessor {
             return Reply::err("No stored approvals for that program.");
         }
         self.audit(s, "mcp-approvals remove", 1, "");
-        Reply::ok(CoreJson::to_string(&json!({ "items": self.mcp_gate.standing() })).unwrap())
+        self.mcp_approvals_reply()
+    }
+
+    fn mcp_approvals_reply(&self) -> Reply {
+        self.mcp_note_redaction();
+        let list = json!({ "items": self.mcp_gate.standing(), "temporary": self.mcp_gate.temporary() });
+        Reply::ok(CoreJson::to_string(&list).unwrap())
     }
 
     pub(super) fn mcp_switch_error(&self, s: &ClientSession, tool: &str) -> Option<Reply> {
@@ -121,6 +133,10 @@ impl CommandProcessor {
         s.mcp_client.clone().unwrap_or_else(McpClientInfo::unknown)
     }
 
+    fn mcp_program(&self, s: &mut ClientSession) -> Option<ProgramId> {
+        ProgramId::of(&self.mcp_client_of(s), s.created.map(|c| format!("process:{}:{c}", s.pid)))
+    }
+
     fn mcp_authorize(
         &self,
         s: &mut ClientSession,
@@ -132,10 +148,18 @@ impl CommandProcessor {
             return Ok(());
         }
         let client = self.mcp_client_of(s);
-        if def.approval.bypassable() && self.settings().mcp.bypass_permissions {
+        if def.approval == McpApproval::AskRead {
+            return self.read_refused(s, &format!("mcp {}", def.name), ct).map_or(Ok(()), Err);
+        }
+        let who = self.mcp_program(s);
+        let kind = match def.approval {
+            McpApproval::AskImages => AskKind::McpImages,
+            _ => AskKind::McpTool(def.name.to_string()),
+        };
+        if let Some(by) = self.d.settings.bypass().covers(who.as_ref(), &kind) {
             self.audit(
                 s,
-                &format!("mcp {} bypass ({})", def.name, client.label()),
+                &format!("mcp {} bypass {by} ({})", def.name, client.label()),
                 1,
                 "",
             );
@@ -150,6 +174,8 @@ impl CommandProcessor {
             approval: def.approval,
             client: client.clone(),
             detail,
+            via_cli: false,
+            keep: self.keep_check(),
         };
         // LOCK: capture pipe_lock_epoch before blocking on user approval; re-check after so a lock during the prompt cancels the grant.
         let epoch = self.pipe_lock_epoch.load(Ordering::SeqCst);
@@ -161,13 +187,21 @@ impl CommandProcessor {
         let peer = s.peer.clone();
         let hung_up = || ct.is_cancelled() || peer.as_ref().is_some_and(PipeStream::peer_gone);
         let abandoned = || hung_up() || locked_since() || turned_off();
-        let answer = self.d.agent.mcp_approve(&req, &abandoned);
+        let McpApprovalReply { mut answer, password } = self.d.agent.mcp_approve(&req, &abandoned);
+        // PRIVACY: "Always allow" is saved only after Windows Hello or the password.
+        if answer == McpApprovalAnswer::Always
+            && req.answers().contains(&answer)
+            && !self.confirm_lasting(s, req.keep, password, ct)
+        {
+            answer = McpApprovalAnswer::Deny;
+        }
         let (locked, off) = (locked_since(), turned_off());
-        let still_valid = !locked && !off && !hung_up();
+        let still_valid = !locked && !off && !hung_up() && !self.is_blocked(who.as_ref());
         let allowed = still_valid
             && req.answers().contains(&answer)
             && self.mcp_gate.record(&client, def, answer);
         if allowed {
+            self.d.settings.bypass().note_approved(who.as_ref(), &client.display, kind);
             Ok(())
         } else {
             self.audit(
@@ -225,6 +259,12 @@ impl CommandProcessor {
         };
         if !self.live().mcp.tool_on(def.name) {
             return Reply::err(Self::ERR_TOOL_OFF);
+        }
+        // PRIVACY: a blocked AI client can only lock BetterRecall.
+        let who = self.mcp_program(s);
+        if def.name != "lock" && self.is_blocked(who.as_ref()) {
+            self.audit_http_throttled(s, &format!("mcp {} refused blocked", def.name));
+            return Reply::err(Self::ERR_CLIENT_BLOCKED);
         }
         if !matches!(def.name, "lock" | "resume_capture")
             && let Some(locked) = self.lock_error(PipeKind::Mcp)
@@ -1209,7 +1249,7 @@ fn patch_keys(patch: &Value) -> String {
 }
 
 fn set_claim(s: &mut ClientSession, name: &str) {
-    let clean: String = name.chars().filter(|c| !c.is_control()).take(80).collect();
+    let clean: String = mcp_prompt::plain_name(name).chars().take(80).collect();
     s.mcp_claim = (!clean.trim().is_empty()).then(|| clean.trim().to_string());
     if let Some(c) = s.mcp_client.as_mut() {
         c.claim = s.mcp_claim.clone();

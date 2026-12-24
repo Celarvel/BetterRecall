@@ -260,7 +260,9 @@ pub const PAGE_KEYS: &[(&str, &str)] = &[
     ("security.osIntegrity", "osIntegrity"),
     ("mcp.tools", "mcpTools"),
     ("mcp.fullImages", "mcpTools"),
-    ("mcp.bypassPermissions", "mcpTools"),
+    ("security.bypass", "security"),
+    ("ipc.readClients", "ipc"),
+    ("ipc.readBlocked", "ipc"),
     ("notifications.muted", "notifications"),
     ("gate.outsideClients", "gate"),
     ("gate.outsideBlocked", "gate"),
@@ -276,6 +278,7 @@ pub const HIDDEN_KEYS: &[&str] = &[
     "ui.donateHidden",
     "ui.noticesHidden",
     "ui.noticesSnoozed",
+    "ui.bypassNotice",
     "ui.settingsCollapsed",
     "inference.residencyEnabled",
 ];
@@ -456,7 +459,14 @@ pub const PAGE_SEARCH: &[(&str, &str)] = &[
     ("bench", "benchmark, speed, recommended settings, NPU, GPU"),
     ("audit", "audit log, history of sends, assistants, MCP calls"),
     ("help", "user guide, report a problem, bug, feedback"),
-    ("mcpTools", "MCP tools, approvals, full images, bypass permissions"),
+    ("mcpTools", "MCP tools, approvals, full images"),
+    ("security", "bypass permissions, without asking, approval"),
+    ("ipc", "programs that may read your history, blocked programs, approval"),
+];
+
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("security.bypass", "Bypass permissions"),
+    ("ipc.readClients", "Programs that may read your history"),
 ];
 
 pub const SEARCH_MAX: usize = 8;
@@ -516,6 +526,13 @@ fn search_settings_in(
                 path: crumb_path(route),
                 score,
             });
+        }
+    }
+    for (key, label) in SECTIONS {
+        let score = search_score(&q, &[tr(label), label], &[key]);
+        if let (true, Some(sub)) = (score > 0, sub_of_key(key)) {
+            let route = SettingsRoute::Setting { sub, key };
+            hits.push(SearchHit { route, label: tr(label).to_string(), path: crumb_path(route), score });
         }
     }
     for s in SUB_CATEGORIES {
@@ -652,6 +669,9 @@ impl SettingDescriptor {
     }
 
     fn gate_open(&self, s: &Settings) -> bool {
+        if self.key == "ipc.allowClients" && s.integrations.local_api {
+            return true;
+        }
         let Some((gate_key, gate_val)) = self.enabled_when else {
             return true;
         };
@@ -1609,7 +1629,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "ipc.allowClients", group: "ipc", kind: SettingKind::StringList,
         label: "Allowed programs",
-        description: Some("Full paths. Empty allows any program running as you."),
+        description: Some("Full paths of the programs that may connect. Empty lets any program running as you connect. BetterRecall still asks before a program reads your history."),
         min: None, max: None, choices: &[], warning: None,
         enabled_when: Some(("ipc.enabled", "true")),
     },
@@ -1637,7 +1657,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "ipc.allowThumbnails", group: "ipc", kind: SettingKind::Bool,
         label: "Allow previews",
-        description: Some("Scripts get screenshots up to 1280 pixels wide without asking."),
+        description: Some("Scripts get screenshots up to 1280 pixels wide."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
@@ -1765,6 +1785,12 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         key: "notifications.show.recallGate", group: "notifications", kind: SettingKind::Bool,
         label: "Recall Gate",
         description: Some("Rule notify steps, rules restored or set aside, blocked steps and rules waiting for unlock."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "notifications.show.bypassHint", group: "notifications", kind: SettingKind::Bool,
+        label: "A program asks often",
+        description: Some("You approved the same program 5 times in a minute. A click opens the choice to block it or to allow it for 5 minutes."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
@@ -2021,13 +2047,6 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: None, max: None, choices: &[], warning: None,
         enabled_when: Some(("ai.enabled", "true")),
     },
-    SettingDescriptor {
-        key: "ai.bypassPermissions", group: "ai", kind: SettingKind::Bool,
-        label: "Bypass Permissions",
-        description: Some("BetterRecall will not ask before sharing your history with the AI in chat. Images still ask. Turning it on needs Windows Hello or your unlock password."),
-        min: None, max: None, choices: &[], warning: None,
-        enabled_when: Some(("ai.enabled", "true")),
-    },
 ];
 
 pub fn find_descriptor(key: &str) -> Option<&'static SettingDescriptor> {
@@ -2227,9 +2246,7 @@ pub fn set_bool(s: &mut Settings, key: &str, v: bool) {
         "ai.localVision" => s.ai.local_vision = v,
         "ai.rulePlaceholders" => s.ai.rule_placeholders = v,
         "ai.fullImages" => s.ai.full_images = v,
-        "ai.bypassPermissions" => s.ai.bypass_permissions = v,
         "mcp.fullImages" => s.mcp.full_images = v,
-        "mcp.bypassPermissions" => s.mcp.bypass_permissions = v,
         k if k.starts_with("mcp.tools.") => {
             s.mcp.tools.insert(k["mcp.tools.".len()..].to_string(), v);
         }
@@ -3702,8 +3719,10 @@ mod tests {
                 "security.osIntegrity" | "mcp.tools" | "notifications.muted" => {
                     group_label(sub_of_key(key).unwrap()) == label
                 }
+                "security.bypass" => include_str!("bypass.rs").contains(&format!("tr(\"{label}\")")),
+                "ipc.readClients" | "ipc.readBlocked" => include_str!("program_access.rs").contains(&format!("\"{label}\"")),
+                "mcp.fullImages" => include_str!("mcp.rs").contains(&format!("\"{label}\"")),
                 "ai.localCloudModel" | "ai.localCheckedModel" => find_descriptor("ai.model").unwrap().label == label,
-                "mcp.fullImages" | "mcp.bypassPermissions" => include_str!("mcp.rs").contains(&format!("\"{label}\"")),
                 "gate.outsideClients" => include_str!("settings.rs").contains(&format!("\"{label}\"")),
                 "developer.mode" => include_str!("about.rs").contains(&format!("\"{label}\"")),
                 "update.auto" => include_str!("update_page.rs").contains(&format!("\"{label}\"")),

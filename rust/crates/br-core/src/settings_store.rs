@@ -18,9 +18,14 @@ use br_contracts::{
 use serde_json::{Map, Value};
 use windows::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
 
+use br_contracts::bypass::{BypassFeature, BypassTerms};
+
+use crate::bypass::{Bypass, BypassToken};
+use crate::bypass_ends::Saved;
 use crate::cancel::ListenerGuard;
 use crate::core_json::CoreJson;
 use crate::log::Log;
+use crate::store::EncryptedStore;
 use crate::win32;
 
 type ChangedHandler = Arc<dyn Fn(&Settings) + Send + Sync>;
@@ -48,6 +53,8 @@ pub struct SettingsStore {
     notify_cv: Condvar,
     perf_ctx: Mutex<PerfContext>,
     approved: Mutex<BTreeSet<&'static str>>,
+    bypass: Arc<Bypass>,
+    bypass_saving: Mutex<()>,
 }
 
 struct NotifyState {
@@ -69,6 +76,9 @@ impl SettingsStore {
         "settings.json could not be read. Reset the settings or fix the file first.";
 
     pub const ERR_WRITE: &'static str = "settings.json could not be written.";
+
+    pub const ERR_BYPASS_KEY: &'static str =
+        "Bypass permissions can only be turned on in the BetterRecall window.";
 
     pub const READ_RETRIES: usize = 3;
     pub const READ_RETRIES_IN_SAVE: usize = 40;
@@ -137,6 +147,8 @@ impl SettingsStore {
             notify_cv: Condvar::new(),
             perf_ctx: Mutex::new(PerfContext::default()),
             approved: Mutex::new(BTreeSet::new()),
+            bypass: Arc::new(Bypass::default()),
+            bypass_saving: Mutex::new(()),
         };
         if write
             && let Err(e) = store.save()
@@ -171,7 +183,7 @@ impl SettingsStore {
                 return false;
             }
         };
-        let home = self.path.parent().unwrap_or(Path::new(""));
+        let home = self.home();
         match Self::parse_file(home, &json) {
             Ok((loaded, changed, lost)) => {
                 if changed && let Err(e) = self.write_file(&loaded, &lost) {
@@ -268,7 +280,109 @@ impl SettingsStore {
         })
     }
 
+    pub fn bypass(&self) -> &Arc<Bypass> {
+        &self.bypass
+    }
+
+    fn sets_bypass(partial: &Value) -> bool {
+        partial.get("security").is_some_and(|s| s.get("bypass").is_some())
+    }
+
+    // PRIVACY: the only way a bypass starts. The caller proves the identity check, and a panic in the meantime wins.
+    pub fn turn_bypass_on(
+        &self,
+        features: &[BypassFeature],
+        minutes: i64,
+        epoch: u64,
+        checked: BypassToken,
+    ) -> Result<(), String> {
+        // LOCK: a tick between the save and the start would take the new entry for an ended one.
+        let _saving = self.bypass_saving.lock().unwrap_or_else(|e| e.into_inner());
+        let term = self.bypass.starting(minutes).ok_or("Invalid minutes.")?;
+        self.change_bypass(|t| features.iter().for_each(|f| t.set(*f, term)))?;
+        if self.bypass.activate(features, term, epoch, &checked) {
+            self.bypass.forget_seen_time();
+            return Ok(());
+        }
+        self.drop_ended_bypass();
+        Err("Bypass permissions stayed off.".to_string())
+    }
+
+    // PRIVACY: the end is recorded beside settings.json first, so it also counts after a restart when another program holds that file.
+    pub fn end_bypass(&self, features: &[BypassFeature], db: Option<&EncryptedStore>) -> Result<(), String> {
+        self.bypass.end_stored(features, &self.current().security.bypass);
+        let kept = self.bypass.save_ends(self.home(), db) != Saved::No;
+        self.change_bypass(|t| {
+            features.iter().for_each(|f| {
+                t.remove(*f);
+            });
+        })?;
+        if kept { Ok(()) } else { Err(Self::ERR_WRITE.to_string()) }
+    }
+
+    fn home(&self) -> &Path {
+        self.path.parent().unwrap_or(Path::new(""))
+    }
+
+    pub(crate) fn forget_bypass_ends(&self, features: &[BypassFeature], db: &EncryptedStore, epoch: u64) -> bool {
+        // LOCK: a tick that has read the old ends must not write them back after this.
+        let _saving = self.bypass_saving.lock().unwrap_or_else(|e| e.into_inner());
+        self.bypass.forget_ends(self.home(), db, features, epoch)
+    }
+
+    // PRIVACY: what is over goes out of the file and its signed copy too; a save that failed is tried again on the next tick.
+    pub(crate) fn save_ended_bypass(&self, db: Option<&EncryptedStore>) {
+        let _saving = self.bypass_saving.lock().unwrap_or_else(|e| e.into_inner());
+        self.bypass.save_ends(self.home(), db);
+        self.drop_ended_bypass();
+    }
+
+    fn drop_ended_bypass(&self) {
+        if !self.bypass.loaded() || self.current().security.bypass.is_empty() {
+            return;
+        }
+        let live: Vec<String> = self.bypass.active().into_iter().map(|a| a.feature).collect();
+        let over: Vec<BypassFeature> =
+            BypassFeature::ALL.into_iter().filter(|f| !live.iter().any(|l| l == f.id())).collect();
+        if let Err(e) = self.change_bypass(|t| {
+            over.iter().for_each(|f| {
+                t.remove(*f);
+            });
+        }) {
+            Log::warn_err("bypass: end not saved, tried again", &e);
+        }
+    }
+
+    fn change_bypass(&self, change: impl FnOnce(&mut BypassTerms)) -> Result<(), String> {
+        let (next, seq) = {
+            let _write_guard = self.write_gate.lock().expect("settings write gate");
+            let mut next = {
+                let st = self.gate.lock().expect("settings gate");
+                if st.load_error.is_some() {
+                    return Err(Self::ERR_UNREADABLE.to_string());
+                }
+                st.current.clone()
+            };
+            let before = next.security.bypass.clone();
+            change(&mut next.security.bypass);
+            if next.security.bypass == before {
+                return Ok(());
+            }
+            if let Err(e) = self.write_file(&next, &self.lost_limits()) {
+                Log::warn_err("settings.json could not be written", &format!("{:?}", e.kind()));
+                return Err(Self::ERR_WRITE.to_string());
+            }
+            self.gate.lock().expect("settings gate").current = next.clone();
+            (next, self.commit_seq.fetch_add(1, Ordering::SeqCst))
+        };
+        self.raise_changed(seq, &next);
+        Ok(())
+    }
+
     pub fn preview_update(&self, partial: &Value) -> Result<(Settings, Settings), String> {
+        if Self::sets_bypass(partial) {
+            return Err(Self::ERR_BYPASS_KEY.to_string());
+        }
         let current = {
             let st = self.gate.lock().expect("settings gate");
             if st.load_error.is_some() {
@@ -284,6 +398,9 @@ impl SettingsStore {
     pub fn try_update(&self, partial: &Value) -> Option<String> {
         if !partial.is_object() {
             return Some("Invalid JSON.".to_string());
+        }
+        if Self::sets_bypass(partial) {
+            return Some(Self::ERR_BYPASS_KEY.to_string());
         }
         let (next, seq) = {
             let _write_guard = self.write_gate.lock().expect("settings write gate");
@@ -366,12 +483,13 @@ impl SettingsStore {
         Ok(())
     }
 
-    pub fn replace(&self, next: Settings) -> Result<Option<String>, io::Error> {
+    pub fn replace(&self, mut next: Settings) -> Result<Option<String>, io::Error> {
         if let Some(bad) = Self::validate(&next) {
             return Ok(Some(format!("Invalid {bad}.")));
         }
         let seq = {
             let _write_guard = self.write_gate.lock().expect("settings write gate");
+            next.security.bypass = next.security.bypass.capped_by(&self.current().security.bypass);
             let (was, new) = (self.limits(), limits_of(&next));
             let lost = self.lost_limits().into_iter().filter(|k| was.get(*k) == new.get(*k)).collect();
             self.write_file(&next, &lost)?;
@@ -556,6 +674,29 @@ impl SettingsStore {
         }
         Log::info("settings: ipc.requireUnlocked migrated to ipc.workWhileLocked");
         true
+    }
+
+    // PRIVACY: the new switches cover more than the old ones, so an old one that was on is off now and only leaves a notice.
+    pub fn migrate_bypass_080(obj: &mut Map<String, Value>) -> bool {
+        let (mut had, mut was_on) = (false, false);
+        for sec in ["ai", "mcp"] {
+            if let Some(Value::Object(s)) = obj.get_mut(sec)
+                && let Some(old) = s.remove("bypassPermissions")
+            {
+                had = true;
+                was_on |= old.as_bool().unwrap_or(false);
+            }
+        }
+        if was_on {
+            if !matches!(obj.get("ui"), Some(Value::Object(_))) {
+                obj.insert("ui".to_string(), Value::Object(Map::new()));
+            }
+            if let Some(Value::Object(ui)) = obj.get_mut("ui") {
+                ui.insert("bypassNotice".to_string(), Value::Bool(true));
+            }
+            Log::info("settings: the old Bypass Permissions switches were on and are off now (0.8.0)");
+        }
+        had
     }
 
     pub fn migrate_gate_enabled_070(obj: &mut Map<String, Value>, rules_exist: bool) -> bool {
@@ -889,6 +1030,7 @@ fn load_lenient(obj: &mut Map<String, Value>) -> (Settings, bool) {
     changed |= SettingsStore::migrate_nsfw_046(obj);
     changed |= SettingsStore::migrate_ocr_original_050(obj);
     changed |= SettingsStore::migrate_ipc_work_while_locked_060(obj);
+    changed |= SettingsStore::migrate_bypass_080(obj);
     let Value::Object(schema) =
         serde_json::to_value(Settings::default()).expect("default settings serialize")
     else {

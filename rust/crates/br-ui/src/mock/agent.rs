@@ -35,6 +35,8 @@ pub struct MockOptions {
     pub bench_running: bool,
     pub gate_rejected: bool,
     pub gate_callers: bool,
+    pub access: bool,
+    pub bypass: bool,
 }
 
 impl Default for MockOptions {
@@ -58,6 +60,8 @@ impl Default for MockOptions {
             bench_running: false,
             gate_rejected: false,
             gate_callers: false,
+            access: false,
+            bypass: false,
         }
     }
 }
@@ -272,6 +276,7 @@ struct MockState {
     #[cfg(test)]
     apply_calls: usize,
     mcp_approvals: Vec<McpStandingApproval>,
+    access: super::access::MockAccess,
     purge_tokens: HashMap<String, (PurgeScope, DateTime<Utc>)>,
     describe_tokens: HashMap<String, (String, DateTime<Utc>)>,
     models_downloaded: HashSet<String>,
@@ -863,6 +868,7 @@ impl MockAgent {
                 reindex_started_at: None,
                 developer_mode_used: false,
                 dev_machine_flag: false,
+                access: super::access::MockAccess::new(options.access, options.bypass, now),
                 mcp_approvals: vec![McpStandingApproval {
                     client: "signer:Anthropic, PBC|claude.exe".to_string(),
                     display: r"Claude (C:\Users\demo\AppData\Local\AnthropicClaude\claude.exe, signed by Anthropic, PBC)".to_string(),
@@ -1210,6 +1216,8 @@ impl AgentApi for MockAgent {
                 .then(|| br_contracts::AmdEpStatus::new(br_contracts::AMD_EP_DOWNLOADING, None)),
             fallbacks: Vec::new(),
             excluded_visible: false,
+            bypass: st.access.active(now),
+            bypass_programs: st.access.programs(now),
             exits: Default::default(),
         }
     }
@@ -1342,16 +1350,6 @@ impl AgentApi for MockAgent {
         }
         let before = st.settings.clone();
         let mut candidate = st.settings.clone();
-        if matches!(key, "ai.bypassPermissions" | "mcp.bypassPermissions") {
-            if key == "ai.bypassPermissions" {
-                candidate.ai.bypass_permissions = value;
-            } else {
-                candidate.mcp.bypass_permissions = value;
-            }
-            refuse_weakened(&st, &before, &candidate)?;
-            st.settings = candidate;
-            return Ok(st.settings.clone());
-        }
         if key == "developer.mode" {
             candidate.developer.mode = value;
             refuse_weakened(&st, &before, &candidate)?;
@@ -1580,6 +1578,87 @@ impl AgentApi for MockAgent {
             return Err(AgentError::server("No stored approvals for that program."));
         }
         Ok(st.mcp_approvals.clone())
+    }
+
+    fn mcp_temporary(&self) -> Result<Vec<McpTemporaryApproval>, AgentError> {
+        Ok(self.state.lock().unwrap().access.mcp_temporary.clone())
+    }
+
+    fn mcp_approval_end(&self, id: &str) -> Result<(), AgentError> {
+        self.state.lock().unwrap().access.mcp_temporary.retain(|a| a.id != id);
+        Ok(())
+    }
+
+    fn bypass_state(&self) -> Result<br_contracts::bypass::BypassState, AgentError> {
+        let st = self.state.lock().unwrap();
+        let now = st.now();
+        Ok(br_contracts::bypass::BypassState {
+            active: st.access.active(now),
+            programs: st.access.programs(now),
+            can_turn_on: st.hello_available || st.password_set,
+            minutes: br_contracts::bypass::BYPASS_MINUTES.to_vec(),
+            long_from_minutes: br_contracts::bypass::BYPASS_LONG_FROM_MINUTES,
+        })
+    }
+
+    fn bypass_on(
+        &self,
+        features: &[br_contracts::bypass::BypassFeature],
+        minutes: i64,
+        long_confirmed: bool,
+    ) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        if br_contracts::bypass::bypass_is_long(minutes) && !long_confirmed {
+            return Err(AgentError::server("Confirm the long time first."));
+        }
+        need_presence(&st, br_contracts::bypass::BYPASS_KEY)?;
+        let now = st.now();
+        st.access.turn_on(features, minutes, now);
+        Ok(())
+    }
+
+    fn bypass_off(&self, features: &[br_contracts::bypass::BypassFeature]) -> Result<(), AgentError> {
+        self.state.lock().unwrap().access.turn_off(features);
+        Ok(())
+    }
+
+    fn bypass_end(&self, program: &str) -> Result<(), AgentError> {
+        self.state.lock().unwrap().access.programs.retain(|p| p.id != program);
+        Ok(())
+    }
+
+    fn program_ask(&self, id: &str) -> Result<br_contracts::bypass::ProgramAsk, AgentError> {
+        self.state.lock().unwrap().access.ask(id)
+    }
+
+    fn program_ask_answer(&self, id: &str, allow: bool) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        st.access.ask(id)?;
+        if allow {
+            need_presence(&st, br_contracts::bypass::BYPASS_KEY)?;
+        }
+        let now = st.now();
+        st.access.answer(id, allow, now)
+    }
+
+    fn read_access(&self) -> Result<ReadAccessState, AgentError> {
+        Ok(self.state.lock().unwrap().access.reads.clone())
+    }
+
+    fn read_access_resume(&self) -> Result<ReadAccessState, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        st.access.resume();
+        Ok(st.access.reads.clone())
+    }
+
+    fn read_access_change(&self, change: ReadAccessChange, id: &str) -> Result<ReadAccessState, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        match change {
+            ReadAccessChange::Allow => need_presence(&st, "ipc.readClients")?,
+            ReadAccessChange::Unblock => need_presence(&st, "ipc.readBlocked")?,
+            _ => {}
+        }
+        st.access.change(change, id)
     }
 
     fn pause(&self, seconds: Option<u32>) -> Result<(), AgentError> {
@@ -3904,6 +3983,13 @@ fn refuse_weakened(st: &MockState, old: &Settings, new: &Settings) -> Result<(),
     Err(AgentError::server(format!("{} ({})", AgentErrors::PRESENCE_REQUIRED, weakened.join(", "))))
 }
 
+fn need_presence(st: &MockState, key: &str) -> Result<(), AgentError> {
+    if has_fresh_presence(st) {
+        return Ok(());
+    }
+    Err(AgentError::server(format!("{} ({key})", AgentErrors::PRESENCE_REQUIRED)))
+}
+
 fn has_fresh_presence(st: &MockState) -> bool {
     if br_contracts::developer::active_with(st.settings.developer.mode, st.dev_machine_flag) {
         return true;
@@ -3922,18 +4008,17 @@ mod tests {
     use crate::mock::effective_unlock_mode;
 
     #[test]
-    fn bypass_needs_a_fresh_unlock_and_tools_and_approvals_persist() {
-        let _why = br_testwhy::why!("documented: enabling mcp.bypassPermissions requires fresh presence confirmation and mcp.tools.<name> falls back to catalog defaults (agents.md 3.10, 3.12)");
+    fn full_images_need_a_fresh_unlock_and_tools_and_approvals_persist() {
+        let _why = br_testwhy::why!("documented: enabling mcp.fullImages requires fresh presence confirmation and mcp.tools.<name> falls back to catalog defaults (agents.md 3.10, 3.12)");
         let agent = MockAgent::new(MockOptions::default());
-        let err = agent.set_bool_setting("mcp.bypassPermissions", true).unwrap_err();
+        let err = agent.set_bool_setting("mcp.fullImages", true).unwrap_err();
         assert!(
             AgentErrors::is_presence_required(&err.message),
             "got {}",
             err.message
         );
         agent.unlock(None).unwrap();
-        assert!(agent.set_bool_setting("mcp.bypassPermissions", true).unwrap().mcp.bypass_permissions);
-        assert!(!agent.set_bool_setting("ai.bypassPermissions", false).unwrap().ai.bypass_permissions);
+        assert!(agent.set_bool_setting("mcp.fullImages", true).unwrap().mcp.full_images);
 
         let s = agent.set_bool_setting("mcp.tools.get_images", true).unwrap();
         assert!(s.mcp.tool_on("get_images"));

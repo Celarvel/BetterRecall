@@ -98,6 +98,10 @@ pub struct LaunchArgs {
     pub mock_bench_running: bool,
     pub mock_gate_rejected: bool,
     pub mock_gate_callers: bool,
+    pub mock_access: bool,
+    pub mock_bypass: bool,
+    pub mock_program_ask: Option<String>,
+    pub mock_approval_prompt: Option<String>,
     pub mock_key_state: Option<String>,
     pub mock_os_integrity: Option<String>,
     pub mock_ocr: Option<String>,
@@ -146,6 +150,10 @@ impl Default for LaunchArgs {
             mock_bench_running: false,
             mock_gate_rejected: false,
             mock_gate_callers: false,
+            mock_access: false,
+            mock_bypass: false,
+            mock_program_ask: None,
+            mock_approval_prompt: None,
             mock_key_state: None,
             mock_os_integrity: None,
             mock_ocr: None,
@@ -206,13 +214,15 @@ impl LaunchArgs {
             bench_running: self.mock_bench_running,
             gate_rejected: self.mock_gate_rejected,
             gate_callers: self.mock_gate_callers,
+            access: self.mock_access || self.mock_bypass || self.mock_program_ask.is_some(),
+            bypass: self.mock_bypass,
         }
     }
 }
 
 pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|bench|danger|audit|shortcuts|consent|settings[:category|group|key]|player|mcp|about|help] \
     [--replays] [--settings] [--hidden] [--mock-capturable] [--mock-locked] [--mock-password] [--mock-passphrase] \
-    [--mock-firstrun] [--mock-storage] [--mock-reindex] [--mock-index-queue] [--mock-bench-running] [--mock-gate-rejected] [--mock-gate-callers] 
+    [--mock-firstrun] [--mock-storage] [--mock-reindex] [--mock-index-queue] [--mock-bench-running] [--mock-gate-rejected] [--mock-gate-callers] [--mock-access] [--mock-bypass] [--mock-program-ask a1|a2|over] [--mock-approval-prompt hello|password] 
 [--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-ocr failing|no-models|ner|behind|starting] [--mock-capture-border allowed|off-device|off-user|off-desktop|off-policy]
  [--mock-onboarding 1-9|new] [--mock-page <route>] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-gate-editor] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
     [--motion system|full|limited] [--assets <abs-path>] [--stats] [--mock-mcp-home <abs-path>] \
@@ -333,6 +343,26 @@ impl LaunchArgs {
                 "--mock-gate-callers" => {
                     args.mock = true;
                     args.mock_gate_callers = true;
+                }
+                "--mock-access" => {
+                    args.mock = true;
+                    args.mock_access = true;
+                }
+                "--mock-bypass" => {
+                    args.mock = true;
+                    args.mock_bypass = true;
+                }
+                "--mock-program-ask" => {
+                    args.mock = true;
+                    args.mock_program_ask = Some(next_value("--mock-program-ask", &mut it)?);
+                }
+                "--mock-approval-prompt" => {
+                    args.mock = true;
+                    let val = next_value("--mock-approval-prompt", &mut it)?;
+                    if !matches!(val.as_str(), "hello" | "password") {
+                        return Err(format!("--mock-approval-prompt expects hello or password (got '{val}')"));
+                    }
+                    args.mock_approval_prompt = Some(val);
                 }
                 "--mock-onboarding" => {
                     args.mock = true;

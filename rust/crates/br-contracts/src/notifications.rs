@@ -23,6 +23,7 @@ pub enum Notification {
     Panic,
     DeveloperMode,
     SecurityUpdate,
+    BypassHint,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +52,7 @@ pub const NOTIFICATIONS: &[NotificationDef] = &[
     n(Notification::Panic, "panic"),
     n(Notification::DeveloperMode, "developerMode"),
     n(Notification::SecurityUpdate, "securityUpdate"),
+    n(Notification::BypassHint, "bypassHint"),
 ];
 
 impl Notification {
@@ -160,7 +162,8 @@ mod tests {
             | Notification::RecallGate
             | Notification::Panic
             | Notification::DeveloperMode
-            | Notification::SecurityUpdate => NOTIFICATIONS.iter().filter(|d| d.kind == n).count() == 1,
+            | Notification::SecurityUpdate
+            | Notification::BypassHint => NOTIFICATIONS.iter().filter(|d| d.kind == n).count() == 1,
         }
     }
 

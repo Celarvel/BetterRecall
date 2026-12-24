@@ -146,6 +146,7 @@ impl PortFixture {
             None
         };
 
+        super::a3::let_test_programs_read(&settings);
         let p = Arc::new(CommandProcessor::new(CommandDeps {
             settings: settings.clone(),
             store: Arc::new(move || {
@@ -170,6 +171,7 @@ impl PortFixture {
             chat_http: opts.chat_http,
             chat_providers: opts.chat_providers,
         }));
+        p.attach();
         let now_for_proc = now.clone();
         p.set_now_for_test(move || *now_for_proc.lock().unwrap());
         let now_for_mono = now.clone();
@@ -213,7 +215,9 @@ impl PortFixture {
     }
 
     pub fn mcp() -> ClientSession {
-        ClientSession::new(PipeKind::Mcp, 102, r"C:\app\betterrecall-mcp.exe")
+        let mut s = ClientSession::new(PipeKind::Mcp, 102, r"C:\app\betterrecall-mcp.exe");
+        s.set_created_for_test(1);
+        s
     }
 
     pub fn call(&self, s: &mut ClientSession, line: &str) -> (bool, Option<Value>, Option<String>) {
@@ -252,6 +256,23 @@ impl PortFixture {
             self.settings.try_update(&patch).is_none(),
             "settings update failed for {patch}"
         );
+    }
+
+    pub const PASSWORD: &'static str = "secret1";
+
+    pub fn confirm_identity(&self) {
+        if !self.password.is_set() {
+            self.password.set(Self::PASSWORD).unwrap();
+        }
+        let (ok, _, err) = self.call(&mut Self::ui(), &format!("confirm-presence {}", Self::PASSWORD));
+        assert!(ok, "{err:?}");
+    }
+
+    pub fn bypass_on(&self, features: &[&str], minutes: i64) {
+        self.confirm_identity();
+        let req = serde_json::json!({ "features": features, "minutes": minutes, "longConfirmed": true });
+        let (ok, _, err) = self.call(&mut Self::ui(), &format!("bypass {req}"));
+        assert!(ok, "{err:?}");
     }
 
     pub fn current_settings(&self) -> Settings {

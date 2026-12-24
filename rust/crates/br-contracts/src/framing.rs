@@ -152,6 +152,12 @@ impl Envelope {
         format!("{{\"ok\":false,\"error\":{encoded}}}")
     }
 
+    pub fn error_code(code: &str, message: &str) -> String {
+        let [code, message] = [code, message]
+            .map(|s| to_json_string(&s).expect("string serialization cannot fail"));
+        format!("{{\"ok\":false,\"error\":{code},\"message\":{message}}}")
+    }
+
     pub fn parse(line: &str) -> serde_json::Result<(bool, Option<Value>, Option<String>)> {
         let v: Value = serde_json::from_str(line)?;
         let ok = v.get("ok").and_then(Value::as_bool).unwrap_or(false);

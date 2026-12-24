@@ -11,7 +11,7 @@ pub const UNKNOWN_PROGRAM: &str = "An unknown program";
 pub const FOOTER: &str = "No answer in 60 seconds counts as Don't allow.";
 
 pub const ALLOW_ONCE: &str = "Allow once";
-pub const ALLOW_ALWAYS: &str = "Always allow this program";
+pub const ALLOW_ALWAYS: &str = "Always allow";
 pub const ALLOW_15_MINUTES: &str = "Allow for 15 minutes";
 pub const DONT_ALLOW: &str = "Don't allow";
 
@@ -29,7 +29,11 @@ pub const NOTE_IMAGES: &str = "Screenshots can show anything that was on your sc
 pub const NOTE_REDACTION_OFF: &str = "Redaction is off: the picture is sent as it is.";
 pub const NOTE_REDACTION_PART: &str = "Only the kinds of private details that are turned on in Settings are hidden in this picture.";
 pub const NOTE_REDACTION_ALL: &str = "Private details that BetterRecall finds are hidden in this picture.";
-pub const NOTE_EVERY_CALL: &str = "BetterRecall asks every time for this, even with Bypass Permissions on.";
+pub const NOTE_EVERY_CALL: &str = "BetterRecall asks every time for this.";
+
+pub const NOTE_READ: &str = "It can then search and read everything BetterRecall saved.";
+pub const NOTE_CLI: &str = "It uses the BetterRecall command line.";
+pub const NOTE_READ_UNKNOWN: &str = "BetterRecall could not tell which program this is. An approval ends when the program closes, at the latest after 15 minutes.";
 
 pub const DETAIL_SEND: &str = "It will send the message \"{0}\" to Recall Gate rules that listen for outside or MCP messages.";
 pub const DETAIL_RUN: &str = "It will run the Recall Gate rule \"{0}\".";
@@ -77,6 +81,17 @@ impl RedactionLevel {
             Self::All => NOTE_REDACTION_ALL,
         }
     }
+}
+
+// PRIVACY: a program or client chooses its own name, so a character that turns or breaks the line could show another name, path or signer.
+pub fn plain_name(name: &str) -> String {
+    name.chars()
+        .map(|c| match c {
+            '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => '?',
+            c if c.is_control() => '?',
+            c => c,
+        })
+        .collect()
 }
 
 pub fn fill(template: &str, arg: &str) -> String {

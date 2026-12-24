@@ -110,6 +110,35 @@ fn resume_after_the_panic_key_says_that_it_needs_an_unlock() {
 }
 
 #[test]
+fn the_panic_key_ends_a_bypass_and_the_window_sees_it() {
+    let _why = br_testwhy::why!("0.8.0 bypass section 3 and 6: the panic key of the agent (hotkey, tray) must end every bypass at once and save it, a lock must not; the status names what is on, for the window only");
+    let dir = TempDir::new("bypass-panic");
+    let (core, agent, proc) = make_agent(&dir);
+    UnlockPassword::with_options(dir.path(), Arc::new(Utc::now), 1024, 1, 1).set("secret1").unwrap();
+    let mut ui = ClientSession::new(PipeKind::Ui, 1, r"C:\app\BetterRecall.UI.exe");
+    let mut call = |line: &str| Envelope::parse(&proc.handle(&mut ui, line, &CancelToken::none()).line).unwrap();
+    assert!(agent.get_status().bypass.is_none());
+    assert_eq!(None, core.settings().try_update(&json!({"security": {"unlockMethod": "password"}})));
+    assert!(core.open_store_if_loaded(&CancelToken::none()).unwrap());
+    assert!(call("unlock secret1").0);
+    let (ok, _, err) = call(r#"bypass {"features":["gate","programs"],"minutes":5}"#);
+    assert!(ok, "{err:?}");
+    let on = |a: &AgentHost| a.get_status().bypass.unwrap_or_default().len();
+    assert_eq!(2, on(&agent));
+    assert!(call("status").1.unwrap()["bypass"].is_array());
+    let mut cli = ClientSession::new(PipeKind::Public, 1, r"C:\app\betterrecall.exe");
+    let (ok, data, _) = Envelope::parse(&proc.handle(&mut cli, "status", &CancelToken::none()).line).unwrap();
+    assert!(ok && data.unwrap().get("bypass").is_none());
+    agent.lock();
+    assert_eq!(2, on(&agent), "a lock does not end it");
+    agent.panic();
+    assert_eq!(0, on(&agent));
+    assert!(core.settings().current().security.bypass.is_empty());
+    agent.shutdown();
+    core.shutdown();
+}
+
+#[test]
 fn pause_sets_user_paused_and_resume_clears_it() {
     let _why = br_testwhy::why!("documented: pause sets paused/userPaused/pauseReason=user in AgentStatus and resume clears them over UI pipe (930ba66, agents.md 2.2)");
     let dir = TempDir::new("user-paused");

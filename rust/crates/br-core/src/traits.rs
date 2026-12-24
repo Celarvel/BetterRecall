@@ -273,8 +273,8 @@ pub trait AgentControl: Send + Sync {
         &self,
         _req: &crate::ipc::mcp_gate::McpApprovalRequest,
         _abandoned: &dyn Fn() -> bool,
-    ) -> crate::ipc::mcp_gate::McpApprovalAnswer {
-        crate::ipc::mcp_gate::McpApprovalAnswer::Deny
+    ) -> crate::ipc::mcp_gate::McpApprovalReply {
+        crate::ipc::mcp_gate::McpApprovalAnswer::Deny.into()
     }
 
     fn on_key_recovered(&self) {}

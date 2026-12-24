@@ -9,9 +9,10 @@ use std::collections::BTreeMap;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::bypass::BYPASS_KEY;
 use crate::edition::Edition;
 use crate::mcp_tools::{MCP_TOOLS, mcp_tool};
-use crate::settings::{AiDefaults, AiShare, Settings};
+use crate::settings::{AiDefaults, AiShare, ReadClient, Settings};
 
 pub const KEY_PROTECTION: &str = "security.keyProtection";
 pub const UNLOCK_METHOD: &str = "security.unlockMethod";
@@ -57,6 +58,13 @@ static GUARDED: &[Guarded] = &[
     // PRIVACY: either method lets another person in who knows only that secret, so a switch asks in both directions.
     guarded!("security.unlockMethod", security.unlock_method, changed),
     guarded!("security.osIntegrity", security.os_integrity, off),
+    // PRIVACY: this key has no trust at an upgrade: a value that was never signed counts as off.
+    Guarded {
+        key: BYPASS_KEY,
+        get: |s| json!(s.security.bypass),
+        set: |s, v| set_from(&mut s.security.bypass, v),
+        weaker: |old, new| new.security.bypass.wider_than(&old.security.bypass),
+    },
     guarded!("privacy.denyProcesses", privacy.deny_processes, removed),
     guarded!("privacy.denyPathPrefixes", privacy.deny_path_prefixes, removed),
     guarded!("privacy.denyTitlePatterns", privacy.deny_title_patterns, removed),
@@ -88,7 +96,6 @@ static GUARDED: &[Guarded] = &[
     guarded!("ai.enabled", ai.enabled, on),
     guarded!("ai.fullImages", ai.full_images, on),
     guarded!("ai.share", ai.share, share_wider),
-    guarded!("ai.bypassPermissions", ai.bypass_permissions, on),
     guarded!("ai.endpoint", ai.endpoint, whole ai_endpoint_changed),
     guarded!("ai.provider", ai.provider, whole ai_provider_changed),
     guarded!("ai.localVision", ai.local_vision, on),
@@ -101,6 +108,8 @@ static GUARDED: &[Guarded] = &[
     guarded!("ipc.allowThumbnails", ipc.allow_thumbnails, on),
     guarded!("ipc.workWhileLocked", ipc.work_while_locked, on),
     guarded!("ipc.allowClients", ipc.allow_clients, clients_wider),
+    guarded!("ipc.readClients", ipc.read_clients, reader_added),
+    guarded!("ipc.readBlocked", ipc.read_blocked, reader_unblocked),
     guarded!("gate.enabled", gate.enabled, on),
     guarded!("gate.allowOutsideTrigger", gate.allow_outside_trigger, on),
     guarded!("gate.writeFolders", gate.write_folders, added),
@@ -117,7 +126,6 @@ static GUARDED: &[Guarded] = &[
     guarded!("integrations.localApi", integrations.local_api, on),
     guarded!("mcp.enabled", mcp.enabled, on),
     guarded!("mcp.fullImages", mcp.full_images, on),
-    guarded!("mcp.bypassPermissions", mcp.bypass_permissions, on),
     guarded!("mcp.tools", mcp.tools, whole mcp_tools_weakened),
     guarded!("log.level", log.level, log_louder),
     guarded!("developer.mode", developer.mode, on),
@@ -151,6 +159,7 @@ pub fn guarded_key_label(key: &str) -> Option<&'static str> {
         KEY_PROTECTION => "Key protection",
         UNLOCK_METHOD => "Unlock method",
         "security.osIntegrity" => "OS Integrity",
+        BYPASS_KEY => "Bypass permissions",
         "privacy.denyProcesses" => "Never capture these apps",
         "privacy.denyPathPrefixes" => "Never capture apps in these folders",
         "privacy.denyTitlePatterns" => "Never capture windows whose title contains",
@@ -182,7 +191,6 @@ pub fn guarded_key_label(key: &str) -> Option<&'static str> {
         "ai.enabled" => "AI Features",
         "ai.fullImages" => "Full-size images",
         "ai.share" => "Capture details to share",
-        "ai.bypassPermissions" => "Bypass Permissions",
         "ai.endpoint" => "Endpoint",
         "ai.provider" => "Provider",
         "ai.localVision" => "Local model can read images",
@@ -194,6 +202,8 @@ pub fn guarded_key_label(key: &str) -> Option<&'static str> {
         "ipc.allowThumbnails" => "Allow previews",
         "ipc.workWhileLocked" => "Keep scripts, MCP and Recall Gate working while BetterRecall locks itself",
         "ipc.allowClients" => "Allowed programs",
+        "ipc.readClients" => "Programs that may read your history",
+        "ipc.readBlocked" => "Blocked programs",
         "gate.enabled" => "Recall Gate",
         "integrations.http" => "HTTP to other hosts",
         "integrations.webhooks" => "Webhooks",
@@ -210,7 +220,6 @@ pub fn guarded_key_label(key: &str) -> Option<&'static str> {
         "gate.screenshotsOutConfirm" => "Ask before each screenshot is sent",
         "mcp.enabled" => "Allow AI assistants (MCP)",
         "mcp.fullImages" => "Full-size images",
-        "mcp.bypassPermissions" => "Bypass Permissions",
         "mcp.tools" => "MCP tools and approvals",
         "log.level" => "Log level",
         "developer.mode" => "Developer Mode",
@@ -275,8 +284,17 @@ fn added(old: &[String], new: &[String]) -> bool {
     removed(new, old)
 }
 
+// PRIVACY: an empty list lets every program connect, so the first entry narrows it. Reading is asked for apart from this.
 fn clients_wider(old: &[String], new: &[String]) -> bool {
     !old.is_empty() && (new.is_empty() || added(old, new))
+}
+
+fn reader_added(old: &[ReadClient], new: &[ReadClient]) -> bool {
+    new.iter().any(|c| !old.contains(c))
+}
+
+fn reader_unblocked(old: &[ReadClient], new: &[ReadClient]) -> bool {
+    old.iter().any(|o| !new.iter().any(|n| n.key == o.key))
 }
 
 fn nsfw_level_lower(old: &str, new: &str) -> bool {
@@ -697,12 +715,11 @@ mod tests {
 
     #[test]
     fn ai_keys_both_directions() {
-        let _why = br_testwhy::why!("PRIVACY tag (privacy_guard.rs): enabling cloud AI, fullImages, bypassPermissions or wider ai.share weakens privacy (agents.md 3.10)");
+        let _why = br_testwhy::why!("PRIVACY tag (privacy_guard.rs): enabling cloud AI, fullImages or wider ai.share weakens privacy (agents.md 3.10)");
         let base = s();
         let cases: Vec<Case> = vec![
             ("ai.enabled", |x| x.ai.enabled = false, |x| x.ai.enabled = true),
             ("ai.fullImages", |x| x.ai.full_images = false, |x| x.ai.full_images = true),
-            ("ai.bypassPermissions", |x| x.ai.bypass_permissions = false, |x| x.ai.bypass_permissions = true),
             ("ai.share", |x| x.ai.share = AiShare::METADATA.into(), |x| x.ai.share = AiShare::TEXT.into()),
             ("ai.share", |x| x.ai.share = AiShare::TEXT.into(), |x| x.ai.share = AiShare::TEXT_IMAGES.into()),
             ("ai.share", |x| x.ai.share = AiShare::METADATA.into(), |x| x.ai.share = AiShare::TEXT_IMAGES.into()),
@@ -803,12 +820,11 @@ mod tests {
 
     #[test]
     fn mcp_keys_and_tools_both_directions() {
-        let _why = br_testwhy::why!("PRIVACY tag (privacy_guard.rs): enabling MCP, fullImages, bypassPermissions or any tool weakens privacy (agents.md 3.10)");
+        let _why = br_testwhy::why!("PRIVACY tag (privacy_guard.rs): enabling MCP, fullImages or any tool weakens privacy (agents.md 3.10)");
         let base = s();
         let cases: Vec<Case> = vec![
             ("mcp.enabled", |x| x.mcp.enabled = false, |x| x.mcp.enabled = true),
             ("mcp.fullImages", |x| x.mcp.full_images = false, |x| x.mcp.full_images = true),
-            ("mcp.bypassPermissions", |x| x.mcp.bypass_permissions = false, |x| x.mcp.bypass_permissions = true),
         ];
         for (key, strong, weak) in cases {
             let mut a = base.clone();

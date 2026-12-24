@@ -5,6 +5,7 @@
 //! install/data layout, and Whisper language table shared across BetterRecall crates.
 
 pub mod atomic_file;
+pub mod bypass;
 pub mod cpu_threads;
 pub mod developer;
 pub mod edition;
@@ -97,7 +98,7 @@ pub use settings::{
     AiDefaults, AiSettings, AiShare, AudioSettings, CaptureSettings, DeveloperSettings,
     GateSettings, GovernanceSettings,
     HotkeySettings, IMAGE_TOKEN_BUDGETS, IMAGE_TOKEN_FALLBACK, IndexSettings, InferenceSettings,
-    IpcSettings, KeyframeSettings, LogSettings, McpSettings, OcrSettings, PerformanceSettings,
+    IpcSettings, KeyframeSettings, LogSettings, McpSettings, OcrSettings, PerformanceSettings, ReadClient,
     PrivacySettings,
     ReplaySettings, RetentionSettings, SecuritySettings, Settings, StorageSettings, UiSettings,
     UpdateSettings, all_hotkeys, format_image_tokens, hotkey_ok, is_abs_path, is_loopback_endpoint, valid_ai_endpoint,

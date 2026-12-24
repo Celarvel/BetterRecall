@@ -35,7 +35,7 @@ fn tools_list_follows_switches_and_off_tools_are_refused() {
         .collect();
     assert!(names.contains(&"search_history") && names.contains(&"app_timeline"));
     assert!(!names.contains(&"get_images") && !names.contains(&"save_replay"));
-    assert_eq!(false, data["bypassPermissions"]);
+    assert!(data.get("bypassPermissions").is_none(), "an AI client does not learn what runs without asking");
 
     f.set_settings(json!({"mcp": {"tools": {"recall_status": false, "search_history": false}}}));
     let (ok, _, err) = f.call(&mut mcp, "status");
@@ -182,7 +182,7 @@ fn read_tools_on_the_store_with_period_limits() {
 
 #[test]
 fn approvals_deny_once_always_and_bypass_rules() {
-    let _why = br_testwhy::why!("documented: MCP authorization enforces Deny/Once/Always grants (no standing grants for unverified clients) and bypassPermissions on Ask tools only (agents.md 3.4)");
+    let _why = br_testwhy::why!("documented: MCP authorization enforces Deny/Once/Always grants (no standing grants for unverified clients) and the bypass for AI clients covers every tool that asks except images (agents.md 3.4)");
     let f = PortFixture::new();
     let mut mcp = PortFixture::mcp();
     f.set_settings(json!({"mcp": {"tools": {"save_replay": true, "pause_capture": true}}}));
@@ -204,6 +204,10 @@ fn approvals_deny_once_always_and_bypass_rules() {
 
     *f.agent.mcp_client_key.lock().unwrap() = Some("signer:Anthropic|claude.exe".into());
     let mut mcp2 = PortFixture::mcp();
+    f.agent.unlock_result.store(false, Ordering::Release);
+    let (_, _, err) = f.call(&mut mcp2, "tool save_replay {}");
+    assert_eq!(Some(CommandProcessor::ERR_TOOL_DENIED), err.as_deref(), "Always needs Windows Hello");
+    f.agent.unlock_result.store(true, Ordering::Release);
     f.call(&mut mcp2, "tool save_replay {}");
     *f.agent.mcp_answer.lock().unwrap() = None;
     let prompts = f.agent.mcp_prompts.lock().unwrap().len();
@@ -215,7 +219,6 @@ fn approvals_deny_once_always_and_bypass_rules() {
         "Always skipped the prompt"
     );
 
-    f.set_settings(json!({"mcp": {"bypassPermissions": true}}));
     let (ok, _, _) = f.call(&mut mcp3, r#"tool pause_capture {"minutes":61}"#);
     assert!(!ok);
     assert_eq!(
@@ -239,6 +242,7 @@ fn approvals_deny_once_always_and_bypass_rules() {
             .any(|c| c == "pause 1800 mcp:Claude")
     );
 
+    f.bypass_on(&["mcp"], 5);
     *f.agent.mcp_client_key.lock().unwrap() = None;
     *f.agent.mcp_answer.lock().unwrap() = None;
     let before = f.agent.mcp_prompts.lock().unwrap().len();
@@ -249,7 +253,7 @@ fn approvals_deny_once_always_and_bypass_rules() {
     assert!(
         audit
             .iter()
-            .any(|e| e.verb.starts_with("mcp save_replay bypass")),
+            .any(|e| e.verb.starts_with("mcp save_replay bypass mcp")),
         "{audit:?}"
     );
 }
@@ -336,7 +340,7 @@ fn image_fixture(redacts: bool) -> PortFixture {
 
 #[test]
 fn image_tools_cap_spread_redact_rate_limit_and_always_ask() {
-    let _why = br_testwhy::why!("documented: MCP image tools always ask (ignoring bypass), cap 20 images/call and 60 images/min/client, spread evenly, and redact images (agents.md 3.4)");
+    let _why = br_testwhy::why!("documented: MCP image tools ask even with the bypass for the other AI tools, cap 20 images/call and 60 images/min/client, spread evenly, and redact images (agents.md 3.4)");
     let f = image_fixture(true);
     let mut mcp = PortFixture::mcp();
     let base = Utc::now() - ChronoDuration::hours(1);
@@ -350,7 +354,8 @@ fn image_tools_cap_spread_redact_rate_limit_and_always_ask() {
             true,
         );
     }
-    f.set_settings(json!({"mcp": {"tools": {"get_images": true}, "bypassPermissions": true}}));
+    f.set_settings(json!({"mcp": {"tools": {"get_images": true}}}));
+    f.bypass_on(&["mcp"], 5);
     let from = iso(base - ChronoDuration::minutes(1));
     let call = format!(r#"tool get_images {{"from":"{from}"}}"#);
 
@@ -405,13 +410,13 @@ fn unchecked_images_never_leave() {
 
 #[test]
 fn change_settings_allows_only_safe_keys_and_always_asks() {
-    let _why = br_testwhy::why!("M8 (099a624): MCP change_settings allowed dangerous keys and skipped diff; allowlist rejects non-safe keys pre-prompt and always asks even with bypass (agents.md 3.4, 5)");
+    let _why = br_testwhy::why!("M8 (099a624): MCP change_settings allowed dangerous keys and skipped diff; allowlist rejects non-safe keys pre-prompt and asks (agents.md 3.4, 5)");
     let f = PortFixture::new();
     let mut mcp = PortFixture::mcp();
-    f.set_settings(json!({"mcp": {"tools": {"change_settings": true}, "bypassPermissions": true}}));
+    f.set_settings(json!({"mcp": {"tools": {"change_settings": true}}}));
     for bad in [
         r#"{"settings":{"security":{"requireUnlock":false}}}"#,
-        r#"{"settings":{"mcp":{"bypassPermissions":true}}}"#,
+        r#"{"settings":{"security":{"bypass":{"mcp":{"from":"2026-01-01T00:00:00Z","until":"forever"}}}}}"#,
         r#"{"settings":{"ai":{"provider":"x"}}}"#,
         r#"{"settings":{"privacy":{"redactCards":false}}}"#,
         r#"{"settings":{"privacy":{"denyProcesses":[]}}}"#,
@@ -438,7 +443,7 @@ fn change_settings_allows_only_safe_keys_and_always_asks() {
     let (ok, _, _) = f.call(&mut mcp, good);
     assert!(
         !ok,
-        "Bypass does not cover change_settings: no answer, no change"
+        "no answer, no change"
     );
     assert_eq!(2000, f.current_settings().capture.interval_ms);
     *f.agent.mcp_answer.lock().unwrap() = Some(McpApprovalAnswer::Once);
@@ -554,6 +559,8 @@ fn lock_voids_open_prompt_and_ends_grants() {
             ..Default::default()
         },
         detail: None,
+        via_cli: false,
+        keep: br_core::ipc::mcp_gate::KeepCheck::No,
     };
     assert!(!req(None).answers().contains(&McpApprovalAnswer::For15Minutes));
     assert!(req(Some("k")).answers().contains(&McpApprovalAnswer::For15Minutes));
@@ -746,6 +753,39 @@ fn a_lock_during_a_read_tool_holds_its_result_back_s21_e11() {
 }
 
 #[test]
+fn image_approvals_are_listed_and_can_be_ended() {
+    let _why = br_testwhy::why!("0.8.0 M10: Allow for 15 minutes for screenshots was shown nowhere and could not be taken back; it is listed with the minutes left, ends by hand and when the tool is turned off");
+    let f = image_fixture(true);
+    let at = Utc::now() - ChronoDuration::minutes(5);
+    add_ready(&f.store, at, "inbox", &vec_seeded(3), "chrome.exe", true);
+    *f.agent.mcp_client_key.lock().unwrap() = Some("signer:AI|ai.exe".into());
+    let on = json!({"mcp": {"enabled": true, "tools": {"get_images": true}}});
+    f.set_settings(on.clone());
+    *f.agent.mcp_answer.lock().unwrap() = Some(McpApprovalAnswer::For15Minutes);
+    let call = || {
+        let line = format!(r#"tool get_images {{"from":"{}"}}"#, iso(at - ChronoDuration::minutes(1)));
+        let _ = f.call(&mut PortFixture::mcp(), &line);
+        f.agent.mcp_prompts.lock().unwrap().len()
+    };
+    let listed = || f.call(&mut PortFixture::ui(), "mcp-approvals").1.unwrap()["temporary"].clone();
+    assert_eq!((1, 1), (call(), call()), "asked once");
+    let row = listed()[0].clone();
+    assert_eq!((json!("get_images"), json!(15)), (row["tool"].clone(), row["minutesLeft"].clone()));
+    let end = format!("mcp-approvals end {}", row["id"].as_str().unwrap());
+    assert!(f.call(&mut PortFixture::ui(), &end).0);
+    assert!(!f.call(&mut PortFixture::ui(), &end).0);
+    assert_eq!(2, call());
+    f.set_settings(json!({"mcp": {"tools": {"get_images": false}}}));
+    assert!(listed().as_array().unwrap().is_empty());
+    f.set_settings(on);
+    assert_eq!(3, call());
+    f.bypass_on(&["mcpImages"], 5);
+    f.set_settings(json!({"mcp": {"enabled": false}}));
+    f.set_settings(json!({"mcp": {"enabled": true}}));
+    assert_eq!(3, call(), "the bypass for screenshots skips it");
+}
+
+#[test]
 fn mcp_text_answers_hide_private_values_and_other_pipes_do_not() {
     let _why = br_testwhy::why!("M3 (0.8.0): MCP answers held e-mails, phone numbers and tokens as stored while AI Ask masks them; every MCP answer with history text goes through BasicTextRedactor");
     let f = PortFixture::new();
@@ -897,7 +937,7 @@ fn a_rule_with_only_the_user_folder_hidden_keeps_it() {
 fn changed_redaction_ends_the_15_minute_image_permission() {
     let _why = br_testwhy::why!("M1 (0.8.0): after 'Allow for 15 minutes' the user could switch redaction off and the AI client got unredacted pictures without a new question");
     let f = image_fixture(true);
-    f.set_settings(json!({"mcp": {"tools": {"get_images": true}}}));
+    f.set_settings(json!({"mcp": {"enabled": true, "tools": {"get_images": true}}}));
     *f.agent.mcp_answer.lock().unwrap() = Some(McpApprovalAnswer::For15Minutes);
     *f.agent.mcp_client_key.lock().unwrap() = Some("exe:claude".to_string());
     let mut mcp = PortFixture::mcp();
@@ -909,6 +949,39 @@ fn changed_redaction_ends_the_15_minute_image_permission() {
     assert_eq!((1, 1), (asked(), asked()));
     f.set_settings(json!({"privacy": {"redactPasswords": false}}));
     assert_eq!((2, 2), (asked(), asked()));
+}
+
+#[test]
+fn the_list_drops_a_picture_approval_after_a_redaction_change() {
+    let _why = br_testwhy::why!("M10 + M1 (0.8.0 merge): the list of approvals still showed 'Allow for 15 minutes' for screenshots after the redaction switches changed, until the client asked again; the list ends it too");
+    let f = image_fixture(true);
+    f.set_settings(json!({"mcp": {"enabled": true, "tools": {"get_images": true}}}));
+    *f.agent.mcp_answer.lock().unwrap() = Some(McpApprovalAnswer::For15Minutes);
+    *f.agent.mcp_client_key.lock().unwrap() = Some("exe:claude".to_string());
+    let from = iso(Utc::now() - ChronoDuration::hours(1));
+    f.call(&mut PortFixture::mcp(), &format!(r#"tool get_images {{"from":"{from}"}}"#));
+    let listed = || f.call(&mut PortFixture::ui(), "mcp-approvals").1.unwrap()["temporary"].as_array().unwrap().len();
+    assert_eq!(1, listed());
+    f.set_settings(json!({"privacy": {"redactPasswords": false}}));
+    assert_eq!(0, listed());
+}
+
+#[test]
+fn a_bypass_does_not_open_rule_changes_that_need_the_user() {
+    let _why = br_testwhy::why!("0.8.0 packages A + D verified 2026-12-25: with Bypass permissions on for AI assistants and Recall Gate, a rule with a powerful step from an AI client is still refused; a plain one is saved without a question");
+    let f = PortFixture::new();
+    f.set_settings(json!({"gate": {"enabled": true}, "mcp": {"tools": {"gate_set": true}}}));
+    *f.agent.gate_rule.lock().unwrap() = Some("[[rule]]\nname = \"Door\"\n[[rule.step]]\nnotify = \"hi\"\n".to_string());
+    f.bypass_on(&["mcp", "gate"], 5);
+    let set = |step: &str| {
+        let toml = format!("[[rule]]\nname = \"Door\"\n[[rule.step]]\n{step}\n");
+        f.call(&mut PortFixture::mcp(), &format!("tool gate_set {}", json!({ "toml": toml })))
+    };
+    let (ok, _, err) = set("powershell = \"calc\"");
+    assert!(!ok && err.as_deref() == Some(CommandProcessor::ERR_GATE_PRESENCE), "{err:?}");
+    let (ok, _, err) = set("notify = \"hello\"");
+    assert!(ok, "{err:?}");
+    assert!(f.agent.mcp_prompts.lock().unwrap().is_empty());
 }
 
 #[test]

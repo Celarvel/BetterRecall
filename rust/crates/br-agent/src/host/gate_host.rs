@@ -109,6 +109,7 @@ impl GateHost for Bridge {
         };
         let mut session =
             ClientSession::new(PipeKind::Public, std::process::id() as i32, format!("Recall Gate: {rule}"));
+        session.set_internal();
         session.set_relock_ok(relock_ok || processor.ui_unlocked());
         session.set_own_rule(!outside);
         let reply = processor.handle(&mut session, &pause_seconds(line), &CancelToken::none());

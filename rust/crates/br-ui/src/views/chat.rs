@@ -51,7 +51,6 @@ enum ListError {
     Delete,
     Rename,
     Load,
-    Bypass,
 }
 
 #[derive(Debug, Clone)]
@@ -92,25 +91,6 @@ pub struct ChatPageView {
 }
 
 impl ChatPageView {
-    fn turn_off_bypass(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.list_error = None;
-        let agent = self.agent.clone();
-        cx.spawn_in(window, async move |weak, cx| {
-            let res = cx
-                .background_spawn(async move {
-                    agent.set_bool_setting(crate::views::bypass::AI_KEY, false)
-                })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                if let Err(err) = res {
-                    this.list_error = Some((ListError::Bypass, err.message));
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     pub fn new(
         agent: Arc<dyn AgentApi>,
         assets_dir: Option<PathBuf>,
@@ -1013,19 +993,6 @@ impl Render for ChatPageView {
         });
 
         let dialog_overlay = self.render_dialog(&t, window, cx);
-        let bypass_on = self.agent.settings().ai.bypass_permissions;
-        let bypass_banner = bypass_on.then(|| {
-            let weak = cx.entity().downgrade();
-            div().px(px(16.0)).pt(px(12.0)).child(crate::views::bypass::banner(
-                "chat-bypass-banner",
-                crate::views::bypass::AI_KEY,
-                (viewport_w - 120.0).max(300.0),
-                move |_, window, cx| {
-                    let _ = weak.update(cx, |this, cx| this.turn_off_bypass(window, cx));
-                },
-            ))
-        });
-
         div()
             .id("chat-page-root")
             .relative()
@@ -1067,11 +1034,13 @@ impl Render for ChatPageView {
             }))
             .child(crate::views::bypass::page_frame(
                 &t,
-                bypass_on,
+                crate::views::bypass::feature_on(
+                    &self.agent.status(),
+                    &[br_contracts::bypass::BypassFeature::Ai, br_contracts::bypass::BypassFeature::AiImages],
+                ),
                 v_flex()
                     .size_full()
                     .min_h_0()
-                    .children(bypass_banner)
                     .when_some(self.list_error.clone(), |col, (kind, err)| {
                         let weak = cx.entity().downgrade();
                         col.child(
@@ -1083,7 +1052,6 @@ impl Render for ChatPageView {
                                         ListError::Delete => tr("Could not delete"),
                                         ListError::Rename => tr("Could not rename"),
                                         ListError::Load => tr("Could not load chats"),
-                                        ListError::Bypass => "",
                                     },
                                     err,
                                 )

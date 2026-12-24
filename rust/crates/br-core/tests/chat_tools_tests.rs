@@ -27,6 +27,12 @@ fn answer_sse(text: &str) -> String {
     )
 }
 
+fn bypass_for(features: &[&str]) -> Arc<br_core::bypass::Bypass> {
+    let f = common::ports::PortFixture::new();
+    f.bypass_on(features, 5);
+    f.settings.bypass().clone()
+}
+
 type Audit = Arc<Mutex<Vec<String>>>;
 
 fn service(
@@ -59,7 +65,6 @@ fn service_ed(
     s.ai.enabled = true;
     s.ai.provider = AiDefaults::GEMINI.to_string();
     s.ai.share = share.to_string();
-    s.ai.bypass_permissions = bypass;
     s.inference.edition = edition.to_string();
     let audit: Audit = Arc::new(Mutex::new(Vec::new()));
     let a = audit.clone();
@@ -76,6 +81,7 @@ fn service_ed(
         audit: Arc::new(move |verb: &str, n: i32, _: &str| {
             a.lock().unwrap().push(format!("{verb} {n}"))
         }),
+        bypass: if bypass { bypass_for(&["ai"]) } else { Default::default() },
     });
     (svc, audit)
 }
@@ -118,7 +124,7 @@ fn transcript_store() -> (TempStore, Arc<br_core::EncryptedStore>, String) {
 
 #[test]
 fn transcript_tool_goes_through_the_approval_card() {
-    let _why = br_testwhy::why!("documented: chat get_transcript results require user approval card before sending unless bypassPermissions is enabled (agents.md 3.4)");
+    let _why = br_testwhy::why!("documented: chat get_transcript results require user approval card before sending unless the bypass for AI Ask: text is on (agents.md 3.4)");
     let (_t, store, from) = transcript_store();
     let (svc, audit) = service(
         store,
@@ -153,7 +159,7 @@ fn transcript_tool_goes_through_the_approval_card() {
 
 #[test]
 fn bypass_skips_the_card_for_text_and_audits_it() {
-    let _why = br_testwhy::why!("documented: ai.bypassPermissions skips the approval card for text-only period tools and writes a chat bypass audit entry (agents.md 3.4)");
+    let _why = br_testwhy::why!("documented: the bypass for AI Ask: text skips the approval card for text-only period tools and writes a chat bypass audit entry (agents.md 3.4)");
     let (_t, store, from) = transcript_store();
     let (svc, audit) = service(
         store,
@@ -175,7 +181,7 @@ fn bypass_skips_the_card_for_text_and_audits_it() {
     assert!(!evs.iter().any(|e| e.event_type == "approval"), "{evs:?}");
     assert!(evs.iter().any(|e| e.event_type == "done"));
     assert!(
-        audit.lock().unwrap().iter().any(|a| a == "chat bypass 1"),
+        audit.lock().unwrap().iter().any(|a| a == "chat bypass ai 1"),
         "{audit:?}"
     );
 }
@@ -206,7 +212,7 @@ fn bypass_audit_goes_to_the_turn_audit() {
         })),
     );
     assert!(
-        turn_audit.lock().unwrap().iter().any(|a| a == "chat bypass 1"),
+        turn_audit.lock().unwrap().iter().any(|a| a == "chat bypass ai 1"),
         "{turn_audit:?}"
     );
     assert!(deps_audit.lock().unwrap().is_empty(), "{deps_audit:?}");
@@ -261,7 +267,7 @@ fn lite_chat_has_no_transcript_tool() {
     svc.send(None, "what did they say?", &mut |e| evs.push(e), &CancelToken::none(), None);
     assert!(evs.iter().any(|e| e.event_type == "done"), "{evs:?}");
     assert!(
-        !audit.lock().unwrap().iter().any(|a| a == "chat bypass 1"),
+        !audit.lock().unwrap().iter().any(|a| a == "chat bypass ai 1"),
         "{audit:?}"
     );
     assert!(!format!("{evs:?}").contains("budget review"));

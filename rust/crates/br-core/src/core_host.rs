@@ -467,6 +467,7 @@ impl CoreHost {
             chat_http: None,
             chat_providers: None,
         }));
+        processor.attach();
         *self.processor.lock().unwrap_or_else(|e| e.into_inner()) = Some(processor.clone());
 
         let home_for_names = self.options.home.clone();
@@ -529,6 +530,11 @@ impl CoreHost {
     }
 
     pub fn purge_all(self: &Arc<Self>, _ct: &CancelToken) -> i32 {
+        // PRIVACY: Delete everything also takes the key that signs a bypass, so nothing is left that could vouch for it.
+        if let Err(e) = self.settings.end_bypass(&br_contracts::bypass::BypassFeature::ALL, None) {
+            Log::warn_err("bypass: end not saved, tried again", &e);
+        }
+
         let _gate = self.store_gate.lock().unwrap_or_else(|e| e.into_inner());
         self.purging_all.store(true, Ordering::Release);
         struct PurgingAll<'a>(&'a AtomicBool);
@@ -594,6 +600,12 @@ impl CoreHost {
             && let Err(e) = fs::remove_file(&guard)
         {
             Log::error_err("settings-guard delete failed", &e.to_string());
+        }
+        let ended = DataPaths::bypass_ended_file(&self.options.home);
+        if ended.exists()
+            && let Err(e) = fs::remove_file(&ended)
+        {
+            Log::error_err("bypass-ended delete failed", &e.to_string());
         }
         GateGuard::delete_files(&self.options.home);
 

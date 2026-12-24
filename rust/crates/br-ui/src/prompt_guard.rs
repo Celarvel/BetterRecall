@@ -22,6 +22,10 @@ pub struct AllowDelay {
 }
 
 impl AllowDelay {
+    pub fn started() -> Self {
+        Self { active_since: Some(Instant::now()) }
+    }
+
     fn window_active(&mut self, active: bool, now: Instant) {
         self.active_since = active.then(|| self.active_since.unwrap_or(now));
     }
@@ -44,6 +48,7 @@ pub struct Prompt {
     pub timeout: Duration,
     pub theme: String,
     pub accent: String,
+    pub capturable: bool,
 }
 
 pub trait PromptWindow: Render {
@@ -78,7 +83,7 @@ pub fn read_request<T>(name: &str, max: u64, parse: impl FnOnce(&str) -> Result<
     }
 }
 
-pub fn run<V: PromptWindow>(prompt: Prompt, build: impl FnOnce(&mut Context<V>) -> V + 'static) -> ! {
+pub fn run<V: PromptWindow>(prompt: Prompt, build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static) -> ! {
     gpui_platform::application()
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
@@ -106,7 +111,7 @@ pub fn run<V: PromptWindow>(prompt: Prompt, build: impl FnOnce(&mut Context<V>) 
             let opened = cx.open_window(opts, move |window, cx| {
                 window.set_window_title("BetterRecall");
                 if let Some(hwnd) = platform::hwnd_from_window(window) {
-                    platform::apply_display_affinity(hwnd, false);
+                    platform::apply_display_affinity(hwnd, prompt.capturable);
                     platform::set_launcher_topmost(hwnd, true);
                 }
                 theme::follow_app_theme(window, cx);
@@ -115,7 +120,7 @@ pub fn run<V: PromptWindow>(prompt: Prompt, build: impl FnOnce(&mut Context<V>) 
                     answer(refuse, cx);
                     true
                 });
-                let view = cx.new(build);
+                let view = cx.new(|cx| build(window, cx));
                 view.update(cx, |v, cx| watch(v, window, cx));
                 let focus = view.read(cx).refuse_focus();
                 if let Some(hwnd) = platform::hwnd_from_window(window) {

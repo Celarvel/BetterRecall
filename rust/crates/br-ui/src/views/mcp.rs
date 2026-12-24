@@ -17,13 +17,13 @@ use gpui::{
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     px,
 };
-use gpui_component::input::InputEvent;
 use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{FluentButton, FluentToggleSwitch, fluent_card, keyboard_target, keyed_focus_handle};
 use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_RIGHT, CHEVRON_UP, SETTINGS, glyph_icon};
-use crate::mock::{AgentApi, McpStandingApproval};
-use crate::views::bypass::{self, BypassFlow};
+use crate::mock::{AgentApi, McpStandingApproval, McpTemporaryApproval};
+use br_contracts::bypass::BypassFeature;
+use crate::views::bypass;
 use crate::views::presence::PresencePrompt;
 use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
@@ -496,10 +496,10 @@ pub struct McpView {
     agent: Arc<dyn AgentApi>,
     settings_only: bool,
     on_open_settings: Option<McpOpenSettingsFn>,
-    bypass: BypassFlow,
     tools_open: bool,
     approvals_open: bool,
     approvals: Vec<McpStandingApproval>,
+    temporary: Vec<McpTemporaryApproval>,
     settings_msg: Option<(bool, String)>,
     backend: Arc<dyn McpBackend>,
     clients: Vec<ClientStatus>,
@@ -512,7 +512,6 @@ pub struct McpView {
     focus_handle: FocusHandle,
     presence: PresencePrompt,
     _presence_enter: Subscription,
-    _bypass_enter: Subscription,
 }
 
 impl McpView {
@@ -536,10 +535,10 @@ impl McpView {
         let backend = build_backend(&mode);
         let (clients, target_hints, server) = collect_clients_and_hints(backend.as_ref());
         let focus_handle = cx.focus_handle();
-        let approvals = if agent.is_live() {
+        let (approvals, temporary) = if agent.is_live() {
             Default::default()
         } else {
-            agent.mcp_approvals().unwrap_or_default()
+            (agent.mcp_approvals().unwrap_or_default(), agent.mcp_temporary().unwrap_or_default())
         };
         let presence = PresencePrompt::new(window, cx);
         let presence_enter = presence.subscribe_enter(
@@ -549,24 +548,14 @@ impl McpView {
             window,
             cx,
         );
-        let bypass = BypassFlow::new(window, cx);
-        let bypass_enter = cx.subscribe_in(
-            &bypass.pass_input,
-            window,
-            |this, _, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
-                    this.confirm_bypass(window, cx);
-                }
-            },
-        );
         Self {
-            bypass,
             agent,
             settings_only: false,
             on_open_settings: None,
             tools_open: false,
             approvals_open: false,
             approvals,
+            temporary,
             settings_msg: None,
             backend,
             clients,
@@ -579,7 +568,6 @@ impl McpView {
             focus_handle,
             presence,
             _presence_enter: presence_enter,
-            _bypass_enter: bypass_enter,
         }
     }
 
@@ -664,13 +652,18 @@ impl McpView {
             let (clients, hints, server, approvals) = cx
                 .background_spawn(async move {
                     let (c, h, s) = collect_clients_and_hints(backend.as_ref());
-                    let a = if want_approvals { agent.mcp_approvals().ok() } else { None };
+                    let a = if want_approvals {
+                        agent.mcp_approvals().ok().zip(agent.mcp_temporary().ok())
+                    } else {
+                        None
+                    };
                     (c, h, s, a)
                 })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                if let Some(a) = approvals {
+                if let Some((a, t)) = approvals {
                     this.approvals = a;
+                    this.temporary = t;
                 }
                 if this.refresh_gen == epoch && this.busy_action.is_none() {
                     this.clients = clients;
@@ -752,18 +745,6 @@ impl McpView {
     }
 
     fn set_switch(&mut self, key: String, on: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if key == bypass::MCP_KEY && on {
-            self.bypass.open(bypass::MCP_KEY, self.agent.as_ref());
-            self.bypass.focus_first(window, cx);
-            BypassFlow::refresh_after_open(
-                self.agent.clone(),
-                |v: &mut Self| &mut v.bypass,
-                window,
-                cx,
-            );
-            cx.notify();
-            return;
-        }
         PresencePrompt::set_bool_with_presence(
             |v: &mut Self| &mut v.presence,
             self.agent.clone(),
@@ -778,10 +759,6 @@ impl McpView {
 
     // PRIVACY: A check that is still running when the page is left or locked must not turn anything on.
     pub fn drop_prompts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.bypass.key.is_some() {
-            self.bypass.close(window, cx);
-            cx.notify();
-        }
         if self.presence.is_waiting() {
             PresencePrompt::cancel(
                 |v: &mut Self| &mut v.presence,
@@ -791,20 +768,6 @@ impl McpView {
                 self,
             );
         }
-    }
-
-    fn confirm_bypass(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        BypassFlow::confirm(
-            |v: &mut Self| &mut v.bypass,
-            self.agent.clone(),
-            |this, _, _, cx| {
-                this.settings_msg = None;
-                this.refresh(cx);
-            },
-            self,
-            window,
-            cx,
-        );
     }
 
     fn remove_approval(&mut self, client: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -821,6 +784,19 @@ impl McpView {
                     }
                     Err(e) => this.settings_msg = Some((true, e.message)),
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn end_temporary(&mut self, id: String, cx: &mut Context<Self>) {
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.mcp_approval_end(&id) }).await;
+            let _ = weak.update(cx, |this, cx| {
+                this.settings_msg = res.err().map(|e| (true, e.message));
+                this.refresh(cx);
                 cx.notify();
             });
         })
@@ -850,11 +826,10 @@ impl McpView {
 const GLYPH_REPAIR: &str = "\u{E90F}";
 const GLYPH_PERMISSIONS: &str = "\u{E8D7}";
 const GLYPH_PHOTO: &str = "\u{EB9F}";
-const GLYPH_WARNING: &str = "\u{E7BA}";
 
 const TOOL_GROUPS: [(&str, &str, &str); 5] = [
-    ("read", "Read", "Search and read text. E-mail addresses, phone numbers, passwords and similar are hidden. Never asks."),
-    ("images", "Images", "Send screenshots. Your redaction settings decide what is hidden. Always asks, even with Bypass on."),
+    ("read", "Read", "Search and read text. E-mail addresses, phone numbers, passwords and similar are hidden."),
+    ("images", "Images", "Send screenshots. Your redaction settings decide what is hidden."),
     ("actions", "Actions", "Change what BetterRecall is doing."),
     ("settings", "Settings", "Change allowed settings. Asks every time."),
     ("gate", "Recall Gate", "Read and edit Recall Gate rules. Every change asks; rules with powerful steps or that run while locked stay yours to save."),
@@ -864,7 +839,8 @@ pub(crate) fn tool_caption(d: &br_contracts::mcp_tools::McpToolDef) -> String {
     use br_contracts::mcp_tools::McpApproval;
     let rule = match d.approval {
         McpApproval::None => return d.name.to_string(),
-        McpApproval::Ask => tr("asks until you choose Always"),
+        McpApproval::AskRead => tr("asks once"),
+        McpApproval::Ask => tr("asks until you choose Always allow"),
         McpApproval::AskImages => tr("asks every time, or allow for 15 minutes"),
         McpApproval::AskEveryCall => tr("asks every time"),
     };
@@ -953,22 +929,11 @@ fn expander_shell(t: &FluentTheme) -> gpui::Div {
 impl Render for McpView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
-        if self.agent.status().locked && !self.approvals.is_empty() {
+        if self.agent.status().locked && !(self.approvals.is_empty() && self.temporary.is_empty()) {
             self.approvals.clear();
+            self.temporary.clear();
         }
-        let bypass_on = self.agent.settings().mcp.bypass_permissions;
-        let viewport_w = f32::from(window.viewport_size().width).max(360.0);
-        let dialog = self.bypass.render(
-            "mcp-bypass-dialog",
-            &t,
-            window,
-            cx,
-            cx.listener(|this, _, window, cx| this.confirm_bypass(window, cx)),
-            cx.listener(|this, _, window, cx| {
-                this.bypass.close(window, cx);
-                cx.notify();
-            }),
-        );
+        let bypassed = bypass::feature_on(&self.agent.status(), &[BypassFeature::Mcp, BypassFeature::McpImages]);
         let presence_dialog = self.presence.render(
             "mcp-presence-dlg",
             "mcp-presence-box",
@@ -993,8 +958,7 @@ impl Render for McpView {
                         .overflow_y_scroll()
                         .child(page_column().gap(px(4.0)).children(cards)),
                 )
-                .children(dialog)
-                .children(presence_dialog)
+                    .children(presence_dialog)
                 .into_any_element();
         }
 
@@ -1193,19 +1157,6 @@ impl Render for McpView {
                             .text_color(t.text_primary)
                             .min_h(px(38.0)),
                     )
-                    .children(bypass_on.then(|| {
-                        let weak = cx.entity().downgrade();
-                        bypass::banner(
-                            "mcp-bypass-banner",
-                            bypass::MCP_KEY,
-                            (viewport_w - 400.0).clamp(300.0, 852.0),
-                            move |_, window, cx| {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.set_switch(bypass::MCP_KEY.to_string(), false, window, cx)
-                                });
-                            },
-                        )
-                    }))
                     .child(
                         fluent_card(&t).p(px(16.0)).child(
                             v_flex()
@@ -1239,8 +1190,7 @@ impl Render for McpView {
         div()
             .relative()
             .size_full()
-            .child(bypass::page_frame(&t, bypass_on, page))
-            .children(dialog)
+            .child(bypass::page_frame(&t, bypassed, page))
             .children(presence_dialog)
             .into_any_element()
     }
@@ -1310,23 +1260,10 @@ impl McpView {
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
         let s = self.agent.settings();
+        let locked = self.agent.status().locked;
         let m = &s.mcp;
         let mut out = Vec::new();
 
-        out.push(settings_card(
-            t,
-            bypass::red_card(t, m.bypass_permissions),
-            GLYPH_WARNING,
-            "Bypass Permissions",
-            bypass::card_text(bypass::MCP_KEY).to_string(),
-            self.switch(
-                "mcp-set-bypass",
-                bypass::MCP_KEY.into(),
-                m.bypass_permissions,
-                "Bypass Permissions",
-                cx,
-            ),
-        ));
         out.push(settings_card(
             t,
             fluent_card(t).px(px(16.0)).py(px(12.0)),
@@ -1404,13 +1341,40 @@ impl McpView {
             crate::motion::Reveal::track("mcp-approvals-reveal", self.approvals_open, window, cx);
         if approvals_reveal.is_visible() {
             let mut approvals_body = v_flex().w_full();
-            if self.approvals.is_empty() {
+            if self.approvals.is_empty() && self.temporary.is_empty() {
                 approvals_body = approvals_body.child(expander_item(
                     t,
                     tr("No approvals").to_string(),
-                    tr("When you choose Always for this client in a prompt, the program shows here.")
+                    tr("When you choose Allow for 15 minutes or Always allow in a prompt, the program shows here.")
                         .to_string(),
                     None,
+                ));
+            }
+            if locked {
+                approvals_body = approvals_body.child(expander_item(
+                    t,
+                    tr("BetterRecall is locked").to_string(),
+                    tr("Unlock BetterRecall to change approvals.").to_string(),
+                    None,
+                ));
+            }
+            for (i, a) in self.temporary.iter().enumerate() {
+                let id = a.id.clone();
+                let name = a.display.split(" (").next().unwrap_or(&a.display).to_string();
+                let tool = br_contracts::mcp_tools::mcp_tool(&a.tool).map_or(a.tool.as_str(), |d| tr(d.title));
+                let left = crate::views::program_access::minutes_left(a.minutes_left);
+                approvals_body = approvals_body.child(expander_item(
+                    t,
+                    name.clone(),
+                    trf("{0}: allowed without asking, {1}", &[&tool, &left]),
+                    Some(
+                        FluentButton::new(("mcp-approval-end", i))
+                            .label(tr("Ask again now"))
+                            .disabled(locked)
+                            .accessible_name(format!("{name}: {}", tr("Ask again now")))
+                            .on_click(cx.listener(move |this, _, _, cx| this.end_temporary(id.clone(), cx)))
+                            .into_any_element(),
+                    ),
                 ));
             }
             for (i, a) in self.approvals.iter().enumerate() {
@@ -1424,6 +1388,7 @@ impl McpView {
                     Some(
                         FluentButton::new(("mcp-approval-remove", i))
                             .label(tr("Remove"))
+                            .disabled(locked)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.remove_approval(client.clone(), window, cx);
                             }))
@@ -1564,8 +1529,8 @@ mod tests {
         m.tools.insert("lock".into(), false);
         assert_eq!("Choose which tools AI clients can use. 9 of 26 on.", tools_summary(&m));
         let cap = |n| tool_caption(br_contracts::mcp_tools::mcp_tool(n).unwrap());
-        assert_eq!("search_history", cap("search_history"));
-        assert_eq!("save_replay: asks until you choose Always", cap("save_replay"));
+        assert_eq!("search_history: asks once", cap("search_history"));
+        assert_eq!("save_replay: asks until you choose Always allow", cap("save_replay"));
         assert_eq!("get_images: asks every time, or allow for 15 minutes", cap("get_images"));
         assert_eq!("change_settings: asks every time", cap("change_settings"));
     }

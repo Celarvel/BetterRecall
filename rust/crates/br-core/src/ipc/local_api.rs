@@ -17,6 +17,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use zeroize::Zeroize;
 
+use crate::ipc::read_access;
 use crate::cancel::{CancelSource, CancelToken};
 use crate::ipc::command_processor::{CommandProcessor, Reply, Subscription, valid_gate_message_name};
 use crate::ipc::local_api_token::LocalApiShared;
@@ -547,7 +548,9 @@ pub fn status_for_line(line: &str) -> u16 {
         .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string))
         .unwrap_or_default();
     let lower = msg.to_ascii_lowercase();
-    if msg == CommandProcessor::ERR_RATE {
+    if [read_access::ERR_PENDING, read_access::ERR_DENIED, read_access::ERR_BLOCKED].contains(&msg.as_str()) {
+        403
+    } else if msg == CommandProcessor::ERR_RATE {
         429
     } else if msg == CommandProcessor::ERR_INTERNAL {
         500

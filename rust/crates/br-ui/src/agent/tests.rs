@@ -338,8 +338,8 @@ fn single_setting_json_nests_tool_switches() {
             .unwrap()
     );
     assert_eq!(
-        serde_json::json!({"ai": {"bypassPermissions": false}}),
-        crate::agent::convert::single_setting_json("ai.bypassPermissions", serde_json::json!(false))
+        serde_json::json!({"ai": {"askEnabled": false}}),
+        crate::agent::convert::single_setting_json("ai.askEnabled", serde_json::json!(false))
             .unwrap()
     );
     assert!(crate::agent::convert::single_setting_json("mcp..x", serde_json::json!(1)).is_none());
@@ -645,4 +645,13 @@ fn a_new_passphrase_is_asked_twice_also_after_hello_was_missing_p3() {
     assert!(agent.password_fallback());
     assert_eq!(crate::mock::EffectiveUnlockMode::NewPassphrase, crate::mock::effective_unlock_mode(agent.as_ref()));
     agent.shutdown();
+}
+
+#[test]
+fn the_bypass_line_is_what_the_agent_reads() {
+    let _why = br_testwhy::why!("0.8.0 D-27 verified 2026-12-24: the window sends features, minutes and longConfirmed; BypassRequest refuses unknown fields, so a renamed one would turn nothing on");
+    let line = super::pipe::bypass_on_line(&br_contracts::bypass::BypassFeature::ALL, 0, true);
+    let request: br_contracts::bypass::BypassRequest = serde_json::from_str(line.strip_prefix("bypass ").unwrap()).unwrap();
+    assert_eq!(Some(br_contracts::bypass::BypassFeature::ALL.to_vec()), br_contracts::bypass::parse_bypass_features(&request.features));
+    assert_eq!((0, true), (request.minutes, request.long_confirmed));
 }

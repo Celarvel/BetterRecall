@@ -5,6 +5,8 @@
 //! `src/BetterRecall.UI/Logic/Mock/MockAgent.cs` and `MockBench.cs`.
 
 #[cfg(any(test, mock_agent))]
+mod access;
+#[cfg(any(test, mock_agent))]
 pub mod agent;
 pub mod types;
 
@@ -14,6 +16,7 @@ pub use types::*;
 
 use std::path::PathBuf;
 
+use br_contracts::bypass::{BypassFeature, BypassState, ProgramAsk};
 use br_contracts::{ChatEvent, ModelsProgress, UpdateProgress};
 use br_core::{CancelToken, CommandProcessor};
 use chrono::{DateTime, Utc};
@@ -287,6 +290,19 @@ pub fn friendly_server_error(error: Option<&str>) -> String {
         }
         Some(AgentErrors::PROVIDER_TIMEOUT) => {
             tr("The provider did not answer in time.").to_string()
+        }
+        Some("This question is over.") => tr("This question is over.").to_string(),
+        Some("That program is not in the list any more.") => {
+            tr("That program is not in the list any more.").to_string()
+        }
+        Some(CommandProcessor::ERR_BYPASS_END_NOT_SAVED) => {
+            tr("Bypass permissions is off, but this could not be saved. BetterRecall keeps trying.").to_string()
+        }
+        Some(CommandProcessor::ERR_NOT_LASTING) => {
+            tr("BetterRecall cannot recognize this program later, so it cannot always be allowed. Choose Ask again now, then allow it for 15 minutes when BetterRecall asks.").to_string()
+        }
+        Some(CommandProcessor::ERR_NO_METHOD) => {
+            tr("This needs Windows Hello or an unlock password.").to_string()
         }
         _ if AgentErrors::retry_after(error).is_some() => {
             let wait = AgentErrors::retry_after(error).unwrap_or(1);
@@ -604,6 +620,39 @@ pub trait AgentApi: Send + Sync {
         Ok(Vec::new())
     }
     fn mcp_approval_remove(&self, _client: &str) -> Result<Vec<McpStandingApproval>, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn mcp_temporary(&self) -> Result<Vec<McpTemporaryApproval>, AgentError> {
+        Ok(Vec::new())
+    }
+    fn mcp_approval_end(&self, _id: &str) -> Result<(), AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn bypass_state(&self) -> Result<BypassState, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn bypass_on(&self, _features: &[BypassFeature], _minutes: i64, _long_confirmed: bool) -> Result<(), AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn bypass_off(&self, _features: &[BypassFeature]) -> Result<(), AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn bypass_end(&self, _program: &str) -> Result<(), AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn program_ask(&self, _id: &str) -> Result<ProgramAsk, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn program_ask_answer(&self, _id: &str, _allow: bool) -> Result<(), AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn read_access(&self) -> Result<ReadAccessState, AgentError> {
+        Ok(ReadAccessState::default())
+    }
+    fn read_access_change(&self, _change: ReadAccessChange, _id: &str) -> Result<ReadAccessState, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn read_access_resume(&self) -> Result<ReadAccessState, AgentError> {
         Err(AgentError::server("Not supported."))
     }
     fn pauses(

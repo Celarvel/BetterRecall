@@ -943,7 +943,7 @@ fn deliver_shot(
     }
     // PRIVACY: re-check current integration switches and allowHosts right after confirmation before sending.
     switches.apply(&mut live_cfg);
-    let asked = if confirmed { "confirmed" } else { "not asked (confirmation off)" };
+    let asked = if confirmed { "confirmed" } else { "not asked" };
     let res = match to {
         ShotOut::Http { url, method, mut headers, multipart, timeout_ms } => {
             let (ctype, mut body) = match &multipart {

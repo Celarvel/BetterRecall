@@ -8,10 +8,15 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use br_contracts::bypass::{
+    BYPASS_FOREVER, BYPASS_KEY, BYPASS_LONG_FROM_MINUTES, BYPASS_MINUTES, BypassFeature,
+    BypassRequest, BypassState, UNTIL_OFF, bypass_ids, bypass_is_long, bypass_minutes_ok,
+    parse_bypass_features,
+};
 use br_contracts::edition::{Edition, InstallChoice, install_choice};
 use br_contracts::mcp_prompt::RedactionLevel;
 use br_contracts::gate_names::{GATE_RULE_NAME_ERROR, gate_rule_and_payload, gate_rule_arg};
@@ -33,6 +38,7 @@ use crate::ai::{
     AiBudget, ApiKeyStore, AuditFn, ChatDeps, ChatService, CloudDescriber, DescribeError,
     DescribeRedactor, OutgoingImage, PassThroughRedactor, ProviderFactoryFn, ProviderHttp,
 };
+use crate::bypass::BypassToken;
 use crate::cancel::{CancelSource, CancelToken, ListenerGuard};
 use crate::core_host::read_bench_report;
 use crate::core_json::{
@@ -47,6 +53,8 @@ use crate::ipc::local_api_token::LocalApiShared;
 use crate::ipc::mcp_gate::{McpClientInfo, McpGate};
 use crate::ipc::pipe_server::{PipeConnection, PipeKind};
 use crate::ipc::pipe_stream::{PipeLineReader, PipeStream};
+use crate::ipc::read_access::{ReadAccess, ReadSubject};
+use crate::program_bypass::{AskKind, ProgramId};
 use crate::log::Log;
 use crate::recommender::Recommender;
 use crate::settings_guard::hex_lower;
@@ -59,6 +67,8 @@ use crate::text_redaction::RedactionOptions;
 use crate::win32;
 
 type PendingRead = (PipeLineReader, Result<Option<String>, LineError>);
+
+pub const BYPASS_REPLACED: &str = "bypass-replaced";
 
 struct UiBusyGuard<'a>(&'a dyn AgentControl);
 
@@ -104,6 +114,14 @@ impl Drop for SetOnDrop {
     }
 }
 
+#[derive(Clone, Default)]
+struct GateSubCaller {
+    key: Option<String>,
+    was_pinned: bool,
+    by_bypass: bool,
+    who: Option<ProgramId>,
+}
+
 pub struct ClientSession {
     pub kind: PipeKind,
     pub pid: i32,
@@ -117,8 +135,10 @@ pub struct ClientSession {
     relock_ok: bool,
     own_rule: bool,
     pub(crate) http: bool,
-    gate_sub_caller: Option<(Option<String>, bool)>,
+    gate_sub_caller: Option<GateSubCaller>,
     gate_locks: u64,
+    internal: bool,
+    read_sub: Option<ReadSubject>,
 }
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
@@ -140,7 +160,19 @@ impl ClientSession {
             http: false,
             gate_sub_caller: None,
             gate_locks: 0,
+            internal: false,
+            read_sub: None,
         }
+    }
+
+    #[doc(hidden)]
+    pub fn set_created_for_test(&mut self, created: u64) {
+        self.created = Some(created);
+    }
+
+    // PRIVACY: only for sessions that BetterRecall opens inside its own process, such as Recall Gate steps; no pipe or HTTP session gets it.
+    pub fn set_internal(&mut self) {
+        self.internal = true;
     }
 
     pub fn set_relock_ok(&mut self, on: bool) {
@@ -351,6 +383,10 @@ impl Reply {
         }
     }
 
+    pub fn err_code(code: &str, message: &str) -> Self {
+        Self { line: Envelope::error_code(code, message), ..Self::err("") }
+    }
+
     pub fn err_close(msg: &str) -> Self {
         Self {
             line: Envelope::error(msg),
@@ -410,10 +446,15 @@ pub struct CommandProcessor {
     mcp_rules_read: Mutex<HashMap<(String, String), String>>,
     mcp_redaction: Mutex<Option<RedactionOptions>>,
     gate_callers: Arc<GateCallers>,
+    read_access: Arc<ReadAccess>,
+    // LOCK: one read question at a time; taken before the prompt lock of the agent, never the other way round.
+    read_turn: Mutex<()>,
+    me: OnceLock<Weak<CommandProcessor>>,
     local_api: Arc<LocalApiShared>,
     connect_audit: AuditThrottle,
     last_unlock: EpochStamp,
     last_presence: EpochStamp,
+    last_identity: EpochStamp,
     last_no_hello_purge: EpochStamp,
     proven_local: Mutex<HashSet<String>>,
     last_no_hello_purge_pw: EpochStamp,
@@ -543,6 +584,11 @@ impl CommandProcessor {
         "Usage: passphrase verify <json> | passphrase rescue <json>";
     pub const USAGE_RECOVERY: &'static str =
         "Usage: recovery | recovery create | recovery remove | recovery unlock <json>";
+    pub const USAGE_BYPASS: &'static str = "Usage: bypass | bypass {\"features\":[...],\"minutes\":5,\"longConfirmed\":false} | bypass off [all|<feature>,<feature>] | bypass end <id>";
+    pub const ERR_BYPASS_LONG: &'static str = "Confirm the long time first.";
+    pub const ERR_BYPASS_END_NOT_SAVED: &'static str =
+        "Bypass permissions is off, but this could not be saved. BetterRecall keeps trying.";
+    pub const ERR_NO_METHOD: &'static str = "This needs Windows Hello or an unlock password.";
     pub const USAGE_NOTICE: &'static str = "Usage: notice dismiss <code>";
     pub const USAGE_CAPTURE: &'static str = "Usage: capture recheck";
     pub const USAGE_OCR: &'static str = "Usage: ocr retry";
@@ -605,7 +651,10 @@ impl CommandProcessor {
     ];
     pub const USAGE_PRESENCE: &'static str = "Usage: presence foreground|background|activity";
     pub const USAGE_HELLO_OWNER: &'static str = "Usage: hello-owner <window handle>";
-    const UI_ONLY_VERBS: [&'static str; 33] = [
+    const UI_ONLY_VERBS: [&'static str; 36] = [
+        "program-ask",
+        "read-access",
+        "bypass",
         "unlock",
         "confirm-presence",
         "hello-owner",
@@ -700,6 +749,9 @@ impl CommandProcessor {
         let gate_callers = Arc::new(GateCallers::new());
         let gate_callers_status = gate_callers.clone();
         let gate_callers_panic = gate_callers.clone();
+        let read_access = Arc::new(ReadAccess::default());
+        let reads_status = read_access.clone();
+        let reads_panic = read_access.clone();
         let gate_sub_epoch = Arc::new(AtomicU64::new(0));
         let gate_sub_panic = gate_sub_epoch.clone();
 
@@ -730,6 +782,7 @@ impl CommandProcessor {
                     .unwrap_or_else(ChatDeps::default_providers),
                 image_redactor: deps.redactor.clone(),
                 text_redactor: ChatDeps::default_text_redactor(),
+                bypass: deps.settings.bypass().clone(),
                 audit: ChatDeps::noop_audit(),
             }))
         });
@@ -764,6 +817,7 @@ impl CommandProcessor {
                 cancel_lock_cts(&lock_cts_status);
                 gate_status.clear_temporary();
                 gate_callers_status.clear();
+                reads_status.clear_temporary();
             } else if pipes_open {
                 pipes_were_open.store(true, Ordering::Release);
             }
@@ -771,7 +825,13 @@ impl CommandProcessor {
 
         let chat_for_panic = chat.clone();
         let store_for_panic = deps.store.clone();
+        let settings_for_panic = deps.settings.clone();
+        let store_ends_panic = deps.store.clone();
         guards.push(deps.agent.on_panicked(Arc::new(move || {
+            settings_for_panic.bypass().end_all();
+            if let Err(e) = settings_for_panic.end_bypass(&BypassFeature::ALL, store_ends_panic().as_deref()) {
+                Log::warn_err("panic: bypass end not saved, tried again", &e);
+            }
             pipe_epoch_panic.fetch_add(1, Ordering::AcqRel);
             gate_sub_panic.fetch_add(1, Ordering::AcqRel);
             cancel_lock_cts(&lock_cts_panic);
@@ -779,6 +839,7 @@ impl CommandProcessor {
             clear_describe_tickets(&tickets_panic, &epoch_panic);
             gate_panic.clear_temporary();
             gate_callers_panic.clear();
+            reads_panic.clear_temporary();
             if let Some(ref c) = chat_for_panic {
                 c.clear();
             }
@@ -802,6 +863,21 @@ impl CommandProcessor {
             }));
         }
 
+        {
+            // PRIVACY: temporary approvals end when their tool or way in is turned off.
+            let (images, reads) = (mcp_gate.clone(), read_access.clone());
+            let bypass = deps.settings.bypass().clone();
+            guards.push(deps.settings.on_changed_guarded(move |s| {
+                images.keep_temporary(|tool| s.mcp.enabled && s.mcp.tool_on(tool));
+                for mcp in [true, false] {
+                    if !reads::way_in_on(s, mcp) {
+                        reads.clear_for(mcp);
+                        bypass.end_way_in(mcp);
+                    }
+                }
+            }));
+        }
+
         let local_api = Arc::new(LocalApiShared::new(deps.home.as_deref()));
         Self {
             d: deps,
@@ -809,10 +885,14 @@ impl CommandProcessor {
             mcp_rules_read: Mutex::new(HashMap::new()),
             mcp_redaction: Mutex::new(None),
             gate_callers,
+            read_access,
+            read_turn: Mutex::new(()),
+            me: OnceLock::new(),
             local_api,
             connect_audit: AuditThrottle::new(Duration::from_secs(60), 30, 512),
             last_unlock: Mutex::new((None, 0)),
             last_presence: Mutex::new((None, 0)),
+            last_identity: Mutex::new((None, 0)),
             last_no_hello_purge: Mutex::new((None, 0)),
             proven_local: Mutex::new(HashSet::new()),
             last_no_hello_purge_pw: Mutex::new((None, 0)),
@@ -1002,7 +1082,7 @@ impl CommandProcessor {
             conn.peer.image.unwrap_or_default(),
         );
         session.peer = Some(conn.stream.clone());
-        if session.kind == PipeKind::Public {
+        if session.kind != PipeKind::Ui {
             session.created = self.d.agent.process_created(session.pid);
         }
         let _tickets_guard = SessionTicketsGuard {
@@ -1125,10 +1205,11 @@ impl CommandProcessor {
 
             if reply.subscribe != Subscription::None {
                 if reply.subscribe == Subscription::Gate {
-                    let (key, was_pinned) = session.gate_sub_caller.take().unwrap_or((None, false));
-                    self.stream_gate(&stream, key, was_pinned, ct);
+                    let caller = session.gate_sub_caller.take().unwrap_or_default();
+                    self.stream_gate(&stream, caller, ct);
                 } else {
-                    self.stream_subscription(&stream, reply.subscribe, &reply.line, ct, conn.kind);
+                    let reader = session.read_sub.take();
+                    self.stream_subscription(&stream, reply.subscribe, &reply.line, ct, conn.kind, reader);
                 }
                 return;
             }
@@ -1251,7 +1332,13 @@ impl CommandProcessor {
         ack: &str,
         ct: &CancelToken,
         kind: PipeKind,
+        reader: Option<ReadSubject>,
     ) {
+        // PRIVACY: a capture stream ends as soon as its approval does.
+        let may_read = {
+            let (access, settings) = (self.read_access.clone(), self.d.settings.clone());
+            move || reader.as_ref().is_none_or(|r| reads::may_read(&access, &settings, r))
+        };
         let _ui_stream = (kind == PipeKind::Ui && sub == Subscription::Status)
             .then(|| UiStreamGuard::new(&self.ui_status_streams, self.d.agent.as_ref()));
         let (tx, rx) = mpsc::sync_channel::<String>(64);
@@ -1314,10 +1401,14 @@ impl CommandProcessor {
             let d_agent = self.d.agent.clone();
             let d_store = self.d.store.clone();
             let d_keys = self.d.keys.clone();
+            let may_read = may_read.clone();
             guards.push(
                 self.d
                     .agent
                     .on_capture_stored(Arc::new(move |m: &CaptureMeta| {
+                        if !may_read() {
+                            return;
+                        }
                         if lock_error_parts(
                             kind,
                             &d_settings.current(),
@@ -1349,6 +1440,7 @@ impl CommandProcessor {
             let d_agent = self.d.agent.clone();
             let d_store = self.d.store.clone();
             let d_keys = self.d.keys.clone();
+            let may_read = may_read.clone();
             let id = self.next_removed_id.fetch_add(1, Ordering::Relaxed);
             self.removed_listeners
                 .lock()
@@ -1363,7 +1455,7 @@ impl CommandProcessor {
                             lock_error_parts(kind, &s, d_agent.as_ref(), &d_store, d_keys.as_ref())
                                 .is_some()
                         };
-                        if blocked {
+                        if blocked || !may_read() {
                             return;
                         }
                         if let Ok(line) = Envelope::ok(&Self::removed_event_for(n)) {
@@ -1387,7 +1479,7 @@ impl CommandProcessor {
         let drain_handle = cancel_on_close(stream, &cts);
 
         let mut last_status = Instant::now();
-        while !sub_ct.is_cancelled() {
+        while !sub_ct.is_cancelled() && may_read() {
             let hb = Duration::from_millis(
                 self.status_heartbeat_ms.load(Ordering::Acquire).max(10) as u64,
             );
@@ -1412,7 +1504,7 @@ impl CommandProcessor {
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             };
 
-            if sub_ct.is_cancelled() {
+            if sub_ct.is_cancelled() || !may_read() {
                 break;
             }
             if let Some(m) = msg {
@@ -1502,19 +1594,19 @@ impl CommandProcessor {
                 if let Some(off) = self.mcp_switch_error(s, "search_history") {
                     return off;
                 }
-                self.latest(s, &args)
+                self.latest(s, &args, ct)
             }
             "get" => {
                 if let Some(off) = self.mcp_switch_error(s, "get_capture") {
                     return off;
                 }
-                self.get_capture(s, &args)
+                self.get_capture(s, &args, ct)
             }
             "tools" => self.mcp_tools_verb(rest),
             "client" => self.mcp_client_verb(s, rest),
             "tool" => self.mcp_tool_verb(s, rest, ct),
             "thumb" => self.thumb(s, &args, ct),
-            "subscribe" => self.subscribe(s, &args),
+            "subscribe" => self.subscribe(s, &args, ct),
             "pause" => self.pause(s, &args),
             "gpu" => self.gpu_verb(s, &args),
             "resume" => {
@@ -1563,18 +1655,20 @@ impl CommandProcessor {
             "confirm-presence" => self.confirm_presence_verb(s, raw_rest(line), ct),
             "consent" => self.consent_verb(s),
             "panic" => {
+                self.end_all_bypass();
                 self.d.agent.panic();
                 self.pipe_lock_epoch.fetch_add(1, Ordering::AcqRel);
                 self.gate_sub_epoch.fetch_add(1, Ordering::AcqRel);
                 self.mcp_gate.clear_temporary();
                 self.gate_callers.clear();
+                self.read_access.clear_temporary();
                 Reply::ok("null".to_string())
             }
             "bench" => self.bench(s, &args, rest, ct),
             "settings" => self.settings_verb(s, rest),
             "performance" => self.performance_verb(&args),
             "timeline" => self.timeline(s, &args),
-            "pauses" => self.pauses(s, &args),
+            "pauses" => self.pauses(s, &args, ct),
             "keyframe" => self.keyframe(s, &args),
             "info" => self.capture_info(s, &args),
             "replay" => self.replay(s, rest, ct),
@@ -1601,6 +1695,9 @@ impl CommandProcessor {
             "update" => self.update_verb(&args, ct),
             "os-integrity" => self.os_integrity_verb(s, &args, ct),
             "mcp-approvals" => self.mcp_approvals_verb(s, raw_rest(line)),
+            "program-ask" => self.program_ask_verb(s, raw_rest(line)),
+            "read-access" => self.read_access_verb(s, raw_rest(line)),
+            "bypass" => self.bypass_verb(s, raw_rest(line)),
             "gate" => self.gate_verb(s, rest, raw_rest(line), ct),
             _ => Reply::err(&format!("Unknown command '{verb_raw}'.")),
         }
@@ -1754,6 +1851,7 @@ impl CommandProcessor {
         clear_describe_tickets(&self.describe_tickets, &self.describe_epoch);
         self.mcp_gate.clear_temporary();
         self.gate_callers.clear();
+        self.read_access.clear_temporary();
     }
 
     pub const USAGE_GATE_PUBLIC: &'static str =
@@ -1772,23 +1870,36 @@ impl CommandProcessor {
         &self,
         s: &ClientSession,
         verb: &str,
-    ) -> Result<(String, McpClientInfo), Reply> {
+    ) -> Result<(String, McpClientInfo, bool, Option<ProgramId>), Reply> {
         // PRIVACY: outside Recall Gate callers must be pinned in gate.outsideClients (SHA-256 or signer); empty list means nobody.
         // PRIVACY: identity is bound to the process that connected; a reused PID or another image is refused.
-        let OutsideCaller { info, once_key } = self.d.agent.gate_caller(s.pid, s.created, &s.image);
+        let caller = self.d.agent.gate_caller(s.pid, s.created, &s.image);
+        let who = ProgramId::caller(&caller);
+        let OutsideCaller { info, once_key, .. } = caller;
         let st = self.settings();
+        if self.is_blocked(who.as_ref()) {
+            self.audit(s, &format!("{verb} refused blocked"), 0, "");
+            self.note_outside_call(s, verb, "blocked");
+            return Err(Reply::err("This program is not allowed to use Recall Gate."));
+        }
+        let by = self.d.settings.bypass().covers(who.as_ref(), &AskKind::RecallGate);
         let (verdict, prompt) = self.gate_callers.check(
             &info,
             &s.image,
             once_key.as_deref(),
             &st.gate.outside_clients,
             &st.gate.outside_blocked,
+            by.is_some(),
         );
         let signer = signer_label(&info);
         let verb_with_signer = format!("{verb} [{signer}]");
         let verb_ref = verb_with_signer.as_str();
         match verdict {
-            CallerVerdict::Allowed => Ok((verb_with_signer, info)),
+            CallerVerdict::Allowed => Ok((verb_with_signer, info, false, who)),
+            CallerVerdict::Bypassed => {
+                self.audit(s, &format!("{verb_ref} bypass {} ({})", by.unwrap_or_default(), info.label()), 1, "");
+                Ok((verb_with_signer, info, true, who))
+            }
             CallerVerdict::Blocked => {
                 self.audit(s, &format!("{verb_ref} refused blocked"), 0, "");
                 self.note_outside_call(s, verb_ref, "blocked");
@@ -1803,6 +1914,7 @@ impl CommandProcessor {
                 self.audit(s, &format!("{verb_ref} refused not allowed"), 0, "");
                 self.note_outside_call(s, verb_ref, "asked");
                 if let Some(p) = prompt {
+                    self.gate_callers.set_program(&p.id, who);
                     if let Some(skipped) = self.gate_callers.toast_allowed() {
                         let display = if skipped > 0 {
                             format!("{} (and {skipped} other requests)", p.display)
@@ -1853,12 +1965,6 @@ impl CommandProcessor {
                 weakened.len() as i32,
                 "",
             );
-            if !current.ai.bypass_permissions && s.ai.bypass_permissions {
-                self.audit(session, "ai bypassPermissions on", 1, "");
-            }
-            if !current.mcp.bypass_permissions && s.mcp.bypass_permissions {
-                self.audit(session, "mcp bypassPermissions on", 1, "");
-            }
             if let Some(ref home) = self.d.home
                 && let Err(e) =
                     crate::privacy_log::append(home, self.now(), "settings_weakened", &weakened)
@@ -1914,12 +2020,21 @@ impl CommandProcessor {
         let Some(answer) = CallerAnswer::parse(ans.trim()) else {
             return Reply::err("Usage: gate caller <id> allow|once|deny|never");
         };
-        if matches!(answer, CallerAnswer::Allow) && !self.fresh_presence() {
-            return Reply::err(&Self::err_presence_required(&["gate.outsideClients"]));
+        // PRIVACY: every lasting grant needs Windows Hello or the password.
+        if matches!(answer, CallerAnswer::Allow)
+            && let Some(err) = self.identity_error("gate.outsideClients")
+        {
+            return Reply::err(&err);
         }
+        let asked = self.gate_callers.pending().into_iter().find(|p| p.id == id);
         let Some(effect) = self.gate_callers.answer(id, answer) else {
             return Reply::err("That request is gone or cannot be pinned.");
         };
+        if matches!(answer, CallerAnswer::Allow | CallerAnswer::AllowOnce)
+            && let Some(p) = asked
+        {
+            self.d.settings.bypass().note_approved(p.who.as_ref(), &p.display, AskKind::RecallGate);
+        }
         let st = self.settings();
         let root = match effect {
             AnswerEffect::None => {
@@ -2228,6 +2343,9 @@ impl CommandProcessor {
             }
             return Reply::err(locked);
         }
+        if let Some(no) = self.read_refused(s, "search", ct) {
+            return no;
+        }
         if self.rate_limited(s) {
             if s.http {
                 self.audit(s, "search refused rate", 0, "");
@@ -2326,7 +2444,7 @@ impl CommandProcessor {
         Reply::ok(CoreJson::to_string(&resp).unwrap())
     }
 
-    fn latest(&self, s: &ClientSession, args: &[&str]) -> Reply {
+    fn latest(&self, s: &ClientSession, args: &[&str], ct: &CancelToken) -> Reply {
         let n = match args {
             [] => 1i32,
             [raw] if raw.bytes().all(|b| b.is_ascii_digit()) => match raw.parse::<i32>() {
@@ -2337,6 +2455,9 @@ impl CommandProcessor {
         };
         if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
+        }
+        if let Some(no) = self.read_refused(s, "latest", ct) {
+            return no;
         }
         if self.rate_limited(s) {
             return Reply::err(Self::ERR_RATE);
@@ -2363,12 +2484,15 @@ impl CommandProcessor {
         Reply::ok(CoreJson::to_string(&resp).unwrap())
     }
 
-    fn get_capture(&self, s: &ClientSession, args: &[&str]) -> Reply {
+    fn get_capture(&self, s: &ClientSession, args: &[&str], ct: &CancelToken) -> Reply {
         if args.len() != 1 {
             return Reply::err(Self::USAGE_GET);
         }
         if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
+        }
+        if let Some(no) = self.read_refused(s, "get", ct) {
+            return no;
         }
         let Some(store) = (self.d.store)() else {
             return Reply::err(self.not_open_error());
@@ -2434,6 +2558,9 @@ impl CommandProcessor {
         }
         if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
+        }
+        if let Some(no) = self.read_refused(s, "thumb", ct) {
+            return no;
         }
         let t = self.d.thumbnailer.get_thumb(args[0], width, ct);
         if let Some(locked) = self.lock_error_for(s) {
@@ -2648,7 +2775,7 @@ impl CommandProcessor {
         Reply::ok(CoreJson::to_string(&ItemsReply { items }).unwrap())
     }
 
-    fn pauses(&self, s: &ClientSession, args: &[&str]) -> Reply {
+    fn pauses(&self, s: &ClientSession, args: &[&str], ct: &CancelToken) -> Reply {
         const USAGE: &str = "Usage: pauses <from> <to>";
         let [a, b] = args else {
             return Reply::err(USAGE);
@@ -2661,6 +2788,9 @@ impl CommandProcessor {
         }
         if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
+        }
+        if let Some(no) = self.read_refused(s, "pauses", ct) {
+            return no;
         }
         let Some(store) = (self.d.store)() else {
             return Reply::err(self.not_open_error());
@@ -2768,7 +2898,7 @@ impl CommandProcessor {
         }
     }
 
-    fn subscribe(&self, s: &ClientSession, args: &[&str]) -> Reply {
+    fn subscribe(&self, s: &mut ClientSession, args: &[&str], ct: &CancelToken) -> Reply {
         if args.is_empty() {
             return Reply {
                 line: Envelope::ok(&SubscribedStatus { subscribed: true }).unwrap(),
@@ -2780,6 +2910,12 @@ impl CommandProcessor {
         if args.len() == 1 && args[0].eq_ignore_ascii_case("captures") {
             if let Some(locked) = self.lock_error_for(s) {
                 return Reply::err(locked);
+            }
+            if let Some(no) = self.read_refused(s, "subscribe captures", ct) {
+                return no;
+            }
+            if s.kind != PipeKind::Ui && !s.internal {
+                s.read_sub = Some(self.read_subject(s));
             }
             self.audit(s, "subscribe captures", 0, "");
             return Reply {
@@ -2935,6 +3071,12 @@ impl CommandProcessor {
             return Reply::err(usage);
         }
         let sub = args[0].to_ascii_lowercase();
+        // PRIVACY: the preview of a purge says how many captures an app or a site has, so it needs the approval to read.
+        if sub != "confirm"
+            && let Some(no) = self.read_refused(s, "purge preview", ct)
+        {
+            return no;
+        }
         if ui
             && sub != "all"
             && sub != "confirm"
@@ -3342,6 +3484,7 @@ impl CommandProcessor {
                 PasswordCheck::Ok => {}
             }
             if !hello_fallback {
+                self.set_stamp(&self.last_identity);
                 return self.open_verified(s, "unlock password");
             }
         } else if !rest.is_empty() && keys.key_loaded() {
@@ -3355,6 +3498,8 @@ impl CommandProcessor {
             }
         }
 
+        // PRIVACY: with "Require unlock" off the agent answers without asking anybody, so that is no identity check.
+        let asks_hello = br_contracts::developer::effective_require_unlock(&self.settings());
         let hello_res = self.d.agent.unlock_detailed(ct);
         if !hello_res.is_verified() {
             if hello_fallback {
@@ -3381,6 +3526,9 @@ impl CommandProcessor {
         }
         self.unlocked_with_recovery.store(false, Ordering::Release);
         self.set_stamp(&self.last_unlock);
+        if asks_hello {
+            self.set_stamp(&self.last_identity);
+        }
 
         if (key_needs || require_passphrase) && rest.is_empty() {
             if !was_unlocked && self.d.agent.is_unlocked() {
@@ -3452,6 +3600,7 @@ impl CommandProcessor {
             }
             PasswordCheck::Ok => {}
         }
+        self.set_stamp(&self.last_identity);
         self.open_verified(s, "unlock password (no Hello)")
     }
 
@@ -3909,6 +4058,12 @@ impl CommandProcessor {
             self.d.agent.on_warnings_changed();
         } else if args[1] == "privacy-restored" {
             self.d.agent.dismiss_privacy_restored_notice();
+            self.d.agent.on_warnings_changed();
+        } else if args[1] == BYPASS_REPLACED {
+            let patch = serde_json::json!({ "ui": { "bypassNotice": false } });
+            if let Some(err) = self.d.settings.try_update(&patch) {
+                return Reply::err(&err);
+            }
             self.d.agent.on_warnings_changed();
         }
         Reply::ok("null".to_string())
@@ -4597,6 +4752,145 @@ impl CommandProcessor {
         self.recent(&self.last_unlock) || self.recent(&self.last_presence)
     }
 
+    fn end_all_bypass(&self) {
+        self.d.settings.bypass().end_all();
+        if let Err(e) = self.d.settings.end_bypass(&BypassFeature::ALL, (self.d.store)().as_deref()) {
+            Log::warn_err("bypass: end not saved, tried again", &e);
+        }
+    }
+
+    fn hello_works(&self) -> bool {
+        let keys = &self.d.keys;
+        keys.hello_available() || (!keys.hello_checked() && keys.reprobe_hello())
+    }
+
+    fn can_check_identity(&self) -> bool {
+        self.password_is_set() || self.hello_works()
+    }
+
+    // PRIVACY: a real Windows Hello or password check in the last 60 seconds. Developer Mode and a PC without either method do not count.
+    fn identity_error(&self, key: &'static str) -> Option<String> {
+        if !self.can_check_identity() {
+            return Some(Self::ERR_NO_METHOD.to_string());
+        }
+        (!self.recent(&self.last_identity)).then(|| Self::err_presence_required(&[key]))
+    }
+
+    // PRIVACY: a listed reader is never asked about again. ipc.allowClients only limits who may connect.
+    fn new_reader_error(&self, old: &Settings, new: &Settings) -> Option<String> {
+        let added = new.ipc.read_clients.iter().any(|c| !old.ipc.read_clients.contains(c));
+        if added { self.identity_error("ipc.readClients") } else { None }
+    }
+
+    fn bypass_verb(&self, s: &ClientSession, rest: &str) -> Reply {
+        let rest = rest.trim();
+        if rest.is_empty() {
+            return self.bypass_reply();
+        }
+        if rest.starts_with('{') {
+            return self.bypass_start(s, rest);
+        }
+        let (sub, what) = split_verb(rest);
+        if sub.eq_ignore_ascii_case("end") && !what.trim().is_empty() {
+            if !self.d.settings.bypass().end_program_row(what.trim()) {
+                return Reply::err("That approval has ended already.");
+            }
+            self.audit(s, "bypass off program", 1, "");
+            self.d.agent.on_warnings_changed();
+            return self.bypass_reply();
+        }
+        if !sub.eq_ignore_ascii_case("off") {
+            return Reply::err(Self::USAGE_BYPASS);
+        }
+        let features = match what.trim() {
+            "" | "all" => {
+                self.d.settings.bypass().end_all();
+                BypassFeature::ALL.to_vec()
+            }
+            list => {
+                let ids: Vec<String> = list.split(',').map(|i| i.trim().to_string()).collect();
+                match parse_bypass_features(&ids) {
+                    Some(f) => f,
+                    None => return Reply::err(Self::USAGE_BYPASS),
+                }
+            }
+        };
+        let saved = self.d.settings.end_bypass(&features, (self.d.store)().as_deref());
+        self.audit(s, &format!("bypass off {}", bypass_ids(&features)), 1, "");
+        self.d.agent.on_warnings_changed();
+        match saved {
+            Ok(()) => self.bypass_reply(),
+            Err(e) => {
+                Log::warn_err("bypass: end not saved, tried again", &e);
+                Reply::err(Self::ERR_BYPASS_END_NOT_SAVED)
+            }
+        }
+    }
+
+    fn bypass_reply(&self) -> Reply {
+        let state = BypassState {
+            active: self.d.settings.bypass().active(),
+            programs: self.d.settings.bypass().programs(),
+            can_turn_on: self.can_check_identity(),
+            minutes: BYPASS_MINUTES.to_vec(),
+            long_from_minutes: BYPASS_LONG_FROM_MINUTES,
+        };
+        Reply::ok(CoreJson::to_string(&state).unwrap())
+    }
+
+    // PRIVACY: UI pipe only, unlocked, with a real identity check of the last 60 seconds in the same lock epoch, and a second yes for long times.
+    fn bypass_start(&self, s: &ClientSession, json: &str) -> Reply {
+        let Ok(req) = serde_json::from_str::<BypassRequest>(json) else {
+            return Reply::err(Self::USAGE_BYPASS);
+        };
+        let Some(features) = parse_bypass_features(&req.features) else {
+            return Reply::err(Self::USAGE_BYPASS);
+        };
+        if !bypass_minutes_ok(req.minutes) {
+            return Reply::err("Invalid minutes.");
+        }
+        if let Some(locked) = self.lock_error(PipeKind::Ui) {
+            return Reply::err(locked);
+        }
+        if bypass_is_long(req.minutes) && !req.long_confirmed {
+            return Reply::err(Self::ERR_BYPASS_LONG);
+        }
+        let settings = &self.d.settings;
+        let epoch = settings.bypass().epoch();
+        if let Some(err) = self.identity_error(BYPASS_KEY) {
+            return Reply::err(&err);
+        }
+        if !settings.bypass().loaded()
+            && let Some(ref home) = self.d.home
+        {
+            let db = (self.d.store)();
+            crate::settings_guard::SettingsGuard::settle_bypass(home, &self.d.keys, settings, db.as_deref());
+        }
+        let before = self.settings();
+        if let Err(e) = settings.turn_bypass_on(&features, req.minutes, epoch, BypassToken::identity_checked()) {
+            return Reply::err(&e);
+        }
+        let how_long = match req.minutes {
+            BYPASS_FOREVER => UNTIL_OFF.to_string(),
+            m => format!("{m} min"),
+        };
+        self.audit(s, &format!("bypass on {} {how_long}", bypass_ids(&features)), 1, "");
+        self.after_settings_change(s, &before, &self.settings(), &[BYPASS_KEY]);
+        self.forget_bypass_ends(&features, epoch);
+        self.d.agent.on_warnings_changed();
+        self.bypass_reply()
+    }
+
+    fn forget_bypass_ends(&self, features: &[BypassFeature], epoch: u64) {
+        let (Some(home), Some(db)) = (&self.d.home, (self.d.store)()) else {
+            return;
+        };
+        let signed = crate::settings_guard::bypass_signed(home, &self.d.keys, &self.d.settings, &db, features);
+        if !signed || !self.d.settings.forget_bypass_ends(features, &db, epoch) {
+            Log::warn("bypass: older ends kept, it may be off after a restart");
+        }
+    }
+
     // PRIVACY: confirm-presence is accepted only over the trusted UI pipe and gates weakening privacy settings for 60 seconds.
     fn confirm_presence_verb(
         &self,
@@ -4631,6 +4925,7 @@ impl CommandProcessor {
                         return Reply::err(Self::ERR_UNLOCK_CANCELLED);
                     }
                     self.set_stamp(&self.last_presence);
+                    self.set_stamp(&self.last_identity);
                     self.audit(s, "confirm-presence password", 1, "");
                     return Reply::ok("null".to_string());
                 }
@@ -4649,6 +4944,7 @@ impl CommandProcessor {
             }
             if res.is_verified() {
                 self.set_stamp(&self.last_presence);
+                self.set_stamp(&self.last_identity);
                 self.audit(s, "confirm-presence hello", 1, "");
                 return Reply::ok("null".to_string());
             }
@@ -4902,6 +5198,9 @@ impl CommandProcessor {
                 if !ask.is_empty() && !self.fresh_presence() {
                     return Reply::err(&Self::err_presence_required(&ask));
                 }
+                if let Some(err) = self.new_reader_error(&current, &merged) {
+                    return Reply::err(&err);
+                }
                 if let Some(to) = leaves
                     && !self.passphrase_typed_for(to, true)
                 {
@@ -4976,6 +5275,9 @@ impl CommandProcessor {
             "list" if args.is_empty() => {
                 if let Some(locked) = self.lock_error_for(s) {
                     return Reply::err(locked);
+                }
+                if let Some(no) = self.read_refused(s, "replay list", ct) {
+                    return no;
                 }
                 let items = self.d.agent.list_replays();
                 self.audit(s, "replay list", items.len() as i32, "");
@@ -5536,10 +5838,10 @@ impl CommandProcessor {
         }
     }
 
-    fn stream_gate(&self, stream: &PipeStream, caller_key: Option<String>, was_pinned: bool, ct: &CancelToken) {
+    fn stream_gate(&self, stream: &PipeStream, caller: GateSubCaller, ct: &CancelToken) {
         let cts = Arc::new(CancelSource::linked(ct));
         let sub_ct = cts.token();
-        let producer = self.gate_subscribe_stream(caller_key, was_pinned, cts.clone());
+        let producer = self.gate_subscribe_stream(caller, cts.clone());
         let drain_handle = cancel_on_close(stream, &cts);
         producer(&mut |line| {
             if stream.write_line(&line, None, &sub_ct).is_err() {
@@ -5554,10 +5856,10 @@ impl CommandProcessor {
 
     fn gate_subscribe_stream(
         &self,
-        caller_key: Option<String>,
-        was_pinned: bool,
+        caller: GateSubCaller,
         cts: Arc<CancelSource>,
     ) -> StreamProducer {
+        let GateSubCaller { key: caller_key, was_pinned, by_bypass, who } = caller;
         let (tx, rx) = mpsc::sync_channel::<String>(64);
         let sub_ct = cts.token();
         let tx_push = tx.clone();
@@ -5593,8 +5895,11 @@ impl CommandProcessor {
         Box::new(move |emit| {
             let _guards = (event_guard, settings_guard, tx);
             // PRIVACY: panic, purge, gate off, outside off, or blocking/unpinning the caller drop gate subscriptions before the next line.
+            // PRIVACY: a stream that only the bypass let in ends with it.
             let open = || {
                 !sub_ct.is_cancelled()
+                    && (!by_bypass || d_settings_loop.bypass().covers(who.as_ref(), &AskKind::RecallGate).is_some())
+                    && !d_settings_loop.bypass().is_blocked_now(who.as_ref())
                     && gate_sub_epoch.load(Ordering::Acquire) == gate_epoch
                     && gate_sub_allowed(&d_settings_loop.current(), caller_key.as_deref(), was_pinned)
             };
@@ -5649,7 +5954,7 @@ impl CommandProcessor {
                 return Reply::err(Self::ERR_RATE);
             }
             let verb_label = format!("gate {sub}");
-            let (verb_audit, caller_info) = match self.check_outside_caller_info(s, &verb_label) {
+            let (verb_audit, caller_info, by_bypass, who) = match self.check_outside_caller_info(s, &verb_label) {
                 Ok(v) => v,
                 Err(reply) => return reply,
             };
@@ -5711,19 +6016,19 @@ impl CommandProcessor {
                     });
                     self.audit(s, &verb_audit, 1, "");
                     self.note_outside_call(s, &verb_audit, "ok");
+                    let caller = GateSubCaller { key: caller_info.key, was_pinned, by_bypass, who };
                     if s.http {
                         return Reply {
                             line: Envelope::ok_raw(r#"{"subscribed":"gate"}"#),
                             subscribe: Subscription::None,
                             close: false,
                             stream: Some(self.gate_subscribe_stream(
-                                caller_info.key,
-                                was_pinned,
+                                caller,
                                 Arc::new(CancelSource::linked(ct)),
                             )),
                         };
                     }
-                    s.gate_sub_caller = Some((caller_info.key, was_pinned));
+                    s.gate_sub_caller = Some(caller);
                     return Reply {
                         line: Envelope::ok_raw(r#"{"subscribed":"gate"}"#),
                         subscribe: Subscription::Gate,
@@ -6061,7 +6366,7 @@ fn gate_sub_allowed(st: &Settings, caller_key: Option<&str>, was_pinned: bool) -
         return false;
     }
     if let Some(key) = caller_key {
-        if st.gate.outside_blocked.iter().any(|b| b == key) {
+        if st.gate.outside_blocked.iter().any(|b| b == key) || st.ipc.read_blocked.iter().any(|b| b.key == key) {
             return false;
         }
         if was_pinned && !st.gate.outside_clients.iter().any(|c| c == key) {
@@ -6132,6 +6437,12 @@ fn status_for_parts(
     }
     st.unlock_needs = None;
     st.reindex = None;
+    // PRIVACY: other programs do not learn that prompts are skipped now.
+    st.bypass = None;
+    st.bypass_programs = None;
+    if let Some(w) = st.warnings.take() {
+        st.warnings = Some(w.into_iter().filter(|c| c != BYPASS_REPLACED).collect::<Vec<_>>()).filter(|w| !w.is_empty());
+    }
     st.locked = key_locked || !unlocked_for(kind, s, agent);
     if st.locked {
         st.unlocked_until = None;
@@ -6257,6 +6568,7 @@ fn only_unlock_method(root: &Value) -> bool {
 }
 
 pub(crate) mod mcp;
+mod reads;
 pub use mcp::gate_diff;
 
 fn split_verb(line: &str) -> (&str, &str) {

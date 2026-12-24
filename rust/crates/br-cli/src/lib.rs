@@ -8,6 +8,7 @@ use std::io::Write;
 
 use br_contracts::gate_names::{ends_with_json, gate_rule_wire};
 use br_contracts::{Envelope, LineError};
+use br_core::ipc::read_access;
 use br_core::{CancelToken, CliPurge, CliPurgeOptions, PipeClient, PipeConnectResult};
 use br_mcp_clients::{Change, ChangeKind, ClientEnv, ClientKind, EntryState, McpTarget};
 
@@ -127,9 +128,42 @@ pub struct CliEnv<'a, C, ConnFn, PresFn, ReadFn, W1, W2> {
     pub not_answering: PresFn,
     pub interactive: bool,
     pub read_answer: ReadFn,
+    pub wait: &'a dyn Fn() -> bool,
     pub stdout: &'a mut W1,
     pub stderr: &'a mut W2,
     pub _marker: std::marker::PhantomData<C>,
+}
+
+pub const WAIT_TRIES: usize = 60;
+pub const NOTE_WAITING: &str = "BetterRecall is asking you whether this program may read your history. Waiting up to 60 seconds for your answer.";
+
+fn is_pending(response: &str) -> bool {
+    matches!(Envelope::parse(response), Ok((false, _, Some(e))) if e == read_access::ERR_PENDING)
+}
+
+// PRIVACY: the agent decides; this only asks the same question again while the user answers.
+fn request_when_allowed<C: CliConnection, W: Write>(
+    client: &mut C,
+    line: &str,
+    wait: &dyn Fn() -> bool,
+    stderr: &mut W,
+) -> Option<String> {
+    let mut response = client.request(line).ok().flatten()?;
+    if !is_pending(&response) {
+        return Some(response);
+    }
+    let _ = writeln!(stderr, "{NOTE_WAITING}");
+    let _ = stderr.flush();
+    for _ in 0..WAIT_TRIES {
+        if !wait() {
+            break;
+        }
+        response = client.request(line).ok().flatten()?;
+        if !is_pending(&response) {
+            break;
+        }
+    }
+    Some(response)
 }
 
 fn is_stream(line: &str) -> bool {
@@ -195,8 +229,12 @@ where
     }
 
     if purge {
+        let mut early = Some(request_when_allowed(&mut client, &line, env.wait, env.stderr));
         return CliPurge::run(CliPurgeOptions {
-            request: |l: &str| client.request(l).ok().flatten(),
+            request: |l: &str| match early.take() {
+                Some(preview) if l == line => preview,
+                _ => client.request(l).ok().flatten(),
+            },
             preview_line: &line,
             yes,
             interactive: env.interactive,
@@ -206,9 +244,9 @@ where
         });
     }
 
-    let response = match client.request(&line) {
-        Ok(Some(r)) => r,
-        _ => {
+    let response = match request_when_allowed(&mut client, &line, env.wait, env.stderr) {
+        Some(r) => r,
+        None => {
             let _ = writeln!(env.stderr, "{}", CliPurge::LOST);
             return 1;
         }

@@ -242,7 +242,7 @@ pub const LOCAL_AI_ENABLE_TEXT: &str = "Local AI sends your questions and, if yo
 
 pub const MCP_WARNING: &str = "Turning this on lets the connected AI assistant search your history. If the assistant uses a cloud model, it sends the results it reads to its provider. BetterRecall itself does not send them anywhere, but it cannot see what the assistant does with them, so the no-network guarantee is off while this is on.";
 
-pub const IPC_WARNING: &str = "Turning this on lets any program running as you ask BetterRecall about everything you have seen. Malware running as you could then ask questions instead of only stealing an encrypted file. BetterRecall cannot see what a program does with what it reads, so the no-network guarantee is off while this is on. Keep it off unless you need it, and check the audit log.";
+pub const IPC_WARNING: &str = "Turning this on lets any program running as you ask BetterRecall about everything you have seen. BetterRecall asks you before a program reads your history for the first time. Malware running as you could then ask questions instead of only stealing an encrypted file. BetterRecall cannot see what a program does with what it reads, so the no-network guarantee is off while this is on. Keep it off unless you need it, and check the audit log.";
 
 pub const HTTP_ENABLE_TEXT: &str = "Recall Gate rules will be able to send data to the hosts in the allowed hosts list: devices on your home network or servers on the internet.\n\n\
      - BetterRecall's no-network guarantee ends while this is on and a host is allowed.\n\
@@ -265,6 +265,7 @@ pub const HOME_ASSISTANT_ENABLE_TEXT: &str = "Recall Gate rules will be able to 
 
 pub const LOCAL_API_ENABLE_TEXT: &str = "Scripts and tools on this PC will be able to call BetterRecall over HTTP on 127.0.0.1, with an API token.\n\n\
      - Any program on this PC that has the token can check status, search your history and use Recall Gate like other outside programs (allowed programs and rules with outside = true only).\n\
+     - BetterRecall asks you before a program reads your history for the first time.\n\
      - The server listens on 127.0.0.1 only and refuses web pages. BetterRecall cannot see what a program does with what it reads, so the no-network guarantee is off while this is on.\n\
      - The token is shown once when you create it. Only a hash of it is kept, encrypted by Windows for your account.\n\
      - Turn this off to close every connection at once.";
@@ -404,7 +405,7 @@ impl TurnOnWarning {
             Self::Cloud { provider_label } => trf(
                 "This ends the no-network guarantee: BetterRecall will be able to send data to {0} over the internet.\n\n\
                  - Describe sends the image shown in the preview after you press Send. When redaction is on, that is the redacted copy.\n\
-                 - AI Ask sends your question and the chat so far right away. It asks before it sends anything from your captures; with Bypass Permissions on, it asks only for images.\n\
+                 - AI Ask sends your question and the chat so far right away. It asks before it sends anything from your captures; with Bypass permissions on, it does not ask.\n\
                  - AI Rule Assist sends your request and the rule you edit. It shows the exact message the first time and whenever it hid details in it.\n\
                  - {1}'s own privacy terms apply to what you send.\n\
                  - Turn AI Features off to stop all of this.",
@@ -626,7 +627,6 @@ pub struct SettingsShellView {
     focus_handle: FocusHandle,
     last_lang: &'static str,
     _subscriptions: Vec<Subscription>,
-    bypass: crate::views::bypass::BypassFlow,
 }
 
 impl SettingsShellView {
@@ -779,7 +779,6 @@ impl SettingsShellView {
             focus_handle,
             last_lang: crate::i18n::current(),
             _subscriptions: Vec::new(),
-            bypass: crate::views::bypass::BypassFlow::new(window, cx),
             gate_callers: GateCallersReply::default(),
             outside_pending: None,
             outside_undo: None,
@@ -853,16 +852,6 @@ impl SettingsShellView {
                         Some(SettingsDialog::PasswordSet { .. }) => this.submit_new_password(window, cx),
                         _ => {}
                     }
-                }
-            },
-        );
-        view._subscriptions.push(enter);
-        let enter = cx.subscribe_in(
-            &view.bypass.pass_input,
-            window,
-            |this, _state, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
-                    this.confirm_bypass(window, cx);
                 }
             },
         );
@@ -1167,7 +1156,6 @@ impl SettingsShellView {
                 self.dialog_epoch.close();
                 self.reembed_confirmed = None;
             }
-            self.bypass.close(window, cx);
             cx.defer_in(window, |this, window, cx| {
                 this.cancel_outside_presence(window, cx);
                 this.models_view.update(cx, |v, cx| v.cancel_presence(window, cx));
@@ -1228,10 +1216,7 @@ impl SettingsShellView {
         }
         self.cancel_page_presence(window, cx);
         self.clear_unsaved_keys(window, cx);
-        if self.bypass.key.is_some() {
-            self.bypass.close(window, cx);
-            cx.notify();
-        }
+
     }
 
     // PRIVACY: a change that waits for a check on one settings page must not be applied from another page.
@@ -2357,9 +2342,6 @@ impl SettingsShellView {
         let control = self.render_setting_control(d, enabled, t, window, cx);
 
         let mut card = fluent_card(t);
-        if d.key == crate::views::bypass::AI_KEY && get_bool(&self.editor.working, d.key) {
-            card = card.border_color(t.system_critical);
-        }
         if self
             .highlight
             .get()
@@ -2423,21 +2405,8 @@ impl SettingsShellView {
                     .accessible_name(tr(d.label))
                     .disabled(!enabled)
                     .on_off_content(tr("On"), tr("Off"))
-                    .on_toggle(move |next, window, cx| {
+                    .on_toggle(move |next, _, cx| {
                         let _ = weak.update(cx, |this, cx| {
-                            if key == crate::views::bypass::AI_KEY && next {
-                                this.bypass
-                                    .open(crate::views::bypass::AI_KEY, this.agent.as_ref());
-                                this.bypass.focus_first(window, cx);
-                                crate::views::bypass::BypassFlow::refresh_after_open(
-                                    this.agent.clone(),
-                                    |v: &mut Self| &mut v.bypass,
-                                    window,
-                                    cx,
-                                );
-                                cx.notify();
-                                return;
-                            }
                             if key == "gate.enabled" && next && !this.editor.original.gate.enabled {
                                 this.dialog = Some(SettingsDialog::ConfirmGateEnable);
                                 cx.notify();
@@ -4404,20 +4373,6 @@ impl SettingsShellView {
         .inset_0()
     }
 
-    fn confirm_bypass(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        crate::views::bypass::BypassFlow::confirm(
-            |v: &mut Self| &mut v.bypass,
-            self.agent.clone(),
-            |this, fresh, window, cx| {
-                this.rebase_on(fresh, window, cx);
-                (this.on_settings_changed)(window, cx);
-            },
-            self,
-            window,
-            cx,
-        );
-    }
-
     fn turn_on_dialog(&self, w: TurnOnWarning, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         let (key, value) = (w.key(), w.value());
         let ends_guarantee = matches!(w, TurnOnWarning::Cloud { .. });
@@ -5584,7 +5539,7 @@ impl SettingsShellView {
                         "settings-ai-note",
                         InfoBarSeverity::Informational,
                         tr("Sends data off this PC"),
-                        tr("Describe sends an image only after you press Send in its preview. AI Ask sends your questions right away and asks before it sends anything from your captures; with Bypass Permissions on, it asks only for images. AI Rule Assist sends your request and the rule you edit. Each send is listed in the audit log. The provider's own terms and data handling apply."),
+                        tr("Describe sends an image only after you press Send in its preview. AI Ask sends your questions right away and asks before it sends anything from your captures; with Bypass permissions on, it does not ask. AI Rule Assist sends your request and the rule you edit. Each send is listed in the audit log. The provider's own terms and data handling apply."),
                     )
                 }
                 .closable(false)
@@ -5774,6 +5729,9 @@ impl SettingsShellView {
             cards.push(self.render_outside_access_card(t, cx));
         }
         if let Some((_, view)) = self.group_extras.iter().find(|(g, _)| *g == group) {
+            if scroll_key.is_some_and(|k| crate::views::settings_schema::SECTIONS.iter().any(|(s, _)| *s == k)) {
+                scroll_index = Some(cards.len());
+            }
             cards.push(view.clone().into_any_element());
         }
 
@@ -6657,19 +6615,6 @@ impl Render for SettingsShellView {
             })
             .or_else(|| self.os_integrity_view.update(cx, |v, cx| v.render_prompt(&t, window, cx)))
             .or_else(|| {
-                self.bypass.render(
-                    "settings-bypass-dialog",
-                    &t,
-                    window,
-                    cx,
-                    cx.listener(|this, _, window, cx| this.confirm_bypass(window, cx)),
-                    cx.listener(|this, _, window, cx| {
-                        this.bypass.close(window, cx);
-                        cx.notify();
-                    }),
-                )
-            })
-            .or_else(|| {
                 let on_gate = self.active_group == "gate";
                 self.gate_view.update(cx, |v, cx| {
                     v.set_on_page(on_gate);
@@ -6698,7 +6643,6 @@ impl Render for SettingsShellView {
                     dialog: this.dialog.is_some()
                         || this.outside_presence.is_open()
                         || this.os_integrity_view.read(cx).prompt_open()
-                        || this.bypass.key.is_some()
                         || this.gate_view.read(cx).has_dialog(),
                     dropdown: this.open_dropdown.is_some(),
                     overflow: this.overflow_open,
@@ -6717,8 +6661,6 @@ impl Render for SettingsShellView {
                             this.cancel_outside_presence(window, cx);
                         } else if this.os_integrity_view.read(cx).prompt_open() {
                             this.os_integrity_view.update(cx, |v, cx| v.drop_prompts(window, cx));
-                        } else if this.bypass.key.is_some() {
-                            this.bypass.close(window, cx);
                         } else {
                             this.gate_view.update(cx, |v, cx| v.close_dialog(window, cx));
                         }
@@ -7555,7 +7497,7 @@ mod cloud_consent_tests {
         let ai = Settings::default().ai;
         assert!(ai.ask_enabled && ai.rule_assist);
         let text = TurnOnWarning::for_change("ai.enabled", true, &with_provider("claude")).unwrap().message();
-        for name in ["Describe", "AI Ask", "AI Rule Assist", "Bypass Permissions", "Anthropic Claude"] {
+        for name in ["Describe", "AI Ask", "AI Rule Assist", "Bypass permissions", "Anthropic Claude"] {
             assert!(text.contains(name), "{name}: {text}");
         }
         assert!(!text.contains("Nothing is sent"), "{text}");

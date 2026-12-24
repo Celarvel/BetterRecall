@@ -65,6 +65,7 @@ fn usage_on_missing_or_wrong_verb() {
                 read_answer: || None,
                 stdout: &mut out,
                 stderr: &mut err,
+                wait: &|| panic!("nothing to wait for"),
                 _marker: PhantomData,
             },
         );
@@ -118,6 +119,7 @@ fn not_running_and_ipc_off_exit_codes() {
                 read_answer: || None,
                 stdout: &mut out,
                 stderr: &mut err,
+                wait: &|| panic!("nothing to wait for"),
                 _marker: PhantomData,
             },
         );
@@ -146,6 +148,7 @@ fn ok_and_error_envelopes_map_to_exit_0_and_1() {
             read_answer: || None,
             stdout: &mut out,
             stderr: &mut err,
+            wait: &|| panic!("nothing to wait for"),
             _marker: PhantomData,
         },
     );
@@ -172,6 +175,7 @@ fn ok_and_error_envelopes_map_to_exit_0_and_1() {
             read_answer: || None,
             stdout: &mut out,
             stderr: &mut err,
+            wait: &|| panic!("nothing to wait for"),
             _marker: PhantomData,
         },
     );
@@ -202,6 +206,7 @@ fn failed_purge_confirm_prints_hint_to_stderr() {
             read_answer: || None,
             stdout: &mut out,
             stderr: &mut err,
+            wait: &|| panic!("nothing to wait for"),
             _marker: PhantomData,
         },
     );
@@ -228,6 +233,7 @@ fn io_error_or_invalid_json_returns_1() {
             read_answer: || None,
             stdout: &mut out,
             stderr: &mut err,
+            wait: &|| panic!("nothing to wait for"),
             _marker: PhantomData,
         },
     );
@@ -244,6 +250,7 @@ fn io_error_or_invalid_json_returns_1() {
             read_answer: || None,
             stdout: &mut out,
             stderr: &mut err,
+            wait: &|| panic!("nothing to wait for"),
             _marker: PhantomData,
         },
     );
@@ -273,6 +280,7 @@ fn subscribe_streams_until_eof() {
             read_answer: || None,
             stdout: &mut out,
             stderr: &mut err,
+            wait: &|| panic!("nothing to wait for"),
             _marker: PhantomData,
         },
     );
@@ -314,6 +322,7 @@ fn purge_with_yes_and_interactive_prompt_flow() {
             read_answer: || None,
             stdout: &mut out,
             stderr: &mut err,
+            wait: &|| panic!("nothing to wait for"),
             _marker: PhantomData,
         },
     );
@@ -348,6 +357,7 @@ fn purge_with_yes_and_interactive_prompt_flow() {
             read_answer: || Some("no\n".to_string()),
             stdout: &mut out,
             stderr: &mut err,
+            wait: &|| panic!("nothing to wait for"),
             _marker: PhantomData,
         },
     );
@@ -378,6 +388,7 @@ fn purge_with_yes_and_interactive_prompt_flow() {
             read_answer: || Some("yes".to_string()),
             stdout: &mut out,
             stderr: &mut err,
+            wait: &|| panic!("nothing to wait for"),
             _marker: PhantomData,
         },
     );
@@ -589,6 +600,7 @@ fn run_gate(words: &[&str], stream: &[&str]) -> (String, String) {
             read_answer: || None,
             stdout: &mut out,
             stderr: &mut err,
+            wait: &|| panic!("nothing to wait for"),
             _marker: PhantomData,
         },
     );
@@ -642,6 +654,7 @@ fn a_lost_connection_is_said_s21_e16() {
                 read_answer: || None,
                 stdout: &mut out,
                 stderr: &mut err,
+                wait: &|| panic!("nothing to wait for"),
                 _marker: PhantomData,
             },
         );
@@ -649,4 +662,52 @@ fn a_lost_connection_is_said_s21_e16() {
         let err = String::from_utf8(err).unwrap();
         assert!(err.contains(said), "{args:?}: {err}");
     }
+}
+
+const PENDING: &str = r#"{"ok":false,"error":"approval_pending","message":"m"}"#;
+
+fn waited(args: &[&str], replies: Vec<&str>, wait: &dyn Fn() -> bool) -> (i32, String, String, usize) {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let conn = FakeConn::with_replies_and_sent(replies, sent.clone());
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = run_cli(
+        &s(args),
+        CliEnv {
+            connect: || (PipeConnectResult::Ok, Some(conn)),
+            not_answering: || (AgentPresence::ERR_NOT_RUNNING, 2),
+            interactive: false,
+            read_answer: || None,
+            wait,
+            stdout: &mut out,
+            stderr: &mut err,
+            _marker: PhantomData,
+        },
+    );
+    let n = sent.lock().unwrap().len();
+    (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), n)
+}
+
+#[test]
+fn waits_for_the_answer_to_the_read_question() {
+    let _why = br_testwhy::why!("0.8.0 D-26: the agent answers approval_pending at once, so a script that reads the history failed before the user could answer; the command line says so, asks again every second and gives up after 60");
+    let ok = r#"{"ok":true,"data":[]}"#;
+    let (code, out, err, n) = waited(&["ipc", "latest"], vec![PENDING, PENDING, ok], &|| true);
+    assert_eq!((0, ok, 3), (code, out.trim(), n));
+    assert_eq!(1, err.matches("Waiting up to 60 seconds").count(), "{err}");
+
+    let denied = r#"{"ok":false,"error":"approval_denied","message":"m"}"#;
+    let (code, out, _, n) = waited(&["ipc", "latest"], vec![PENDING, denied], &|| true);
+    assert_eq!((1, denied, 2), (code, out.trim(), n));
+
+    let (code, out, _, n) = waited(&["ipc", "latest"], vec![PENDING; 100], &|| true);
+    assert_eq!((1, PENDING, 1 + br_cli::WAIT_TRIES), (code, out.trim(), n));
+    let (code, _, _, n) = waited(&["ipc", "latest"], vec![PENDING; 100], &|| false);
+    assert_eq!((1, 1), (code, n), "Ctrl+C");
+
+    let preview = r#"{"ok":true,"data":{"rows":2,"confirm":"T"}}"#;
+    let done = r#"{"ok":true,"data":{"deleted":2}}"#;
+    let (code, out, _, n) =
+        waited(&["ipc", "purge", "last", "1h", "--yes"], vec![PENDING, preview, done], &|| true);
+    assert_eq!((0, 3), (code, n), "{out}");
+    assert_eq!(1, out.matches("confirm").count(), "{out}");
 }

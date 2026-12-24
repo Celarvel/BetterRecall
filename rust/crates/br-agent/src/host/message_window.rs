@@ -72,6 +72,7 @@ pub enum TrayCommand {
     ModeHigh = 14,
     ModeHighest = 15,
     ModeFullSteam = 16,
+    AskAgain = 17,
 }
 
 impl TrayCommand {
@@ -93,6 +94,7 @@ impl TrayCommand {
             14 => Self::ModeHigh,
             15 => Self::ModeHighest,
             16 => Self::ModeFullSteam,
+            17 => Self::AskAgain,
             _ => return None,
         })
     }
@@ -130,6 +132,7 @@ pub struct MenuStateSnapshot {
     pub perf_mode: String,
     pub on_battery: bool,
     pub has_battery: bool,
+    pub bypass: Option<String>,
     pub panic: String,
 }
 
@@ -768,6 +771,7 @@ fn show_menu(inner: &WindowInner) {
                 perf_mode: "normal".to_string(),
                 on_battery: false,
                 has_battery: false,
+                bypass: None,
                 panic: "Panic: lock and clear memory".to_string(),
             })
     };
@@ -784,6 +788,10 @@ fn show_menu(inner: &WindowInner) {
         }
     };
     append(MF_STRING | MF_GRAYED, TrayCommand::Status as usize, Some(&state.status));
+    if let Some(line) = &state.bypass {
+        append(MF_STRING | MF_GRAYED, TrayCommand::Status as usize, Some(line));
+        append(MF_STRING, TrayCommand::AskAgain as usize, Some("Ask again now"));
+    }
     append(MF_SEPARATOR, 0, None);
     append(MF_STRING, TrayCommand::Search as usize, Some("Search"));
     if state.paused {

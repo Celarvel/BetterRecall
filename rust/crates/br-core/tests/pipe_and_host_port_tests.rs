@@ -82,6 +82,7 @@ fn streams_ui_capture_gate_public_heartbeat_removed_events_and_purge_all_before_
     let store = Arc::new(store_tmp.store.take().unwrap());
     let home = TempHome::new(Some("dpapi"));
     let settings = Arc::new(SettingsStore::load(home.path()));
+    common::a3::let_test_programs_read(&settings);
     assert!(
         settings
             .try_update(&json!({"ipc": {"enabled": true}}))

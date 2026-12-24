@@ -57,6 +57,7 @@ impl CmdFixture {
         let store = Arc::new(t.store.take().unwrap());
         let home = TempHome::new(Some(key_protection));
         let settings = Arc::new(SettingsStore::load(home.path()));
+        common::a3::let_test_programs_read(&settings);
         let s_for_vault = settings.clone();
         let vault = Arc::new(KeyVault::new(
             home.path(),
@@ -1175,22 +1176,6 @@ fn replay_export_marks_export_running_for_auto_update_s3_10() {
         !f.p.is_export_running(),
         "is_export_running must reset to false once replay export finishes"
     );
-}
-
-#[test]
-fn bypass_patch_for_both_audits_both() {
-    let _why = br_testwhy::why!("L3 (3c7ee44, 283a808): enabling both ai and mcp bypassPermissions in one patch wrote only one audit line; must audit both keys (agents.md 5)");
-    let f = CmdFixture::new();
-    let mut ui_s = CmdFixture::ui_sess();
-    assert!(f.call(&mut ui_s, "unlock").0);
-    let (ok, _, err) = f.call(
-        &mut ui_s,
-        r#"settings set {"ai":{"bypassPermissions":true},"mcp":{"bypassPermissions":true}}"#,
-    );
-    assert!(ok, "{err:?}");
-    let verbs: Vec<String> = f.store.read_audit(50).unwrap().into_iter().map(|a| a.verb).collect();
-    assert!(verbs.iter().any(|v| v == "ai bypassPermissions on"), "{verbs:?}");
-    assert!(verbs.iter().any(|v| v == "mcp bypassPermissions on"), "{verbs:?}");
 }
 
 #[test]

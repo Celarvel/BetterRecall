@@ -50,7 +50,9 @@ use crate::views::onboarding::{OnboardingEvent, OnboardingMode, OnboardingView};
 use crate::views::help::{HelpEvent, HelpView};
 use crate::views::home::{HomeAgentCall, HomeCallbacks, home_banners, render_home_page};
 use crate::views::templates::{flush_retired_images, flush_retired_images_later};
+use crate::views::bypass::BypassView;
 use crate::views::mcp::McpView;
+use crate::views::program_access::ProgramAccessView;
 use crate::views::capture_actions::CaptureHost as _;
 use crate::views::player::PlayerView;
 use crate::views::replays::ReplaysView;
@@ -164,6 +166,8 @@ pub struct MainShell {
     player_view: Entity<PlayerView>,
     mcp_view: Entity<McpView>,
     mcp_settings_view: Entity<McpView>,
+    bypass_view: Entity<BypassView>,
+    program_access_view: Entity<ProgramAccessView>,
     gate_main: Entity<crate::views::gate_main::GateMainView>,
     onboarding_view: Entity<OnboardingView>,
     whats_new_checked: bool,
@@ -414,6 +418,8 @@ impl MainShell {
         let diagnostics_view =
             cx.new(|_| crate::views::diagnostics::DiagnosticsView::new(no_shell, agent.clone()));
         let help_view = cx.new(|_| HelpView::new(no_shell));
+        let bypass_view = cx.new(|cx| BypassView::new(agent.clone(), window, cx));
+        let program_access_view = cx.new(|cx| ProgramAccessView::new(agent.clone(), window, cx));
         settings_view.update(cx, |v, _| {
             v.set_page_view("shortcuts", shortcuts_view.clone().into());
             v.set_page_view("bench", bench_view.clone().into());
@@ -427,6 +433,12 @@ impl MainShell {
                 Rc::new(move |cx| arrive_mcp.update(cx, |m, cx| m.refresh(cx))),
             );
             v.set_group_extra("log", diagnostics_view.clone().into());
+            v.set_group_extra("security", bypass_view.clone().into());
+            v.set_group_extra("ipc", program_access_view.clone().into());
+            let arrive_bypass = bypass_view.clone();
+            v.set_page_arrive("security", Rc::new(move |cx| arrive_bypass.update(cx, |b, cx| b.reload(cx))));
+            let arrive_programs = program_access_view.clone();
+            v.set_page_arrive("ipc", Rc::new(move |cx| arrive_programs.update(cx, |p, cx| p.arrive(cx))));
         });
         let _ = assets_dir;
         let onboarding_view = cx.new(|cx| OnboardingView::new(agent.clone(), cx));
@@ -498,6 +510,8 @@ impl MainShell {
                 }
             },
         ));
+        subscriptions.push(cx.observe(&bypass_view, |_, _, cx| cx.notify()));
+        subscriptions.push(cx.observe(&program_access_view, |_, _, cx| cx.notify()));
         subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active()
                 && this.agent.status().warnings.iter().any(|c| border_switch(c).is_some())
@@ -630,6 +644,8 @@ impl MainShell {
             player_view,
             mcp_view,
             mcp_settings_view,
+            bypass_view,
+            program_access_view,
             gate_main,
             onboarding_view,
             whats_new_checked: false,
@@ -937,6 +953,7 @@ impl MainShell {
             self.reload_active_data_page(window, cx);
             if self.active_page == Page::Settings {
                 self.settings_view.update(cx, |v, cx| v.reload_after_unlock(cx));
+                self.program_access_view.update(cx, |v, cx| v.reload(cx));
             }
             self.run_bench_after_unlock(cx);
             self.run_intro_after_unlock(window, cx);
@@ -959,6 +976,25 @@ impl MainShell {
             );
         }
         self.consent_view.update(cx, |v, cx| v.on_lock(window, cx));
+        self.bypass_view.update(cx, |v, cx| v.drop_prompts(window, cx));
+        self.program_access_view.update(cx, |v, cx| {
+            v.drop_prompts(window, cx);
+            v.reload(cx);
+        });
+    }
+
+    fn end_bypass(&mut self, cx: &mut Context<Self>) {
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.bypass_off(&[]) }).await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Err(e) = res {
+                    this.action_bar = Some((InfoBarSeverity::Error, friendly_error_text(e.kind, Some(&e.message))));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     // PRIVACY: a check that is still running when Home is left must not change a switch there.
@@ -1448,6 +1484,12 @@ impl MainShell {
         }
         if !in_settings(page) || self.settings_view.read(cx).route().sub() != Some("mcpTools") {
             self.mcp_settings_view.update(cx, |v, cx| v.drop_prompts(window, cx));
+        }
+        if !in_settings(page) || self.settings_view.read(cx).route().sub() != Some("security") {
+            self.bypass_view.update(cx, |v, cx| v.drop_prompts(window, cx));
+        }
+        if !in_settings(page) || self.settings_view.read(cx).route().sub() != Some("ipc") {
+            self.program_access_view.update(cx, |v, cx| v.drop_prompts(window, cx));
         }
         if page != Page::Mcp {
             self.mcp_view.update(cx, |v, cx| v.drop_prompts(window, cx));
@@ -2274,6 +2316,9 @@ impl Render for MainShell {
                             let agent = this.agent.clone();
                             cx.background_spawn(async move { agent.notice_dismiss("key-protection-dpapi") })
                                 .detach();
+                        } else if code == BYPASS_REPLACED {
+                            let agent = this.agent.clone();
+                            cx.background_spawn(async move { agent.notice_dismiss(BYPASS_REPLACED) }).detach();
                         } else if code.starts_with("privacy-restored:")
                             || code == "privacy-tampered"
                             || code.starts_with("privacy-tampered:")
@@ -2340,6 +2385,14 @@ impl Render for MainShell {
                             tr("Performance settings"),
                             cx.listener(|this, _, window, cx| {
                                 this.navigate(Page::Settings, Some("performance".to_string()), window, cx);
+                            }),
+                        );
+                    }
+                    if w.code == BYPASS_REPLACED {
+                        bar = bar.action(
+                            tr("Open settings"),
+                            cx.listener(|this, _, window, cx| {
+                                this.navigate(Page::Settings, Some("security.bypass".to_string()), window, cx);
                             }),
                         );
                     }
@@ -2578,6 +2631,11 @@ impl Render for MainShell {
             shell_settings.inference.fake,
             br_core::install_integrity::is_release_build(),
         );
+        let bypass_banner = if is_offline {
+            None
+        } else {
+            crate::views::bypass::banner_message(&st.bypass, &st.bypass_programs, self.agent.now())
+        };
         let folded = self.banners_folded;
         let page_area = div()
             .flex_1()
@@ -2645,6 +2703,35 @@ impl Render for MainShell {
                         .flex_shrink_0()
                         .when(folded, |d| d.pt(px(0.0)).h_0().overflow_hidden())
                         .child(bar.closable(false).available_width(bar_avail_w)),
+                )
+            })
+            .when_some(bypass_banner, |d, text| {
+                d.child(
+                    div()
+                        .pt(px(9.0))
+                        .px(px(24.0))
+                        .flex_shrink_0()
+                        .when(folded, |d| d.pt(px(0.0)).h_0().overflow_hidden())
+                        .child(
+                            FluentInfoBar::new(
+                                "main-bypass-bar",
+                                InfoBarSeverity::Error,
+                                tr("BetterRecall runs without asking"),
+                                text,
+                            )
+                            .closable(false)
+                            .available_width(bar_avail_w)
+                            .action(
+                                tr("Ask again now"),
+                                cx.listener(|this, _, _, cx| this.end_bypass(cx)),
+                            )
+                            .secondary_action(
+                                tr("Open settings"),
+                                cx.listener(|this, _, window, cx| {
+                                    this.navigate(Page::Settings, Some("security.bypass".to_string()), window, cx);
+                                }),
+                            ),
+                        ),
                 )
             })
             .when(fake_banner, |d| {
@@ -2784,6 +2871,8 @@ impl Render for MainShell {
                 ),
                 |d, dlg| d.child(dlg),
             )
+            .children(self.bypass_view.update(cx, |v, cx| v.render_dialogs(&t, window, cx)))
+            .children(self.program_access_view.update(cx, |v, cx| v.render_dialogs(&t, window, cx)))
             .when(self.reset_confirm_open, |d| {
                 d.child(crate::motion::fade_in(
                     self.modal_keys(
@@ -3261,6 +3350,7 @@ pub struct WarningBanner {
     pub closable: bool,
 }
 
+const BYPASS_REPLACED: &str = "bypass-replaced";
 const CLOSED_WARNING_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn update_closed_warnings(
@@ -3514,6 +3604,12 @@ pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
                 tr("The TPM can no longer unlock your data key").to_string(),
                 tr("The key is still in memory, so nothing is lost yet. Protect it with a passphrase now; after a restart the history may not open otherwise.").to_string(),
                 true,
+                false,
+            ),
+            BYPASS_REPLACED => (
+                tr("The old Bypass switch is gone").to_string(),
+                tr("It was on in an earlier version. Bypass permissions in Settings > Privacy & Security > Security replaces it. It is off, so BetterRecall asks again. There you choose what may run without asking and for how long.").to_string(),
+                false,
                 false,
             ),
             "key-protection-dpapi" => (
