@@ -981,7 +981,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "ui.language", group: "appearance", kind: SettingKind::Choice,
         label: "Language",
-        description: Some("Language of the BetterRecall windows. Dates, times and numbers follow the Windows Regional Format. The installer stays in English."),
+        description: Some("Language of the BetterRecall windows. Dates, times and numbers follow the Windows Regional Format."),
         min: None, max: None, choices: CHOICES_LANGUAGE, warning: None, enabled_when: None,
     },
     SettingDescriptor {

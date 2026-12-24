@@ -942,7 +942,7 @@
 "Label results below this score as weak matches (0 turns it off)",
 "Language",
 "Language of the BetterRecall windows.",
-"Language of the BetterRecall windows. Dates, times and numbers follow the Windows Regional Format. The installer stays in English.",
+"Language of the BetterRecall windows. Dates, times and numbers follow the Windows Regional Format.",
 "Language, theme, accent color, startup",
 "Languages",
 "Laptop without a graphics card",

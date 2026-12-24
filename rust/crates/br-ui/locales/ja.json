@@ -942,7 +942,7 @@
  "Label results below this score as weak matches (0 turns it off)": "このスコア未満の結果を「弱い一致」として表示 (0 で無効)",
  "Language": "言語",
  "Language of the BetterRecall windows.": "BetterRecall ウィンドウの表示言語。",
- "Language of the BetterRecall windows. Dates, times and numbers follow the Windows Regional Format. The installer stays in English.": "BetterRecall ウィンドウの表示言語です。日付・時刻・数値は Windows の地域形式に従います。インストーラーは英語のままです。",
+ "Language of the BetterRecall windows. Dates, times and numbers follow the Windows Regional Format.": "BetterRecall ウィンドウの表示言語です。日付・時刻・数値は Windows の地域形式に従います。",
  "Language, theme, accent color, startup": "言語、テーマ、アクセント カラー、スタートアップ",
  "Languages": "言語",
  "Laptop without a graphics card": "グラフィック カード非搭載のノート PC",

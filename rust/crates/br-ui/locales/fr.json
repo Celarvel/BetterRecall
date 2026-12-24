@@ -942,7 +942,7 @@
  "Label results below this score as weak matches (0 turns it off)": "Marquer sous ce score comme correspondance faible (0 = désactivé)",
  "Language": "Langue",
  "Language of the BetterRecall windows.": "Langue des fenêtres de BetterRecall.",
- "Language of the BetterRecall windows. Dates, times and numbers follow the Windows Regional Format. The installer stays in English.": "Langue des fenêtres BetterRecall. Les dates, heures et nombres suivent le format régional Windows. L'installateur reste en anglais.",
+ "Language of the BetterRecall windows. Dates, times and numbers follow the Windows Regional Format.": "Langue des fenêtres BetterRecall. Les dates, heures et nombres suivent le format régional Windows.",
  "Language, theme, accent color, startup": "Langue, thème, couleur d'accentuation, démarrage",
  "Languages": "Langues",
  "Laptop without a graphics card": "PC portable sans GPU",

@@ -942,7 +942,7 @@
  "Label results below this score as weak matches (0 turns it off)": "이 점수 미만 결과를 약한 일치로 표시 (0은 끄기)",
  "Language": "언어",
  "Language of the BetterRecall windows.": "BetterRecall 창의 표시 언어입니다.",
- "Language of the BetterRecall windows. Dates, times and numbers follow the Windows Regional Format. The installer stays in English.": "BetterRecall 창 언어입니다. 날짜, 시간, 숫자는 Windows 국가 또는 지역 형식을 따릅니다. 설치 프로그램은 영어로 유지됩니다.",
+ "Language of the BetterRecall windows. Dates, times and numbers follow the Windows Regional Format.": "BetterRecall 창 언어입니다. 날짜, 시간, 숫자는 Windows 국가 또는 지역 형식을 따릅니다.",
  "Language, theme, accent color, startup": "언어, 테마, 강조 색, 시작",
  "Languages": "언어",
  "Laptop without a graphics card": "그래픽 카드 없는 노트북",

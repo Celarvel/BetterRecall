@@ -942,7 +942,7 @@
  "Label results below this score as weak matches (0 turns it off)": "低于此分数的结果标记为弱匹配 (0 表示关闭)",
  "Language": "语言",
  "Language of the BetterRecall windows.": "BetterRecall 窗口的显示语言。",
- "Language of the BetterRecall windows. Dates, times and numbers follow the Windows Regional Format. The installer stays in English.": "BetterRecall 窗口的语言。日期、时间和数字遵循 Windows 区域格式。安装程序保持英文。",
+ "Language of the BetterRecall windows. Dates, times and numbers follow the Windows Regional Format.": "BetterRecall 窗口的语言。日期、时间和数字遵循 Windows 区域格式。",
  "Language, theme, accent color, startup": "语言、主题、强调色、启动",
  "Languages": "语言",
  "Laptop without a graphics card": "无独显笔记本电脑",
