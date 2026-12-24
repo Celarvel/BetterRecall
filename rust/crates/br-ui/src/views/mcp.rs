@@ -1535,7 +1535,7 @@ mod tests {
         m.tools.insert("lock".into(), false);
         assert_eq!("Choose which tools AI clients can use. 9 of 26 on.", tools_summary(&m));
         let cap = |n| tool_caption(br_contracts::mcp_tools::mcp_tool(n).unwrap());
-        assert_eq!("search_history", cap("search_history"));
+        assert_eq!("search_history: asks once", cap("search_history"));
         assert_eq!("save_replay: asks until you choose Always", cap("save_replay"));
         assert_eq!("get_images: asks every time, or allow for 15 minutes", cap("get_images"));
         assert_eq!("change_settings: asks every time", cap("change_settings"));
