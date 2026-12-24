@@ -289,8 +289,9 @@ Decisions of the user (D-24 to D-34), and a check of features that contradict ea
 
 ## Checked
 
-- Code: `7b19cb10`; later commits change docs only.
-- Full run at `86001547` (same code): 3208 passed, 0 failed, 23 ignored; clippy clean; conformance 45 passed, 0 failed. `ocr_slower_than_the_timeout_gets_a_longer_wait_and_keyframes_are_kept` failed once under full load and passed alone.
+- Code: `1760db32`; later commits change tests and docs only.
+- Full run at `1760db32`: 3295 passed, 5 failed, 23 ignored; clippy clean. The 5 are conformance tests that read from outside and now need an approval; adapted in `daf7a9eb`, conformance 45 passed, 0 failed.
+- Full run at `86001547` (before bypass and read approval): 3208 passed, 0 failed, 23 ignored; clippy clean; conformance 45 passed, 0 failed. `ocr_slower_than_the_timeout_gets_a_longer_wait_and_keyframes_are_kept` failed once under full load and passed alone.
 - The three fixes of the last Optiplex round of 0.7.1 are in: `3d60931e` (time asleep is not reading time), `3cb26835` `9aa3b2c1` (known password boxes stay after a failed search), `88b6403a` (free space of the data folder). Not checked on a PC yet.
 - Optiplex, `c49f5f25`: update from 0.7.1 with 586 captures and all settings kept, F1, F3, F6, black cover after a start, 150 % and 200 % scaling, no network, sleep, hibernate, clock and time zone changes, nearly full drive. No high or medium fault.
 - Windows Sandbox, `c49f5f25`, Lite: real update 0.7.1 to 0.8.0, silent, in the Setup window and with the window closed before: the window came back each time. Lite to Full with "Install models later" downloaded nothing. Panic key, then unlock with the password: 10 of 10.
