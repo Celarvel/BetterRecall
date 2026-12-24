@@ -4617,7 +4617,7 @@ impl SettingsShellView {
                         cx,
                     ))
                     .when_some(error.clone(), |col, e| {
-                        col.child(caption(e).text_color(t.system_critical))
+                        col.child(crate::fluent::controls::dialog_error(e, t))
                     })
                     .into_any_element();
 
@@ -4656,7 +4656,7 @@ impl SettingsShellView {
                         cx,
                     ))
                     .when_some(error.clone(), |col, e| {
-                        col.child(caption(e).text_color(t.system_critical))
+                        col.child(crate::fluent::controls::dialog_error(e, t))
                     })
                     .into_any_element();
 
@@ -4712,7 +4712,7 @@ impl SettingsShellView {
                         cx,
                     ))
                     .when_some(error.clone(), |col, e| {
-                        col.child(caption(e).text_color(t.system_critical))
+                        col.child(crate::fluent::controls::dialog_error(e, t))
                     })
                     .into_any_element();
                 Some(render_content_dialog_async(
@@ -4806,7 +4806,7 @@ impl SettingsShellView {
                             .text_color(t.text_primary),
                     )
                     .when_some(error.clone(), |col, e| {
-                        col.child(caption(e).text_color(t.system_critical))
+                        col.child(crate::fluent::controls::dialog_error(e, t))
                     })
                     .into_any_element();
                 Some(render_content_dialog_async(
@@ -4863,7 +4863,7 @@ impl SettingsShellView {
                         cx,
                     ))
                     .when_some(error.clone(), |col, e| {
-                        col.child(caption(e).text_color(t.system_critical))
+                        col.child(crate::fluent::controls::dialog_error(e, t))
                     })
                     .into_any_element();
 

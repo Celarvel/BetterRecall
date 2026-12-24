@@ -24,7 +24,7 @@ use crate::fluent::controls::{
     render_fluent_text_box,
 };
 use crate::fluent::tokens::FluentTheme;
-use crate::fluent::typography::{body, body_strong, caption, title};
+use crate::fluent::typography::{body, body_strong, title};
 use crate::i18n::tr;
 use crate::mock::{
     AgentApi, AgentError, EffectiveUnlockMode, effective_unlock_mode, friendly_error_text,
@@ -494,7 +494,7 @@ impl Render for ConsentView {
                             cx,
                         ))
                         .when_some(dlg_err, |col, e| {
-                            col.child(caption(e).text_color(t.system_critical))
+                            col.child(crate::fluent::controls::dialog_error(e, &t))
                         })
                         .into_any_element();
                     root.child(render_content_dialog_async(
