@@ -11,7 +11,7 @@ use br_contracts::OcrLine;
 use crate::inference::{DeviceInfo, DeviceKind, HostTensor, IInferenceBackend, IInferenceSession};
 use crate::models::image_pipeline::{ImagePipeline, RgbImage};
 use crate::models::manifest::{ModelManifest, OcrDetSpec, OcrRecSpec};
-use crate::models::ocr::ocr_math::{OcrMath, TextBox};
+use crate::models::ocr::ocr_math::{OcrMath, PartRead, TextBox};
 use crate::protocol::WorkerError;
 
 struct Recogniser {
@@ -113,6 +113,7 @@ pub struct PaddleOcr {
 impl PaddleOcr {
     pub const BATCH: usize = 8;
     pub const WIDTH_STEP: i32 = 64;
+    pub const MAX_WIDTH: i32 = 3200;
 
     pub fn new(
         backend: Arc<dyn IInferenceBackend>,
@@ -292,6 +293,13 @@ impl PaddleOcr {
     }
 }
 
+struct Piece {
+    crop: usize,
+    part: usize,
+    x: i32,
+    w: i32,
+}
+
 fn recognise_with(
     r: &mut Recogniser,
     device: &DeviceInfo,
@@ -301,23 +309,44 @@ fn recognise_with(
 ) -> Result<Vec<Option<OcrLine>>, WorkerError> {
     let height = r.spec.height;
     let mut result: Vec<Option<OcrLine>> = vec![None; crops.len()];
-    let mut order: Vec<usize> = (0..crops.len()).collect();
-    order.sort_by(|&a, &b| {
-        let ra = crops[a].width as f64 / crops[a].height as f64;
-        let rb = crops[b].width as f64 / crops[b].height as f64;
+    let mut split: HashMap<usize, Vec<Option<PartRead>>> = HashMap::new();
+    let mut order: Vec<Piece> = Vec::with_capacity(crops.len());
+    let mut long: Vec<Piece> = Vec::new();
+    for (i, c) in crops.iter().enumerate() {
+        let parts = OcrMath::rec_parts(c.width, c.height, height, PaddleOcr::MAX_WIDTH);
+        if parts.len() > 1 {
+            split.insert(i, vec![None; parts.len()]);
+            long.extend(parts.into_iter().enumerate().map(|(part, (x, w))| Piece { crop: i, part, x, w }));
+        } else {
+            order.push(Piece { crop: i, part: 0, x: 0, w: c.width });
+        }
+    }
+    let by_ratio = |a: &Piece, b: &Piece| {
+        let ra = a.w as f64 / crops[a.crop].height as f64;
+        let rb = b.w as f64 / crops[b.crop].height as f64;
         ra.total_cmp(&rb)
-    });
+    };
+    order.sort_by(by_ratio);
+    long.sort_by(by_ratio);
+    let whole_end = order.len().next_multiple_of(PaddleOcr::BATCH).min(crops.len());
+    order.extend(long);
+    let (head, tail) = order.split_at(whole_end);
 
-    for chunk in order.chunks(PaddleOcr::BATCH) {
+    for chunk in head.chunks(PaddleOcr::BATCH).chain(tail.chunks(PaddleOcr::BATCH)) {
         let widths: Vec<i32> = chunk
             .iter()
-            .map(|&i| OcrMath::rec_width(crops[i].width, crops[i].height, height, 3200))
+            .map(|p| OcrMath::rec_width(p.w, crops[p.crop].height, height, PaddleOcr::MAX_WIDTH))
             .collect();
-        let max_w = *widths.iter().max().unwrap_or(&8);
+        let is_part = |p: &Piece| split.contains_key(&p.crop);
+        let max_w = if chunk.last().is_some_and(is_part) && !is_part(&chunk[0]) {
+            PaddleOcr::MAX_WIDTH
+        } else {
+            *widths.iter().max().unwrap_or(&8)
+        };
         let width = if fixed_shapes {
             OcrMath::rec_bucket_in(max_w, &OcrMath::REC_BUCKETS_ACCEL)
         } else {
-            3200.min(((max_w + PaddleOcr::WIDTH_STEP - 1) / PaddleOcr::WIDTH_STEP) * PaddleOcr::WIDTH_STEP)
+            PaddleOcr::MAX_WIDTH.min(((max_w + PaddleOcr::WIDTH_STEP - 1) / PaddleOcr::WIDTH_STEP) * PaddleOcr::WIDTH_STEP)
         };
         let n = if fixed_shapes {
             PaddleOcr::BATCH
@@ -328,8 +357,16 @@ fn recognise_with(
             chunk
                 .iter()
                 .enumerate()
-                .map(|(k, &i)| ImagePipeline::resize(&crops[i], widths[k].min(width), height, "bilinear"))
-                .collect::<Vec<RgbImage>>(),
+                .map(|(k, p)| {
+                    let whole = &crops[p.crop];
+                    let to = widths[k].min(width);
+                    if p.w == whole.width {
+                        return Ok(ImagePipeline::resize(whole, to, height, "bilinear"));
+                    }
+                    let part = crate::ZeroOnDrop::new(ImagePipeline::crop(whole, p.x, 0, p.w, whole.height)?);
+                    Ok(ImagePipeline::resize(&part, to, height, "bilinear"))
+                })
+                .collect::<Result<Vec<RgbImage>, WorkerError>>()?,
         );
         let mut tensor =
             crate::ZeroOnDrop::new(OcrMath::rec_tensor(&resized, height, width, n)?);
@@ -356,7 +393,8 @@ fn recognise_with(
                 )));
             }
             let row_elems = steps * classes;
-            for (k, &orig_idx) in chunk.iter().enumerate() {
+            for (k, piece) in chunk.iter().enumerate() {
+                let orig_idx = piece.crop;
                 let start = k * row_elems;
                 let probs = floats
                     .get(start..start + row_elems)
@@ -369,6 +407,11 @@ fn recognise_with(
                     )));
                 }
                 if ctc.text.is_empty() {
+                    continue;
+                }
+                if let Some(parts) = split.get_mut(&orig_idx) {
+                    parts[piece.part] =
+                        Some(OcrMath::part_read(&ctc, steps, width, resized[k].width, piece.x, piece.w));
                     continue;
                 }
                 let b = boxes[orig_idx];
@@ -386,6 +429,14 @@ fn recognise_with(
             }
             Ok(())
         })?;
+    }
+    for (i, parts) in split {
+        let parts: Vec<PartRead> = parts.into_iter().flatten().collect();
+        let b = boxes[i];
+        let (text, confidence, cuts) = OcrMath::join_parts(&parts, b.x, b.w, b.h);
+        if !text.is_empty() {
+            result[i] = Some(OcrLine { text, x: b.x, y: b.y, w: b.w, h: b.h, confidence, cuts, entities: None });
+        }
     }
     Ok(result)
 }

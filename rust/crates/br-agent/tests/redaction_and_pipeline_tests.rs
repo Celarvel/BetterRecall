@@ -331,15 +331,43 @@ fn boxes_cover_the_first_character_next_to_a_narrow_neighbour() {
 }
 
 #[test]
-fn boxes_reach_further_on_lines_squeezed_for_reading() {
-    let _why = br_testwhy::why!("O-BAR Y1: a line longer than 3200 px at 48 px height is squeezed before it is read, so its cuts are late by that factor too and part of the first character stayed visible; the reach grows with the squeeze");
-    for (w, h, squeezed_h) in [(1900, 20, 28), (3800, 24, 57), (600, 20, 20)] {
-        let left = w / 2;
-        let near = left + (squeezed_h * 35 + 99) / 100;
-        let line = late_line("a bc d", w, h, vec![0, left - h, near, left + 60, left + 90, left + 120, w]);
-        let b = Redactor::span_box(&line, 2, 4);
-        assert!(b.x <= left, "{w}x{h}: {b:?}");
-        assert!(b.x >= left - Redactor::PAD, "{w}x{h}: no further than needed, {b:?}");
+fn numbers_with_a_long_dash_are_found_and_ranges_are_not() {
+    let _why = br_testwhy::why!("O-DASH: text recognition reads some hyphens as longer dashes, so a card number, social security number, id or birth date written with hyphens got no black bar; a long dash between two digits now counts as a hyphen, ranges of years, times and amounts stay readable and a number found without that stays found (D1)");
+    let d = RedactionOptions::from_privacy(&PrivacySettings::default());
+    let read = |t: &str| Redactor::apply(&[ocr_line(t, 0, 0, 20, None)], &[], d, "").text;
+    for dash in ['\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}', '\u{FE63}', '\u{FF0D}'] {
+        for (t, want) in [
+            ("pay 5336~6342-7540~1271 now", "pay now"),
+            ("pay 5336~6342~7540~1271 now", "pay now"),
+            ("by 259~93-4545 from", "by from"),
+            ("ID number: 12~3456~789 ok", "ID number: ok"),
+            ("Date of birth: 12~03~1991 ok", "Date of birth: ok"),
+        ] {
+            assert_eq!(want, read(&t.replace('~', &dash.to_string())), "{dash:?} {t}");
+        }
+        for t in [
+            "open 2020~2024 and 2021~2023",
+            "from 10:00~12:30 and 14~16",
+            "years 2018~2019 2019~2028",
+            "pay 4539~5781~2046~9984 now",
+            "costs 3000~3500 4000~4502 each",
+            "sums 2000000~3000003 total",
+            "passport valid 2020~2030",
+            "ask~uncharacteristically long words",
+            "pages 100~120, 5~6",
+        ] {
+            let t = t.replace('~', &dash.to_string());
+            assert_eq!(t, read(&t), "{dash:?}");
+        }
+        for (t, want) in [
+            ("4111 1111 1111 1111~3", "~3"),
+            ("4111 1111 1111 1111~18", "~18"),
+            ("26~4111 1111 1111 1111", "26~"),
+            ("Date of birth: 5~12-03-1991", "Date of birth:"),
+        ] {
+            let read = read(&t.replace('~', &dash.to_string()));
+            assert_eq!(want.replace('~', &dash.to_string()), read, "{dash:?} {t}: found before, still found");
+        }
     }
 }
 
