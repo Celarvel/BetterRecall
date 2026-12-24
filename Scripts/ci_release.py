@@ -20,7 +20,7 @@ seal       runs on OUT\layout and OUT\tools from `build_installer.py --ci-stage 
            signed the layout binaries): adds the stub as BetterRecall-Setup.exe, writes the unsigned
            integrity.json and OUT\build-info.json.
 pack       copies the release-key signature in, checks it and the layout against the trust chain, packs the
-           installer and writes its notices.
+           installer, writes its notices and notes the CRC, size and PDB of every packed exe in build-info.json.
 update     writes the unsigned update.json for the packed installer.
 release-flags  runs COMMAND with the compiler flags of a release build (build_env.shipped_env), so the conformance
            layout and its tests reuse the crates of the release build instead of compiling them all again.
@@ -37,10 +37,12 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "Scripts"))
+from common import sha256_file  # noqa: E402
 
 TEST_TRUST = ROOT / "ci" / "test-trust"
 PINS = ROOT / "ci" / "trust-pins.json"
@@ -60,14 +62,6 @@ def run(cmd: list[str]) -> None:
     r = subprocess.run(cmd, env=env)
     if r.returncode != 0:
         raise SystemExit(f"ci_release: failed ({r.returncode}): {cmd[0]}")
-
-
-def sha256_file(p: Path) -> str:
-    h = hashlib.sha256()
-    with open(p, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def read_version() -> str:
@@ -190,6 +184,20 @@ def cmd_seal(a: argparse.Namespace) -> None:
     print(f"ci_release: sealed {version}: integrity.json {info['integritySha256']}")
 
 
+def exe_records(layout: Path) -> dict[str, dict]:
+    import symbolize_crash as sc
+    records = {}
+    for p in sorted(layout.rglob("*.exe")):
+        if p.name == SETUP_EXE:
+            continue
+        data = p.read_bytes()
+        found = sc.codeview_of(data)
+        records[p.relative_to(layout).as_posix()] = {
+            "crc32": zlib.crc32(data), "size": len(data),
+            "guid": str(found[0]) if found else "", "pdb": found[2] if found else ""}
+    return records
+
+
 def cmd_pack(a: argparse.Namespace) -> None:
     out = Path(a.out).resolve()
     layout = out / "layout"
@@ -212,6 +220,8 @@ def cmd_pack(a: argparse.Namespace) -> None:
     setup_out = out / f"BetterRecall-Setup-{version}.exe"
     run([str(sign), "pack", "--stub", str(stub), "--layout", str(layout), "--version", version,
          "--out", str(setup_out), "--trust", str(trust)])
+    info["exes"] = exe_records(layout)
+    (out / "build-info.json").write_text(json.dumps(info, indent=1) + "\n", encoding="utf-8")
     import release_layout
     release_layout.write_installer_notices(out / f"BetterRecall-Setup-{version}.notices.txt")
     print(f"ci_release: packed {setup_out.name}, {setup_out.stat().st_size} bytes, sha256 {sha256_file(setup_out)}")

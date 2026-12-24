@@ -51,6 +51,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "Scripts"))
 import release_keys as rk  # noqa: E402
+from common import sha256_file  # noqa: E402
 
 REPO = "Celarvel/BetterRecall"
 BUILD_WORKFLOW = ".github/workflows/release-build.yml"
@@ -72,14 +73,6 @@ def sh(cmd: list[str], capture: bool = True, cwd: Path | None = None) -> str:
         err = (r.stderr or "").strip() if capture else ""
         raise SystemExit(f"ci_sign: failed ({r.returncode}): {' '.join(cmd[:4])} ... {err}")
     return (r.stdout or "").strip() if capture else ""
-
-
-def sha256_file(p: Path) -> str:
-    h = hashlib.sha256()
-    with open(p, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def job_ok(run_id: str, job: str) -> bool:
@@ -308,16 +301,23 @@ def cmd_seal(a: argparse.Namespace) -> str:
     return start_pack(kind, branch, before, pushed_now=True)
 
 
-def symbol_problems(setup: Path, symbols: Path) -> list[str]:
+def symbol_problems(setup: Path, symbols: Path, exes: dict[str, dict]) -> list[str]:
+    """The payload is packed with zstd, which Python 3.12 cannot unpack: the CRC and size in the zip directory show
+    that `exes` (written by ci_release.py pack) describes the exes in this installer."""
     import zipfile
     import symbolize_crash as sc
     with zipfile.ZipFile(setup) as z:
-        shipped = {n: sc.codeview_of(z.read(n)) for n in z.namelist() if n.lower().endswith(".exe")}
-    shipped[setup.name] = sc.codeview(setup)
-    problems = []
-    for name, found in shipped.items():
-        pdb = symbols / found[2] if found else None
-        if pdb is None or not pdb.is_file() or sc.pdb_guid(pdb) != found[0]:
+        packed = {i.filename: (i.CRC, i.file_size) for i in z.infolist() if i.filename.lower().endswith(".exe")}
+    problems = [f"{n}: build-info.json does not describe the exe in {setup.name}" for n in sorted(packed.keys() | exes.keys())
+                if n not in exes or packed.get(n) != (exes[n].get("crc32"), exes[n].get("size"))]
+    stub = sc.codeview(setup)
+    shipped = {n: (e.get("guid"), e.get("pdb")) for n, e in exes.items() if e.get("pdb")}
+    if stub:
+        shipped[setup.name] = (str(stub[0]), stub[2])
+    for name in [*exes, setup.name]:
+        found = shipped.get(name)
+        pdb = symbols / Path(found[1]).name if found else None
+        if pdb is None or not pdb.is_file() or str(sc.pdb_guid(pdb)) != found[0]:
             problems.append(f"{name}: {'no PDB name in the exe' if not found else f'{pdb.name} missing or of another build'}")
     return problems
 
@@ -355,7 +355,7 @@ def cmd_update(a: argparse.Namespace) -> None:
     built_by = str(info["buildRunId"])
     run_info(built_by, BUILD_WORKFLOW)
     symbols = download(built_by, "symbols", TMP / f"symbols-{built_by}")
-    problems = symbol_problems(setup, symbols)
+    problems = symbol_problems(setup, symbols, info.get("exes") or {})
     if problems:
         raise SystemExit("ci_sign: the symbols of the release-build run do not match the installer:\n  "
                          + "\n  ".join(problems))
@@ -565,6 +565,36 @@ def _self_test() -> None:
                 "CI review 2026-12-22: a trust file missing from the pins (a revoked key) went unnoticed"
         finally:
             g["PINS"] = real
+        import uuid
+        import zipfile
+        import build_installer as bi
+        import ci_release
+        layout, symbols, setup = Path(td, "layout"), Path(td, "symbols"), Path(td, "Setup.exe")
+        guids = {"a.exe": uuid.uuid4(), "worker/b.exe": uuid.uuid4(), setup.name: uuid.uuid4()}
+        symbols.mkdir()
+        (layout / "worker").mkdir(parents=True)
+        for n, guid in guids.items():
+            pdb = Path(n).stem + ".pdb"
+            exe = b"MZ..RSDS" + guid.bytes_le + b"\x01\0\0\0" + pdb.encode() + b"\0"
+            (setup if n == setup.name else layout / n).write_bytes(exe)
+            bi._write_test_pdb(symbols / pdb, guid)
+        with zipfile.ZipFile(setup, "a") as z:
+            for n in ("a.exe", "worker/b.exe"):
+                z.write(layout / n, n)
+        data = setup.read_bytes()
+        at = data.index(b"PK\x01\x02")
+        setup.write_bytes(data[:at] + data[at:].replace(b"PK\x01\x02\x14\x03\x14\0\0\0\0\0", b"PK\x01\x02\x3f\x03\x3f\0\0\0\x5d\0")
+                          .replace(b"PK\x01\x02\x14\0\x14\0\0\0\0\0", b"PK\x01\x02\x3f\0\x3f\0\0\0\x5d\0"))
+        with zipfile.ZipFile(setup) as z:
+            assert {i.compress_type for i in z.infolist()} == {93}, "the test installer is marked as zstd"
+        exes = ci_release.exe_records(layout)
+        assert symbol_problems(setup, symbols, exes) == [], \
+            "0.8.0 merge: Setup payloads are zstd since 0.8.0, and the symbol check could not read the exes in them"
+        assert len(symbol_problems(setup, symbols, {})) == 2, symbol_problems(setup, symbols, {})
+        wrong = {**exes, "a.exe": {**exes["a.exe"], "crc32": 1}}
+        assert "does not describe" in symbol_problems(setup, symbols, wrong)[0]
+        bi._write_test_pdb(symbols / "b.pdb", uuid.uuid4())
+        assert symbol_problems(setup, symbols, exes) == ["worker/b.exe: b.pdb missing or of another build"]
     print("ci_sign self-test ok")
 
 
