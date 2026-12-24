@@ -288,6 +288,7 @@ pub struct FakeAgent {
     pub unlocked: AtomicBool,
     pub audio_models: AtomicBool,
     pub user_locked: AtomicBool,
+    pub panic_paused: AtomicBool,
     pub pipes_unlocked: Mutex<Option<bool>>,
     pub presence: Mutex<Vec<String>>,
     pub unlock_result: AtomicBool,
@@ -340,6 +341,7 @@ impl FakeAgent {
             unlocked: AtomicBool::new(true),
             audio_models: AtomicBool::new(true),
             user_locked: AtomicBool::new(false),
+            panic_paused: AtomicBool::new(false),
             pipes_unlocked: Mutex::new(None),
             presence: Mutex::new(Vec::new()),
             unlock_result: AtomicBool::new(true),
@@ -478,6 +480,10 @@ impl AgentControl for FakeAgent {
 
     fn audio_models_ready(&self) -> bool {
         self.audio_models.load(Ordering::Acquire)
+    }
+
+    fn is_panic_paused(&self) -> bool {
+        self.panic_paused.load(Ordering::Acquire)
     }
 
     fn is_user_locked(&self) -> bool {

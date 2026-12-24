@@ -88,6 +88,28 @@ fn make_agent(dir: &TempDir) -> (Arc<CoreHost>, Arc<AgentHost>, Arc<CommandProce
 }
 
 #[test]
+fn resume_after_the_panic_key_says_that_it_needs_an_unlock() {
+    let _why = br_testwhy::why!("F6 0.8.0 Lite sandbox: 'betterrecall ipc resume' after the panic key answered ok with exit code 0 although BetterRecall stayed paused and locked");
+    let dir = TempDir::new("panic-resume");
+    let (core, agent, proc) = make_agent(&dir);
+    assert_eq!(None, core.settings().try_update(&json!({"ipc": {"allowControl": true}})));
+    let mut cli = ClientSession::new(PipeKind::Public, 1, r"C:\app\betterrecall.exe");
+    let mut resume = || Envelope::parse(&proc.handle(&mut cli, "resume", &CancelToken::none()).line).unwrap();
+    agent.pause(None, "ipc");
+    assert!(resume().0);
+    agent.pause(None, "ipc");
+    agent.panic();
+    let (ok, _, err) = resume();
+    assert!(!ok);
+    assert_eq!(Some(CommandProcessor::ERR_RESUME_LOCKED), err.as_deref());
+    assert!(!agent.pause_controller().has("ipc") && agent.pause_controller().has("panic"));
+    agent.pause_controller().clear("panic");
+    assert!(resume().0);
+    agent.shutdown();
+    core.shutdown();
+}
+
+#[test]
 fn pause_sets_user_paused_and_resume_clears_it() {
     let _why = br_testwhy::why!("documented: pause sets paused/userPaused/pauseReason=user in AgentStatus and resume clears them over UI pipe (930ba66, agents.md 2.2)");
     let dir = TempDir::new("user-paused");
