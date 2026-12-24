@@ -2262,6 +2262,7 @@ pub(crate) type DialogHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 struct ModalFrame {
     modal: bool,
+    question: bool,
     dialog: bool,
     opacity: f32,
     faded_out: bool,
@@ -2271,7 +2272,7 @@ struct ModalFrame {
 
 impl Default for ModalFrame {
     fn default() -> Self {
-        Self { modal: false, dialog: false, opacity: 1.0, faded_out: false, return_focus: None, serial: 0 }
+        Self { modal: false, question: false, dialog: false, opacity: 1.0, faded_out: false, return_focus: None, serial: 0 }
     }
 }
 
@@ -2297,6 +2298,7 @@ impl ModalFrames {
         self.drawing = Some(win);
         let f = self.frame(win);
         f.modal = false;
+        f.question = false;
         f.dialog = false;
         f.opacity = 1.0;
         f.serial += 1;
@@ -2699,6 +2701,10 @@ pub fn modal_shown(window: &Window) -> bool {
     modals(|m| m.frame(window_id(window)).modal)
 }
 
+pub fn question_shown(window: &Window) -> bool {
+    modals(|m| m.frame(window_id(window)).question)
+}
+
 fn dialog_shown(window: &Window) -> bool {
     modals(|m| m.frame(window_id(window)).dialog)
 }
@@ -3018,6 +3024,7 @@ fn render_content_dialog_with(
     let exit = closing_frame(id_prefix);
     modals(|m| {
         if let Some(d) = m.drawn() {
+            d.question = true;
             d.faded_out = false;
             if let Some((f, _)) = exit {
                 d.opacity = d.opacity.min(f);
