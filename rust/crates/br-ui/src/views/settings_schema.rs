@@ -3702,7 +3702,7 @@ mod tests {
                 "security.osIntegrity" | "mcp.tools" | "notifications.muted" => {
                     group_label(sub_of_key(key).unwrap()) == label
                 }
-                "ai.localCloudModel" => find_descriptor("ai.model").unwrap().label == label,
+                "ai.localCloudModel" | "ai.localCheckedModel" => find_descriptor("ai.model").unwrap().label == label,
                 "mcp.fullImages" | "mcp.bypassPermissions" => include_str!("mcp.rs").contains(&format!("\"{label}\"")),
                 "gate.outsideClients" => include_str!("settings.rs").contains(&format!("\"{label}\"")),
                 "developer.mode" => include_str!("about.rs").contains(&format!("\"{label}\"")),

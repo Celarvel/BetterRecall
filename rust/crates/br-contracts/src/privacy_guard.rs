@@ -16,6 +16,8 @@ use crate::settings::{AiDefaults, AiShare, Settings};
 pub const KEY_PROTECTION: &str = "security.keyProtection";
 pub const UNLOCK_METHOD: &str = "security.unlockMethod";
 
+pub const LOCAL_CHECKED_MODEL: &str = "ai.localCheckedModel";
+
 struct Guarded {
     key: &'static str,
     get: fn(&Settings) -> Value,
@@ -91,6 +93,7 @@ static GUARDED: &[Guarded] = &[
     guarded!("ai.provider", ai.provider, whole ai_provider_changed),
     guarded!("ai.localVision", ai.local_vision, on),
     guarded!("ai.localCloudModel", ai.local_cloud_model, whole ai_cloud_mark_dropped),
+    guarded!("ai.localCheckedModel", ai.local_checked_model, whole ai_checked_mark_added),
     guarded!("ai.rulePlaceholders", ai.rule_placeholders, off),
     guarded!("ipc.enabled", ipc.enabled, on),
     guarded!("ipc.allowControl", ipc.allow_control, on),
@@ -183,7 +186,7 @@ pub fn guarded_key_label(key: &str) -> Option<&'static str> {
         "ai.endpoint" => "Endpoint",
         "ai.provider" => "Provider",
         "ai.localVision" => "Local model can read images",
-        "ai.localCloudModel" => "Model",
+        "ai.localCloudModel" | LOCAL_CHECKED_MODEL => "Model",
         "ai.rulePlaceholders" => "Hide secrets in rules sent to Local AI",
         "ipc.enabled" => "Allow scripts (IPC)",
         "ipc.allowControl" => "Allow pause and resume",
@@ -298,6 +301,11 @@ fn ai_endpoint_changed(old: &Settings, new: &Settings) -> bool {
 
 fn ai_provider_changed(old: &Settings, new: &Settings) -> bool {
     new.ai.enabled && !new.ai.provider.eq_ignore_ascii_case(&old.ai.provider)
+}
+
+fn ai_checked_mark_added(old: &Settings, new: &Settings) -> bool {
+    let mark = &new.ai.local_checked_model;
+    *mark != old.ai.local_checked_model && !mark.is_empty() && !mark.starts_with('?')
 }
 
 fn ai_cloud_mark_dropped(old: &Settings, new: &Settings) -> bool {
@@ -600,6 +608,21 @@ mod tests {
         b = a;
         b.local_cloud_model = "my-alias".to_string();
         assert!(AiDefaults::leaves_pc(&b) && !AiDefaults::unchecked(&b), "a cloud answer wins");
+    }
+
+    #[test]
+    fn a_new_checked_mark_is_guarded_h2() {
+        let _why = br_testwhy::why!("H2 review: an edited settings file could say that a cloud model was checked and runs on this PC, so the guarantee said On; a new mark is guarded, taking it away or an unconfirmed answer is not");
+        let a = s();
+        let endpoint = AiDefaults::effective_endpoint(&a.ai);
+        let mut b = a.clone();
+        b.ai.local_checked_model = AiDefaults::checked_mark("my-alias", &endpoint);
+        assert_eq!(vec!["ai.localCheckedModel"], weakened_keys(&a, &b));
+        assert!(weakened_keys(&b, &a).is_empty());
+        let mut c = a.clone();
+        c.ai.local_checked_model = AiDefaults::unconfirmed_mark("my-alias", &endpoint);
+        assert!(weakened_keys(&a, &c).is_empty() && weakened_keys(&b, &c).is_empty());
+        assert_eq!(vec!["ai.localCheckedModel"], weakened_keys(&c, &b));
     }
 
     #[test]
