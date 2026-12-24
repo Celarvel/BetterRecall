@@ -256,7 +256,7 @@ fn worker_exe_exits_on_bad_settings_input_huge() {
 
 #[test]
 fn worker_exe_real_mode_loads_runtimes_under_hardening() {
-    let _why = br_testwhy::why!("58cb483: real worker loads OpenVINO runtime under memory isolation hardening, emits 768-d vectors, and reports missing whisper model (agents.md 2.3)");
+    let _why = br_testwhy::why!("58cb483: real worker loads OpenVINO runtime under memory isolation hardening, emits 768-d vectors, and reports missing whisper model (agents.md 2.3); a PC without an Intel GPU or NPU (GitHub runner) loads OpenVINO too but picks another engine, so the expected ep follows the logged device list");
     let layout = require_layout!();
     let install = stage("e2ereal", &layout, WorkerFiles::All);
     let root = install.scratch().to_path_buf();
@@ -279,9 +279,24 @@ fn worker_exe_real_mode_loads_runtimes_under_hardening() {
         &[],
         Duration::from_secs(180),
     );
-    println!("{}", single_log_text(&home));
+    let log = single_log_text(&home);
+    println!("{log}");
     assert!(lines.len() >= 7, "{lines:#?}");
-    assert!(lines[0].contains(r#""ep":"OpenVINO""#), "{}", lines[0]);
+    let devices = log
+        .lines()
+        .find_map(|l| l.split_once(" OpenVINO 20")?.1.split_once("devices [")?.1.split_once(']'))
+        .map(|(list, _)| list)
+        .expect("the worker logs the loaded OpenVINO runtime and its devices");
+    assert!(devices.contains("CPU"), "OpenVINO devices: {devices}");
+    if devices.contains("GPU") || devices.contains("NPU") {
+        assert!(lines[0].contains(r#""ep":"OpenVINO""#), "{}", lines[0]);
+    } else {
+        assert!(
+            [r#""ep":"CPU""#, r#""ep":"DirectML""#].iter().any(|ep| lines[0].contains(ep)),
+            "{}",
+            lines[0]
+        );
+    }
     assert!(lines[1].ends_with("payload=3072"), "{}", lines[1]);
     assert!(lines[3].ends_with("payload=3072"), "{}", lines[3]);
     assert!(

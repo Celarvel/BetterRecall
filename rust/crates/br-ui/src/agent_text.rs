@@ -11,6 +11,7 @@ const AGENT_TEXTS: &[&str] = &[
     "GitHub refused the request (rate limit). Try again later.",
     "No internet connection.",
     "This build cannot verify updates (it was built without the release key).",
+    "This is an evaluation build, so updates are off. Install a release to get updates.",
     "No update release found.",
     "No newer update is available.",
     "Update {0} did not change the installed version ({1}).",

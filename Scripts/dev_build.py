@@ -2,7 +2,7 @@
 # Copyright (c) Celarvel
 r"""Build every BetterRecall process into the install layout (docs/v1-design.md section 2).
 
-Usage: python Scripts/dev_build.py [--out DIR] [--config Release|Debug] [--test] [--only Agent,UI,...] [--run] [--release] [--trust-root DIR]
+Usage: python Scripts/dev_build.py [--out DIR] [--config Release|Debug] [--test] [--only Agent,UI,...] [--run] [--release] [--trust-root DIR [--handcheck]]
 Default output: artifacts/dev. Run from anywhere; paths resolve from the repo root.
 Needs only Rust (rustup, rust/rust-toolchain.toml) and Python: since 0.4.3 there is no .NET build. One cargo run
 builds br-agent, br-cli, br-mcp and br-worker; the native DLLs they load come from pinned NuGet packages and the
@@ -17,6 +17,7 @@ The output folder gets a .devbuild marker: an agent started from it refuses the 
 licence notices in LICENSES/third-party, no .pdb, .lib or createdump.exe (Scripts/release_layout.py), and no folder or
 account name of the build PC in any program (build_env.shipped_env, checked after the build).
 --trust-root DIR embeds trust-1.json and trust-1.sig.json (sets BR_TRUST_ROOT for Rust builds).
+--handcheck: DIR is the evaluation chain (sets BR_EVAL_BUILD, see build_installer.py --handcheck).
 """
 import argparse
 import concurrent.futures
@@ -30,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_env  # noqa: E402
 import native_deps  # noqa: E402
 import release_layout  # noqa: E402
-from common import crt_static_target_dir, run, strip_trust_root_env  # noqa: E402
+from common import EVAL_ENV, crt_static_target_dir, run, strip_trust_root_env  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 VSWHERE_DIR = r"C:\Program Files (x86)\Microsoft Visual Studio\Installer"
@@ -89,6 +90,7 @@ def _self_test() -> None:
         "BR_RELEASE_PUBKEY": "k.pem",
         "BETTERRECALLRELEASEPUBKEY": "k.pem",
         "BetterRecallReleasePubKey": "k.pem",
+        "br_eval_build": "1",
     })
     assert list(cleaned.keys()) == ["PATH"], f"unexpected keys: {cleaned}"
 
@@ -103,6 +105,8 @@ def _self_test() -> None:
     assert "BR_TRUST_ROOT" not in ui_build_env(ambient, None)
     assert "BR_RELEASE_PUBKEY" not in ui_build_env(ambient, None)
     assert ui_build_env(ambient, Path("trust-dir"))["BR_TRUST_ROOT"] == str(Path("trust-dir"))
+    assert EVAL_ENV not in ui_build_env({**ambient, EVAL_ENV: "1"}, Path("trust-dir"))
+    assert ui_build_env(ambient, Path("trust-dir"), True)[EVAL_ENV] == "1"
 
     # S7-17: full build cleans root, `--only` build preserves existing files.
     scratch = Path(r"K:\scratch")
@@ -123,20 +127,23 @@ def program_files(layout: Path) -> list[Path]:
     return sorted(p for p in layout.rglob("*") if p.suffix.lower() in (".exe", ".dll"))
 
 
-def ui_build_env(env: dict[str, str], trust_root: Path | None) -> dict[str, str]:
+def ui_build_env(env: dict[str, str], trust_root: Path | None, handcheck: bool = False) -> dict[str, str]:
     """Env for the br-ui build: the trust root when given (sweep 9 F1: the UI runs the same start check as
     every other exe, R9/R10), never an ambient one."""
     ui_env = strip_trust_root_env(env)
     if trust_root is not None:
         ui_env["BR_TRUST_ROOT"] = str(trust_root)
+    if handcheck:
+        ui_env[EVAL_ENV] = "1"
     return ui_env
 
 
-def build_ui(dest: Path, config: str, env: dict[str, str], trust_root: Path | None = None, shipped: bool = False) -> None:
+def build_ui(dest: Path, config: str, env: dict[str, str], trust_root: Path | None = None, shipped: bool = False,
+             handcheck: bool = False) -> None:
     """br-ui with a static CRT: the UI then starts on a PC without the VC++ runtime (docs/gpui-spike-report.md)."""
     if not shutil.which("cargo"):
         sys.exit("cargo not found on PATH; install Rust via rustup (https://rustup.rs)")
-    ui_env = ui_build_env(env, trust_root)
+    ui_env = ui_build_env(env, trust_root, handcheck)
     ui_env["RUSTFLAGS"] = (ui_env.get("RUSTFLAGS", "").strip() + " -C target-feature=+crt-static").strip()
     target = crt_static_target_dir(env)
     if shipped:
@@ -198,6 +205,7 @@ def main() -> None:
     ap.add_argument("--run-only", action="store_true", help="start the dev agent without building")
     ap.add_argument("--release", action="store_true", help="release layout: no dev marker, licence notices, no pdb/lib/createdump")
     ap.add_argument("--trust-root", default="", help="folder holding trust-1.json and trust-1.sig.json (sets BR_TRUST_ROOT)")
+    ap.add_argument("--handcheck", action="store_true", help="--trust-root is the evaluation chain (sets BR_EVAL_BUILD)")
     ap.add_argument("--self-test", action="store_true", help="run build script self-tests")
     a = ap.parse_args()
 
@@ -236,6 +244,8 @@ def main() -> None:
         if not (trust_root / "trust-1.json").is_file() or not (trust_root / "trust-1.sig.json").is_file():
             sys.exit(f"--trust-root must contain trust-1.json and trust-1.sig.json: {trust_root}")
         publish_env["BR_TRUST_ROOT"] = str(trust_root)
+    if a.handcheck:
+        publish_env[EVAL_ENV] = "1"
 
     clean_layout_dir(out, bool(a.only))
 
@@ -248,7 +258,7 @@ def main() -> None:
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         jobs = [pool.submit(build_rust, only, out, a.config, publish_env, shipped)]
         if "UI" in only:
-            jobs.append(pool.submit(build_ui, out / LAYOUT["UI"], a.config, env, trust_root, shipped))
+            jobs.append(pool.submit(build_ui, out / LAYOUT["UI"], a.config, env, trust_root, shipped, a.handcheck))
         for job in jobs:
             job.result()
 

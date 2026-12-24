@@ -35,7 +35,7 @@ macro_rules! require_layout {
         match $crate::layout::layout_dir($crate::layout::WORKER_EXE) {
             Ok(d) => d,
             Err(why) => {
-                eprintln!("skipped: {why}");
+                $crate::layout::skip_without_layout(&why);
                 return;
             }
         }

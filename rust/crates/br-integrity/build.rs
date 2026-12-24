@@ -5,15 +5,19 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
+#[path = "src/eval.rs"]
+mod eval;
+
 fn main() {
     println!("cargo:rerun-if-env-changed=BR_TRUST_ROOT");
+    println!("cargo:rerun-if-env-changed=BR_EVAL_BUILD");
     println!("cargo::rustc-check-cfg=cfg(br_release)");
 
-    let Ok(raw_path) = env::var("BR_TRUST_ROOT") else {
-        return;
-    };
+    let eval_build = env::var("BR_EVAL_BUILD").is_ok_and(|v| v.trim() == "1");
+    let raw_path = env::var("BR_TRUST_ROOT").unwrap_or_default();
     let trimmed = raw_path.trim();
     if trimmed.is_empty() {
+        assert!(!eval_build, "BR_EVAL_BUILD=1 needs BR_TRUST_ROOT with the evaluation trust file");
         return;
     }
 
@@ -35,6 +39,12 @@ fn main() {
     if trust_bytes.is_empty() {
         panic!("BR_TRUST_ROOT file '{}' is empty", trust_src.display());
     }
+    let eval_root = String::from_utf8_lossy(&trust_bytes).contains(eval::EVAL_OWNER);
+    assert!(
+        eval_root == eval_build,
+        "BR_EVAL_BUILD=1 and the evaluation trust file only go together ('{}')",
+        trust_src.display()
+    );
 
     let sig_bytes = fs::read(&sig_src).unwrap_or_else(|e| {
         panic!(

@@ -429,6 +429,20 @@ fn n2_refused_upgrade_restarts_the_running_agent() {
 }
 
 #[test]
+fn a_release_puts_back_the_plain_name_of_a_hand_check_build_in_settings_apps() {
+    let _why = br_testwhy::why!("D-21: Windows Settings > Apps names a hand-check build as one; a release installed over it uses the same entry and puts back plain BetterRecall");
+    let env = TestEnv::new("eval-name");
+    fs::create_dir_all(&env.ctx.install_dir).expect("create install_dir");
+    let key = env.ctx.reg_key(UNINSTALL_SUBKEY);
+    let hand_check = br_installer::registry::display_name(true);
+    assert_eq!(hand_check, "BetterRecall (Claude - Evaluation Build Only)");
+    br_installer::registry::write_reg_sz(&key, "DisplayName", &hand_check).unwrap();
+
+    register(&env.ctx, "0.3.0-dev").expect("register");
+    assert_eq!(read_reg_sz(&key, "DisplayName").unwrap().as_deref(), Some(DISPLAY_NAME));
+}
+
+#[test]
 fn registry_register_and_unregister_preserves_other_run_value() {
     let _why = br_testwhy::why!("documented: HKCU Uninstall/Run/InstallPath values including Celarvel Publisher and HelpLink (33f4990); unregister keeps foreign Run entries (agents.md 2.4)");
     let env = TestEnv::new("registry");
@@ -1466,7 +1480,7 @@ fn i3_offline_returns_offline() {
 
 #[test]
 fn i3_silent_e2e_verify_failure_exits_9_with_app_installed() {
-    let _why = br_testwhy::why!("documented: silent install exits 9 on corrupted model hash while leaving the installed app intact (agents.md 2.4)");
+    let _why = br_testwhy::why!("documented: silent install exits 9 on corrupted model hash while leaving the installed app intact (agents.md 2.4); pins /edition=full and the Windows build, since a weak PC (GitHub runner, no GPU) preselects Lite and never fetches the corrupted Full model");
     let env = TestEnv::new("i3-verify-fail");
     let (raw_cat, mut files) = tiny_catalog_data();
     files.insert("/comp-min/weights.bin".to_string(), b"CORRUPTED-WEIGHTS!!!".to_vec());
@@ -1489,6 +1503,8 @@ fn i3_silent_e2e_verify_failure_exits_9_with_app_installed() {
             "/S",
             "/norun",
             "/models=minimal",
+            "/edition=full",
+            "/dev-windows-build=26100",
             "--dev-root",
             env.root.to_str().unwrap(),
             "--dev-reg-prefix",

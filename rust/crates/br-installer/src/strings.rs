@@ -16,6 +16,14 @@ use crate::progress::Step;
 
 pub const WINDOW_TITLE: &str = "BetterRecall Setup";
 
+pub fn window_title() -> String {
+    if br_integrity::is_eval_build() {
+        format!("{WINDOW_TITLE} ({})", br_integrity::EVAL_OWNER)
+    } else {
+        WINDOW_TITLE.to_string()
+    }
+}
+
 pub const LANGUAGE_LABEL: &str = "Language";
 pub const LANGUAGE_NOTE: &str = "Setup and BetterRecall use this language. You can change it later in Settings.";
 pub const BTN_DARK_THEME: &str = "Dark theme";

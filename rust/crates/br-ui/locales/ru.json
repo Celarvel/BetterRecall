@@ -2077,6 +2077,7 @@
  "This history belongs to another Windows account": "История принадлежит другой учётной записи Windows",
  "This image will be sent to {0} (model {1}, {2}). The text that comes back is shown here and not saved.": "Это изображение будет отправлено в {0} (модель {1}, {2}). Полученный текст показан здесь и не сохраняется.",
  "This is a script host: Allow trusts this script, and any program on your account that can start it. Allow once is safer.": "Это хост скриптов: «Разрешить» доверяет этому скрипту и любой программе в вашей учётной записи, которая может его запустить. «Разрешить один раз» безопаснее.",
+ "This is an evaluation build, so updates are off. Install a release to get updates.": "Это оценочная сборка, поэтому обновления отключены. Чтобы получать обновления, установите выпуск.",
  "This is the current shortcut.": "Это текущее сочетание.",
  "This is what will be sent": "Вот что будет отправлено",
  "This key can't be used. Press another one.": "Эту клавишу нельзя использовать. Нажмите другую.",

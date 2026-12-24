@@ -5,6 +5,7 @@
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 use std::time::{Duration, SystemTime};
@@ -13,6 +14,7 @@ use br_contracts::InstallLayout;
 
 pub const WORKER_EXE: &str = InstallLayout::WORKER_EXE;
 pub const LAYOUT_ENV: &str = "BR_LAYOUT_DIR";
+pub const REQUIRE_LAYOUT_ENV: &str = "BR_REQUIRE_LAYOUT";
 
 pub fn repo_root() -> PathBuf {
     let p = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -38,6 +40,17 @@ pub fn layout_dir(needed_exe: &str) -> Result<PathBuf, String> {
         "no built layout: {} has no {needed_exe}; build it with python Scripts/dev_build.py or set {LAYOUT_ENV}",
         dir.display()
     ))
+}
+
+pub fn skip_without_layout(why: &str) {
+    skip_or_fail(std::env::var(REQUIRE_LAYOUT_ENV).is_ok_and(|v| v.trim() == "1"), why);
+}
+
+pub fn skip_or_fail(required: bool, why: &str) {
+    assert!(!required, "{REQUIRE_LAYOUT_ENV}=1 but {why}");
+    let current = std::thread::current();
+    let test = current.name().unwrap_or("a test");
+    let _ = writeln!(std::io::stderr(), "br-conformance: skipped {test}: {why}");
 }
 
 pub fn exe_product_version(exe: &Path) -> Option<String> {

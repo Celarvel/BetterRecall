@@ -15,9 +15,13 @@ How a BetterRecall release is built, checked and published. Written for 0.4.0-de
 python Scripts/release_keys.py sign [-- build args]
 ```
 
+Once per worktree, before the first full build: `python Scripts/models/stage_genai_runtime.py`. It fetches the pinned OpenVINO GenAI DLLs (254 MB unless cached) and records their hash; without that record the build stops and names this script.
+
 `release_keys.py` asks for the passphrase in the terminal and runs `build_installer.py --trust --key`. It first runs `br-sign key-check --version <version>`, which refuses an expired trust file and a key whose channels do not cover the version (a dev-only key cannot sign a stable release). `--resign` re-signs an existing layout without building; `build_installer.py --skip-build` refuses a layout whose build stamp names another version. The release private key never leaves the release machine and is never committed. `--sign` adds Authenticode signing once a code-signing certificate exists (1.0.0 and later).
 
 Dev builds are unsigned and need no passphrase: `python Scripts/build_installer.py --dev` writes `BetterRecall-Setup-<version>-dev.exe` to `artifacts/release-dev`. Binaries built with `BR_DEV_BUILD=1` count as having the Developer Mode machine flag, and the agent turns on Developer Mode, sets the log level to Debug and turns off hiding BetterRecall's own windows from capture at every start. `--dev` refuses `--trust`, `--key` and `--sign`, and `release_keys.py sign` refuses `--dev`. Never publish a dev build.
+
+Before signing, build a hand-check build with `python Scripts/build_installer.py --handcheck` and test it. It is signed with the evaluation key of this PC, never updates itself and is never published. Install the signed release over it afterwards.
 
 Output in `artifacts\release\`: `BetterRecall-Setup-<version>.exe`, its notices file, `update.json` and two signatures of it:
 
@@ -25,6 +29,8 @@ Output in `artifacts\release\`: `BetterRecall-Setup-<version>.exe`, its notices 
 - `update.sig.json`: P-256 only, for 0.4.4 and older.
 
 An unsigned build without `--dev` has its own folder from 0.7.1 on, `artifacts\release-unsigned\`, so it never replaces the signed Setup. `build_installer.py` refuses an unsigned build into a folder that holds `update*.json`, and it refuses `--payload-version` for a signed build. In 0.7.0 and older, an unsigned build still writes to `artifacts\release\`: build the signed release last.
+
+Which path: hand-test rounds (checks on the dev machine) use the PC build above, signed once, locally only. Releases use CI (once `docs\ci-release-pipeline.md` is set up): sign on the PC -> SignPath on CI -> sign on the PC, all from one `python Scripts/ci_sign.py release` run (asks the passphrase once, starts and waits for both CI runs, signs both files); approve the `release-signing` review on GitHub when it asks. The files land in `artifacts\release-ci\<version>\` and go through sections 3 to 6 like a PC build. Keep the `symbols\` folder in there for crash reports (`Scripts\symbolize_crash.py`); it is not a release asset. The PC build stays the fallback for a release if CI is down.
 
 ## 3. Test
 
