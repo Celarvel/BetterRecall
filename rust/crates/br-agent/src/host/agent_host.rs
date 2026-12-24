@@ -4203,6 +4203,7 @@ impl AgentHost {
             })
             .ok();
         let _watch = JoinWatch { done: watch_done, handle: watcher };
+        let redaction = br_contracts::mcp_prompt::RedactionLevel::of(&self.settings().privacy);
         let redacted = redactor.redact(
             &redact_id,
             br_core::OutgoingImage {
@@ -4260,7 +4261,8 @@ impl AgentHost {
             bytes.zeroize();
             return Err(ERR_SHOT_CANCELLED.to_string());
         }
-        let img = ShotImage::new(bytes, req.format, w, h);
+        let mut img = ShotImage::new(bytes, req.format, w, h);
+        img.redaction = redaction;
         if img.epoch != start_epoch {
             return Err(ERR_SHOT_CANCELLED.to_string());
         }

@@ -282,7 +282,8 @@ impl CommandProcessor {
             .as_ref()
             .map(|p| self.mcp_settings_detail(p))
             .or_else(|| gate_prep.as_ref().map(|p| p.detail.clone()))
-            .or_else(|| gate_out.as_ref().map(|p| p.detail.clone()));
+            .or_else(|| gate_out.as_ref().map(|p| p.detail.clone()))
+            .or_else(|| (def.group == "images").then(|| mcp_prompt::RedactionLevel::of(&self.live().privacy).note().to_string()));
         // PRIVACY: gate_run asks every call unless the rule opted in with mcp = true (which needed presence to save).
         let skip_ask = gate_out.as_ref().is_some_and(|p| p.no_ask);
         if !skip_ask

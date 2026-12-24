@@ -957,6 +957,8 @@ pub struct DescribePreview {
     pub width: i32,
     pub height: i32,
     pub redacted: bool,
+    #[serde(default)]
+    pub redaction: crate::mcp_prompt::RedactionLevel,
     #[serde(rename = "base64", with = "dotnet_base64")]
     pub bytes: Vec<u8>,
 }

@@ -844,3 +844,22 @@ fn gate_rules_reach_mcp_without_their_secrets_and_keep_them() {
     assert!(f.agent.mcp_details.lock().unwrap().last().unwrap().contains("secret plan"));
     assert_eq!(Some(CommandProcessor::ERR_GATE_SECRET_STALE.to_string()), call("gate_set", set(&shown)).2);
 }
+
+#[test]
+fn the_image_prompt_says_when_redaction_is_off() {
+    let _why = br_testwhy::why!("M1 (0.8.0): the MCP image prompt said that private details are blurred with every redaction switch off; it names the state of the switches");
+    let f = image_fixture(true);
+    f.set_settings(json!({"mcp": {"tools": {"get_images": true}}}));
+    let mut mcp = PortFixture::mcp();
+    let from = iso(Utc::now() - ChronoDuration::hours(1));
+    let mut asked = || {
+        f.call(&mut mcp, &format!(r#"tool get_images {{"from":"{from}"}}"#));
+        f.agent.mcp_details.lock().unwrap().last().cloned().unwrap()
+    };
+    assert_eq!(br_contracts::mcp_prompt::NOTE_REDACTION_PART, asked());
+    f.set_settings(json!({"privacy": {
+        "redactPasswords": false, "redactCards": false, "redactIds": false, "redactBirthDates": false,
+        "redactEmails": false, "redactPhones": false, "redactNames": false, "redactAddresses": false
+    }}));
+    assert_eq!(br_contracts::mcp_prompt::NOTE_REDACTION_OFF, asked());
+}

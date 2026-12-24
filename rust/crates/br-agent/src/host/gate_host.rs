@@ -1997,6 +1997,7 @@ pub fn ask_shot_prompt(
         "width": img.width,
         "height": img.height,
         "bytes": img.bytes.len(),
+        "redaction": img.redaction,
         "timeoutMs": shots::CONFIRM_TIMEOUT_MS,
         "theme": theme,
         "accent": accent,

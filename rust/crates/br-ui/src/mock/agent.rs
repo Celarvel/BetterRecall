@@ -2150,6 +2150,7 @@ impl AgentApi for MockAgent {
             width: 960,
             height: 540,
             redacted: false,
+            redaction: br_contracts::mcp_prompt::RedactionLevel::of(&st.settings.privacy),
             capture_id,
             capture_title,
             capture_app,

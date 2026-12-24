@@ -1239,7 +1239,7 @@ impl TimelineView {
                 );
                 info = info
                     .child(
-                        caption(crate::views::detail_pane::redaction_note(preview.redacted))
+                        caption(crate::views::detail_pane::redaction_note(preview.redacted, preview.redaction))
                             .text_color(t.text_secondary),
                     )
                     .child(

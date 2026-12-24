@@ -13,6 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use br_contracts::edition::{Edition, InstallChoice, install_choice};
+use br_contracts::mcp_prompt::RedactionLevel;
 use br_contracts::gate_names::{GATE_RULE_NAME_ERROR, gate_rule_and_payload, gate_rule_arg};
 use br_contracts::{
     AgentStatus, AiDefaults, AiStatus, AuditEntry, BenchReport, CaptureDetail, CaptureKind,
@@ -4359,6 +4360,7 @@ impl CommandProcessor {
                 };
                 let redactor: &dyn DescribeRedactor =
                     self.d.redactor.as_deref().unwrap_or(&PassThroughRedactor);
+                let redaction = RedactionLevel::of(&self.live().privacy);
                 let outgoing = match redactor.redact(id, outgoing, ct) {
                     Ok(o) => o,
                     Err(DescribeError::Message(msg)) => {
@@ -4409,6 +4411,7 @@ impl CommandProcessor {
                     width: outgoing.width,
                     height: outgoing.height,
                     redacted: outgoing.redacted,
+                    redaction,
                     bytes: outgoing.bytes.clone(),
                 };
                 tickets.insert(

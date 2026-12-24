@@ -10,6 +10,7 @@ use gpui::{
     Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ObjectFit,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, px,
 };
+use br_contracts::mcp_prompt::RedactionLevel;
 use gpui_component::{h_flex, v_flex};
 use serde::Deserialize;
 
@@ -20,6 +21,7 @@ use crate::fluent::typography::{body, caption, subtitle};
 use crate::i18n::{self, tr, trf};
 use crate::motion;
 use crate::prompt_guard::{self, AllowDelay, Prompt, PromptWindow, answer};
+use crate::views::detail_pane::redaction_note;
 use crate::views::templates::{SharedImage, decode_wire_image};
 
 pub const FLAG: &str = "--shot-prompt";
@@ -38,6 +40,7 @@ struct ShotSpec {
     width: i32,
     height: i32,
     bytes: usize,
+    redaction: RedactionLevel,
     timeout_ms: u64,
     theme: String,
     accent: String,
@@ -58,6 +61,8 @@ struct RawShotSpec {
     width: i32,
     height: i32,
     bytes: usize,
+    #[serde(default)]
+    redaction: RedactionLevel,
     timeout_ms: u64,
     #[serde(default)]
     theme: String,
@@ -98,6 +103,7 @@ fn parse_spec(json: &str) -> Result<(ShotSpec, Vec<u8>), String> {
             width: raw.width,
             height: raw.height,
             bytes: raw.bytes,
+            redaction: raw.redaction,
             timeout_ms: raw.timeout_ms,
             theme: raw.theme,
             accent: raw.accent,
@@ -176,6 +182,11 @@ impl Render for ShotPromptView {
             self.spec.height,
             crate::views::settings_schema::format_size(self.spec.bytes as i64)
         );
+        let title = if self.spec.redaction == RedactionLevel::All {
+            tr("Send this redacted screenshot?")
+        } else {
+            tr("Send this screenshot?")
+        };
         let countdown = trf("No answer in {0} s blocks this screenshot.", &[&self.seconds_left]);
         v_flex()
             .id("shot-prompt-root")
@@ -205,12 +216,13 @@ impl Render for ShotPromptView {
                             .px(px(24.0))
                             .py(px(16.0))
                             .gap(px(12.0))
-                            .child(subtitle(tr("Send this redacted screenshot?").to_string()).text_color(t.text_primary))
+                            .child(subtitle(title.to_string()).text_color(t.text_primary))
                             .child(
                                 v_flex()
                                     .gap(px(4.0))
                                     .child(body(trf("Rule: {0}", &[&self.spec.rule])).text_color(t.text_primary))
                                     .child(body(trf("To: {0}", &[&dest_line(&self.spec)])).text_color(t.text_primary))
+                                    .child(caption(redaction_note(true, self.spec.redaction)).text_color(t.text_primary))
                                     .child(caption(meta).text_color(t.text_secondary)),
                             )
                             .child(
