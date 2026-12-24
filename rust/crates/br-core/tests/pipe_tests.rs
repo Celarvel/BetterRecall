@@ -532,7 +532,10 @@ fn a_capture_stream_ends_with_its_approval() {
         thread::sleep(Duration::from_millis(20));
     }
     let mut ui = br_core::ClientSession::new(PipeKind::Ui, 1, "ui.exe");
-    let line = f.processor.handle(&mut ui, "read-access end r1", &CancelToken::none()).line;
+    let list = f.processor.handle(&mut ui, "read-access", &CancelToken::none()).line;
+    let list: serde_json::Value = serde_json::from_str(&list).unwrap();
+    let end = format!("read-access end {}", list["data"]["temporary"][0]["id"].as_str().unwrap());
+    let line = f.processor.handle(&mut ui, &end, &CancelToken::none()).line;
     assert!(Envelope::parse(&line).unwrap().0, "{line}");
     let end = c.read_line_timeout(Duration::from_secs(5), &CancelToken::none());
     assert!(matches!(end, Ok(None)), "{end:?}");
