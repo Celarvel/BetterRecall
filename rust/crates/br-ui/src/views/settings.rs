@@ -265,7 +265,7 @@ pub const HOME_ASSISTANT_ENABLE_TEXT: &str = "Recall Gate rules will be able to 
 
 pub const LOCAL_API_ENABLE_TEXT: &str = "Scripts and tools on this PC will be able to call BetterRecall over HTTP on 127.0.0.1, with an API token.\n\n\
      - Any program on this PC that has the token can check status, search your history and use Recall Gate like other outside programs (allowed programs and rules with outside = true only).\n\
-     - The server listens on 127.0.0.1 only and refuses web pages. BetterRecall cannot see what a program does with what it reads, so the no-network guarantee no longer fully holds.\n\
+     - The server listens on 127.0.0.1 only and refuses web pages. BetterRecall cannot see what a program does with what it reads, so the no-network guarantee is off while this is on.\n\
      - The token is shown once when you create it. Only a hash of it is kept, encrypted by Windows for your account.\n\
      - Turn this off to close every connection at once.";
 
