@@ -370,3 +370,44 @@ fn an_unsigned_value_is_never_used_while_settings_json_is_held_open() {
     assert_eq!(0, live_after_restart(&f));
     assert_eq!(0, live_after_restart(&f), "nor signed on the way");
 }
+
+#[test]
+fn an_end_in_the_future_does_not_end_a_later_bypass() {
+    let _why = br_testwhy::why!("0.8.0 bypass review 3b: an end recorded with a time in the future, from a clock that was ahead or a planted file, made every later Until I turn it off vanish at each restart; a checked and signed turn-on clears the ends of its features");
+    let future = r#"{"mcp":9000000000000000,"ai":9000000000000000}"#;
+    let kept = |f: &PortFixture| f.store.get_meta(br_core::bypass_ends::BYPASS_ENDED_META).unwrap().unwrap_or_default();
+
+    let f = signed_and_on(&["programs"]);
+    std::fs::write(br_contracts::DataPaths::bypass_ended_file(f.home.path()), future).unwrap();
+    assert_eq!(1, live_after_restart(&f));
+    f.bypass_on(&["mcp"], 0);
+    assert_eq!(2, live_after_restart(&f), "planted file");
+    assert!(kept(&f).contains("ai") && !kept(&f).contains("mcp"), "only the ends of what was turned on: {}", kept(&f));
+
+    let f = signed_and_on(&["mcp"]);
+    let c = Clock::on(&f.settings, Utc::now() + Duration::days(900));
+    assert!(f.call(&mut PortFixture::ui(), "bypass off").0);
+    c.wall(Duration::days(-900));
+    f.bypass_on(&["mcp"], 0);
+    let _ = Bypass::tick(&f.settings, Some(&f.store));
+    assert_eq!(1, live_after_restart(&f), "clock was ahead");
+
+    let old = std::fs::read(br_contracts::DataPaths::settings_file(f.home.path())).unwrap();
+    assert!(f.call(&mut PortFixture::ui(), "bypass off").0);
+    std::fs::write(br_contracts::DataPaths::settings_file(f.home.path()), old).unwrap();
+    assert_eq!(0, live_after_restart(&f), "an end after it counts as before");
+}
+
+#[test]
+fn ends_are_kept_while_the_new_term_is_not_signed() {
+    let _why = br_testwhy::why!("0.8.0 bypass review 3b: clearing the ends before the new term is signed would let an older signed state come back");
+    let f = signed_and_on(&["mcp"]);
+    assert!(f.call(&mut PortFixture::ui(), "bypass off").0);
+    let ends = f.store.get_meta(br_core::bypass_ends::BYPASS_ENDED_META).unwrap();
+    assert!(ends.as_deref().is_some_and(|e| e.contains("mcp")));
+    f.vault.destroy_key().unwrap();
+    assert!(!f.vault.key_loaded(), "nothing can be signed");
+    f.bypass_on(&["mcp"], 0);
+    assert_eq!(1, active(&f).len());
+    assert_eq!(ends, f.store.get_meta(br_core::bypass_ends::BYPASS_ENDED_META).unwrap());
+}

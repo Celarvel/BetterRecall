@@ -245,6 +245,19 @@ impl Bypass {
         saved
     }
 
+    // LOCK: holds the state lock over the write, so an end that comes now is noted after it and stays.
+    pub(crate) fn forget_ends(&self, home: &Path, db: &EncryptedStore, features: &[BypassFeature], epoch: u64) -> bool {
+        let mut st = self.lock();
+        if st.epoch != epoch || features.iter().any(|f| !st.live.contains_key(f)) {
+            return false;
+        }
+        if !bypass_ends::forget(home, db, features) {
+            return false;
+        }
+        st.unsaved_ends.retain(|f, _| !features.iter().any(|x| x.id() == f));
+        true
+    }
+
     fn with_programs<R>(&self, f: impl FnOnce(&mut Programs, DateTime<Utc>, i64) -> R) -> R {
         let (now, ticks) = self.time();
         let mut st = self.lock();

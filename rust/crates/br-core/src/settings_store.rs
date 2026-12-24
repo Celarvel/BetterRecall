@@ -324,10 +324,16 @@ impl SettingsStore {
         self.path.parent().unwrap_or(Path::new(""))
     }
 
+    pub(crate) fn forget_bypass_ends(&self, features: &[BypassFeature], db: &EncryptedStore, epoch: u64) -> bool {
+        // LOCK: a tick that has read the old ends must not write them back after this.
+        let _saving = self.bypass_saving.lock().unwrap_or_else(|e| e.into_inner());
+        self.bypass.forget_ends(self.home(), db, features, epoch)
+    }
+
     // PRIVACY: what is over goes out of the file and its signed copy too; a save that failed is tried again on the next tick.
     pub(crate) fn save_ended_bypass(&self, db: Option<&EncryptedStore>) {
-        self.bypass.save_ends(self.home(), db);
         let _saving = self.bypass_saving.lock().unwrap_or_else(|e| e.into_inner());
+        self.bypass.save_ends(self.home(), db);
         self.drop_ended_bypass();
     }
 

@@ -548,6 +548,20 @@ fn load_bypass(
     settings.bypass().load(&stored);
 }
 
+pub(crate) fn bypass_signed(
+    home: &Path,
+    keys: &KeyVault,
+    settings: &SettingsStore,
+    db: &EncryptedStore,
+    features: &[BypassFeature],
+) -> bool {
+    let Some(signed) = keys.derive(GUARD_KEY_LABEL).ok().and_then(|k| signed_bypass(home, &k, db)) else {
+        return false;
+    };
+    let now = settings.current().security.bypass;
+    features.iter().all(|f| signed.get(*f).is_some() && signed.get(*f) == now.get(*f))
+}
+
 fn bypass_is_void(
     home: &Path,
     subkey: &[u8],

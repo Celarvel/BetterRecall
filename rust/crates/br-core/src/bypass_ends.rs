@@ -105,6 +105,32 @@ pub(crate) fn save(home: &Path, db: Option<&EncryptedStore>, new: &Ends) -> Save
     }
 }
 
+// PRIVACY: only after a checked turn-on whose new term is signed, which leaves nothing older to come back. An end in the future, from a clock that was ahead or a planted file, would otherwise end every later bypass at each start.
+pub(crate) fn forget(home: &Path, db: &EncryptedStore, features: &[BypassFeature]) -> bool {
+    // LOCK: as in save.
+    let _saving = ENDS_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut ends) = read(home, db) else {
+        return false;
+    };
+    let before = ends.len();
+    ends.retain(|f, _| !features.iter().any(|x| x.id() == f));
+    if ends.len() == before {
+        return true;
+    }
+    let json = serde_json::to_string(&ends).unwrap_or_default();
+    if let Err(e) = db.set_meta(BYPASS_ENDED_META, Some(&json)) {
+        Log::warn_err("bypass: old end not cleared", &e.to_string());
+        return false;
+    }
+    match fs::remove_file(DataPaths::bypass_ended_file(home)) {
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            Log::warn_err("bypass: waiting end not deleted", &format!("{:?}", e.kind()));
+            false
+        }
+        _ => true,
+    }
+}
+
 fn save_db(db: &EncryptedStore, ends: &Ends) -> bool {
     let mut all = read_db(db).unwrap_or_default();
     merge(&mut all, ends);

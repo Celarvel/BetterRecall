@@ -4803,8 +4803,19 @@ impl CommandProcessor {
         };
         self.audit(s, &format!("bypass on {} {how_long}", bypass_ids(&features)), 1, "");
         self.after_settings_change(s, &before, &self.settings(), &[BYPASS_KEY]);
+        self.forget_bypass_ends(&features, epoch);
         self.d.agent.on_warnings_changed();
         self.bypass_reply()
+    }
+
+    fn forget_bypass_ends(&self, features: &[BypassFeature], epoch: u64) {
+        let (Some(home), Some(db)) = (&self.d.home, (self.d.store)()) else {
+            return;
+        };
+        let signed = crate::settings_guard::bypass_signed(home, &self.d.keys, &self.d.settings, &db, features);
+        if !signed || !self.d.settings.forget_bypass_ends(features, &db, epoch) {
+            Log::warn("bypass: older ends kept, it may be off after a restart");
+        }
     }
 
     // PRIVACY: confirm-presence is accepted only over the trusted UI pipe and gates weakening privacy settings for 60 seconds.
