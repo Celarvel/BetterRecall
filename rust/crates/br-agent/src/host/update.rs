@@ -951,6 +951,19 @@ impl UpdateManager {
             }),
             r => r,
         };
+        let received = sink.received();
+        let loaded_twice =
+            received > 0 && !fs::metadata(&part_path).is_ok_and(|m| m.len() == part_start + received);
+        let wasted = match &result {
+            Ok(()) | Err(FetchError::Cancelled) => false,
+            Err(FetchError::Verify { .. }) => true,
+            Err(_) => loaded_twice,
+        };
+        if metered && wasted {
+            let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.persisted.record_metered_failure(&ver_str);
+            let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
+        }
         match result {
             Ok(()) => {
                 let _ = fs::remove_file(&meta_path);
@@ -1002,14 +1015,6 @@ impl UpdateManager {
             }
             Err(e) => {
                 let bad_bytes = matches!(e, FetchError::Verify { .. });
-                let received = sink.received();
-                let nothing_twice = received > 0
-                    && fs::metadata(&part_path).is_ok_and(|m| m.len() == part_start + received);
-                if metered && (bad_bytes || !nothing_twice) {
-                    let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-                    rt.persisted.record_metered_failure(&ver_str);
-                    let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
-                }
                 if bad_bytes {
                     let _ = fs::remove_file(&part_path);
                     let _ = fs::remove_file(&meta_path);
@@ -1458,6 +1463,9 @@ impl UpdateManager {
 
     pub fn is_downloaded(&self, version: &str) -> Option<bool> {
         let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        if !rt.metered_download || rt.persisted.latest.as_ref().is_none_or(|l| l.version != version) {
+            return None;
+        }
         if rt.persisted.downloaded.as_deref() == Some(version) {
             Some(true)
         } else {

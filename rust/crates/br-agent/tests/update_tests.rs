@@ -939,6 +939,66 @@ fn a_metered_download_that_resumes_goes_on() {
 }
 
 #[test]
+fn an_outage_of_the_download_server_does_not_use_up_the_metered_attempts() {
+    let _why = br_testwhy::why!("D-18 N1 review: an attempt that loaded nothing counted as a failed metered download, so a server outage of 20 minutes made the security update wait for an unmetered connection");
+    let rig = RevokedRig::new("upd-metered-outage");
+    let payload = rig.serve("0.3.0", 4096);
+    rig.server.remove_file(REVOKED_ASSET);
+    let host = rig.host();
+    for hour in 0..4 {
+        assert_eq!(AutoStepOutcome::Failed, rig.step(&host, hour), "hour {hour}");
+    }
+    assert!(!host.updater().status(true).waits_for_unmetered);
+    rig.server.set_file(REVOKED_ASSET, payload);
+    assert_eq!(AutoStepOutcome::Downloaded, rig.step(&host, 5));
+    host.shutdown();
+}
+
+#[test]
+fn a_metered_download_that_ends_offline_counts_what_it_loaded_twice() {
+    let _why = br_testwhy::why!("D-18 N3 review: a metered download that loaded the same bytes twice and then lost the connection was not counted, so the limit of two never applied to it");
+    let rig = RevokedRig::new("upd-metered-offline");
+    rig.serve("0.3.0", 200_000);
+    rig.server.ignore_range(REVOKED_ASSET);
+    rig.server.cut_at(REVOKED_ASSET, 120_000);
+    rig.server.set_slow(REVOKED_ASSET, 0, Duration::from_millis(700));
+    let host = rig.host();
+    thread::scope(|s| {
+        let h = s.spawn(|| rig.step(&host, 0));
+        assert!(until(|| rig.loads() >= 2, Duration::from_secs(20)));
+        rig.server.stop_listening();
+        assert_eq!(AutoStepOutcome::Failed, h.join().unwrap());
+    });
+    assert_eq!(2, rig.loads());
+    assert_eq!(Some("No internet connection."), host.updater().status(true).error.as_deref());
+    let state = DataPaths::updates_dir(&rig.dir.path().join("home")).join("state.json");
+    let v: serde_json::Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    assert_eq!(Some(1), v["meteredFailedCount"].as_u64());
+    host.shutdown();
+}
+
+#[test]
+fn a_held_metered_notice_is_dropped_when_a_free_connection_loads_the_update() {
+    let _why = br_testwhy::why!("D-18 N2 review: a notification that full screen held back said later that the update was downloaded on a metered connection although an unmetered one had loaded it");
+    let rig = RevokedRig::new("upd-metered-held");
+    let payload = rig.serve("0.3.0", 4096);
+    rig.server.remove_file(REVOKED_ASSET);
+    let host = rig.host();
+    assert_eq!(AutoStepOutcome::Failed, rig.step(&host, 0));
+    host.notify_security_update("0.3.0", 4096);
+    rig.metered.store(false, std::sync::atomic::Ordering::SeqCst);
+    rig.server.set_file(REVOKED_ASSET, payload);
+    assert_eq!(AutoStepOutcome::Downloaded, rig.step(&host, 1));
+    let shown = Mutex::new(Vec::new());
+    host.flush_security_notice_with(&|| false, &|_, body| {
+        shown.lock().unwrap().push(body.to_string());
+        true
+    });
+    assert!(shown.lock().unwrap().is_empty(), "{shown:?}");
+    host.shutdown();
+}
+
+#[test]
 fn the_metered_notice_names_the_loaded_version_and_waits_until_it_can_be_shown() {
     let _why = br_testwhy::why!("D-18 L1 L2 review: the notification named the version of the last check although a newer one was downloaded, and counted as given while full screen held it back or the tray was missing; it comes once, as soon as it can be shown, and not at all when it is turned off");
     let rig = RevokedRig::new("upd-metered-notice");
@@ -992,8 +1052,10 @@ fn the_metered_notice_names_the_loaded_version_and_waits_until_it_can_be_shown()
     drop(host);
     fs::write(DataPaths::settings_file(&rig.dir.path().join("home")), r#"{"notifications":{"muted":["securityUpdate"]}}"#).unwrap();
     let host = rig.host();
-    host.notify_security_update("0.4.0", 1000);
-    assert_eq!(Some("0.4.0".to_string()), told(), "turned off counts as told");
+    rig.serve("0.5.0", 1000);
+    assert_eq!(AutoStepOutcome::Downloaded, rig.step(&host, 30));
+    host.notify_security_update("0.5.0", 1000);
+    assert_eq!(Some("0.5.0".to_string()), told(), "turned off counts as told");
     host.shutdown();
 }
 
