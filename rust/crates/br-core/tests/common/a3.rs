@@ -465,6 +465,12 @@ impl AgentControl for FakeAgent {
             return Err(AgentError::NotSupported);
         };
         match call {
+            br_core::GateCall::McpChange { .. } => Ok(r#"{"needsPresence":false}"#.into()),
+            br_core::GateCall::List => Ok(serde_json::json!({ "rules": [{
+                "name": "Door",
+                "trigger": r"file C:\Users\Ann\in pattern=*.key",
+                "lastResult": "error: ipc: Unknown command 'hush'.",
+            }], "powerful": [] }).to_string()),
             br_core::GateCall::GetRule { rule } if old.contains(&format!("name = \"{rule}\"")) => {
                 Ok(serde_json::json!({ "rule": rule, "toml": old }).to_string())
             }

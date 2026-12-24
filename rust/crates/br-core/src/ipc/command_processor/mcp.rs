@@ -376,9 +376,11 @@ impl CommandProcessor {
             }
             "gate_docs" => Ok(json!({ "docs": GATE_DOCS })),
             "gate_list" => self.mcp_gate_call(GateCall::List).map(|mut v| {
+                // PRIVACY: the last result can quote a value of a rule and the trigger a folder or a pattern, so only their kind goes to the client.
                 for r in v.get_mut("rules").and_then(Value::as_array_mut).into_iter().flatten() {
-                    if let Some(Value::String(last)) = r.get_mut("lastResult") {
-                        *last = BasicTextRedactor::mask(last);
+                    r["lastResult"] = super::public_result_class(r.get("lastResult"));
+                    if let Some(Value::String(t)) = r.get_mut("trigger") {
+                        *t = t.split_whitespace().next().unwrap_or_default().to_string();
                     }
                 }
                 json!({ "rules": v.get("rules").cloned().unwrap_or(Value::Null), "powerful": v.get("powerful").cloned().unwrap_or(Value::Null) })
@@ -470,7 +472,8 @@ impl CommandProcessor {
 
     pub const ERR_GATE_SECRET_UNKNOWN: &'static str = "This rule has a placeholder such as <secret-1> that does not belong to the saved rule with this name. Read the rule with gate_get, keep its placeholders exactly as they are, and never make up new ones.";
     pub const ERR_GATE_SECRET_STALE: &'static str = "The placeholders in this rule are out of date. Read the rule again with gate_get, then send the change.";
-    pub const ERR_GATE_SECRET_MOVED: &'static str = "A placeholder was moved to a place where its hidden value would be readable. Leave every placeholder where gate_get showed it.";
+    pub const ERR_GATE_SECRET_MOVED: &'static str = "A placeholder was moved, or its step or trigger was changed. Leave every step and trigger with a placeholder exactly as gate_get showed it.";
+    pub const ERR_GATE_SECRET_READ: &'static str = "This change could make a hidden value readable: a step uses a variable or result that can hold it, or a step was removed or moved that such a value depends on. Only the user can make this change, in the Recall Gate Editor on this PC.";
     pub const ERR_GATE_SECRET_INVALID: &'static str = "The rule is not valid with its hidden values put back. Leave the parts with placeholders as gate_get showed them.";
 
     fn mcp_rules_read(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), String>> {
@@ -494,13 +497,14 @@ impl CommandProcessor {
         if rule_assist::has_broken_placeholder(toml) {
             return Err(Self::ERR_GATE_SECRET_UNKNOWN.to_string());
         }
+        let hidden = rule_assist::has_placeholder(toml);
         let name = rule_name_of(toml).ok_or(Self::ERR_GATE_SECRET_UNKNOWN)?;
         let read = self.mcp_rules_read().get(&(client.to_string(), name.clone())).cloned();
         let saved = self
             .mcp_gate_call(GateCall::GetRule { rule: name.clone() })
             .map_err(|_| Self::ERR_GATE_SECRET_UNKNOWN)?;
         let saved = saved.get("toml").and_then(Value::as_str).ok_or(Self::ERR_INTERNAL)?;
-        if read.as_deref() != Some(crate::rules_hash(saved).as_str()) {
+        if hidden && read.as_deref() != Some(crate::rules_hash(saved).as_str()) {
             return Err(Self::ERR_GATE_SECRET_STALE.to_string());
         }
         let red = rule_assist::redact_for_mcp(saved);
@@ -513,6 +517,20 @@ impl CommandProcessor {
         }
         let numbers = red.secrets.keys().map(|n| (*n, n.to_string())).collect();
         Ok((name, back.text, rule_assist::restore(toml, &numbers).text))
+    }
+
+    fn mcp_folder_hidden(&self, toml: &str) -> bool {
+        toml.contains(rule_assist::USER_FOLDER)
+            && rule_name_of(toml)
+                .and_then(|rule| self.mcp_gate_call(GateCall::GetRule { rule }).ok())
+                .and_then(|v| v.get("toml").and_then(Value::as_str).map(rule_assist::redact_for_mcp))
+                .is_some_and(|red| red.hides_user_folder())
+    }
+
+    // PRIVACY: the agent compares whole steps, so a hidden value stays in the step it was in and no other step can read it.
+    fn mcp_change(&self, rule: String, toml: Option<String>, marked: Option<String>) -> Result<bool, String> {
+        let v = self.mcp_gate_call(GateCall::McpChange { rule, toml, marked })?;
+        Ok(v.get("needsPresence").and_then(Value::as_bool).unwrap_or(true))
     }
 
     // PRIVACY: an error can quote the rule, so with secrets in it only the lines that the same rule gives without them go to the client.
@@ -564,6 +582,7 @@ impl CommandProcessor {
 
     fn mcp_gate_prepare(&self, tool: &str, args: &Map<String, Value>, client: &str) -> Result<GatePrep, String> {
         let mut without_secrets = None;
+        let control;
         let (v, rule, toml) = if tool == "gate_set" {
             let toml = args
                 .get("toml")
@@ -574,14 +593,17 @@ impl CommandProcessor {
                 return Err("This rule is too large (limit 60 KB).".to_string());
             }
             let (mut named, mut toml) = (None, toml.to_string());
-            if rule_assist::has_placeholder(&toml) {
+            let mut marked = None;
+            if rule_assist::has_placeholder(&toml) || self.mcp_folder_hidden(&toml) {
                 let (name, full, plain) = self.mcp_fill_secrets(client, &toml)?;
+                marked = Some(rule_assist::with_marks(&toml));
                 (named, toml, without_secrets) = (Some(name), full, Some(plain));
             }
             let v = self.mcp_set_rule(&toml, without_secrets.as_deref(), true)?;
             if named.is_some_and(|n| v.get("rule").and_then(Value::as_str) != Some(n.as_str())) {
                 return Err(Self::ERR_GATE_SECRET_UNKNOWN.to_string());
             }
+            control = self.mcp_change(String::new(), Some(toml.clone()), marked)?;
             (v, String::new(), toml)
         } else {
             let rule = args
@@ -590,9 +612,10 @@ impl CommandProcessor {
                 .filter(|r| gate_rule_name_ok(r))
                 .ok_or(Self::ERR_GATE_RULE_NAME)?;
             let v = self.mcp_gate_call(GateCall::DeleteRule { rule: rule.to_string(), presence_ok: false, dry: true })?;
+            control = self.mcp_change(rule.to_string(), None, None)?;
             (v, rule.to_string(), String::new())
         };
-        if v.get("needsPresence").and_then(Value::as_bool).unwrap_or(false) {
+        if control || v.get("needsPresence").and_then(Value::as_bool).unwrap_or(false) {
             return Err(Self::ERR_GATE_PRESENCE.to_string());
         }
         let name = v.get("rule").and_then(Value::as_str).unwrap_or(&rule).to_string();

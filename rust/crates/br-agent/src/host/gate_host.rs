@@ -1661,6 +1661,21 @@ impl GateRuntime {
                 self.apply(&text, presence_ok)?;
                 ser(json!({ "rule": name, "added": added }))
             }
+            GateCall::McpChange { rule, toml, marked } => {
+                let cur = self.current_text();
+                let (text, name) = match toml {
+                    Some(toml) => replace_rule(&cur, &toml).map(|(text, name, _)| (text, name)),
+                    None => delete_rule(&cur, &rule).map(|text| (text, rule)),
+                }
+                .map_err(AgentError::InvalidOperation)?;
+                let parse = |t: &str| {
+                    let empty = if t.trim().is_empty() { "version = 1\n" } else { t };
+                    RuleSet::parse(empty).map_err(|_| AgentError::InvalidOperation(ERR_NO_RULE.to_string()))
+                };
+                let needs = super::gate::mcp_change::check(&parse(&cur)?, &parse(&text)?, &name, marked.as_deref())
+                    .map_err(|e| AgentError::InvalidOperation(e.to_string()))?;
+                ser(json!({ "needsPresence": needs }))
+            }
             GateCall::DeleteRule { rule, presence_ok, dry } => {
                 let cur = self.current_text();
                 let text = delete_rule(&cur, &rule).map_err(AgentError::InvalidOperation)?;
@@ -1723,64 +1738,69 @@ fn rule_statuses_off(rules: Option<&RuleSet>, default_wl: bool) -> Vec<super::ga
         .unwrap_or_default()
 }
 
-pub fn rule_canon(text: &str) -> Option<String> {
-    fn value(v: &toml_edit::Value, out: &mut String) {
-        match v {
-            toml_edit::Value::String(s) => out.push_str(&format!("{:?}", s.value())),
-            toml_edit::Value::Integer(i) => out.push_str(&i.value().to_string()),
-            toml_edit::Value::Float(f) => out.push_str(&f.value().to_string()),
-            toml_edit::Value::Boolean(b) => out.push_str(&b.value().to_string()),
-            toml_edit::Value::Datetime(d) => out.push_str(&d.value().to_string()),
-            toml_edit::Value::Array(a) => {
-                out.push('[');
-                for x in a.iter() {
-                    value(x, out);
-                    out.push(',');
-                }
-                out.push(']');
+fn canon_value(v: &toml_edit::Value, out: &mut String) {
+    match v {
+        toml_edit::Value::String(s) => out.push_str(&format!("{:?}", s.value())),
+        toml_edit::Value::Integer(i) => out.push_str(&i.value().to_string()),
+        toml_edit::Value::Float(f) => out.push_str(&f.value().to_string()),
+        toml_edit::Value::Boolean(b) => out.push_str(&b.value().to_string()),
+        toml_edit::Value::Datetime(d) => out.push_str(&d.value().to_string()),
+        toml_edit::Value::Array(a) => {
+            out.push('[');
+            for x in a.iter() {
+                canon_value(x, out);
+                out.push(',');
             }
-            toml_edit::Value::InlineTable(t) => {
-                let mut keys: Vec<(&str, &toml_edit::Value)> = t.iter().collect();
-                keys.sort_by(|a, b| a.0.cmp(b.0));
-                out.push('{');
-                for (k, x) in keys {
-                    out.push_str(&format!("{k:?}="));
-                    value(x, out);
-                    out.push(',');
-                }
-                out.push('}');
+            out.push(']');
+        }
+        toml_edit::Value::InlineTable(t) => {
+            let mut keys: Vec<(&str, &toml_edit::Value)> = t.iter().collect();
+            keys.sort_by(|a, b| a.0.cmp(b.0));
+            out.push('{');
+            for (k, x) in keys {
+                out.push_str(&format!("{k:?}="));
+                canon_value(x, out);
+                out.push(',');
             }
+            out.push('}');
         }
     }
-    fn item(i: &toml_edit::Item, out: &mut String) {
-        match i {
-            toml_edit::Item::None => {}
-            toml_edit::Item::Value(v) => value(v, out),
-            toml_edit::Item::Table(t) => {
-                let mut keys: Vec<(&str, &toml_edit::Item)> = t.iter().collect();
-                keys.sort_by(|a, b| a.0.cmp(b.0));
-                out.push('{');
-                for (k, x) in keys {
-                    out.push_str(&format!("{k:?}="));
-                    item(x, out);
-                    out.push(',');
-                }
-                out.push('}');
+}
+fn canon_item(i: &toml_edit::Item, out: &mut String) {
+    match i {
+        toml_edit::Item::None => {}
+        toml_edit::Item::Value(v) => canon_value(v, out),
+        toml_edit::Item::Table(t) => {
+            let mut keys: Vec<(&str, &toml_edit::Item)> = t.iter().collect();
+            keys.sort_by(|a, b| a.0.cmp(b.0));
+            out.push('{');
+            for (k, x) in keys {
+                out.push_str(&format!("{k:?}="));
+                canon_item(x, out);
+                out.push(',');
             }
-            toml_edit::Item::ArrayOfTables(a) => {
-                out.push('[');
-                for t in a.iter() {
-                    item(&toml_edit::Item::Table(t.clone()), out);
-                    out.push(',');
-                }
-                out.push(']');
+            out.push('}');
+        }
+        toml_edit::Item::ArrayOfTables(a) => {
+            out.push('[');
+            for t in a.iter() {
+                canon_item(&toml_edit::Item::Table(t.clone()), out);
+                out.push(',');
             }
+            out.push(']');
         }
     }
-    let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
+}
+
+pub(crate) fn item_canon(i: &toml_edit::Item) -> String {
     let mut out = String::new();
-    item(doc.as_item(), &mut out);
-    Some(out)
+    canon_item(i, &mut out);
+    out
+}
+
+pub fn rule_canon(text: &str) -> Option<String> {
+    let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
+    Some(item_canon(doc.as_item()))
 }
 
 pub fn rule_text(full: &str, name: &str) -> Option<String> {

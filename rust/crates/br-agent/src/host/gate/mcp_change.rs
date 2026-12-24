@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
+//! Checks a rule change of an MCP client: hidden values stay in their step and no other step can read them.
+
+use std::collections::{BTreeMap, HashSet};
+
+use br_core::CommandProcessor;
+use br_core::ai::rule_assist::{PLACEHOLDER_MARK, redact_for_mcp, with_marks};
+use toml_edit::{DocumentMut, Item, Table};
+
+use super::expr::Template;
+use super::model::{ActionDef, RuleDef, RuleSet, StepDef, TriggerKind};
+use crate::host::gate_host::{item_canon, rule_text};
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Name {
+    Local(String, String),
+    Step(String, String),
+    Payload(String),
+    State(String),
+}
+
+type StepAt = (String, usize);
+
+pub(crate) fn check(old: &RuleSet, new: &RuleSet, name: &str, marked: Option<&str>) -> Result<bool, &'static str> {
+    let find = |set: &'_ RuleSet| set.rules.iter().position(|r| r.name.trim() == name.trim());
+    let before = find(old).map(|i| &old.rules[i]);
+    let after = find(new).map(|i| &new.rules[i]);
+    let name = after.or(before).map(|r| r.name.as_str()).ok_or(CommandProcessor::ERR_GATE_SECRET_UNKNOWN)?;
+    let mut kept = HashSet::new();
+    if let Some(marked) = marked.filter(|m| m.contains(PLACEHOLDER_MARK)) {
+        kept = kept_in_place(&rule_text(&old.text, name).unwrap_or_default(), marked)
+            .ok_or(CommandProcessor::ERR_GATE_SECRET_MOVED)?;
+    }
+    stays_unread(old, new, name, kept)?;
+    Ok(false)
+}
+
+fn rule_table(text: &str) -> Option<Table> {
+    let doc = text.parse::<DocumentMut>().ok()?;
+    doc.get("rule")?.as_array_of_tables()?.get(0).cloned()
+}
+
+fn step_canons(rule: &Table) -> Vec<String> {
+    match rule.get("step") {
+        Some(Item::ArrayOfTables(a)) => a.iter().map(|t| item_canon(&Item::Table(t.clone()))).collect(),
+        Some(Item::Value(toml_edit::Value::Array(a))) => a.iter().map(|v| item_canon(&Item::Value(v.clone()))).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn marks(text: &str) -> BTreeMap<&str, usize> {
+    let mut out = BTreeMap::new();
+    for (at, _) in text.match_indices(PLACEHOLDER_MARK) {
+        if let Some(mark) = text.get(at..at + PLACEHOLDER_MARK.len() + 9) {
+            *out.entry(mark).or_default() += 1;
+        }
+    }
+    out
+}
+
+fn comment_marks(text: &str, rule: &Table) -> BTreeMap<String, usize> {
+    let canon = item_canon(&Item::Table(rule.clone()));
+    let used = marks(&canon);
+    marks(text)
+        .into_iter()
+        .map(|(m, n)| (m.to_string(), n.saturating_sub(used.get(m).copied().unwrap_or(0))))
+        .filter(|(_, n)| *n > 0)
+        .collect()
+}
+
+// PRIVACY: a step, trigger or other key with a placeholder must be the one that `gate_get` showed, and used no more often, so the client cannot send the hidden value anywhere else.
+fn kept_in_place(saved: &str, marked: &str) -> Option<HashSet<usize>> {
+    let shown = with_marks(&redact_for_mcp(saved).text);
+    let (old, new) = (rule_table(&shown)?, rule_table(marked)?);
+    let old_comments = comment_marks(&shown, &old);
+    if comment_marks(marked, &new).iter().any(|(m, n)| old_comments.get(m).is_none_or(|o| n > o)) {
+        return None;
+    }
+    for (key, item) in new.iter().filter(|(k, _)| *k != "step") {
+        let canon = item_canon(item);
+        if (canon.contains(PLACEHOLDER_MARK) || key.contains(PLACEHOLDER_MARK)) && old.get(key).map(item_canon) != Some(canon) {
+            return None;
+        }
+    }
+    let mut left = step_canons(&old);
+    let mut kept = HashSet::new();
+    for (i, step) in step_canons(&new).iter().enumerate().filter(|(_, s)| s.contains(PLACEHOLDER_MARK)) {
+        let at = left.iter().position(|s| s == step)?;
+        left.swap_remove(at);
+        kept.insert(i);
+    }
+    Some(kept)
+}
+
+fn hidden_steps(set: &RuleSet, rule: &RuleDef) -> HashSet<usize> {
+    let steps = rule_text(&set.text, &rule.name)
+        .and_then(|text| rule_table(&with_marks(&redact_for_mcp(&text).text)))
+        .map(|t| step_canons(&t))
+        .filter(|s| s.len() == rule.steps.len());
+    match steps {
+        Some(steps) => (0..steps.len()).filter(|&i| steps[i].contains(PLACEHOLDER_MARK)).collect(),
+        None => (0..rule.steps.len()).collect(),
+    }
+}
+
+fn literal(t: &Template) -> Option<&str> {
+    (!t.has_expr()).then(|| t.raw())
+}
+
+fn walk<'a>(step: &'a StepDef, f: &mut dyn FnMut(&'a StepDef)) {
+    f(step);
+    step.on_error.iter().for_each(|s| walk(s, f));
+    match &step.action {
+        ActionDef::ForEach { body, .. } => body.iter().for_each(|s| walk(s, f)),
+        ActionDef::Parallel { branches, .. } => branches.iter().flatten().for_each(|s| walk(s, f)),
+        _ => {}
+    }
+}
+
+fn fills(rule: &str, step: &StepDef) -> Vec<Name> {
+    let local = |n: &str| Name::Local(rule.to_string(), n.to_string());
+    let mut out = vec![local("error")];
+    walk(step, &mut |s| {
+        out.extend(s.id.iter().map(|id| Name::Step(rule.to_string(), id.clone())));
+        match &s.action {
+            ActionDef::Let { bindings } => out.extend(bindings.iter().map(|(n, _)| local(n))),
+            ActionDef::Set { assignments } => out.extend(assignments.iter().map(|(n, _)| Name::State(n.clone()))),
+            ActionDef::ForEach { item_var, .. } => out.push(local(item_var)),
+            _ => {}
+        }
+    });
+    out
+}
+
+fn hears(set: &RuleSet, message: Option<&str>) -> (Vec<Name>, Vec<StepAt>) {
+    let same = |name: &str| message.is_none_or(|m| m == name);
+    let (mut payloads, mut waits) = (Vec::new(), Vec::new());
+    for r in &set.rules {
+        if matches!(&r.trigger.kind, TriggerKind::Message { name, .. } if same(name)) {
+            payloads.push(Name::Payload(r.name.clone()));
+        }
+        for (i, step) in r.steps.iter().enumerate() {
+            walk(step, &mut |s| {
+                if matches!(&s.action, ActionDef::WaitFor { message, .. } if same(message)) {
+                    waits.push((r.name.clone(), i));
+                }
+            });
+        }
+    }
+    (payloads, waits)
+}
+
+fn mentions(shape: &str, root: &str, field: &str) -> bool {
+    let start = format!("Field(Ident({root:?}), \"");
+    shape.contains(&format!("Field(Ident({root:?}), {field:?})"))
+        || shape.matches(&format!("Ident({root:?})")).count() > shape.matches(&start).count()
+}
+
+fn reads(shape: &str, rule: &str, name: &Name) -> bool {
+    match name {
+        Name::Local(r, n) => r == rule && shape.contains(&format!("Ident({n:?})")),
+        Name::Step(r, id) => r == rule && mentions(shape, "steps", id),
+        Name::Payload(r) => r == rule && shape.contains("Ident(\"payload\")"),
+        Name::State(n) => mentions(shape, "state", n),
+    }
+}
+
+fn tainted(set: &RuleSet, hidden: &dyn Fn(&RuleDef) -> HashSet<usize>) -> HashSet<Name> {
+    let mut hot: HashSet<StepAt> = HashSet::new();
+    for r in &set.rules {
+        hot.extend(hidden(r).into_iter().map(|i| (r.name.clone(), i)));
+    }
+    let mut names: HashSet<Name> = HashSet::new();
+    loop {
+        let size = (hot.len(), names.len());
+        for r in &set.rules {
+            for (i, step) in r.steps.iter().enumerate() {
+                let at = (r.name.clone(), i);
+                let shape = format!("{step:?}");
+                let mut calls = Vec::new();
+                let mut sent = Vec::new();
+                walk(step, &mut |s| match &s.action {
+                    ActionDef::Call { rule, .. } => calls.push(rule.as_str()),
+                    ActionDef::Emit { message, .. } => sent.push(literal(message)),
+                    _ => {}
+                });
+                if !hot.contains(&at) {
+                    let answered = calls.iter().any(|c| hot.iter().any(|(rule, _)| rule == c));
+                    if !answered && !names.iter().any(|n| reads(&shape, &r.name, n)) {
+                        continue;
+                    }
+                    hot.insert(at);
+                }
+                names.extend(fills(&r.name, step));
+                names.extend(calls.iter().map(|c| Name::Payload(c.to_string())));
+                for message in sent {
+                    let (payloads, waits) = hears(set, message);
+                    names.extend(payloads);
+                    hot.extend(waits);
+                }
+            }
+        }
+        if size == (hot.len(), names.len()) {
+            return names;
+        }
+    }
+}
+
+// PRIVACY: a changed step may not read what a hidden value can reach, and the old steps that fill or read it must stay in order, because a removed step may be the one that overwrote the value.
+fn stays_unread(old: &RuleSet, new: &RuleSet, name: &str, kept: HashSet<usize>) -> Result<(), &'static str> {
+    const READ: &str = CommandProcessor::ERR_GATE_SECRET_READ;
+    let shapes = |set: &RuleSet| -> Vec<String> {
+        set.rules.iter().find(|r| r.name == name).map(|r| r.steps.iter().map(|s| format!("{s:?}")).collect()).unwrap_or_default()
+    };
+    let (before, after) = (shapes(old), shapes(new));
+    let head = |set: &RuleSet| set.rules.iter().find(|r| r.name == name).map(|r| format!("{:?}{:?}", r.trigger, r.between));
+    let was = tainted(old, &|r| hidden_steps(old, r));
+    let now = tainted(new, &|r| if r.name == name { kept.clone() } else { hidden_steps(new, r) });
+    let read_by = |shape: &str| now.iter().chain(&was).any(|n| reads(shape, name, n));
+
+    let mut left = before.clone();
+    for shape in &after {
+        match left.iter().position(|s| s == shape) {
+            Some(at) => {
+                left.swap_remove(at);
+            }
+            None if read_by(shape) => return Err(READ),
+            None => {}
+        }
+    }
+    if head(old) != head(new) && head(new).is_some_and(|h| read_by(&h)) {
+        return Err(READ);
+    }
+    // PRIVACY: variables stay stored after their rule is gone, so one that holds a hidden value must stay known as such.
+    if was.iter().any(|n| matches!(n, Name::State(_)) && !now.contains(n)) {
+        return Err(READ);
+    }
+    let error = Name::Local(name.to_string(), "error".to_string());
+    let known = |n: &Name| *n != error && (was.contains(n) || now.contains(n));
+    let matters: Vec<String> = old.rules
+        .iter()
+        .filter(|r| r.name == name)
+        .flat_map(|r| &r.steps)
+        .map(|s| (format!("{s:?}"), fills(name, s).iter().any(known)))
+        .filter_map(|(shape, fills)| (fills || read_by(&shape)).then_some(shape))
+        .collect();
+    let mut rest = after.iter();
+    if matters.iter().all(|s| rest.any(|a| a == s)) {
+        return Ok(());
+    }
+    let mut own: Vec<Name> = Vec::new();
+    for set in [old, new] {
+        for step in set.rules.iter().filter(|r| r.name == name).flat_map(|r| &r.steps) {
+            own.extend(fills(name, step));
+            walk(step, &mut |s| match &s.action {
+                ActionDef::Call { rule, .. } => own.push(Name::Payload(rule.clone())),
+                ActionDef::Emit { message, .. } => {
+                    let (payloads, waits) = hears(new, literal(message));
+                    own.extend(payloads);
+                    let waiting = |(rule, i): &StepAt| new.rules.iter().find(|r| r.name == *rule).map(|r| fills(rule, &r.steps[*i]));
+                    own.extend(waits.iter().filter_map(waiting).flatten());
+                }
+                _ => {}
+            });
+        }
+    }
+    own.retain(|n| was.contains(n) || now.contains(n));
+    let read = new.rules.iter().any(|r| {
+        r.steps.iter().any(|s| {
+            let shape = format!("{s:?}");
+            own.iter().any(|n| reads(&shape, &r.name, n))
+        })
+    });
+    if read { Err(READ) } else { Ok(()) }
+}

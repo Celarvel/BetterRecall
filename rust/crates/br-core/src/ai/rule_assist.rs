@@ -25,7 +25,7 @@ const PATTERN_KEYS: [&str; 9] = [
     "match", "contains", "matches",
 ];
 
-const USER_FOLDER: &str = "%USERPROFILE%";
+pub(crate) const USER_FOLDER: &str = "%USERPROFILE%";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Quote {
@@ -491,6 +491,34 @@ pub fn has_placeholder(text: &str) -> bool {
 
 pub fn has_broken_placeholder(text: &str) -> bool {
     text.match_indices("<secret-").any(|(at, _)| placeholder(&text[at..]).is_none())
+}
+
+pub const PLACEHOLDER_MARK: &str = "8170000000";
+
+pub fn mark_of(n: usize) -> String {
+    format!("{PLACEHOLDER_MARK}{:09}", n.min(999_999_999))
+}
+
+pub fn with_marks(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("<secret-") {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let len = match placeholder(rest) {
+            Some((n, len)) => {
+                out.push_str(&mark_of(n));
+                len
+            }
+            None => {
+                out.push('<');
+                1
+            }
+        };
+        rest = &rest[len..];
+    }
+    out.push_str(rest);
+    out
 }
 
 // PRIVACY: true only when every value put back is hidden again in the next `gate_get`, so a client cannot read a secret by moving its placeholder to a place that is shown.

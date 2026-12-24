@@ -865,6 +865,35 @@ fn the_image_prompt_says_when_redaction_is_off() {
 }
 
 #[test]
+fn gate_list_gives_mcp_only_the_kind_of_trigger_and_result() {
+    let _why = br_testwhy::why!("H4-1, H4-2 (0.8.0): gate_list sent the error text of the last run, which can quote a hidden value, and the trigger with the folder and pattern of a rule; only their kind goes out");
+    let f = PortFixture::new();
+    f.set_settings(json!({"gate": {"enabled": true}, "mcp": {"tools": {"gate_list": true}}}));
+    *f.agent.gate_rule.lock().unwrap() = Some(String::new());
+    let (ok, data, err) = f.call(&mut PortFixture::mcp(), "tool gate_list {}");
+    assert!(ok, "{err:?}");
+    let rule = data.unwrap()["rules"][0].clone();
+    assert_eq!(("file", "error"), (rule["trigger"].as_str().unwrap(), rule["lastResult"].as_str().unwrap()));
+}
+
+#[test]
+fn a_rule_with_only_the_user_folder_hidden_keeps_it() {
+    let _why = br_testwhy::why!("H4-3 (0.8.0): gate_get shows the user folder as %USERPROFILE%, but gate_set put it back only when the rule also had a <secret-n>, so the saved path changed");
+    let f = PortFixture::new();
+    f.set_settings(json!({"gate": {"enabled": true}, "mcp": {"tools": {"gate_get": true, "gate_set": true}}}));
+    *f.agent.mcp_answer.lock().unwrap() = Some(McpApprovalAnswer::Once);
+    let home = std::env::var("USERPROFILE").unwrap();
+    let rule = format!("[[rule]]\nname = \"Door\"\n[[rule.step]]\nnotify = 'see {home}\\notes'\n");
+    *f.agent.gate_rule.lock().unwrap() = Some(rule.clone());
+    let mut mcp = PortFixture::mcp();
+    let shown = f.call(&mut mcp, r#"tool gate_get {"rule":"Door"}"#).1.unwrap()["toml"].as_str().unwrap().to_string();
+    assert!(shown.contains("%USERPROFILE%") && !shown.contains(&home) && !shown.contains("<secret-"), "{shown}");
+    let (ok, _, err) = f.call(&mut mcp, &format!("tool gate_set {}", json!({ "toml": shown.replace("see", "open") })));
+    assert!(ok, "{err:?}");
+    assert_eq!(rule.replace("see", "open"), f.agent.gate_rule.lock().unwrap().clone().unwrap());
+}
+
+#[test]
 fn a_date_with_a_time_is_not_masked() {
     let _why = br_testwhy::why!("M3 (0.8.0): the digits of a date and the hour after it counted as one long number, so '2026-12-24 10:11:12' became '[redacted]:11:12'");
     use br_core::BasicTextRedactor as R;

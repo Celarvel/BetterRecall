@@ -804,3 +804,59 @@ fn a_waiting_run_never_writes_a_deleted_value_back_c1() {
     rig.rt.set_enabled(false);
     assert!(saved().contains("fresh"), "a run after the delete still sets variables: {}", saved());
 }
+
+fn mcp_change(rig: &Rig, rule: &str, edit: impl Fn(&str) -> String) -> Result<bool, String> {
+    use br_core::ai::rule_assist::{redact_for_mcp, with_marks};
+    let saved = rig.rt.call(GateCall::GetRule { rule: rule.into() }, true).ok();
+    let saved = saved.map(|s| serde_json::from_str::<serde_json::Value>(&s).unwrap()["toml"].as_str().unwrap().to_string()).unwrap_or_default();
+    let shown = redact_for_mcp(&saved);
+    let sent = edit(&shown.text);
+    let call = GateCall::McpChange { rule: String::new(), toml: Some(shown.restore(&sent).text), marked: Some(with_marks(&sent)) };
+    let answer = rig.rt.call(call, true).map_err(|e| e.to_string())?;
+    Ok(serde_json::from_str::<serde_json::Value>(&answer).unwrap()["needsPresence"].as_bool().unwrap())
+}
+
+#[test]
+fn a_placeholder_cannot_be_moved_to_another_masked_place() {
+    let _why = br_testwhy::why!("H4-1 (0.8.0): gate_set only checked that a hidden value is masked again, so an AI client could move it into a let, a public emit or a step for another local port and read it there; a step or trigger with a placeholder must be the one gate_get showed");
+    let rig = Rig::new("[[rule]]\nname = \"r\"\ntrigger = { capture = { text_contains = \"hush-hush\" } }\nstep = [{ notify = { text = \"hi\" } }, { http = { url = \"http://127.0.0.1:8123/a\", headers = { Authorization = \"Bearer k9\" } } }]\n");
+    let moved = Err(br_core::CommandProcessor::ERR_GATE_SECRET_MOVED.to_string());
+    let step = "{ notify = { text = \"hi\" } }";
+    for (case, from, to) in [
+        ("let", step, "{ let = { v = { match = \"<secret-1>\" } } }, { ipc = \"{{ v.match }}\" }"),
+        ("public emit", step, "{ emit = { message = \"m\", public = true, payload = { headers = \"<secret-1>\" } } }"),
+        ("twice", "{ http =", "{ http = { url = \"http://127.0.0.1:8123/a\", headers = { Authorization = \"<secret-2>\" } } }, { http ="),
+    ] {
+        assert_eq!(moved, mcp_change(&rig, "r", |t| t.replacen(from, to, 1)), "{case}");
+    }
+    let other_port = |t: &str| {
+        let shown = t.replace(":8123", ":9999");
+        assert_ne!(t, shown, "{t}");
+        shown
+    };
+    assert_eq!(moved, mcp_change(&rig, "r", other_port), "port");
+    assert_eq!(Ok(false), mcp_change(&rig, "r", |t| t.replace("\"hi\"", "\"hello\"")));
+}
+
+#[test]
+fn a_new_step_cannot_read_what_a_hidden_value_fills() {
+    let _why = br_testwhy::why!("H4-1 (0.8.0): with every placeholder in its place a new step, another rule or a second save could still read the variable that a hidden value fills, and a removed step could uncover it");
+    let rig = Rig::new(concat!(
+        "[[rule]]\nname = \"r\"\ntrigger = { manual = true }\nstep = [{ let = { v = { match = \"hush-hush\" }, w = \"1\" } }, { set = { seen = \"v.match\" } }, { emit = { message = \"m\", payload = { x = \"{{ v.match }}\" } } }, { let = { n = \"2\" } }, { let = { v = \"3\" } }, { notify = { text = \"hi\" } }]\n",
+        "[[rule]]\nname = \"hears\"\ntrigger = { message = \"m\" }\nstep = [{ notify = { text = \"x\" } }]\n",
+        "[[rule]]\nname = \"free\"\ntrigger = { manual = true }\nstep = [{ notify = { text = \"x\" } }]\n",
+    ));
+    let unread = Err(br_core::CommandProcessor::ERR_GATE_SECRET_READ.to_string());
+    let text = |new: &str| { let new = new.to_string(); move |t: &str| t.replace("text = \"hi\"", &format!("text = \"{new}\"")).replace("text = \"x\"", &format!("text = \"{new}\"")) };
+    for (rule, new) in [("r", "{{ v.match }}"), ("r", "{{ v == 'a' }}"), ("r", "{{ state.seen }}"), ("r", "{{ state['seen'] }}"), ("hears", "{{ payload.x }}"), ("free", "{{ state.seen }}")] {
+        assert_eq!(unread, mcp_change(&rig, rule, text(new)), "{rule} {new}");
+    }
+    let new_rule = |t: &str| { let t = t.to_string(); move |_: &str| format!("[[rule]]\nname = \"new\"\ntrigger = {{ manual = true }}\nstep = [{{ notify = {{ text = \"{t}\" }} }}]\n") };
+    assert_eq!(unread, mcp_change(&rig, "new", new_rule("{{ state.seen }}")));
+    assert_eq!(Ok(false), mcp_change(&rig, "new", new_rule("{{ state.other }}")));
+    assert_eq!(unread, mcp_change(&rig, "r", |t| t.replace("{ let = { v = \"3\" } }, ", "")), "a removed step");
+    let delete = GateCall::McpChange { rule: "r".into(), toml: None, marked: None };
+    assert_eq!(unread, rig.rt.call(delete, true).map_err(|e| e.to_string()).map(|_| false), "the variable outlives its rule");
+    assert_eq!(Ok(false), mcp_change(&rig, "r", text("{{ n }}")));
+    assert_eq!(Ok(false), mcp_change(&rig, "free", text("bye")));
+}

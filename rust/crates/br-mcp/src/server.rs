@@ -186,7 +186,7 @@ where
        "inputSchema":{"type":"object","additionalProperties":false},
        "outputSchema":{"type":"object"},
        "annotations":{"readOnlyHint":true,"openWorldHint":false}},
-      {"name":"gate_list","title":"List Recall Gate rules","description":"Lists the Recall Gate rules: name, enabled, trigger summary, last run, and which rules have powerful steps.",
+      {"name":"gate_list","title":"List Recall Gate rules","description":"Lists the Recall Gate rules: name, enabled, trigger type, last run, and which rules have powerful steps.",
        "inputSchema":{"type":"object","additionalProperties":false},
        "outputSchema":{"type":"object"},
        "annotations":{"readOnlyHint":true,"openWorldHint":false}},
@@ -196,7 +196,7 @@ where
          "required":["rule"],"additionalProperties":false},
        "outputSchema":{"type":"object"},
        "annotations":{"readOnlyHint":true,"openWorldHint":false}},
-      {"name":"gate_set","title":"Add or change a Recall Gate rule","description":"Adds a rule, or replaces the rule with the same name. Send one [[rule]] as TOML in toml (see gate_docs). Placeholders from gate_get such as <secret-1> are filled in again; keep them unchanged and never make up new ones. The user is asked every time and sees the change. Rules with PowerShell, program, write file or HTTP steps, or that run while locked, are refused: only the user can save those, in the Recall Gate Editor.",
+      {"name":"gate_set","title":"Add or change a Recall Gate rule","description":"Adds a rule, or replaces the rule with the same name. Send one [[rule]] as TOML in toml (see gate_docs). Placeholders from gate_get such as <secret-1> are filled in again; keep them unchanged and never make up new ones. The user is asked every time and sees the change. A step or trigger with a placeholder must stay exactly as it was. Rules with PowerShell, program, write file or HTTP steps, or that run while locked, are refused: only the user can save those, in the Recall Gate Editor.",
        "inputSchema":{"type":"object","properties":{
          "toml":{"type":"string"}},
          "required":["toml"],"additionalProperties":false},
