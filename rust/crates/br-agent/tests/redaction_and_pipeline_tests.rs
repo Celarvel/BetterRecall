@@ -2756,6 +2756,42 @@ fn a_screen_that_could_not_be_read_is_hidden_as_a_whole() {
 }
 
 #[test]
+fn a_held_picture_does_not_mark_the_screen_as_read_while_a_newer_one_waits() {
+    let _why = br_testwhy::why!("O-LATE: a held picture of page A was read again while page B already waited; that marked the screen as read and the replay showed page B without bars; the screen stays unread until the newer picture was read, which happens next, also on a screen that never stands still");
+    let settings = Arc::new(Mutex::new(Settings::default()));
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let (pipe, _cs, _guard) = cover_rig(&settings, &reader);
+    pipe.track_monitors(&[0]);
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    assert!(until(|| pipe.held_count() == 1, Duration::from_secs(5)));
+
+    let empty = || OcrResult { lines: Vec::new(), engine: "fake".to_string(), ms: 1.0, entities_missing: false, model: None };
+    let (step, during) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(Vec::new())));
+    let (step2, during2, weak) = (step.clone(), during.clone(), Arc::downgrade(&pipe));
+    reader.set_answer(move || {
+        let p = weak.upgrade().expect("pipeline");
+        let n = step2.fetch_add(1, Ordering::AcqRel);
+        during2.lock().unwrap().push(p.monitor_unchecked(0));
+        if n < 3 {
+            p.post(white_grab(0, 64, 32, None, 2 + n as u64, Some(60 * n as u8)));
+        }
+        Ok(empty())
+    });
+    reader.set_worker_free(true);
+    assert!(until(|| step.load(Ordering::Acquire) == 4, Duration::from_secs(10)));
+    assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)), "every picture was read");
+    assert_eq!(
+        vec![true, true, false, false],
+        *during.lock().unwrap(),
+        "unread while the held picture and page B are read, then checked although a newer picture always waits"
+    );
+    assert_eq!(1, pipe.hold_recovered());
+    assert!(until(|| pipe.kept() == 4, Duration::from_secs(5)), "all pictures are saved");
+    pipe.stop();
+}
+
+#[test]
 fn replay_stays_black_without_the_ocr_model_and_only_one_banner_says_so() {
     let _why = br_testwhy::why!("B17 / user decision 2026-12-23: without the OCR model replays showed text nobody had checked; the whole picture is masked while a text redaction is on, and the ocr-missing banner replaces the replay text warning");
     let settings = Arc::new(Mutex::new(Settings::default()));

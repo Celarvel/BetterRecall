@@ -755,7 +755,7 @@ impl PipelineInner {
 
     // PRIVACY: the boxes of a read are in place before its monitor counts as checked; a read older than the last change does neither. `boxes` is None when they cannot be placed.
     // LOCK: mask_state, then the lock inside RedactionMasks; never the other way round.
-    fn accept_read(&self, monitor: i32, grab_stamp: i64, read: bool, boxes: Option<Vec<Rect>>) -> bool {
+    fn accept_read(&self, monitor: i32, grab_stamp: i64, read: bool, boxes: Option<Vec<Rect>>, held: bool) -> bool {
         let mut ms = self.mask_state.lock().unwrap_or_else(|e| e.into_inner());
         if ms.untracked(monitor) {
             return false;
@@ -773,6 +773,10 @@ impl PipelineInner {
         };
         if !accepted {
             return false;
+        }
+        // PRIVACY: a picture held for a second try can show an old page, so the screen stays unread while a newer picture of it waits; that one is read next.
+        if held && ms.queued.get(&monitor).is_some_and(|&(_, newest)| newest > grab_stamp) {
+            return true;
         }
         match boxes {
             Some(b) => {
@@ -1854,6 +1858,7 @@ struct FinishGrabArgs<'a> {
     text_masks: bool,
     secrets: &'a [PixelBox],
     red: RedactionOptions,
+    held: bool,
 }
 
 fn prepare_grab(
@@ -2156,6 +2161,7 @@ fn process_grab(
             text_masks,
             secrets: &secrets,
             red,
+            held: false,
         },
     );
 }
@@ -2284,6 +2290,7 @@ fn retry_held_frame(
             text_masks,
             secrets: &secrets,
             red,
+            held: true,
         },
     );
 }
@@ -2299,6 +2306,7 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
         text_masks,
         secrets,
         red,
+        held,
     } = args;
     let Prepared {
         mut grab,
@@ -2367,7 +2375,7 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
         } else {
             (ocr.is_some() && r.boxes.is_empty()).then(Vec::new)
         };
-        inner.accept_read(grab.monitor, grab.grab_ticks, ocr.is_some(), boxes) || ocr.is_none()
+        inner.accept_read(grab.monitor, grab.grab_ticks, ocr.is_some(), boxes, held) || ocr.is_none()
     };
     if ocr.is_some() {
         inner.set_ocr_missing(false, red.any_text());
@@ -2843,7 +2851,7 @@ mod tests {
                     pipe.mark_all_unchecked();
                     boxes.clear();
                     let stamp = KeyframePipeline::next_stamp();
-                    assert!(pipe.inner.accept_read(0, stamp, true, Some(vec![Rect::new(1, 2, 3, 4)])));
+                    assert!(pipe.inner.accept_read(0, stamp, true, Some(vec![Rect::new(1, 2, 3, 4)]), false));
                 }
             });
             while tick_count64() < end {
