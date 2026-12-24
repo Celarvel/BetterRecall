@@ -14,18 +14,110 @@ use windows::Win32::UI::Accessibility::{
     UIA_IsPasswordPropertyId,
 };
 
+use crate::guardrails::WindowInspector;
 use crate::native::{Rect, tick_count64};
 use crate::util::AgentLog;
 
 pub struct PasswordFieldProbe {
     uia: IUIAutomation,
     cond: IUIAutomationCondition,
+    boxes: PasswordBoxes,
+    last_ms: f64,
+}
+
+pub struct PasswordBoxes {
     last_hwnd: isize,
     last_at: i64,
     last: Option<Vec<Rect>>,
-    last_ms: f64,
     last_title: u64,
     pending_title: Option<(u64, i64)>,
+    failures: u32,
+    found_at: i64,
+    found_bounds: Option<Rect>,
+}
+
+impl Default for PasswordBoxes {
+    fn default() -> Self {
+        Self {
+            last_hwnd: 0,
+            last_at: i64::MIN,
+            last: Some(Vec::new()),
+            last_title: 0,
+            pending_title: None,
+            failures: 0,
+            found_at: i64::MIN,
+            found_bounds: None,
+        }
+    }
+}
+
+impl PasswordBoxes {
+    pub const RETRY_MS: i64 = 1_000;
+    pub const QUICK_RETRIES: u32 = 3;
+    pub const KEEP_MS: i64 = 60_000;
+
+    pub fn failed(&self) -> bool {
+        self.failures > 0
+    }
+
+    // PRIVACY: after a failed search the boxes found before stay, but only for the same window and title, while the window has not moved, and for at most KEEP_MS.
+    pub fn find(
+        &mut self,
+        now: &dyn Fn() -> i64,
+        hwnd: isize,
+        title: &str,
+        bounds: Option<Rect>,
+        search: impl FnOnce() -> Option<Vec<Rect>>,
+    ) -> Option<Vec<Rect>> {
+        let at = now();
+        let th = title_hash(title);
+        let same_hwnd = hwnd == self.last_hwnd && self.last_at != i64::MIN;
+        let same_title = th == self.last_title;
+        let since_change = if same_title {
+            self.pending_title = None;
+            0
+        } else {
+            match self.pending_title {
+                Some((h, t)) if h == th => at.saturating_sub(t),
+                _ => {
+                    self.pending_title = Some((th, at));
+                    0
+                }
+            }
+        };
+        let since_search = at.saturating_sub(self.last_at);
+        let retry = same_hwnd
+            && same_title
+            && (1..=Self::QUICK_RETRIES).contains(&self.failures)
+            && since_search >= Self::RETRY_MS;
+        if retry || PasswordFieldProbe::due(same_hwnd, same_title, since_search, since_change) {
+            let found = search();
+            self.last_at = at;
+            if found.is_some() {
+                self.failures = 0;
+                self.found_at = at;
+                self.found_bounds = bounds;
+                self.last = found;
+            } else {
+                self.last_at = now();
+                self.failures = if same_hwnd { self.failures.saturating_add(1) } else { 1 };
+                if !same_hwnd || !same_title {
+                    self.last = None;
+                }
+            }
+            self.last_hwnd = hwnd;
+            self.last_title = th;
+            self.pending_title = None;
+        }
+        if self.failed()
+            && (bounds.is_none()
+                || bounds != self.found_bounds
+                || at.saturating_sub(self.found_at) >= Self::KEEP_MS)
+        {
+            self.last = None;
+        }
+        self.last.clone()
+    }
 }
 
 impl PasswordFieldProbe {
@@ -63,12 +155,8 @@ impl PasswordFieldProbe {
         Ok(Self {
             uia,
             cond,
-            last_hwnd: 0,
-            last_at: i64::MIN,
-            last: Some(Vec::new()),
+            boxes: PasswordBoxes::default(),
             last_ms: 0.0,
-            last_title: 0,
-            pending_title: None,
         })
     }
 
@@ -76,70 +164,32 @@ impl PasswordFieldProbe {
         self.last_ms
     }
 
-    pub fn find(&mut self, hwnd: isize) -> Option<Vec<Rect>> {
-        let now = tick_count64();
-        if hwnd == self.last_hwnd
-            && self.last_at != i64::MIN
-            && now.saturating_sub(self.last_at) < Self::MIN_INTERVAL_MS
-        {
-            return self.last.clone();
-        }
-        let t0 = Instant::now();
-        let r = self.probe(hwnd);
-        self.last_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        self.last_hwnd = hwnd;
-        self.last_at = now;
-        self.last = r.clone();
-        r
+    pub fn failed(&self) -> bool {
+        self.boxes.failed()
     }
 
     pub fn find_for(&mut self, hwnd: isize, title: &str) -> Option<Vec<Rect>> {
-        let now = tick_count64();
-        let th = title_hash(title);
-        let same_hwnd = hwnd == self.last_hwnd && self.last_at != i64::MIN;
-        let same_title = th == self.last_title;
-        let since_change = if same_title {
-            self.pending_title = None;
-            0
-        } else {
-            match self.pending_title {
-                Some((h, t)) if h == th => now.saturating_sub(t),
-                _ => {
-                    self.pending_title = Some((th, now));
-                    0
-                }
-            }
-        };
-        if !Self::due(
-            same_hwnd,
-            same_title,
-            now.saturating_sub(self.last_at),
-            since_change,
-        ) {
-            return self.last.clone();
-        }
-        let t0 = Instant::now();
-        let r = self.probe(hwnd);
-        self.last_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        self.last_hwnd = hwnd;
-        self.last_at = now;
-        self.last_title = th;
-        self.pending_title = None;
-        self.last = r.clone();
-        r
+        let Self { uia, cond, boxes, last_ms } = self;
+        let bounds = WindowInspector::try_get_bounds(hwnd);
+        boxes.find(&tick_count64, hwnd, title, bounds, || {
+            let t0 = Instant::now();
+            let r = Self::probe(uia, cond, hwnd);
+            *last_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            r
+        })
     }
 
-    fn probe(&self, hwnd: isize) -> Option<Vec<Rect>> {
-        // SAFETY: `self.uia` is a live IUIAutomation on this MTA thread and ElementFromHandle validates the HWND.
-        let root = match unsafe { self.uia.ElementFromHandle(HWND(hwnd as *mut c_void)) } {
+    fn probe(uia: &IUIAutomation, cond: &IUIAutomationCondition, hwnd: isize) -> Option<Vec<Rect>> {
+        // SAFETY: `uia` is a live IUIAutomation on this MTA thread and ElementFromHandle validates the HWND.
+        let root = match unsafe { uia.ElementFromHandle(HWND(hwnd as *mut c_void)) } {
             Ok(r) => r,
             Err(e) => {
                 AgentLog::debug(&format!("uia password search failed: {e}"));
                 return None;
             }
         };
-        // SAFETY: `root` and `self.cond` are live UIA COM objects on this MTA thread.
-        let array = match unsafe { root.FindAll(TreeScope_Descendants, &self.cond) } {
+        // SAFETY: `root` and `cond` are live UIA COM objects on this MTA thread.
+        let array = match unsafe { root.FindAll(TreeScope_Descendants, cond) } {
             Ok(a) => a,
             Err(e) => {
                 AgentLog::debug(&format!("uia password FindAll failed: {e}"));
