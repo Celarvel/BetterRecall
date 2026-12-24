@@ -1421,6 +1421,8 @@ impl OnboardingView {
             ocr_ready: crate::views::protections::ocr_ready(&preview, &self.agent.models_list(), &self.agent.status().warnings),
             hello_available: pw.hello_available,
             password_set: pw.set,
+            names_missing: crate::views::protections::names_missing(&self.agent.status().warnings),
+            exits: self.agent.status().exits,
         };
         let lines = protection_lines(&preview, ctx);
         let note = crate::views::protections::missing_redaction_note(&preview, ctx);

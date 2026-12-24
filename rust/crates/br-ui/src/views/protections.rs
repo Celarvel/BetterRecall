@@ -21,9 +21,15 @@ pub struct ProtectionContext {
     pub ocr_ready: bool,
     pub hello_available: bool,
     pub password_set: bool,
+    pub names_missing: bool,
+    pub exits: crate::mock::types::AgentExits,
 }
 
 pub const NO_UNLOCK: &str = "no-unlock";
+
+pub fn names_missing(warnings: &[String]) -> bool {
+    warnings.iter().any(|w| w == "ner-unavailable")
+}
 
 pub fn ocr_ready(s: &Settings, models: &crate::mock::ModelsList, warnings: &[String]) -> bool {
     s.ocr.enabled
@@ -99,6 +105,7 @@ pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionL
         );
     }
 
+    let names = lite_ok(Feature::NameRedaction) && !ctx.names_missing;
     let redact: Vec<&str> = [
         (s.privacy.redact_passwords, "Passwords"),
         (s.privacy.redact_cards, "Card numbers"),

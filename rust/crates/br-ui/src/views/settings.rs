@@ -2994,6 +2994,8 @@ impl SettingsShellView {
             ocr_ready: ocr_ready(&s, &self.agent.models_list(), &self.agent.status().warnings),
             hello_available: self.pw_status.hello_available,
             password_set: self.pw_status.set,
+            names_missing: crate::views::protections::names_missing(&self.agent.status().warnings),
+            exits: self.agent.status().exits,
         };
         let rows: Vec<AnyElement> = protection_lines(&s, ctx)
             .into_iter()
