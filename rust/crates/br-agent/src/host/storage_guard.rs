@@ -163,15 +163,20 @@ impl StorageGuard {
         } else {
             return None;
         };
-        let w = to_wide_z(&root);
+        Self::free_of_folder_or_root(&s, &root, Self::query_free)
+    }
+
+    #[doc(hidden)]
+    pub fn free_of_folder_or_root(folder: &str, root: &str, query: impl Fn(&str) -> Option<i64>) -> Option<i64> {
+        query(folder).or_else(|| query(root))
+    }
+
+    fn query_free(dir: &str) -> Option<i64> {
+        let w = to_wide_z(dir);
         let mut free_avail = 0u64;
         // SAFETY: w is NUL-terminated UTF-16 alive for the call, free_avail is a valid writable u64, and Win32 retains neither pointer.
-        if unsafe { GetDiskFreeSpaceExW(PCWSTR(w.as_ptr()), Some(&mut free_avail), None, None) }
+        unsafe { GetDiskFreeSpaceExW(PCWSTR(w.as_ptr()), Some(&mut free_avail), None, None) }
             .is_ok()
-        {
-            Some(free_avail.min(i64::MAX as u64) as i64)
-        } else {
-            None
-        }
+            .then(|| free_avail.min(i64::MAX as u64) as i64)
     }
 }
