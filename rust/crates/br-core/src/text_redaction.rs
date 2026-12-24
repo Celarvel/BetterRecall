@@ -175,8 +175,74 @@ pub fn string_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
             }
         }
     }
-    out.extend(long_dash_spans(t, o));
+    let dashed = long_dash_spans(t, o);
+    taken.extend_from_slice(&dashed);
+    out.extend(dashed);
+    if o.cards {
+        out.extend(lost_digit_spans(t, &taken));
+    }
     out
+}
+
+// PRIVACY: Text recognition can drop one of several equal digits in a row. Four groups of four digits with one digit missing count as a card number if repeating a digit of the short group gives a valid one. Only this shape is tried, because other numbers with 15 digits, such as device numbers, would pass too often.
+fn lost_digit_spans(t: &str, taken: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let plain = plain_dashes(t);
+    let mut c2b = Vec::new();
+    let mut out = Vec::new();
+    for m in patterns().card_candidate.find_iter(&plain).flatten() {
+        let mut groups: Vec<(usize, usize)> = Vec::new();
+        let mut at = m.start();
+        for g in m.as_str().split([' ', '-']) {
+            groups.push((at, at + g.len()));
+            at += g.len() + 1;
+        }
+        let size = |g: &(usize, usize)| g.1 - g.0;
+        let long = |g: &(usize, usize)| size(g) > 2;
+        let first_long = groups.iter().position(long).unwrap_or(groups.len());
+        let last_long = groups.iter().rposition(long).unwrap_or(0);
+        for (i, w) in groups.windows(4).enumerate() {
+            if first_long < i || last_long > i + 4 || groups.get(i + 4).is_some_and(|g| size(g) > 3) {
+                continue;
+            }
+            let (from, to) = (w[0].0, w[3].1);
+            if !lost_digit_card(&plain[from..to]) || in_longer_value(&plain, from, to) {
+                continue;
+            }
+            if c2b.is_empty() {
+                c2b = char_byte_map(&plain);
+            }
+            let (s, e) = (byte_to_char(&c2b, from), byte_to_char(&c2b, to));
+            if !taken.iter().any(|&(a, b)| a < e && s < b) {
+                out.push((s, e));
+            }
+        }
+    }
+    out
+}
+
+fn in_longer_value(t: &str, from: usize, to: usize) -> bool {
+    let joins = |near: Option<char>, next: Option<char>| match near {
+        Some('.' | ',') => next.is_some_and(|c| c.is_ascii_digit()),
+        Some(c) => c.is_ascii_alphanumeric() || c == '_',
+        None => false,
+    };
+    let mut before = t[..from].chars().rev();
+    let mut after = t[to..].chars();
+    joins(before.next(), before.next()) || joins(after.next(), after.next())
+}
+
+fn lost_digit_card(read: &str) -> bool {
+    if !read.is_ascii() || read.len() != 18 || read.contains(' ') == read.contains('-') {
+        return false;
+    }
+    let mut at = 0;
+    for g in read.split([' ', '-']) {
+        if g.len() == 3 {
+            return (at..at + 3).any(|i| split_card(&[&format!("{}{}", &read[..=i], &read[i..])]));
+        }
+        at += g.len() + 1;
+    }
+    false
 }
 
 fn long_dash_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
