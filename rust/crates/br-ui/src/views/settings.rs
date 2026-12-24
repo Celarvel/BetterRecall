@@ -305,7 +305,11 @@ impl TurnOnWarning {
             "integrations.localApi" => Self::LocalApi,
             "ai.enabled" if ai_provider == "local" => Self::Local,
             "ai.enabled" => Self::Cloud {
-                provider_label: provider_display_name(ai_provider).to_string(),
+                provider_label: if br_contracts::AiDefaults::is_local(ai) {
+                    ai.model.trim().to_string()
+                } else {
+                    provider_display_name(&ai.provider).to_string()
+                },
             },
             _ => return None,
         })
@@ -2439,19 +2443,7 @@ impl SettingsShellView {
                                 && !this.editor.original.ai.enabled
                                 && this.editor.working.ai.provider == "local"
                             {
-                                this.dialog = Some(SettingsDialog::ConfirmLocalEnable);
-                                cx.notify();
-                                return;
-                            }
-                            if key == "ai.enabled"
-                                && next
-                                && !this.editor.original.ai.enabled
-                            {
-                                let prov = provider_display_name(&this.editor.working.ai.provider)
-                                    .to_string();
-                                this.dialog = Some(SettingsDialog::ConfirmCloudEnable {
-                                    provider_label: prov,
-                                });
+                                this.dialog = Some(SettingsDialog::ConfirmSwitch(w));
                                 cx.notify();
                                 return;
                             }

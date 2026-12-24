@@ -21,7 +21,7 @@ use crate::fluent::icons::{WARNING, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption};
 use crate::i18n::{tr, trf};
-use crate::mock::{AiStatus, RuleAssistPreview, Settings, model_leaves_pc, provider_display_name};
+use crate::mock::{AiStatus, RuleAssistPreview, Settings, provider_display_name};
 
 pub const NOTICE_WARN: &str = "ruleAssistWarn";
 pub const NOTICE_PREVIEW: &str = "ruleAssistPreview";
