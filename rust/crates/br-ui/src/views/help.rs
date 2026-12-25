@@ -20,10 +20,10 @@ use crate::fluent::controls::{
     focus_visual_shadows_inset, keyed_focus_handle, measure_text_px, page_scroll, render_fluent_text_box, scroll_dialog,
 };
 use crate::fluent::icons::{
-    BACK, CHAT, CHECKLIST, CHECKMARK_GLYPH, CHEVRON_RIGHT, CLOUD, CODE_PROMPT, COLOR_PALETTE, COPY, DEFENDER, DELETE,
+    BACK, CHAT, CHECKLIST, CHECKMARK_GLYPH, CHEVRON_RIGHT, CLOUD, CODE_PROMPT, COLOR_PALETTE, COPY, DELETE,
     DIAGNOSTIC, DISMISS, DOCUMENT, DOWNLOAD, FILTER, FLAG, FONT_SIZE, GLOBAL_NAV, GLOBE, HELP, HIDE, HISTORY, HOME,
     INFO, KEY, KEYBOARD, LINK, LOCK, MEGAPHONE, MONITOR, NETWORK, OPEN_IN_NEW, REPAIR, RINGER, ROBOT,
-    RULER, SAVE_AS, SEARCH, SHIELD, SPEED_HIGH, STOPWATCH, STORAGE, SWITCH, UNLOCK, VIDEO, VOLUME, WARNING,
+    RULER, SAVE_AS, SEARCH, SHIELD, SHIELD_ALERT, SPEED_HIGH, STOPWATCH, STORAGE, SWITCH, UNLOCK, VIDEO, VOLUME, WARNING,
     glyph_icon,
 };
 use crate::fluent::page::{PAGE_PAD_BOTTOM, PAGE_PAD_TOP, page_column};
@@ -146,7 +146,7 @@ fn page_glyph(page: &WikiPage) -> &'static str {
         "programs" | "integrations" => LINK,
         "mcp" => ROBOT,
         "audit-log" => DIAGNOSTIC,
-        "os-integrity" => DEFENDER,
+        "os-integrity" => SHIELD_ALERT,
         "delete" => WARNING,
         "network" => GLOBE,
         "backup" => SAVE_AS,
@@ -829,9 +829,9 @@ impl HelpView {
         let line = |d: Div| d.w_full().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis();
         self.page_card(h_flex().id(("help-page", page.order as usize)), page, page.title.to_string(), t, window, cx)
             .aria_description(page.summary)
-            .items_start()
+            .items_center()
             .gap(px(16.0))
-            .child(div().flex_none().pt(px(8.0)).child(glyph_icon(page_glyph(page), 20.0)))
+            .child(div().flex_none().child(glyph_icon(page_glyph(page), 20.0)))
             .child(
                 v_flex()
                     .flex_1()
