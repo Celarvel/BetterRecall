@@ -3057,6 +3057,11 @@ impl AgentHost {
             }
             (std::mem::replace(&mut *snap, s.clone()), stricter)
         };
+        // PRIVACY: the worker has the filter's strength from its start, so its restart is asked for before anything else reads the new settings; a check that starts now waits for the new worker.
+        let bench = self.current_bench();
+        if let Some(key) = WorkerSettingsDiff::changed_with_bench(&old, &s, bench.as_ref()) {
+            self.supervisor.request_restart_drain(key);
+        }
         if stricter {
             // PRIVACY: samples and video recorded before the change lack the redaction that is on now, so neither the history nor a replay saved later may show them (B20-N5, D-15).
             if s.privacy.redact_passwords && !old.privacy.redact_passwords {
@@ -3190,10 +3195,6 @@ impl AgentHost {
             let _ = thread::Builder::new()
                 .name("BetterRecall.StorageCheck".to_string())
                 .spawn(move || me.storage_check());
-        }
-        let bench = self.current_bench();
-        if let Some(key) = WorkerSettingsDiff::changed_with_bench(&old, &s, bench.as_ref()) {
-            self.supervisor.request_restart_drain(key);
         }
         // PRIVACY: the restart is requested first, so a grab taken after this mark waits for the new worker and the old engine cannot mark it as checked.
         if Self::text_reader_changed(&old, &s) {

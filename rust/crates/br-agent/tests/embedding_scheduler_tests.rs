@@ -2891,3 +2891,50 @@ fn a_filter_turned_on_while_the_worker_has_a_screen_counts_for_it_d48() {
         sup.dispose();
     }
 }
+
+#[test]
+fn a_stricter_threshold_or_strength_at_the_reply_checks_the_screen_again_d48() {
+    let _why = br_testwhy::why!("PRIVACY: V1 and W1, reviews of 6f8a963b and 873e1430: a screen that passed the old threshold or strength would stay for good (D-48), so a stricter setting at the reply checks it once more");
+    let _one = MODEL_SIGNALS.lock().unwrap_or_else(|e| e.into_inner());
+    for (what, sent) in [("threshold", vec![0.8, 0.3]), ("strength", vec![0.8, 0.8])] {
+        let rs = RealStore::new(&format!("d48-strict-{what}"));
+        let mut c = new_screen_capture(vec![0xEE, 2, 3]);
+        c.title = "latecase".to_string();
+        rs.store.add_screen_capture(&c).unwrap();
+        let strict = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let (turn, log, read) = (strict.clone(), asked.clone(), strict.clone());
+        let launcher = FakeWorker::new();
+        launcher.set_handler(move |r, _| {
+            if r.op != "embed_image" {
+                return None;
+            }
+            log.lock().unwrap().push(r.nsfw.unwrap());
+            (!turn.swap(true, Ordering::AcqRel)).then(|| common::default_worker_reply(r, &[1, 2, 3]))
+        });
+        let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
+        let store = rs.store.clone();
+        let sched = EmbeddingScheduler::new(
+            Arc::new(move || Some(store.clone() as Arc<dyn EmbeddingStore>)),
+            Arc::new(move || {
+                let on = read.load(Ordering::Acquire);
+                let mut s = Settings::default();
+                s.inference.edition = "full".to_string();
+                s.privacy.nsfw_threshold = if on && what == "threshold" { 0.3 } else { 0.8 };
+                s.privacy.nsfw_level = if on || what == "threshold" { "strongest" } else { "balanced" }.to_string();
+                s
+            }),
+            Arc::new(WorkerClient::new(sup.clone())),
+            Arc::new(idle_inputs),
+            Arc::new(|| false),
+            None,
+        );
+        for _ in 0..2 {
+            sched.step(&CancelToken::none());
+        }
+        assert_eq!(sent, *asked.lock().unwrap(), "{what}: checked twice, the second time as set now");
+        assert_eq!((0, 1, 0), (found(&rs, "latecase"), sched.dropped(), rs.pending()), "{what}");
+        sched.stop();
+        sup.dispose();
+    }
+}
