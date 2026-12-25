@@ -1506,7 +1506,8 @@ impl SettingsShellView {
     fn drop_older_level_choice(&self, fresh: &crate::mock::Settings, cx: &mut Context<Self>) {
         let choice = br_contracts::nsfw::filter_state;
         if choice(&self.editor.original.privacy) != choice(&fresh.privacy) {
-            self.models_view.update(cx, |v, _| v.drop_level_downloads());
+            let now = choice(&fresh.privacy);
+            self.models_view.update(cx, |v, _| v.drop_level_downloads(Some(now)));
         }
     }
 
@@ -2058,7 +2059,7 @@ impl SettingsShellView {
                         let chosen_at = br_contracts::nsfw::filter_state(&now.privacy);
                         let target = br_contracts::nsfw::download_then_level(&level, chosen_at);
                         this.models_view.update(cx, |v, cx| {
-                            v.drop_level_downloads();
+                            v.drop_level_downloads(None);
                             v.execute_download(&target, cx);
                         });
                         this.save_bar = Some((
