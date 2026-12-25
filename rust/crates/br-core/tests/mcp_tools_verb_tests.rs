@@ -996,3 +996,18 @@ fn a_date_with_a_time_is_not_masked() {
         assert!(R::mask(text).contains("[redacted]"), "{text}");
     }
 }
+
+#[test]
+fn resume_capture_says_when_another_pause_stays() {
+    let _why = br_testwhy::why!("r5 6 (0.8.0): resume_capture answered paused: false although the user's own pause stays on; the answer comes from the real state");
+    let f = PortFixture::new();
+    f.set_settings(json!({"mcp": {"tools": {"resume_capture": true}}}));
+    let mut mcp = PortFixture::mcp();
+    let mut resume = || f.call(&mut mcp, "tool resume_capture {}").1.unwrap();
+    assert_eq!(json!({ "paused": false }), resume());
+    {
+        let mut st = f.agent.status.lock().unwrap();
+        (st.paused, st.user_paused) = (true, true);
+    }
+    assert_eq!(json!({ "paused": true, "note": CommandProcessor::NOTE_PAUSE_STAYS }), resume());
+}
