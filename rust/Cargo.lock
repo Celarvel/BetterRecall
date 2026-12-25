@@ -747,6 +747,7 @@ dependencies = [
  "br-mcp-clients",
  "br-osintegrity",
  "br-testwhy",
+ "br-wiki",
  "serde_json",
  "tempfile",
  "windows 0.62.2",

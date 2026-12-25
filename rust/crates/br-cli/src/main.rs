@@ -14,7 +14,9 @@ use br_contracts::{DataPaths, InstallLayout, PipeNames};
 use br_core::{AgentPresence, CancelSource, PipeClient, SettingsStore};
 use br_integrity::{ProgramKind, enforce_or_exit};
 use br_mcp_clients::{ClientEnv, McpTarget};
-use windows::Win32::System::Console::SetConsoleCtrlHandler;
+use windows::Win32::System::Console::{
+    CONSOLE_SCREEN_BUFFER_INFO, GetConsoleScreenBufferInfo, GetStdHandle, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
+};
 use windows::core::BOOL;
 
 static CTRL_C_SOURCE: OnceLock<CancelSource> = OnceLock::new();
@@ -35,6 +37,16 @@ fn install_ctrl_c_handler() -> br_core::CancelToken {
     // SAFETY: ctrl_handler has the Win32 PHANDLER_ROUTINE signature, lives for the process lifetime, and only reads OnceLock.
     let _ = unsafe { SetConsoleCtrlHandler(Some(ctrl_handler), true) };
     src.token()
+}
+
+fn console_width() -> usize {
+    let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
+    // SAFETY: info is a valid stack value; GetConsoleScreenBufferInfo fails for a file or a pipe and leaves it unused.
+    let read = unsafe { GetStdHandle(STD_OUTPUT_HANDLE).and_then(|h| GetConsoleScreenBufferInfo(h, &mut info)) };
+    match read {
+        Ok(()) => usize::try_from(i32::from(info.srWindow.Right) - i32::from(info.srWindow.Left)).unwrap_or(br_wiki::ascii::DEFAULT_WIDTH),
+        Err(_) => br_wiki::ascii::DEFAULT_WIDTH,
+    }
 }
 
 fn main() {
@@ -74,6 +86,13 @@ fn main() {
         } else {
             let _ = write!(stdout, "{text}");
         }
+        std::process::exit(code);
+    }
+
+    if args.first().is_some_and(|a| a.eq_ignore_ascii_case("wiki")) {
+        let mut stdout = io::stdout().lock();
+        let mut stderr = io::stderr().lock();
+        let code = br_cli::wiki::run_wiki_cli(&args[1..], console_width(), &mut stdout, &mut stderr);
         std::process::exit(code);
     }
 

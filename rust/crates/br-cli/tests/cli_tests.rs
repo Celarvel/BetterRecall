@@ -49,6 +49,25 @@ fn s(v: &[&str]) -> Vec<String> {
 }
 
 #[test]
+fn the_guide_needs_no_agent_u7() {
+    let _why = br_testwhy::why!("verified behavior: betterrecall wiki writes pages to stdout with exit 0; an unknown page, section or search and a wrong option go to stderr with exit 1 (0.8.0 U7)");
+    let run = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = br_cli::wiki::run_wiki_cli(&args, 80, &mut out, &mut err);
+        (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+    };
+    for args in [&[][..], &["shortcuts"], &["Keyboard", "shortcuts"], &["shortcuts", "panic", "key"], &["--search", "panic", "key"]] {
+        let (code, out, err) = run(args);
+        assert!(code == 0 && out.starts_with("===== ") && out.is_ascii() && err.is_empty(), "{args:?}: {err}");
+    }
+    for args in [&["shorcuts"][..], &["shortcuts", "qqq"], &["--search"], &["--search", "qqzz"], &["--what"]] {
+        let (code, out, err) = run(args);
+        assert!(code == 1 && out.is_empty() && !err.is_empty(), "{args:?}: {out}");
+    }
+}
+
+#[test]
 fn usage_on_missing_or_wrong_verb() {
     let _why = br_testwhy::why!("documented: bad CLI args print usage to stderr and exit 1 without connecting (agents.md 2.4, 3.7)");
     for args in [s(&[]), s(&["ipc"]), s(&["status", "now"])] {
