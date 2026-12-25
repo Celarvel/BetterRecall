@@ -462,6 +462,8 @@ pub struct UiSettings {
     pub onboarded: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub donate_shown: String,
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub whats_new_seen: String,
     pub donate_hidden: bool,
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub settings_collapsed: String,
@@ -483,6 +485,7 @@ impl Default for UiSettings {
             motion: "system".to_string(),
             onboarded: String::new(),
             donate_shown: String::new(),
+            whats_new_seen: String::new(),
             donate_hidden: false,
             settings_collapsed: String::new(),
             notices_hidden: String::new(),
@@ -1631,6 +1634,11 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
             "ui.donateShown",
             s.ui.donate_shown.len() <= 32
                 && s.ui.donate_shown.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'),
+        ),
+        (
+            "ui.whatsNewSeen",
+            s.ui.whats_new_seen.len() <= 32
+                && s.ui.whats_new_seen.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'),
         ),
         (
             "ui.settingsCollapsed",
