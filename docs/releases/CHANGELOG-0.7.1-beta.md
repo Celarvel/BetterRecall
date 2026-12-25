@@ -371,6 +371,11 @@ Found by a check of features that contradict each other. Older versions have all
 - **H4** (medium, security) `4124fbf3`: `gate_get` gives an AI client the whole rule, with passwords and tokens in it. The row of the tool says so, and each read is in the audit log with the client and the rule name.
 - (low, accessibility) `b40026f8`: A greyed-out switch is reported as disabled to accessibility tools.
 
+### Keys while BetterRecall quits (2026-12-25)
+
+- (low, privacy) `40fd29a2`: The panic, lock and pause keys and the tray work until everything else has stopped, and what they did counts at the next start. Before, a key pressed while BetterRecall was quitting did nothing. A window that hangs at the very end is ended after 10 seconds.
+- (low, privacy) `3972adf3`: The minutes of a panic delete during quitting are noted before the delete starts. If the process ends in the middle, the next start finishes it.
+
 ## Tests and texts
 
 - `8d28b5bf`: The capture interval test follows the worker setting; the desktop handle test runs without an input desktop (A10, A2 of sweep 20).
@@ -394,8 +399,8 @@ Found by a check of features that contradict each other. Older versions have all
 
 ## Checked
 
-- Code: `b40026f8`; after that only docs changed.
-- Full run at `b40026f8`: 3086 passed, 0 failed, 23 ignored (two that failed under load passed alone), clippy clean, conformance 44 passed, 0 failed.
+- Code: `9d1a4ed4`; after that only docs changed.
+- Full run at `9d1a4ed4`: 3088 passed, 0 failed, 23 ignored, clippy clean, conformance 44 passed, 0 failed.
 - Optiplex, `e6f05685`: updates, F1 to F6, D-18 without a real metered line, pause after the panic key and the black cover after a start passed; nothing failed. The three fixes of the last round passed there with `3a595284`.
 - Windows Sandbox, `e6f05685`: real update 0.7.0 to 0.7.1, silent, in the Setup window and with the window closed before: the window came back each time.
 - Earlier full run at `a9824a3d`: 2917 passed, 0 failed; clippy clean; conformance 44 passed, 0 failed.
