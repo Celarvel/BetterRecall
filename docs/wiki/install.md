@@ -23,6 +23,8 @@ For the full edition, Setup also looks at the hardware. It recommends a processo
 
 BetterRecall starts after the install, and again each time you sign in to Windows. You can turn that off in Task Manager > Startup apps. The icon is in the notification area next to the clock.
 
+Setup and the uninstaller work with a screen reader and with the keyboard alone: Tab moves between the controls, the arrow keys choose, Space selects and Enter goes on. They follow the text size and the contrast themes of Windows.
+
 Nothing is recorded until you agree on the first page. See [First start](first-start.md).
 
 ## Upgrade
