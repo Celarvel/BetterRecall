@@ -17,6 +17,13 @@ Look at Home and the status bar at the bottom. They name the reason:
 - The drive is almost full or the storage limit is reached.
 - A full-screen app is in front and "Pause in full-screen apps" is on.
 
+## "This history was made by a newer version of BetterRecall"
+
+An older version is installed over a history that a newer one has used. BetterRecall then saves nothing and changes nothing. You have two choices:
+
+- **Update** opens the About page. After the update your history is there again.
+- **Delete everything** opens the Danger zone, where you can start over with an empty history. It asks before it deletes.
+
 ## Search does not find it
 
 - The capture may still be waiting to be read. On battery, this can wait until the PC is plugged in.

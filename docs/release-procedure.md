@@ -8,6 +8,18 @@ How a BetterRecall release is built, checked and published. Written for 0.4.0-de
 2. The version is set in `rust\Cargo.toml` (`[workspace.package]`, the only version source since 0.4.3). Pre-release parts that carry a number are written with a dot (`hotfix.10`, not `hotfix10`, which would sort below `hotfix9`); `build_installer.py` refuses the second form.
 3. The architecture docs and `docs\rust-port.md` describe the release commit.
 4. Open GitHub issues labelled `release-blocker` are closed.
+5. Only when a new search model makes vectors that do not fit the ones of the last release: raise the index version, see below. Never for a release whose vectors still fit.
+
+### Raise the index version
+
+The index version is one number. It says which generation of our search model made the vectors of a history, and it only goes up. Embedding 1.0, 1.1 and 1.2, Full and Lite, are version 1.
+
+1. Raise `INDEX_VERSION` in `rust\crates\br-contracts\src\embedding_models.rs` by one. This is the only place where the number is written by hand.
+2. Export the search model, Full first, then Lite. `export_embeddinggemma2.py` writes the number into `manifest.json`, `export_lite.py` takes it from there. A staging script that starts from the last manifest keeps the old number, so set `indexVersion` in it.
+3. Upload the models and run `python Scripts/models/model_catalog.py <revision>`. It copies the number from the manifests into the catalog.
+4. `cargo test -p br-contracts` fails while the app and the catalog have different numbers.
+
+What users see: the first start with the new model reads the whole history again in the background. Until that is done, search by meaning finds only what is already done. An older app does not open that history any more, and it refuses its backups. Say both in the release notes.
 
 ## 2. Build
 

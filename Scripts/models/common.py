@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -127,6 +128,15 @@ def file_entry(model_dir: Path, rel: str, source: str | None = None) -> dict:
     return e
 
 
+def index_version() -> int:
+    """INDEX_VERSION of the app; a new search model that needs a new index raises it there and nowhere else."""
+    source = Path(__file__).resolve().parents[2] / "rust" / "crates" / "br-contracts" / "src" / "embedding_models.rs"
+    m = re.search(r"^pub const INDEX_VERSION: i32 = (\d+);", source.read_text(encoding="utf-8"), re.M)
+    if not m:
+        raise SystemExit(f"INDEX_VERSION not found in {source}")
+    return int(m.group(1))
+
+
 def write_manifest(model_dir: Path, manifest: dict, files: list[str]) -> Path:
     """manifest.json in the C# ModelManifest shape (camelCase), with size and sha256 of every file."""
     s = SOURCES[manifest["name"]]
@@ -138,6 +148,8 @@ def write_manifest(model_dir: Path, manifest: dict, files: list[str]) -> Path:
     else:  # several upstream repos (ocr): the caller sets id, revision and source; per-file sources via fileSources
         src = manifest["source"]
     manifest.setdefault("licence", s["licence"])
+    if manifest["name"] == "embeddinggemma-2":
+        manifest["indexVersion"] = index_version()
     per_file = manifest.pop("fileSources", {})
     manifest["files"] = [file_entry(model_dir, f, per_file.get(f, src)) for f in files]
     out = model_dir / "manifest.json"
