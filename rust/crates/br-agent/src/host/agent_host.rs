@@ -56,7 +56,8 @@ use crate::host::retention_clock::{RETENTION_CLOCK_META_KEY, RetentionClock};
 use crate::host::shell::{StartupRegistration, UiLauncher};
 use crate::host::storage_guard::{StorageGuard, StorageStore};
 use crate::host::update::{
-    AUTO_INITIAL_DELAY, AUTO_WAKE_INTERVAL, UpdateManager, UpdateTestConfig,
+    AUTO_INITIAL_DELAY, AUTO_WAKE_INTERVAL, AutoStep, AutoStepOutcome, URGENT_WAKE_INTERVAL, UpdateManager,
+    UpdateTestConfig, UrgentInstall,
 };
 use crate::native::{
     WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT,
@@ -461,6 +462,7 @@ pub struct AgentHost {
     privacy_guard_notice: Mutex<Option<(bool, Vec<String>)>>,
     bypass_notice_shown: AtomicBool,
     update_notice: Mutex<UpdateNotice>,
+    held_ticks: AtomicU32,
     bypass_balloon: AtomicBool,
     names_ignore_over: AtomicBool,
     setup_lowered: AtomicBool,
@@ -979,6 +981,7 @@ impl AgentHost {
             privacy_guard_notice: Mutex::new(None),
             bypass_notice_shown: AtomicBool::new(false),
             update_notice: Mutex::new(UpdateNotice::default()),
+            held_ticks: AtomicU32::new(0),
             bypass_balloon: AtomicBool::new(false),
             names_ignore_over: AtomicBool::new(false),
             setup_lowered: AtomicBool::new(false),
@@ -3502,7 +3505,9 @@ impl AgentHost {
         if HardwareProbe::battery_saver() {
             backup.cancel_automatic();
         } else {
-            backup.run_if_due();
+            if !self.core.is_work_held() {
+                backup.run_if_due();
+            }
         }
     }
 
@@ -4893,7 +4898,8 @@ impl AgentHost {
         self.gate_tick(&s, store_open);
         self.bypass_tick();
         self.names_ignore_tick();
-        let offer = self.updater.offer();
+        let offer = self.updater.offer(s.update.auto);
+        self.urgent_tick();
         self.update_notice_tick(offer.as_ref());
         self.raise_status(false);
         let check_lock = self.connect_checks_left.load(Ordering::Acquire) != 0;
@@ -4949,7 +4955,7 @@ impl AgentHost {
             st.seen = version;
             is_same && !st.is_told
         };
-        let Some(offer) = offer.filter(|_| is_due && !self.updater.is_loading() && self.is_first_run_done()) else {
+        let Some(offer) = offer.filter(|o| is_due && o.urgent.is_none() && !self.updater.is_loading() && self.is_first_run_done()) else {
             return;
         };
         let told = self.told(Notification::UpdateAvailable, fullscreen, &|| {
@@ -5079,7 +5085,7 @@ impl AgentHost {
             return None;
         }
         let bypass = bypass_until(&self.bypass_ends(), Local::now());
-        let name = if self.updater.offer().is_some() { "BetterRecall (update available)" } else { "BetterRecall" };
+        let name = if self.updater.offer(false).is_some() { "BetterRecall (update available)" } else { "BetterRecall" };
         Some(match bypass {
             Some(until) => format!("{name}: {until}. {}", self.status_line()),
             None => format!("{name}: {}", self.status_line()),
@@ -5986,6 +5992,55 @@ impl AgentHost {
             || crate::util::try_lock_recover(&self.bench_lock, "bench_lock").is_none()
     }
 
+    // PRIVACY: an urgent update interrupts nothing that writes or deletes the user's data: new work is refused first, then it goes on only if none runs. Pause, lock and panic are kept in holds.json over the restart.
+    #[doc(hidden)]
+    pub fn hold_work_for_update(&self) -> bool {
+        self.core.hold_work(true);
+        let is_saving = crate::util::try_lock_recover(&self.save_lock, "save_lock").is_none();
+        let is_acting = self.last_acts.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|a| !a.is_finished());
+        let is_loading = self.models_downloading.load(Ordering::Acquire) || self.update_downloading.load(Ordering::Acquire);
+        let is_free = !(is_saving || is_acting || is_loading || self.core.is_work_running());
+        if is_free {
+            self.save_holds();
+        } else {
+            AgentLog::info("auto-update: the urgent update waits for work that must not be cut off");
+            self.core.hold_work(false);
+        }
+        is_free
+    }
+
+    fn urgent_tick(&self) {
+        if !self.core.is_work_held() || self.updater.is_applying() {
+            self.held_ticks.store(0, Ordering::Release);
+        } else if self.held_ticks.fetch_add(1, Ordering::AcqRel) > 0 {
+            self.core.hold_work(false);
+        }
+        self.urgent_told_tick_with(&Self::fullscreen_now, &|title, body| {
+            self.say_balloon(title, body, balloon_click_page_for(Notification::UpdateAvailable))
+        });
+    }
+
+    #[doc(hidden)]
+    pub fn urgent_told_tick_with(&self, fullscreen: &dyn Fn() -> bool, show: &dyn Fn(&str, &str) -> bool) {
+        let Some(done) = self.updater.urgent_install_to_tell() else {
+            return;
+        };
+        if self.settings().notifications.quiet_fullscreen && fullscreen() {
+            return;
+        }
+        if show("Urgent update installed", &urgent_done_text(&done)) {
+            self.updater.note_urgent_install(None);
+        }
+    }
+
+    fn tell_urgent_update(&self, version: &str, reason: &str) {
+        self.say_balloon(
+            "Urgent update",
+            &format!("BetterRecall {version} repairs a critical problem and is installed now. BetterRecall restarts. Reason: {reason}"),
+            balloon_click_page_for(Notification::UpdateAvailable),
+        );
+    }
+
     // PRIVACY: An install restarts the agent, so it waits while the user paused, locked or used panic.
     #[doc(hidden)]
     pub fn idle_and_busy_for_auto_update(&self, idle_ms: i64) -> (i64, bool) {
@@ -6049,18 +6104,21 @@ impl AgentHost {
                         continue;
                     }
                     let was_revoked = h.release_key_revoked();
-                    let _ = h.updater.auto_step_telling(
-                        Utc::now(),
-                        &|| h.idle_and_busy_for_auto_update(crate::native::idle_milliseconds()),
-                        auto_on,
-                        &|version, bytes| h.notify_security_update(version, bytes),
-                        &|version, app, models| h.notify_model_update(version, app, models),
-                        &ct,
-                    );
+                    let step = AutoStep {
+                        idle_and_busy: &|| h.idle_and_busy_for_auto_update(crate::native::idle_milliseconds()),
+                        on_metered_download: &|version, bytes| h.notify_security_update(version, bytes),
+                        on_new_models: &|version, app, models| h.notify_model_update(version, app, models),
+                        may_cut_in: &|| h.hold_work_for_update(),
+                        tell_urgent: &|version, reason| h.tell_urgent_update(version, reason),
+                    };
+                    let out = h.updater.auto_step_as(Utc::now(), auto_on, &step, &ct);
+                    if out != AutoStepOutcome::Applied {
+                        h.core.hold_work(false);
+                    }
                     if h.release_key_revoked() != was_revoked {
                         h.raise_status(true);
                     }
-                    wait = AUTO_WAKE_INTERVAL;
+                    wait = if out == AutoStepOutcome::WaitsForWork { URGENT_WAKE_INTERVAL } else { AUTO_WAKE_INTERVAL };
                 }
             })
             .ok();
@@ -7993,7 +8051,7 @@ impl AgentControl for AgentHost {
             excluded_visible: self.capture().is_some_and(|c| c.excluded_visible()),
             bypass: Some(self.core.settings().bypass().active()).filter(|b| !b.is_empty()),
             bypass_programs: Some(self.core.settings().bypass().programs()).filter(|b| !b.is_empty()),
-            update_offer: self.updater.offer(),
+            update_offer: self.updater.offer(s.update.auto),
             gate_programs: self.gate_rt().is_some_and(|g| g.runs_programs()),
             gate_program_ran: self.gate_rt().is_some_and(|g| g.program_ran()),
             network_folder: network_folder_key(&s)
@@ -8594,6 +8652,9 @@ impl AgentControl for AgentHost {
         let capture = self
             .capture()
             .ok_or_else(|| AgentError::InvalidOperation("Replay is not running.".to_string()))?;
+        if self.core.is_work_held() {
+            return Err(AgentError::InvalidOperation(br_core::CommandProcessor::ERR_UPDATE_INSTALLING.to_string()));
+        }
         // LOCK: Serialize replay saves via save_lock so concurrent saves do not collide on export scratch or clip IDs.
         let guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
         let sw = Instant::now();
@@ -9507,6 +9568,10 @@ fn bypass_until(active: &[BypassEnd], now: DateTime<Local>) -> Option<String> {
 fn bypass_line(active: &[BypassEnd], now: DateTime<Local>) -> Option<String> {
     let names: Vec<&str> = active.iter().map(|(name, _)| name.as_str()).collect();
     bypass_until(active, now).map(|until| format!("{until} ({})", names.join(", ")))
+}
+
+fn urgent_done_text(done: &UrgentInstall) -> String {
+    format!("BetterRecall {} was installed because it repairs a critical problem. Reason: {}", done.version, done.reason)
 }
 
 #[derive(Default)]

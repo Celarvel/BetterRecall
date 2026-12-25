@@ -480,6 +480,17 @@ pub fn index_queue_long(waiting_new: i64, wait_secs: Option<i64>, was_long: bool
 #[serde(rename_all = "camelCase")]
 pub struct UpdateOffer {
     pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urgent: Option<UrgentUpdate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UrgentUpdate {
+    pub class: String,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

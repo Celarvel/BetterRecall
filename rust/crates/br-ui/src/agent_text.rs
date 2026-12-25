@@ -87,6 +87,7 @@ const AGENT_TEXTS: &[&str] = &[
     "Another download is writing this file.",
     "A file of the download is in use.",
     "An update download is already running.",
+    "BetterRecall is installing an urgent update. Try again in a minute.",
     "A model download is running.",
     "Search",
     "Text search (BetterRecall Lite)",

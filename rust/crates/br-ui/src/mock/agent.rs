@@ -1229,7 +1229,7 @@ impl AgentApi for MockAgent {
             excluded_visible: false,
             bypass: st.access.active(now),
             bypass_programs: st.access.programs(now),
-            update_offer: st.offered.clone().map(|version| br_contracts::UpdateOffer { version }),
+            update_offer: st.offered.clone().map(|version| br_contracts::UpdateOffer { version, urgent: None }),
             exits: Default::default(),
         }
     }

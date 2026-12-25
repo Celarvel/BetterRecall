@@ -14,12 +14,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use br_contracts::{DataPaths, UpdateOffer, UpdateProgress, UpdateStatus};
+use br_contracts::{DataPaths, UpdateOffer, UpdateProgress, UpdateStatus, UrgentUpdate};
 use br_core::{AgentError, CancelToken, CommandProcessor, atomic_file};
 use br_fetch::{Downloader, FetchError, FetchProgress, ModelPlan, ModelsDirLock, StallPolicy, Staged};
 use br_integrity::{
-    TrustRoot, UPDATE_JSON, UPDATE_SIG_JSON, UpdateManifest, VerifiedTrust,
-    verify_update_manifest,
+    EMERGENCY_JSON, EmergencyManifest, TrustRoot, UPDATE_JSON, UPDATE_SIG_JSON, UpdateManifest, VerifiedTrust,
+    same_line, verify_emergency_manifest, verify_update_manifest,
 };
 use br_trust::{SigFile, parse_rfc3339_utc, verify_next};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -47,6 +47,7 @@ pub const PROD_ALLOWED_PREFIX: &str = "https://github.com/Celarvel/BetterRecall/
 
 pub const MAX_FEED_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
+pub const MAX_EMERGENCY_BYTES: usize = 8 * 1024;
 pub const MAX_SIG_BYTES: usize = 64 * 1024;
 pub const MAX_TRUST_BYTES: usize = 256 * 1024;
 pub const MAX_INSTALLER_BYTES: u64 = 4 * 1024 * 1024 * 1024;
@@ -62,7 +63,8 @@ pub const OFFLINE_ERROR: &str = "No internet connection.";
 
 pub const AUTO_INITIAL_DELAY: Duration = Duration::from_secs(10 * 60);
 pub const AUTO_WAKE_INTERVAL: Duration = Duration::from_secs(15 * 60);
-pub const AUTO_CHECK_AGE_HOURS: i64 = 12;
+pub const URGENT_WAKE_INTERVAL: Duration = Duration::from_secs(30);
+pub const AUTO_CHECK_AGE_HOURS: i64 = 4;
 pub const AUTO_IDLE_THRESHOLD_MS: i64 = 10 * 60 * 1000;
 
 const MAX_DENIED_IN_A_ROW: u32 = 3;
@@ -95,6 +97,7 @@ pub struct ModelTestHooks {
 
 struct NewModels<'a> {
     metered: bool,
+    later: bool,
     by_user: bool,
     tell: &'a dyn Fn(&str, u64, u64) -> bool,
 }
@@ -129,12 +132,28 @@ pub struct UpdateTestConfig {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoStepOutcome {
+    WaitsForWork,
     Disabled,
     NoUpdate,
     Downloaded,
     Deferred,
     Applied,
     Failed,
+}
+
+pub struct AutoStep<'a> {
+    pub idle_and_busy: &'a dyn Fn() -> (i64, bool),
+    pub on_metered_download: &'a dyn Fn(&str, u64),
+    pub on_new_models: &'a dyn Fn(&str, u64, u64) -> bool,
+    pub may_cut_in: &'a dyn Fn() -> bool,
+    pub tell_urgent: &'a dyn Fn(&str, &str),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UrgentInstall {
+    pub version: String,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -172,6 +191,10 @@ struct PersistedState {
     models_try_version: Option<String>,
     #[serde(default, with = "br_contracts::utc_timestamp::opt")]
     models_try_since: Option<DateTime<Utc>>,
+    #[serde(default)]
+    urgent_told_version: Option<String>,
+    #[serde(default)]
+    urgent_install: Option<UrgentInstall>,
 }
 
 impl PersistedState {
@@ -231,6 +254,9 @@ struct PersistedLatest {
     installer_bytes: Option<u64>,
     #[serde(default)]
     signed_by: Option<String>,
+    // PRIVACY: never read from the state file, which nobody signs; after a start the next check brings it back.
+    #[serde(skip)]
+    emergency: Option<EmergencyManifest>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -268,6 +294,20 @@ struct VerifiedRelease {
     sig_bytes: Vec<u8>,
     installer_url: String,
     signed_by: String,
+    emergency: Option<EmergencyManifest>,
+}
+
+impl VerifiedRelease {
+    fn latest(&self) -> PersistedLatest {
+        PersistedLatest {
+            version: self.version.to_string(),
+            notes_url: self.notes_url.clone(),
+            published_at: self.published_at,
+            installer_bytes: Some(self.manifest.size),
+            signed_by: (!self.signed_by.is_empty()).then(|| self.signed_by.clone()),
+            emergency: self.emergency.clone(),
+        }
+    }
 }
 
 enum CheckOutcome {
@@ -314,6 +354,7 @@ struct RuntimeState {
     install_error: bool,
     denied_in_a_row: u32,
     metered_download: bool,
+    is_checked: bool,
     persisted: PersistedState,
 }
 
@@ -436,6 +477,7 @@ impl UpdateManager {
                 install_error: initial_install_error,
                 denied_in_a_row: 0,
                 metered_download: false,
+                is_checked: false,
                 persisted,
             })),
             update_downloading,
@@ -464,7 +506,7 @@ impl UpdateManager {
     }
 
     fn waits_when_metered(&self, version: Option<&str>) -> bool {
-        !self.installed_key_revoked()
+        !(self.installed_key_revoked() || self.urgent().is_some())
             || self
                 .runtime
                 .lock()
@@ -499,7 +541,14 @@ impl UpdateManager {
         self.effective_config().current_version
     }
 
-    pub fn offer(&self) -> Option<UpdateOffer> {
+    fn urgent(&self) -> Option<EmergencyManifest> {
+        let cfg = self.effective_config();
+        let running = Version::parse(&cfg.current_version).ok()?;
+        let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        rt.persisted.latest.as_ref()?.emergency.clone().filter(|e| e.applies_to(&running))
+    }
+
+    pub fn offer(&self, auto_enabled: bool) -> Option<UpdateOffer> {
         let cfg = self.effective_config();
         if cfg.install_refusal().is_some() {
             return None;
@@ -512,7 +561,40 @@ impl UpdateManager {
             (Ok(v), Ok(running)) => v > running,
             _ => false,
         };
-        is_newer.then_some(UpdateOffer { version: latest })
+        let urgent = self.urgent().filter(|_| auto_enabled).map(|e| UrgentUpdate {
+            class: e.class,
+            reason: e.reason,
+            error: {
+                let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                rt.error.clone().filter(|_| rt.state == "error")
+            },
+        });
+        is_newer.then_some(UpdateOffer { version: latest, urgent })
+    }
+
+    pub fn urgent_install_to_tell(&self) -> Option<UrgentInstall> {
+        let running = Version::parse(&self.effective_config().current_version).ok()?;
+        let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        rt.persisted.urgent_install.clone().filter(|u| Version::parse(&u.version).is_ok_and(|v| v == running))
+    }
+
+    pub fn note_urgent_install(&self, install: Option<UrgentInstall>) {
+        let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        rt.persisted.urgent_install = install;
+        let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
+    }
+
+    fn tell_urgent_once(&self, urgent: &EmergencyManifest, tell: &dyn Fn(&str, &str)) {
+        {
+            let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            if rt.persisted.urgent_told_version.as_deref() == Some(urgent.version.as_str()) {
+                return;
+            }
+            rt.persisted.urgent_told_version = Some(urgent.version.clone());
+            let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
+        }
+        AgentLog::info(&format!("auto-update: {} is urgent ({}), it installs now", urgent.version, urgent.class));
+        tell(&urgent.version, &urgent.reason);
     }
 
     pub fn is_loading(&self) -> bool {
@@ -592,7 +674,7 @@ impl UpdateManager {
                 _ => return false,
             }
         };
-        let new = NewModels { metered: false, by_user: false, tell };
+        let new = NewModels { metered: false, later: false, by_user: false, tell };
         !self.told_about_models(version, app, models, now, &new)
     }
 
@@ -664,9 +746,11 @@ impl UpdateManager {
             }
         };
         let revoked = self.installed_key_revoked();
-        if revoked || new.metered || self.metered.is_metered() {
+        if revoked || new.later || new.metered || self.metered.is_metered() {
             AgentLog::info(if revoked {
                 "update: it replaces a withdrawn signing key, so the new models are loaded after it"
+            } else if new.later {
+                "update: it is urgent, so the new models are loaded after it"
             } else {
                 "update: the new models wait for an unmetered connection"
             });
@@ -886,6 +970,7 @@ impl UpdateManager {
                     published_at,
                     installer_bytes: None,
                     signed_by: None,
+                    emergency: None,
                 });
                 if !is_running && !keep_install_error(&rt, Some(&ver_str)) {
                     rt.settle("idle", None);
@@ -899,13 +984,8 @@ impl UpdateManager {
                     cfg.current_version
                 ));
                 rt.persisted.last_check = Some(now);
-                rt.persisted.latest = Some(PersistedLatest {
-                    version: ver_str.clone(),
-                    notes_url: rel.notes_url,
-                    published_at: rel.published_at,
-                    installer_bytes: Some(rel.manifest.size),
-                    signed_by: (!rel.signed_by.is_empty()).then_some(rel.signed_by),
-                });
+                rt.persisted.latest = Some(rel.latest());
+                rt.is_checked = true;
                 if !is_running && !keep_install_error(&rt, Some(&ver_str)) {
                     let next_state = if rt.persisted.downloaded.as_deref() == Some(ver_str.as_str()) {
                         "ready"
@@ -943,7 +1023,7 @@ impl UpdateManager {
             .effective_config()
             .now_override
             .unwrap_or_else(Utc::now);
-        self.download_on(&NewModels { metered: false, by_user: true, tell: &|_, _, _| true }, now, emit, ct)
+        self.download_on(&NewModels { metered: false, later: false, by_user: true, tell: &|_, _, _| true }, now, emit, ct)
     }
 
     #[doc(hidden)]
@@ -953,7 +1033,7 @@ impl UpdateManager {
         emit: &mut dyn FnMut(UpdateProgress),
         ct: &CancelToken,
     ) -> Result<(), AgentError> {
-        self.download_on(&NewModels { metered: false, by_user: false, tell: &|_, _, _| true }, now, emit, ct)
+        self.download_on(&NewModels { metered: false, later: false, by_user: false, tell: &|_, _, _| true }, now, emit, ct)
     }
 
     fn download_on(
@@ -1088,13 +1168,7 @@ impl UpdateManager {
             {
                 let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
                 rt.persisted.last_check = Some(now);
-                rt.persisted.latest = Some(PersistedLatest {
-                    version: rel.version.to_string(),
-                    notes_url: rel.notes_url,
-                    published_at: rel.published_at,
-                    installer_bytes: Some(rel.manifest.size),
-                    signed_by: (!rel.signed_by.is_empty()).then_some(rel.signed_by),
-                });
+                rt.persisted.latest = Some(rel.latest());
                 rt.settle("idle", None);
                 let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
             }
@@ -1194,13 +1268,7 @@ impl UpdateManager {
             "update download start: version={ver_str}, size={}",
             rel.manifest.size
         ));
-        let latest = PersistedLatest {
-            version: ver_str.clone(),
-            notes_url: rel.notes_url,
-            published_at: rel.published_at,
-            installer_bytes: Some(rel.manifest.size),
-            signed_by: (!rel.signed_by.is_empty()).then_some(rel.signed_by),
-        };
+        let latest = rel.latest();
         {
             let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
             rt.metered_download = metered;
@@ -1643,7 +1711,6 @@ impl UpdateManager {
         self.auto_step_telling(now, idle_and_busy, auto_enabled, on_metered_download, &|_, _, _| true, ct)
     }
 
-    // PRIVACY: `idle_and_busy` is asked again right before the install, because a check or download before it can take minutes.
     pub fn auto_step_telling(
         &self,
         now: DateTime<Utc>,
@@ -1653,6 +1720,19 @@ impl UpdateManager {
         on_new_models: &dyn Fn(&str, u64, u64) -> bool,
         ct: &CancelToken,
     ) -> AutoStepOutcome {
+        let step = AutoStep {
+            idle_and_busy,
+            on_metered_download,
+            on_new_models,
+            may_cut_in: &|| !idle_and_busy().1,
+            tell_urgent: &|_, _| {},
+        };
+        self.auto_step_as(now, auto_enabled, &step, ct)
+    }
+
+    // PRIVACY: `idle_and_busy` is asked again right before the install, because a check or download before it can take minutes.
+    pub fn auto_step_as(&self, now: DateTime<Utc>, auto_enabled: bool, step: &AutoStep<'_>, ct: &CancelToken) -> AutoStepOutcome {
+        let AutoStep { idle_and_busy, on_metered_download, on_new_models, .. } = *step;
         if !auto_enabled || !self.can_install() || ct.is_cancelled() {
             return AutoStepOutcome::Disabled;
         }
@@ -1676,12 +1756,17 @@ impl UpdateManager {
             AgentLog::warn(&format!("auto-update check failed: {e}"));
             return AutoStepOutcome::Failed;
         }
+        let is_checked = self.runtime.lock().unwrap_or_else(|e| e.into_inner()).is_checked;
+        if !need_check && !is_checked && self.offer(auto_enabled).is_some() {
+            let _ = self.check_at(now, auto_enabled, ct);
+        }
 
         let status = self.status(auto_enabled);
         if !status.available || !status.can_install {
             return AutoStepOutcome::NoUpdate;
         }
 
+        let urgent = self.urgent();
         let latest_ver = status.latest_version.clone();
         let already_downloaded = latest_ver.is_some() && status.downloaded_version == latest_ver;
 
@@ -1697,8 +1782,11 @@ impl UpdateManager {
                 }
             }
         }
+        if let Some(u) = &urgent {
+            self.tell_urgent_once(u, step.tell_urgent);
+        }
         if !already_downloaded {
-            if idle_and_busy().1 {
+            if urgent.is_none() && idle_and_busy().1 {
                 return AutoStepOutcome::Deferred;
             }
             let metered = self.metered.is_metered();
@@ -1707,6 +1795,7 @@ impl UpdateManager {
                 return AutoStepOutcome::Deferred;
             }
             if !metered
+                && urgent.is_none()
                 && !self.installed_key_revoked()
                 && latest_ver.as_deref().is_some_and(|v| self.is_model_notice_held(v, now, on_new_models))
             {
@@ -1714,7 +1803,10 @@ impl UpdateManager {
             }
             let mut last_phase = String::new();
             let notice_waits = Cell::new(false);
-            let (res, stopped) = if metered {
+            let (res, stopped) = if urgent.is_some() {
+                let new = NewModels { metered, later: true, by_user: false, tell: on_new_models };
+                (self.download_on(&new, now, &mut |p| last_phase = p.phase, ct), false)
+            } else if metered {
                 let mut emit = |p: UpdateProgress| {
                     if p.phase == "downloading"
                         && last_phase != "downloading"
@@ -1724,7 +1816,7 @@ impl UpdateManager {
                     }
                     last_phase = p.phase;
                 };
-                let new = NewModels { metered: true, by_user: false, tell: on_new_models };
+                let new = NewModels { metered: true, later: false, by_user: false, tell: on_new_models };
                 (self.download_on(&new, now, &mut emit, ct), false)
             } else {
                 let tell = |v: &str, app: u64, models: u64| {
@@ -1732,7 +1824,7 @@ impl UpdateManager {
                     notice_waits.set(!told);
                     told
                 };
-                let new = NewModels { metered: false, by_user: false, tell: &tell };
+                let new = NewModels { metered: false, later: false, by_user: false, tell: &tell };
                 self.metered
                     .run_unmetered("update", ct, |ct| self.download_on(&new, now, &mut |p| last_phase = p.phase, ct))
             };
@@ -1742,14 +1834,7 @@ impl UpdateManager {
             }
             if stopped && last_phase == "cancelled" {
                 if self.installed_key_revoked() {
-                    return self.auto_step_telling(
-                        now,
-                        idle_and_busy,
-                        auto_enabled,
-                        on_metered_download,
-                        on_new_models,
-                        ct,
-                    );
+                    return self.auto_step_as(now, auto_enabled, step, ct);
                 }
                 return AutoStepOutcome::Deferred;
             }
@@ -1759,6 +1844,22 @@ impl UpdateManager {
             if last_phase != "done" {
                 return AutoStepOutcome::Failed;
             }
+        }
+
+        if let Some(u) = self.urgent() {
+            self.tell_urgent_once(&u, step.tell_urgent);
+            if ct.is_cancelled() || !(step.may_cut_in)() {
+                return AutoStepOutcome::WaitsForWork;
+            }
+            self.note_urgent_install(Some(UrgentInstall { version: u.version, reason: u.reason }));
+            return match self.apply_at(now, auto_enabled) {
+                Ok(_) => AutoStepOutcome::Applied,
+                Err(e) => {
+                    self.note_urgent_install(None);
+                    AgentLog::warn(&format!("auto-update apply failed: {e}"));
+                    AutoStepOutcome::Failed
+                }
+            };
         }
 
         let (idle_ms, is_busy) = idle_and_busy();
@@ -2086,6 +2187,44 @@ impl UpdateManager {
         Ok(verified)
     }
 
+    // PRIVACY: a mark that is missing, late, damaged or not signed with a key that is good for updates now changes nothing: the release stays a normal update.
+    #[allow(clippy::too_many_arguments)]
+    fn fetch_emergency(
+        &self,
+        cfg: &EffectiveConfig,
+        rel: &GhRelease,
+        update_json: &[u8],
+        trust: &VerifiedTrust,
+        channel: &str,
+        dl: &Downloader,
+        headers: &[(&str, &str)],
+        cancel: &dyn Fn() -> bool,
+    ) -> Option<EmergencyManifest> {
+        let url = |name: &str| {
+            rel.assets
+                .iter()
+                .find(|a| a.name == name)
+                .map(|a| a.browser_download_url.as_str())
+                .filter(|u| u.starts_with(&cfg.allowed_prefix))
+        };
+        let mark = url(EMERGENCY_JSON)?;
+        let sig = url(cfg.trust_root.as_ref()?.emergency_sig_asset())?;
+        let get = |u: &str, max| dl.get_bytes_cancellable(u, max, headers, cancel).map_err(|e| sanitize_fetch_error(&e));
+        let read = get(mark, MAX_EMERGENCY_BYTES)
+            .and_then(|m| get(sig, MAX_SIG_BYTES).map(|s| (m, s)))
+            .and_then(|(m, s)| verify_emergency_manifest(&m, &s, update_json, trust, channel).map_err(|e| e.to_string()));
+        match read {
+            Ok((m, _)) => {
+                AgentLog::info(&format!("update check: {} is marked urgent since {} ({})", m.version, m.emergency_since, m.class));
+                Some(m)
+            }
+            Err(e) => {
+                AgentLog::warn(&format!("update check: the urgent mark is ignored: {e}"));
+                None
+            }
+        }
+    }
+
     fn run_feed_check(
         &self,
         cfg: &EffectiveConfig,
@@ -2291,7 +2430,15 @@ impl UpdateManager {
             );
         }
 
+        let emergency = (tag_ver > running && same_line(&tag_ver, &running))
+            .then(|| self.fetch_emergency(cfg, rel, &manifest_bytes, trust, channel, &dl, &asset_headers, &cancel))
+            .flatten();
+        if ct.is_cancelled() {
+            return CheckOutcome::Cancelled;
+        }
+
         CheckOutcome::Verified(Box::new(VerifiedRelease {
+            emergency,
             version: manifest_ver,
             notes_url,
             published_at,

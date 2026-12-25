@@ -22,7 +22,8 @@ use br_integrity::TrustRoot;
 use br_integrity::KeyStatus;
 use br_trust::testkit::{KeyPair, TestChain, set_status};
 
-use br_agent::host::{AutoStepOutcome, UpdateTestConfig};
+use br_agent::host::{AutoStep, AutoStepOutcome, UpdateTestConfig};
+use br_integrity::{EMERGENCY_JSON, EMERGENCY_SIG_JSON};
 use common::{LocalHttpServer, TempDir, make_test_host, sha256_hex, until};
 
 const FAR: &str = "2099-01-01T00:00:00Z";
@@ -3578,7 +3579,7 @@ fn u3_an_offered_update_is_told_once_per_start_and_waits_for_full_screen_and_the
     let (host, _server) = host_in_use(&dir, serde_json::json!({}));
     let shown = Mutex::new(Vec::new());
     let tick = |full: bool| {
-        let offer = host.updater().offer();
+        let offer = host.updater().offer(true);
         host.update_notice_tick_with(offer.as_ref(), &|| full, &|title, body| {
             shown.lock().unwrap().push(format!("{title}: {body}"));
             true
@@ -3590,7 +3591,7 @@ fn u3_an_offered_update_is_told_once_per_start_and_waits_for_full_screen_and_the
     assert!(host.get_status().update_offer.is_none());
 
     host.updater().check(true, &CancelToken::none()).unwrap();
-    assert_eq!(host.updater().offer().unwrap().version, "0.3.0");
+    assert_eq!(host.updater().offer(true).unwrap().version, "0.3.0");
     assert_eq!(host.get_status().update_offer.unwrap().version, "0.3.0");
     tick(false);
     assert!(shown.lock().unwrap().is_empty(), "the first look waits, a download may start right after the check");
@@ -3610,9 +3611,9 @@ fn u3_an_offered_update_is_told_once_per_start_and_waits_for_full_screen_and_the
         now_override: None,
     };
     host.set_update_test_config(Some(cfg("0.3.0", true)));
-    assert!(host.updater().offer().is_none(), "installed");
+    assert!(host.updater().offer(true).is_none(), "installed");
     host.set_update_test_config(Some(cfg("0.2.0", false)));
-    assert!(host.updater().offer().is_none(), "this build cannot install updates");
+    assert!(host.updater().offer(true).is_none(), "this build cannot install updates");
     host.shutdown();
 }
 
@@ -3629,7 +3630,7 @@ fn u3_a_muted_update_notification_stays_quiet_and_the_model_notice_counts_as_the
         host.updater().check(true, &CancelToken::none()).unwrap();
         let shown = Mutex::new(0);
         for _ in 0..3 {
-            host.update_notice_tick_with(host.updater().offer().as_ref(), &|| false, &|_, _| {
+            host.update_notice_tick_with(host.updater().offer(true).as_ref(), &|| false, &|_, _| {
                 *shown.lock().unwrap() += 1;
                 true
             });
@@ -3637,4 +3638,291 @@ fn u3_a_muted_update_notification_stays_quiet_and_the_model_notice_counts_as_the
         assert_eq!(*shown.lock().unwrap(), 0, "models_first {models_first}");
         host.shutdown();
     }
+}
+
+const URGENT_REASON: &str = "Screens of hidden programs were saved";
+
+struct U4 {
+    dir: TempDir,
+    server: LocalHttpServer,
+    root: TrustRoot,
+    key: KeyPair,
+    revoked: KeyPair,
+    launches: LaunchLog,
+    hook: br_agent::host::InstallerLauncher,
+    told: Mutex<Vec<String>>,
+}
+
+impl U4 {
+    fn new(name: &str) -> Self {
+        let (revoked, key) = (KeyPair::generate(), KeyPair::generate());
+        let mut chain = TestChain::new(&[(&revoked, "Alice (@alice)"), (&key, "Bob (@bob)")], FAR);
+        let root = root_of(&chain);
+        chain.next(FAR, |tf| set_status(tf, &revoked.id, KeyStatus::Revoked));
+        let server = LocalHttpServer::start(HashMap::new());
+        serve_trust(&server, &chain, 2, 2);
+        let (launches, hook) = make_launcher();
+        Self { dir: TempDir::new(name), server, root, key, revoked, launches, hook, told: Mutex::new(Vec::new()) }
+    }
+
+    fn host(&self, version: &str) -> Arc<br_agent::host::AgentHost> {
+        let host = make_test_host(&self.dir);
+        let launcher = Some(self.hook.clone());
+        host.set_update_test_config(Some(UpdateTestConfig { launcher, ..k3_config(&self.server, &self.root, version, None) }));
+        host
+    }
+
+    fn release(version: &str, key: &KeyPair) -> SignedReleaseFixture {
+        make_signed_release(version, "Setup.exe", format!("payload of {version}").into_bytes(), &key.priv_pem)
+    }
+
+    fn mark(update_json: &[u8], version: &str, since: &str) -> Vec<u8> {
+        br_integrity::EmergencyManifest {
+            format: 1,
+            version: version.to_string(),
+            update_sha256: sha256_hex(update_json),
+            class: "privacy".to_string(),
+            reason: URGENT_REASON.to_string(),
+            emergency_since: since.to_string(),
+        }
+        .to_bytes()
+        .unwrap()
+    }
+
+    fn sign(mark: &[u8], key: &KeyPair) -> Vec<u8> {
+        sign_manifest(&br_integrity::emergency_signed_bytes(mark), &key.priv_pem).unwrap()
+    }
+
+    fn serve(&self, rel: &SignedReleaseFixture, version: &str, files: &[(&str, Vec<u8>)]) {
+        let mut entry = populate_release(&self.server, &format!("v{version}"), rel, ReleaseOpts::signed());
+        for (name, bytes) in files {
+            let path = format!("/releases/download/v{version}/{name}");
+            self.server.set_file(&path, bytes.clone());
+            entry["assets"].as_array_mut().unwrap().push(serde_json::json!({
+                "name": name,
+                "size": bytes.len(),
+                "browser_download_url": self.server.asset_url(&path),
+            }));
+        }
+        self.server.set_file("/releases", serde_json::to_vec(&vec![entry]).unwrap());
+    }
+
+    fn serve_urgent(&self, version: &str, since: &str) {
+        let rel = Self::release(version, &self.key);
+        let mark = Self::mark(&rel.manifest_bytes, version, since);
+        let sig = Self::sign(&mark, &self.key);
+        self.serve(&rel, version, &[(EMERGENCY_JSON, mark), (EMERGENCY_SIG_JSON, sig)]);
+    }
+
+    fn step(&self, host: &br_agent::host::AgentHost, minutes: i64, may_cut_in: bool, auto: bool) -> AutoStepOutcome {
+        let now = Utc.with_ymd_and_hms(2026, 12, 25, 12, 0, 0).unwrap() + chrono::Duration::minutes(minutes);
+        let step = AutoStep {
+            idle_and_busy: &|| (0, true),
+            on_metered_download: &|_, _| panic!("an urgent update has its own notification"),
+            on_new_models: &|_, _, _| panic!("an urgent update does not ask for models"),
+            may_cut_in: &|| may_cut_in,
+            tell_urgent: &|version, reason| self.told.lock().unwrap().push(format!("{version}: {reason}")),
+        };
+        host.updater().auto_step_as(now, auto, &step, &CancelToken::none())
+    }
+
+    fn launched(&self) -> usize {
+        self.launches.lock().unwrap().len()
+    }
+}
+
+#[test]
+fn u4_an_urgent_update_installs_at_once_and_says_why_before_and_after() {
+    let _why = br_testwhy::why!("U4 (D-55 b, f) verified 2026-12-25: a signed urgent mark installs without waiting for idle, tells the reason once before, once after the restart, and a PC that skipped the first repaired version still gets the next one at once");
+    let u = U4::new("u4-now");
+    u.serve_urgent("0.8.2", "0.8.1");
+    let host = u.host("0.8.0");
+    assert_eq!(u.step(&host, 0, true, true), AutoStepOutcome::Applied);
+    assert_eq!(u.launched(), 1);
+    assert_eq!(u.told.lock().unwrap().as_slice(), [format!("0.8.2: {URGENT_REASON}")]);
+    let offer = host.updater().offer(true).unwrap();
+    assert_eq!(offer.urgent.unwrap().class, "privacy");
+    assert!(host.updater().offer(false).unwrap().urgent.is_none(), "automatic updates off: a normal offer");
+    host.shutdown();
+    drop(host);
+
+    let after = u.host("0.8.2");
+    let shown = Mutex::new(Vec::new());
+    let tick = |full: bool| {
+        after.urgent_told_tick_with(&|| full, &|_, body| {
+            shown.lock().unwrap().push(body.to_string());
+            true
+        });
+    };
+    tick(true);
+    assert!(shown.lock().unwrap().is_empty(), "full screen");
+    tick(false);
+    tick(false);
+    assert_eq!(shown.lock().unwrap().len(), 1);
+    assert!(shown.lock().unwrap()[0].contains(URGENT_REASON) && shown.lock().unwrap()[0].contains("0.8.2"));
+    after.shutdown();
+}
+
+#[test]
+fn u4_no_file_but_the_right_signed_one_makes_an_update_urgent() {
+    let _why = br_testwhy::why!("U4 (D-55 a, d) security cases verified 2026-12-25: a mark that is missing, stripped of its signature, changed, signed for another file or release, signed with a revoked or unknown key, or outside this major.minor leaves a normal update that still downloads");
+    let rel = |u: &U4| U4::release("0.8.1", &u.key);
+    let good = |r: &SignedReleaseFixture| U4::mark(&r.manifest_bytes, "0.8.1", "0.8.1");
+    type Case = (&'static str, &'static str, Box<dyn Fn(&U4, &SignedReleaseFixture) -> Vec<(&'static str, Vec<u8>)>>);
+    let cases: Vec<Case> = vec![
+        ("no mark", "0.8.0", Box::new(|_, _| vec![])),
+        ("signature stripped", "0.8.0", Box::new(move |_, r| vec![(EMERGENCY_JSON, good(r))])),
+        ("signature without the leading bytes", "0.8.0", Box::new(move |u, r| {
+            let m = good(r);
+            let sig = sign_manifest(&m, &u.key.priv_pem).unwrap();
+            vec![(EMERGENCY_JSON, m), (EMERGENCY_SIG_JSON, sig)]
+        })),
+        ("signature of update.json", "0.8.0", Box::new(move |_, r| vec![(EMERGENCY_JSON, good(r)), (EMERGENCY_SIG_JSON, r.sig_bytes.clone())])),
+        ("reason changed", "0.8.0", Box::new(move |u, r| {
+            let m = good(r);
+            let sig = U4::sign(&m, &u.key);
+            let other = String::from_utf8(m).unwrap().replace("hidden", "secret").into_bytes();
+            vec![(EMERGENCY_JSON, other), (EMERGENCY_SIG_JSON, sig)]
+        })),
+        ("mark of another release replayed", "0.8.0", Box::new(|u, _| {
+            let old = U4::release("0.8.1", &u.revoked);
+            let m = U4::mark(&[&old.manifest_bytes[..], b" "].concat(), "0.8.1", "0.8.1");
+            let sig = U4::sign(&m, &u.key);
+            vec![(EMERGENCY_JSON, m), (EMERGENCY_SIG_JSON, sig)]
+        })),
+        ("mark for another version", "0.8.0", Box::new(|u, r| {
+            let m = U4::mark(&r.manifest_bytes, "0.8.2", "0.8.1");
+            let sig = U4::sign(&m, &u.key);
+            vec![(EMERGENCY_JSON, m), (EMERGENCY_SIG_JSON, sig)]
+        })),
+        ("revoked key", "0.8.0", Box::new(move |u, r| {
+            let m = good(r);
+            let sig = U4::sign(&m, &u.revoked);
+            vec![(EMERGENCY_JSON, m), (EMERGENCY_SIG_JSON, sig)]
+        })),
+        ("unknown key", "0.8.0", Box::new(move |_, r| {
+            let m = good(r);
+            let sig = U4::sign(&m, &KeyPair::generate());
+            vec![(EMERGENCY_JSON, m), (EMERGENCY_SIG_JSON, sig)]
+        })),
+        ("damaged", "0.8.0", Box::new(|u, _| {
+            let m = b"{".to_vec();
+            let sig = U4::sign(&m, &u.key);
+            vec![(EMERGENCY_JSON, m), (EMERGENCY_SIG_JSON, sig)]
+        })),
+        ("too large", "0.8.0", Box::new(move |u, r| {
+            let m = [good(r), vec![b' '; 20_000]].concat();
+            let sig = U4::sign(&m, &u.key);
+            vec![(EMERGENCY_JSON, m), (EMERGENCY_SIG_JSON, sig)]
+        })),
+        ("another minor version", "0.7.1", Box::new(move |u, r| {
+            let m = good(r);
+            let sig = U4::sign(&m, &u.key);
+            vec![(EMERGENCY_JSON, m), (EMERGENCY_SIG_JSON, sig)]
+        })),
+    ];
+    for (n, (name, installed, files)) in cases.iter().enumerate() {
+        let u = U4::new(&format!("u4-case-{n}"));
+        let r = rel(&u);
+        u.serve(&r, "0.8.1", &files(&u, &r));
+        let host = u.host(installed);
+        let st = host.updater().check(true, &CancelToken::none()).unwrap();
+        assert!(st.available && st.error.is_none(), "{name}: {:?}", st.error);
+        assert!(host.updater().offer(true).unwrap().urgent.is_none(), "{name}");
+        let normal = Utc::now() + chrono::Duration::hours(1);
+        assert_eq!(host.updater().auto_step(normal, 0, false, true, &CancelToken::none()), AutoStepOutcome::Downloaded, "{name}");
+        assert_eq!(u.launched(), 0, "{name}");
+        host.shutdown();
+    }
+}
+
+#[test]
+fn u4_a_repaired_version_is_not_urgent_again_and_an_old_release_never_downgrades() {
+    let _why = br_testwhy::why!("U4 security cases verified 2026-12-25: with the repair installed a later release is a normal update, an old marked release does nothing, and the state file cannot make an update urgent");
+    let u = U4::new("u4-old");
+    u.serve_urgent("0.8.3", "0.8.1");
+    let host = u.host("0.8.1");
+    host.updater().check(true, &CancelToken::none()).unwrap();
+    assert!(host.updater().offer(true).unwrap().urgent.is_none());
+
+    u.serve_urgent("0.8.1", "0.8.1");
+    let host2 = u.host("0.8.2");
+    host2.updater().check(true, &CancelToken::none()).unwrap();
+    assert!(host2.updater().offer(true).is_none());
+    assert_eq!(u.step(&host2, 0, true, true), AutoStepOutcome::NoUpdate);
+    assert_eq!(u.launched(), 0);
+
+    let plain = U4::release("0.8.4", &u.key);
+    u.serve(&plain, "0.8.4", &[]);
+    host2.updater().check(true, &CancelToken::none()).unwrap();
+    let state = br_contracts::DataPaths::updates_dir(&u.dir.path().join("home")).join("state.json");
+    let mut v: serde_json::Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    v["latest"]["emergency"] = serde_json::from_slice(&U4::mark(&plain.manifest_bytes, "0.8.4", "0.8.4")).unwrap();
+    fs::write(&state, v.to_string()).unwrap();
+    let host3 = u.host("0.8.2");
+    let offer = host3.updater().offer(true).unwrap();
+    assert_eq!((offer.version.as_str(), offer.urgent), ("0.8.4", None));
+    for h in [host, host2, host3] {
+        h.shutdown();
+    }
+}
+
+#[test]
+fn u4_an_urgent_update_waits_for_running_work_and_a_restart_or_clock_change_keeps_it_urgent() {
+    let _why = br_testwhy::why!("U4 (D-55 c) verified 2026-12-25: running work holds the install, not the download; after a restart the mark comes back with a new check although the last one is recent; a clock set back does not stop it; off means off");
+    let u = U4::new("u4-waits");
+    u.serve_urgent("0.8.1", "0.8.1");
+    let host = u.host("0.8.0");
+    assert_eq!(u.step(&host, 0, true, false), AutoStepOutcome::Disabled);
+    assert_eq!(u.step(&host, 0, false, true), AutoStepOutcome::WaitsForWork);
+    assert_eq!(u.step(&host, 1, false, true), AutoStepOutcome::WaitsForWork);
+    assert_eq!(u.told.lock().unwrap().len(), 1, "told once");
+    host.shutdown();
+    drop(host);
+
+    let host = u.host("0.8.0");
+    assert!(host.updater().offer(true).unwrap().urgent.is_none(), "nothing unsigned is trusted after a start");
+    assert_eq!(u.step(&host, -600, false, true), AutoStepOutcome::WaitsForWork);
+    assert!(host.updater().offer(true).unwrap().urgent.is_some());
+    assert_eq!(u.step(&host, -599, true, true), AutoStepOutcome::Applied);
+    assert_eq!((u.launched(), u.told.lock().unwrap().len()), (1, 1));
+    host.shutdown();
+}
+
+#[test]
+fn u4_a_failed_urgent_update_waits_before_the_next_try_and_says_why() {
+    let _why = br_testwhy::why!("U4 verified 2026-12-25: an urgent update that fails is tried again after 1 h, then 2 h, never in a loop, and the offer carries the reason for the banner");
+    let u = U4::new("u4-fails");
+    u.serve_urgent("0.8.1", "0.8.1");
+    let exe = "/releases/download/v0.8.1/Setup.exe";
+    u.server.set_file(exe, b"damaged on the way".to_vec());
+    let host = u.host("0.8.0");
+    let loads = || u.server.request_paths().iter().filter(|p| *p == exe).count();
+    assert_eq!(u.step(&host, 0, true, true), AutoStepOutcome::Failed);
+    let first = loads();
+    assert!(host.updater().offer(true).unwrap().urgent.unwrap().error.is_some());
+    assert_eq!(u.step(&host, 15, true, true), AutoStepOutcome::Deferred);
+    assert_eq!(u.step(&host, 59, true, true), AutoStepOutcome::Deferred);
+    assert_eq!(loads(), first);
+    assert_eq!(u.step(&host, 61, true, true), AutoStepOutcome::Failed);
+    assert_eq!(u.step(&host, 122, true, true), AutoStepOutcome::Deferred);
+    u.server.set_file(exe, b"payload of 0.8.1".to_vec());
+    assert_eq!(u.step(&host, 182, true, true), AutoStepOutcome::Applied);
+    host.shutdown();
+}
+
+#[test]
+fn u4_an_urgent_update_does_not_wait_for_an_unmetered_connection() {
+    use br_agent::host::metered::Connection;
+    let _why = br_testwhy::why!("U4 (D-55 b) verified 2026-12-25: a metered connection does not hold an urgent update");
+    let u = U4::new("u4-metered");
+    let host = u.host("0.8.0");
+    host.updater().metered().set_probe_for_test(Arc::new(|| Connection::Metered), Duration::from_secs(30));
+    u.serve(&U4::release("0.8.1", &u.key), "0.8.1", &[]);
+    assert_eq!(host.updater().auto_step(Utc::now(), IDLE, false, true, &CancelToken::none()), AutoStepOutcome::Deferred);
+    u.serve_urgent("0.8.1", "0.8.1");
+    host.updater().check(true, &CancelToken::none()).unwrap();
+    assert!(!host.updater().status(true).waits_for_unmetered);
+    assert_eq!(u.step(&host, 60 * 24 * 365, true, true), AutoStepOutcome::Applied);
+    host.shutdown();
 }

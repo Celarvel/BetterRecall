@@ -47,4 +47,4 @@ pub use models::{DownloadContext, download_models, list_models};
 pub use os_integrity::OsIntegrityService;
 pub use shell::{StartupRegistration, UiLauncher};
 pub use storage_guard::{StorageDecision, StorageGuard, StorageStore};
-pub use update::{AutoStepOutcome, InstallerLauncher, ModelTestHooks, UpdateManager, UpdateTestConfig};
+pub use update::{AutoStep, AutoStepOutcome, InstallerLauncher, ModelTestHooks, UpdateManager, UpdateTestConfig, UrgentInstall};

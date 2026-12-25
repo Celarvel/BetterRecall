@@ -157,6 +157,10 @@ impl BackupService {
         out
     }
 
+    pub fn is_running(&self) -> bool {
+        locked(&self.work).running.is_some()
+    }
+
     pub fn uses_network_folder(&self) -> bool {
         self.network.load(Ordering::Acquire)
     }

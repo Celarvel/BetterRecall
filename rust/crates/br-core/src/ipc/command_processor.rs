@@ -206,7 +206,7 @@ struct ActiveExportGuard<'a>(&'a AtomicUsize);
 
 impl<'a> ActiveExportGuard<'a> {
     fn acquire(counter: &'a AtomicUsize) -> Self {
-        counter.fetch_add(1, Ordering::AcqRel);
+        counter.fetch_add(1, Ordering::SeqCst);
         Self(counter)
     }
 }
@@ -476,6 +476,8 @@ pub struct CommandProcessor {
     unlocked_with_recovery: AtomicBool,
     leave_passphrase: Mutex<Option<LeavePassphrase>>,
     active_exports: AtomicUsize,
+    active_work: AtomicUsize,
+    work_held: AtomicBool,
     ui_status_streams: AtomicUsize,
     describe_tickets: DescribeTickets,
     describe_epoch: Arc<AtomicU64>,
@@ -557,6 +559,7 @@ impl CommandProcessor {
     pub const ERR_AUDIO_MODELS: &'static str = "Audio models are not installed.";
     pub const USAGE_UPDATE: &'static str =
         "Usage: update status | update check | update download | update apply";
+    pub const ERR_UPDATE_INSTALLING: &'static str = "BetterRecall is installing an urgent update. Try again in a minute.";
     pub const ERR_UPDATE_BUSY: &'static str = "An update download is already running.";
     pub const ERR_UPDATE_RUNNING_FOR_MODELS: &'static str = "An update download is running.";
     pub const ERR_MODELS_RUNNING_FOR_UPDATE: &'static str = "A model download is running.";
@@ -917,6 +920,8 @@ impl CommandProcessor {
             unlocked_with_recovery: AtomicBool::new(false),
             leave_passphrase: Mutex::new(None),
             active_exports: AtomicUsize::new(0),
+            active_work: AtomicUsize::new(0),
+            work_held: AtomicBool::new(false),
             ui_status_streams: AtomicUsize::new(0),
             describe_tickets,
             describe_epoch,
@@ -937,6 +942,29 @@ impl CommandProcessor {
 
     pub fn is_export_running(&self) -> bool {
         self.active_exports.load(Ordering::Acquire) > 0
+    }
+
+    pub fn is_work_running(&self) -> bool {
+        self.active_work.load(Ordering::SeqCst) > 0 || self.is_export_running()
+    }
+
+    pub fn is_work_held(&self) -> bool {
+        self.work_held.load(Ordering::SeqCst)
+    }
+
+    pub fn hold_work(&self, on: bool) {
+        self.work_held.store(on, Ordering::SeqCst);
+    }
+
+    fn is_work(line: &str) -> bool {
+        let mut words = line.split_whitespace().map(str::to_ascii_lowercase);
+        let (verb, sub) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
+        match verb.as_str() {
+            "purge" | "export" | "logs-export" => true,
+            "replay" => matches!(sub.as_str(), "save" | "export" | "delete"),
+            "backup" => sub != "status",
+            _ => false,
+        }
     }
 
     pub fn set_now_for_test(&self, now: impl Fn() -> DateTime<Utc> + Send + Sync + 'static) {
@@ -1528,7 +1556,12 @@ impl CommandProcessor {
         }
     }
 
+    // LOCK: work counts itself first and then looks at the hold, and an urgent update sets the hold first and then looks at the count, so one of the two always sees the other.
     pub fn handle(&self, session: &mut ClientSession, line: &str, ct: &CancelToken) -> Reply {
+        let work = Self::is_work(line).then(|| ActiveExportGuard::acquire(&self.active_work));
+        if work.is_some() && self.is_work_held() {
+            return Reply::err(Self::ERR_UPDATE_INSTALLING);
+        }
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.dispatch(session, line, ct)
         })) {
