@@ -682,3 +682,34 @@ fn month_counts_read_only_the_index() {
     let how = plan.get_string(3).expect("text");
     assert!(how.contains("COVERING INDEX ix_captures_facets"), "{how}");
 }
+
+#[test]
+fn an_index_of_an_earlier_build_is_renewed_once() {
+    let _why = br_testwhy::why!("0.8.0 review R5-3: stores of earlier 0.8.0 builds kept ix_captures_facets without kind, so month counts stayed slow and a backup would refuse them; opening builds it anew once, with the same text as in a new store");
+    let state = |t: &TempStore| {
+        let c = raw_conn(t);
+        (
+            c.query_scalar_string("SELECT sql FROM sqlite_master WHERE name = 'ix_captures_facets'", &[]).expect("sql"),
+            c.query_scalar_i64("PRAGMA schema_version", &[]).expect("version"),
+        )
+    };
+    let mut t = TempStore::new();
+    add_ready(t.store(), Utc::now(), "Alpha", &vec_seeded(1), "a.exe", true);
+    t.close();
+    let new = state(&t).0;
+    for old in [
+        "CREATE INDEX ix_captures_facets ON captures(ts, app_lc, app, site) WHERE state = 1",
+        "SELECT 1",
+    ] {
+        raw_conn(&t).exec_batch(&format!("DROP INDEX ix_captures_facets; {old}")).expect("old index");
+        assert_ne!(new, state(&t).0);
+        t.reopen();
+        t.close();
+        let first = state(&t);
+        assert_eq!(new, first.0);
+        t.reopen();
+        assert_eq!(1, t.store().facets(None, None, 10).expect("facets").apps.len());
+        t.close();
+        assert_eq!(first, state(&t), "the second open changes nothing");
+    }
+}
