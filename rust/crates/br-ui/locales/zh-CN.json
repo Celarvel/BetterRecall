@@ -2921,6 +2921,7 @@
  "{0}, {1} on": "{0}，{1} 条已开启",
  "{0},{1}": "{0},{1}",
  "{0}.": "{0}。",
+ "{0}. BetterRecall needs them now.": "{0}。现在 BetterRecall 需要它们。",
  "{0}. Could not load more of this day. Try again.": "{0}。无法加载当天的更多内容，请重试。",
  "{0}. Download them in Settings > Inference & Performance > Models.": "{0}。请在“设置 > 推理和性能 > 模型”中下载。",
  "{0}. Left out because this PC did not use them; BetterRecall needs them now.": "{0}。因之前未使用而省略，现在 BetterRecall 需要它们。",

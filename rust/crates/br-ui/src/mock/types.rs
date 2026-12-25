@@ -961,6 +961,8 @@ impl ModelsList {
     pub fn needed_reason(&self) -> &'static str {
         if self.needed.iter().all(|n| n.later) {
             "{0}. You chose to install them later."
+        } else if self.needed.iter().any(|n| n.later) {
+            "{0}. BetterRecall needs them now."
         } else {
             "{0}. Left out because this PC did not use them; BetterRecall needs them now."
         }

@@ -2921,6 +2921,7 @@
  "{0}, {1} on": "{0}, {1} đang bật",
  "{0},{1}": "{0},{1}",
  "{0}.": "{0}.",
+ "{0}. BetterRecall needs them now.": "{0}. Hiện BetterRecall cần chúng.",
  "{0}. Could not load more of this day. Try again.": "{0}. Không thể tải thêm dữ liệu của ngày này. Hãy thử lại.",
  "{0}. Download them in Settings > Inference & Performance > Models.": "{0}. Hãy tải trong Cài đặt > Suy luận & hiệu năng > Mô hình.",
  "{0}. Left out because this PC did not use them; BetterRecall needs them now.": "{0}. Đã lược bỏ vì máy chưa dùng; nay BetterRecall cần chúng.",

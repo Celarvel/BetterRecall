@@ -2947,6 +2947,7 @@
  "{0}, {1} on": "{0}, включено: {1}",
  "{0},{1}": "{0},{1}",
  "{0}.": "{0}.",
+ "{0}. BetterRecall needs them now.": "{0}. Теперь они нужны BetterRecall.",
  "{0}. Could not load more of this day. Try again.": "{0}. Не удалось загрузить остальное за этот день. Попробуйте ещё раз.",
  "{0}. Download them in Settings > Inference & Performance > Models.": "{0}. Загрузите их в Параметры > Инференс и производительность > Модели.",
  "{0}. Left out because this PC did not use them; BetterRecall needs them now.": "{0}. Были пропущены как неиспользуемые; теперь нужны BetterRecall.",

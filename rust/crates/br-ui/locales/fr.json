@@ -2921,6 +2921,7 @@
  "{0}, {1} on": "{0}, {1} activées",
  "{0},{1}": "{0},{1}",
  "{0}.": "{0}.",
+ "{0}. BetterRecall needs them now.": "{0}. BetterRecall en a besoin maintenant.",
  "{0}. Could not load more of this day. Try again.": "{0}. Impossible de charger le reste de cette journée. Réessayez.",
  "{0}. Download them in Settings > Inference & Performance > Models.": "{0}. Téléchargez-les dans Paramètres > Inférence et performance > Modèles.",
  "{0}. Left out because this PC did not use them; BetterRecall needs them now.": "{0}. Omis car inutilisés ici ; BetterRecall en a besoin maintenant.",

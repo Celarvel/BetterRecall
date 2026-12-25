@@ -2921,6 +2921,7 @@
  "{0}, {1} on": "{0}、{1} 件がオン",
  "{0},{1}": "{0},{1}",
  "{0}.": "{0}。",
+ "{0}. BetterRecall needs them now.": "{0}。現在 BetterRecall に必要です。",
  "{0}. Could not load more of this day. Try again.": "{0}。この日の残りを読み込めませんでした。もう一度お試しください。",
  "{0}. Download them in Settings > Inference & Performance > Models.": "{0}。設定 > 推論とパフォーマンス > モデルからダウンロードしてください。",
  "{0}. Left out because this PC did not use them; BetterRecall needs them now.": "{0}。この PC で未使用のため省かれていましたが、現在 BetterRecall に必要です。",
