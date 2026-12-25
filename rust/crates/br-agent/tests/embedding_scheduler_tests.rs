@@ -2832,3 +2832,50 @@ fn a_visible_screen_is_never_deleted_by_the_filter_d48() {
         sup.dispose();
     }
 }
+
+#[test]
+fn a_filter_turned_on_while_the_worker_has_a_screen_counts_for_it_d48() {
+    let _why = br_testwhy::why!("PRIVACY: V1, review of 6f8a963b: one step kept the filter setting for all its screens, and visible screens are never checked again (D-48); the setting is read for each screen and again before it gets visible");
+    let _one = MODEL_SIGNALS.lock().unwrap_or_else(|e| e.into_inner());
+    for (edition, op) in [("full", "embed_image"), ("lite", "embed_text")] {
+        let rs = RealStore::new(&format!("d48-late-{edition}"));
+        for title in ["firstcase", "secondcase"] {
+            let mut c = new_screen_capture(vec![0xEE, 2, 3]);
+            c.title = title.to_string();
+            c.text = Some(format!("{title} text"));
+            rs.store.add_screen_capture(&c).unwrap();
+        }
+        let on = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (turn, read) = (on.clone(), on.clone());
+        let launcher = FakeWorker::new();
+        launcher.set_crash_when(move |r| {
+            if r.op == op {
+                turn.store(true, Ordering::Release);
+            }
+            false
+        });
+        let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
+        let store = rs.store.clone();
+        let sched = EmbeddingScheduler::new(
+            Arc::new(move || Some(store.clone() as Arc<dyn EmbeddingStore>)),
+            Arc::new(move || {
+                let mut s = Settings::default();
+                s.inference.edition = edition.to_string();
+                s.privacy.nsfw_filter = read.load(Ordering::Acquire);
+                s
+            }),
+            Arc::new(WorkerClient::new(sup.clone())),
+            Arc::new(idle_inputs),
+            Arc::new(|| false),
+            None,
+        );
+        for _ in 0..4 {
+            sched.step(&CancelToken::none());
+        }
+        assert!(on.load(Ordering::Acquire), "{edition}: turned on during the first screen");
+        assert_eq!((0, 0), (found(&rs, "firstcase"), found(&rs, "secondcase")), "{edition}");
+        assert_eq!((2, 0), (sched.dropped(), rs.pending()), "{edition}");
+        sched.stop();
+        sup.dispose();
+    }
+}
