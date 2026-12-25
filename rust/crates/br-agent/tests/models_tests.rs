@@ -1745,7 +1745,7 @@ fn a_higher_filter_level_starts_only_when_its_model_is_there() {
     host.set_catalog_for_test(Some(make_test_catalog(&server.base_url(), vec![component])));
     get("nsfw-filter@strongest@fast").unwrap();
     assert_eq!(is(true, "strongest", "complete"), state());
-    get("nsfw-filter@fast").unwrap();
+    get("nsfw-filter@fast@strongest").unwrap();
     assert_eq!(is(true, "strongest", "complete"), state());
     host.shutdown();
 }
@@ -1873,6 +1873,63 @@ fn the_last_filter_choice_wins_over_a_level_download() {
     let res = pc.host.models_download("nsfw-filter@balanced@fast", &mut |_| {}, &CancelToken::none());
     assert!(matches!(res, Err(br_core::AgentError::Cancelled)), "{res:?}");
     assert_eq!("off", pc.chosen());
+    assert!(pc.server.requests().is_empty());
+    pc.host.shutdown();
+}
+
+#[test]
+fn a_cancelled_filter_download_does_not_come_back_by_itself() {
+    let _why = br_testwhy::why!("U6 review N1: after the user cancelled the filter model, the next refused check or worker start downloaded it again");
+    let dir = TempDir::new("filter-cancelled");
+    let pc = filter_pc(&dir, &["embeddinggemma-2"]);
+    let stop = CancelSource::new();
+    stop.cancel();
+    let _ = pc.host.models_download("nsfw-filter", &mut |_| {}, &stop.token());
+    pc.host.filter_model_lacking_for_test();
+    assert!(pc.host.fetch_nsfw_models());
+    assert!(!pc.filter_arrives(Duration::from_millis(1500)));
+    let list = pc.host.models_list().unwrap();
+    assert!(list.needed.iter().any(|n| n.id == "nsfw-filter"), "the notice still offers it");
+
+    pc.choose(true, "balanced");
+    assert!(pc.filter_arrives(Duration::from_secs(20)), "a new filter setting counts again");
+    pc.host.shutdown();
+}
+
+#[test]
+fn a_filter_model_no_longer_needed_leaves_the_notice() {
+    let _why = br_testwhy::why!("U6 review N2: when the search model could check images again, the filter model stayed listed as needed");
+    let dir = TempDir::new("filter-spare");
+    let pc = filter_pc(&dir, &["embeddinggemma-2"]);
+    let needed = || pc.host.models_list().unwrap().needed.iter().any(|n| n.id == "nsfw-filter");
+    let stop = CancelSource::new();
+    stop.cancel();
+    let _ = pc.host.models_download("nsfw-filter", &mut |_| {}, &stop.token());
+    pc.host.filter_model_lacking_for_test();
+    assert!(needed());
+    pc.host.filter_model_spare_for_test();
+    assert!(!needed());
+    assert_eq!("not-needed", pc.listed());
+
+    br_fetch::Selection::update(&pc.models, |s| {
+        s.removed_components.insert("nsfw-filter".to_string());
+    })
+    .unwrap();
+    pc.choose(true, "strongest");
+    pc.host.filter_model_spare_for_test();
+    assert!(needed(), "a level that uses the model keeps it");
+    pc.host.shutdown();
+}
+
+#[test]
+fn a_level_target_without_the_setting_it_was_chosen_at_is_refused() {
+    let _why = br_testwhy::why!("U6 review N4: such a target raised the level without a check against the last choice");
+    let dir = TempDir::new("filter-short-target");
+    let pc = filter_pc(&dir, &["embeddinggemma-2"]);
+    for target in ["nsfw-filter@strongest", "nsfw-filter@strongest@", "nsfw-filter@strongest@fast@fast"] {
+        assert!(pc.host.models_download(target, &mut |_| {}, &CancelToken::none()).is_err(), "{target}");
+    }
+    assert_eq!("fast", pc.chosen());
     assert!(pc.server.requests().is_empty());
     pc.host.shutdown();
 }
