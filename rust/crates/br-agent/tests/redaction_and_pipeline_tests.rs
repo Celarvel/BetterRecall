@@ -393,8 +393,6 @@ fn a_card_number_with_one_lost_digit_is_found() {
     for t in [
         "sum 4111 1111 1111 112 total",
         "sum 1111 1111 1111 111 total",
-        "sum 4111 1111 1111 11 total",
-        "sum 4111 111 1111 111 total",
         "sum 4111-1111 1111 111 total",
         "sum 411111111111111 total",
         "sum 4111 1111 1111 111 1111 total",
@@ -408,6 +406,39 @@ fn a_card_number_with_one_lost_digit_is_found() {
     assert_eq!(vec![(7, 25)], Redactor::string_spans("jungle 4111 1111 111 1111 kettle", d), "one bar over all four groups");
     let title = Redactor::apply(&[], &[], d, "pay 4111 1111 1111 111 now").title;
     assert_eq!("pay now", title);
+}
+
+#[test]
+fn a_card_number_read_badly_by_windows_is_found() {
+    let _why = br_testwhy::why!("R6 Lite card: Windows text recognition lost two or three digits of 4111 1111 1111 1111 and read zeros as letters, so these numbers got no black bar");
+    let d = RedactionOptions::from_privacy(&PrivacySettings::default());
+    let read = |t: &str| Redactor::apply(&[ocr_line(t, 0, 0, 20, None)], &[], d, "").text;
+    for t in [
+        "4111 1111 1111 11",
+        "4111 1111 1111 1",
+        "4111 111 1111 111",
+        "411 1111 111 1111",
+        "4111-1111-1111-11",
+        "4\u{f8}12 8888 8888 1881",
+        "52e\u{f8} 8282 8282 8210",
+        "4917 6100 e\u{f8}ee \u{f8}\u{d8}O\u{f8}",
+        "2223 \u{f8}\u{f8}\u{f8}\u{f8} 4841 \u{f8}\u{f8}l\u{f8}",
+        "4539 1488 \u{f8}343 6467",
+    ] {
+        assert_eq!("jungle kettle", read(&format!("jungle {t} kettle")), "{t}");
+    }
+    for t in [
+        "sum 4111 1111 1111 12 total",
+        "sum 4111 1111 1111 11 1111 total",
+        "sum 4539 148 0343 646 total",
+        "sum 4111 1111 1111 11.50 total",
+        "code 4o12 8888 8888 1882 total",
+        "code 4o12 8888 8888 1881a total",
+        "years 2o19 2020 2021 2022 total",
+        "some 4ooo easel oooo aloe 1234 total",
+    ] {
+        assert_eq!(t, read(t), "stays readable");
+    }
 }
 
 #[test]

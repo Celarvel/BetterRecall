@@ -207,6 +207,13 @@ fn key_id(prefix: &'static str, key: &'static str) -> ElementId {
     ElementId::NamedChild(Arc::new(ElementId::Name(prefix.into())), key.into())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FilterModel {
+    Unknown,
+    Ready,
+    Fetch,
+}
+
 #[derive(Debug, Clone)]
 enum SettingsDialog {
     ConfirmSwitch(TurnOnWarning),
@@ -222,6 +229,7 @@ enum SettingsDialog {
     LocalApiTokenReplace,
     LocalApiTokenShow { token: String },
     ConfirmReembed { family: String, captures: Option<i64>, eta_s: Option<i64> },
+    ConfirmFilterModel { bytes: i64 },
     PasswordSet { is_change: bool, error: Option<String> },
     PasswordRemove { error: Option<String> },
     PassphrasePrompt { error: Option<String> },
@@ -572,6 +580,7 @@ pub struct SettingsShellView {
     gpu_adapters: Vec<String>,
     bench_hints: BenchHints,
     reembed_confirmed: Option<String>,
+    filter_model: FilterModel,
     bench_result: Option<Result<BenchResult, String>>,
     bench_busy: bool,
     reindex_busy: bool,
@@ -738,6 +747,7 @@ impl SettingsShellView {
             gpu_adapters,
             bench_hints,
             reembed_confirmed: None,
+            filter_model: FilterModel::Unknown,
             bench_result: None,
             bench_busy: false,
             reindex_busy: false,
@@ -1158,6 +1168,7 @@ impl SettingsShellView {
                 self.dialog = None;
                 self.dialog_epoch.close();
                 self.reembed_confirmed = None;
+                self.filter_model = FilterModel::Unknown;
             }
             cx.defer_in(window, |this, window, cx| {
                 this.cancel_outside_presence(window, cx);
@@ -1201,6 +1212,7 @@ impl SettingsShellView {
     fn cancel_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dialog_epoch.close();
         self.reembed_confirmed = None;
+        self.filter_model = FilterModel::Unknown;
         if matches!(self.dialog.take(), Some(SettingsDialog::PresencePrompt { .. })) {
             self.save_bar = Some((
                 InfoBarSeverity::Warning,
@@ -1926,6 +1938,7 @@ impl SettingsShellView {
             };
             self.save_bar = Some((InfoBarSeverity::Error, msg));
             self.reembed_confirmed = None;
+            self.filter_model = FilterModel::Unknown;
             cx.notify();
             return;
         }
@@ -1963,11 +1976,36 @@ impl SettingsShellView {
             );
             return;
         }
+        let filter_asked =
+            crate::views::engine_choice::filter_model_asked(&self.editor.original, &self.editor.working);
+        if filter_asked && self.filter_model == FilterModel::Unknown {
+            self.run_agent_call(
+                |agent| agent.models_list(),
+                move |this, list, window, cx| {
+                    match crate::views::engine_choice::filter_model_to_fetch(&list) {
+                        Some(bytes) => this.dialog = Some(SettingsDialog::ConfirmFilterModel { bytes }),
+                        None => {
+                            this.filter_model = FilterModel::Ready;
+                            this.save_changes_inner(allow_presence_retry, window, cx);
+                        }
+                    }
+                    cx.notify();
+                },
+                window,
+                cx,
+            );
+            return;
+        }
+        let level_later = (filter_asked && self.filter_model == FilterModel::Fetch)
+            .then(|| self.editor.working.privacy.nsfw_level.clone());
         let theme_changed = self.editor.original.ui.theme != self.editor.working.ui.theme
             || self.editor.original.ui.catppuccin_accent != self.editor.working.ui.catppuccin_accent;
-        let ocr_download_needed =
-            download_target_after_save(&self.editor.original, &self.editor.working);
-        let working = self.editor.working.clone();
+        let mut working = self.editor.working.clone();
+        if level_later.is_some() {
+            working.privacy.nsfw_filter = self.editor.original.privacy.nsfw_filter;
+            working.privacy.nsfw_level = self.editor.original.privacy.nsfw_level.clone();
+        }
+        let ocr_download_needed = download_target_after_save(&self.editor.original, &working);
         self.sent = Some(self.editor.clone());
         let visit = self.visit.ticket();
         self.run_agent_call(
@@ -1985,6 +2023,15 @@ impl SettingsShellView {
                 );
                 if saved {
                     this.reembed_confirmed = None;
+                    this.filter_model = FilterModel::Unknown;
+                    if let Some(level) = level_later {
+                        let target = br_contracts::nsfw::download_then_level(&level);
+                        this.models_view.update(cx, |v, cx| v.execute_download(&target, cx));
+                        this.save_bar = Some((
+                            InfoBarSeverity::Informational,
+                            tr(crate::views::engine_choice::NSFW_DOWNLOAD_SAVED).to_string(),
+                        ));
+                    }
                 }
                 if saved && family_switch {
                     let agent = this.agent.clone();
@@ -2051,6 +2098,7 @@ impl SettingsShellView {
             }
             Err(err) => {
                 self.reembed_confirmed = None;
+                self.filter_model = FilterModel::Unknown;
                 self.save_locked = is_store_locked(&err);
                 if let Some(bad) = self.editor.note_agent_error(&err.message) {
                     let msg = match find_descriptor(bad) {
@@ -2082,6 +2130,7 @@ impl SettingsShellView {
                     move |this, confirm_res, window, cx| {
                         if !visit.is_open() {
                             this.reembed_confirmed = None;
+                            this.filter_model = FilterModel::Unknown;
                             this.save_bar = Some((
                                 InfoBarSeverity::Warning,
                                 tr(cancel_text).to_string(),
@@ -2101,6 +2150,7 @@ impl SettingsShellView {
                             HelloPresenceOutcome::Cancelled(detail) => {
                                 this.new_passphrase = None;
                                 this.reembed_confirmed = None;
+                                this.filter_model = FilterModel::Unknown;
                                 this.save_bar = Some((
                                     InfoBarSeverity::Warning,
                                     detail.unwrap_or_else(|| tr(cancel_text).to_string()),
@@ -2264,6 +2314,7 @@ impl SettingsShellView {
     fn discard_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.discard();
         self.reembed_confirmed = None;
+        self.filter_model = FilterModel::Unknown;
         self.save_bar = None;
         self.open_dropdown = None;
         self.clear_typed_entries(window, cx);
@@ -2513,8 +2564,6 @@ impl SettingsShellView {
                     } else {
                         get_string(shown, d.key)
                     };
-                    let cur_val = crate::views::edition::fixed_value(d.key, &self.editor.working)
-                        .map_or(cur_val, str::to_string);
                     let cur_val = shown_choice(d.key, &cur_val, self.pw_status.hello_available);
                     let cur_label = d
                         .choices
@@ -4599,6 +4648,30 @@ impl SettingsShellView {
                     }),
                 ))
             }
+            SettingsDialog::ConfirmFilterModel { bytes } => {
+                let size = crate::views::settings_schema::format_decimal_size(*bytes);
+                Some(render_content_dialog(
+                    "settings-filter-model-confirm",
+                    tr(crate::views::engine_choice::NSFW_DOWNLOAD_TITLE),
+                    body(trf(crate::views::engine_choice::NSFW_DOWNLOAD_TEXT, &[&size]))
+                        .text_color(t.text_primary)
+                        .into_any_element(),
+                    tr("Download"),
+                    tr("Cancel"),
+                    true,
+                    false,
+                    t,
+                    cx.listener(|this, _, window, cx| {
+                        this.dialog = None;
+                        this.filter_model = FilterModel::Fetch;
+                        this.save_changes(window, cx);
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
             SettingsDialog::PasswordSet { is_change, error } => {
                 let is_change = *is_change;
                 let body_el = v_flex()
@@ -5640,8 +5713,12 @@ impl SettingsShellView {
             cards.push(self.render_bench_link_card(t));
         }
 
-        let head_available = self.offer_ctx().head_available;
+        let head_missing = self.agent.status().nsfw_engine.and_then(|e| e.head) == Some(false);
+        let scroll_key = scroll_key.map(|k| crate::views::settings_schema::shown_row(k, &self.editor.working));
         for d in descriptors_in_group(group) {
+            if !crate::views::settings_schema::nsfw_row_shown(d.key, &self.editor.working) {
+                continue;
+            }
             if d.key == crate::views::settings_schema::AMD_EXPERIMENTAL_KEY
                 && !crate::views::settings_schema::amd_setting_shown(
                     self.bench_hints
@@ -5657,10 +5734,7 @@ impl SettingsShellView {
             {
                 continue;
             }
-            let warning = if d.key == "privacy.nsfwLevel"
-                && !head_available
-                && crate::views::edition::fixed_value(d.key, &self.editor.working).is_none()
-            {
+            let warning = if d.key == "privacy.nsfwLevel" && head_missing && self.editor.working.privacy.nsfw_filter {
                 Some(crate::views::engine_choice::NSFW_LEVEL_NO_HEAD)
             } else {
                 d.warning
@@ -6887,6 +6961,7 @@ fn download_target_after_save(
     let changed = original.audio.whisper_model != working.audio.whisper_model
         || original.privacy.nsfw_precision != working.privacy.nsfw_precision
         || original.privacy.nsfw_level != working.privacy.nsfw_level
+        || original.privacy.nsfw_filter != working.privacy.nsfw_filter
         || original.inference.embedding_model != working.inference.embedding_model
         || original.inference.runtime != working.inference.runtime;
     changed.then_some("needed")
@@ -6906,9 +6981,6 @@ pub(crate) fn is_store_locked(err: &crate::mock::AgentError) -> bool {
 fn choice_offered(key: &str, value: &str, current: &str, ctx: &OfferCtx<'_>) -> bool {
     match key {
         "inference.cpuThreads" => cpu_threads_offered(value, current, logical_processors()),
-        "privacy.nsfwLevel" => {
-            crate::views::engine_choice::nsfw_level_offered(value, current, ctx.head_available)
-        }
         "inference.runtime" => {
             crate::views::engine_choice::runtime_offered(value, current, ctx.runtime_pairs)
         }
@@ -6918,7 +6990,6 @@ fn choice_offered(key: &str, value: &str, current: &str, ctx: &OfferCtx<'_>) -> 
 
 struct OfferCtx<'a> {
     hello_available: bool,
-    head_available: bool,
     runtime_pairs: Option<&'a [String]>,
 }
 
@@ -6953,13 +7024,8 @@ fn bench_hints(r: &crate::mock::BenchReport) -> BenchHints {
 
 impl SettingsShellView {
     fn offer_ctx(&self) -> OfferCtx<'_> {
-        let s = &self.editor.working;
         OfferCtx {
             hello_available: self.pw_status.hello_available,
-            head_available: crate::views::engine_choice::embedding_head_available(
-                s.inference.edition.eq_ignore_ascii_case("lite"),
-                &s.inference.embedding_model,
-            ) && self.agent.status().nsfw_engine.and_then(|e| e.head).unwrap_or(true),
             runtime_pairs: self.bench_hints.runtime_pairs.as_deref(),
         }
     }
@@ -7149,18 +7215,15 @@ mod password_text_tests {
     fn hello_choice_and_password_warning_follow_the_pc() {
         let _why = br_testwhy::why!("W9 (86e9aac): Settings offered Windows Hello without Hello hardware and showed stale password warning; choice_offered and shown_choice must follow PC capabilities");
         use super::{OfferCtx, choice_offered, setting_warning};
-        let ctx = |hello_available| OfferCtx { hello_available, head_available: true, runtime_pairs: None };
+        let ctx = |hello_available| OfferCtx { hello_available, runtime_pairs: None };
         assert!(!choice_offered("security.unlockMethod", "hello", "password", &ctx(false)));
         assert!(!choice_offered("security.unlockMethod", "hello", "hello", &ctx(false)));
         assert_eq!(super::shown_choice("security.unlockMethod", "hello", false), "password");
         assert_eq!(super::shown_choice("security.unlockMethod", "hello", true), "hello");
         assert!(choice_offered("security.unlockMethod", "hello", "password", &ctx(true)));
         assert!(choice_offered("security.unlockMethod", "password", "hello", &ctx(false)));
-        let no_head = OfferCtx { hello_available: true, head_available: false, runtime_pairs: None };
-        assert!(!choice_offered("privacy.nsfwLevel", "fast", "balanced", &no_head));
-        assert!(choice_offered("privacy.nsfwLevel", "balanced", "strongest", &no_head));
         let pairs = vec!["ort:cpu".to_string()];
-        let rt = OfferCtx { hello_available: true, head_available: true, runtime_pairs: Some(&pairs) };
+        let rt = OfferCtx { hello_available: true, runtime_pairs: Some(&pairs) };
         assert!(choice_offered("inference.runtime", "ort:cpu", "auto", &rt));
         assert!(!choice_offered("inference.runtime", "openvino:npu", "auto", &rt));
 
@@ -7375,6 +7438,7 @@ mod password_text_tests {
         next.inference.runtime = "ort".to_string();
         next.inference.device = "cpu".to_string();
         next.privacy.nsfw_level = "balanced".to_string();
+        next.privacy.nsfw_filter = false;
         assert!(agent.apply_settings(next.clone()).is_err());
         agent.confirm_presence(None).unwrap();
         let saved = agent.apply_settings(next).unwrap();

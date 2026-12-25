@@ -186,6 +186,32 @@ pub fn string_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
     out.extend(dashed);
     if o.cards {
         out.extend(lost_digit_spans(t, &taken));
+        out.extend(misread_digit_spans(t));
+    }
+    out
+}
+
+// PRIVACY: Windows text recognition reads digits in a card number as letters, most often a zero as an O with a stroke, an O or an e. Four groups of four signs count as a card number if at least six are digits and the number is valid with the digits put back.
+fn misread_digit_spans(t: &str) -> Vec<(usize, usize)> {
+    let digit = |c: char| match c {
+        '\u{f8}' | '\u{d8}' | 'O' | 'o' | 'e' | 'a' | '\u{df}' | '\u{20ac}' => '0',
+        'l' => '1',
+        's' => '5',
+        'g' => '9',
+        _ => c,
+    };
+    if count_digits(t) < 6 {
+        return Vec::new();
+    }
+    let read: String = t.chars().map(digit).collect();
+    let c2b = char_byte_map(&read);
+    let mut out = Vec::new();
+    for m in patterns().card_groups.find_iter(&read).flatten() {
+        let (s, e) = (byte_to_char(&c2b, m.start()), byte_to_char(&c2b, m.end()));
+        let digits = t.chars().skip(s).take(e - s).filter(char::is_ascii_digit).count();
+        if (6..16).contains(&digits) && split_card(&[m.as_str()]) {
+            out.push((s, e));
+        }
     }
     out
 }
@@ -211,7 +237,8 @@ fn lost_digit_spans(t: &str, taken: &[(usize, usize)]) -> Vec<(usize, usize)> {
                 continue;
             }
             let (from, to) = (w[0].0, w[3].1);
-            if !lost_digit_card(&plain[from..to]) || in_longer_value(&plain, from, to) {
+            let read = &plain[from..to];
+            if !(lost_digit_card(read) || lost_run_card(read)) || in_longer_value(&plain, from, to) {
                 continue;
             }
             if c2b.is_empty() {
@@ -249,6 +276,32 @@ fn lost_digit_card(read: &str) -> bool {
         at += g.len() + 1;
     }
     false
+}
+
+// PRIVACY: In a long run of equal digits, such as 1111 1111 1111, two or three can be missing. Only a group whose outer digit goes on in the group beside it is filled up with that digit.
+fn lost_run_card(read: &str) -> bool {
+    if !read.is_ascii() || read.contains(' ') == read.contains('-') || !(16..=17).contains(&read.len()) {
+        return false;
+    }
+    let groups: Vec<&str> = read.split([' ', '-']).collect();
+    if groups.len() != 4 || groups.iter().any(|g| g.is_empty() || g.len() > 4) {
+        return false;
+    }
+    let mut full = Vec::new();
+    for (i, g) in groups.iter().enumerate() {
+        let missing = 4 - g.len();
+        let (first, last) = (&g[..1], &g[g.len() - 1..]);
+        full.push(if missing == 0 {
+            (*g).to_string()
+        } else if groups.get(i + 1).is_some_and(|n| n.starts_with(last)) {
+            format!("{g}{}", last.repeat(missing))
+        } else if i > 0 && groups[i - 1].ends_with(first) {
+            format!("{}{g}", first.repeat(missing))
+        } else {
+            return false;
+        });
+    }
+    split_card(&[&full.join(" ")])
 }
 
 fn long_dash_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
@@ -792,6 +845,7 @@ fn iban_countries() -> &'static HashSet<&'static str> {
 
 struct Patterns {
     card_candidate: Regex,
+    card_groups: Regex,
     iban_candidate: Regex,
     iban_lost_digit: Regex,
     ssn: Regex,
@@ -853,6 +907,7 @@ fn patterns() -> &'static Patterns {
         let r = |s: &str| Regex::new(s).expect("static redactor regex");
         Patterns {
             card_candidate: r(r"(?<!\d)\d(?:[ \-]?\d){12,}(?!\d)"),
+            card_groups: r(r"(?<![\w.,\-])\d{4}([ \-])\d{4}\1\d{4}\1\d{4}(?![\w\-])"),
             iban_candidate: r(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]){11,32}"),
             iban_lost_digit: r(r"(?<![A-Za-z0-9])[A-Z]{2}\d(?:[ ]?[A-Z0-9]){11,32}"),
             ssn: r(r"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)"),

@@ -519,7 +519,7 @@ fn search_settings_in(
         return Vec::new();
     }
     let mut hits: Vec<SearchHit> = Vec::new();
-    for d in ALL_SETTINGS {
+    for d in ALL_SETTINGS.iter().filter(|d| d.key != "privacy.nsfwFilter") {
         let desc = d.description.unwrap_or("");
         let score = search_score(&q, &[tr(d.label), d.label], &[tr(desc), desc, d.key]);
         if score > 0 {
@@ -673,6 +673,9 @@ impl SettingDescriptor {
     }
 
     fn gate_open(&self, s: &Settings) -> bool {
+        if self.group == "nsfw" && !NSFW_MAIN_KEYS.contains(&self.key) && !nsfw_row_shown(self.key, s) {
+            return false;
+        }
         if self.key == "ipc.allowClients" && s.integrations.local_api {
             return true;
         }
@@ -688,10 +691,7 @@ impl SettingDescriptor {
         if !open {
             return false;
         }
-        find_descriptor(gate_key).is_none_or(|parent| {
-            parent.is_enabled(s)
-                || (crate::views::edition::fixed_value(gate_key, s).is_some() && parent.gate_open(s))
-        })
+        find_descriptor(gate_key).is_none_or(|parent| parent.is_enabled(s))
     }
 
     pub fn number_step(&self) -> f64 {
@@ -1288,30 +1288,27 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     },
     SettingDescriptor {
         key: "privacy.nsfwFilter", group: "nsfw", kind: SettingKind::Bool,
-        label: "Filter explicit images",
+        label: engine_choice::NSFW_FILTER_LABEL,
         description: Some("Explicit frames are deleted and never indexed."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
         key: "privacy.nsfwLevel", group: "nsfw", kind: SettingKind::Choice,
-        label: engine_choice::NSFW_LEVEL_LABEL,
+        label: engine_choice::NSFW_FILTER_LABEL,
         description: Some(engine_choice::NSFW_LEVEL_DESC),
-        min: None, max: None, choices: engine_choice::CHOICES_NSFW_LEVEL, warning: None,
-        enabled_when: Some(("privacy.nsfwFilter", "true")),
+        min: None, max: None, choices: engine_choice::CHOICES_NSFW_LEVEL, warning: None, enabled_when: None,
     },
     SettingDescriptor {
         key: "privacy.nsfwThreshold", group: "nsfw", kind: SettingKind::Double,
         label: engine_choice::NSFW_THRESHOLD_LABEL,
         description: Some(engine_choice::NSFW_THRESHOLD_DESC),
-        min: Some(br_contracts::nsfw::THRESHOLD_MIN), max: Some(br_contracts::nsfw::THRESHOLD_MAX), choices: &[], warning: None,
-        enabled_when: Some(("privacy.nsfwLevel", "!balanced")),
+        min: Some(br_contracts::nsfw::THRESHOLD_MIN), max: Some(br_contracts::nsfw::THRESHOLD_MAX), choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
         key: "privacy.nsfwPrecision", group: "nsfw", kind: SettingKind::Choice,
         label: engine_choice::NSFW_PRECISION_LABEL,
         description: Some("A build that is not installed downloads after Save."),
-        min: None, max: None, choices: engine_choice::CHOICES_NSFW_PRECISION, warning: None,
-        enabled_when: Some(("privacy.nsfwLevel", "!fast")),
+        min: None, max: None, choices: engine_choice::CHOICES_NSFW_PRECISION, warning: None, enabled_when: None,
     },
     SettingDescriptor {
         key: "privacy.nsfwDevice", group: "nsfw", kind: SettingKind::Choice,
@@ -2065,6 +2062,32 @@ pub fn find_descriptor(key: &str) -> Option<&'static SettingDescriptor> {
         .find(|d| d.key.eq_ignore_ascii_case(key))
 }
 
+pub const NSFW_MAIN_KEYS: [&str; 2] = ["privacy.nsfwFilter", "privacy.nsfwLevel"];
+
+pub fn nsfw_row_shown(key: &str, s: &Settings) -> bool {
+    use br_contracts::nsfw::{filter_model_wanted, head_possible};
+    match key {
+        "privacy.nsfwFilter" => !head_possible(s),
+        "privacy.nsfwLevel" => head_possible(s),
+        "privacy.nsfwThreshold" => {
+            s.privacy.nsfw_filter && head_possible(s) && s.privacy.nsfw_level != "balanced"
+        }
+        "privacy.nsfwPrecision" | "privacy.nsfwDevice" => filter_model_wanted(s),
+        "privacy.nsfwGpuAdapter" => filter_model_wanted(s) && s.privacy.nsfw_device == "gpu",
+        _ => true,
+    }
+}
+
+pub fn shown_row(key: &'static str, s: &Settings) -> &'static str {
+    if nsfw_row_shown(key, s) {
+        key
+    } else if br_contracts::nsfw::head_possible(s) {
+        "privacy.nsfwLevel"
+    } else {
+        "privacy.nsfwFilter"
+    }
+}
+
 pub fn descriptors_in_group(group: &str) -> impl Iterator<Item = &'static SettingDescriptor> {
     ALL_SETTINGS.iter().filter(move |d| d.group == group)
 }
@@ -2177,7 +2200,7 @@ fn get_setting_gate_value(s: &Settings, key: &str) -> String {
     if let Some(b) = s.get_bool(key) {
         return if b { "true" } else { "false" }.to_string();
     }
-    crate::views::edition::fixed_value(key, s).map_or_else(|| get_string(s, key), str::to_string)
+    get_string(s, key)
 }
 
 pub fn get_bool(s: &Settings, key: &str) -> bool {
@@ -2386,6 +2409,7 @@ pub fn get_string(s: &Settings, key: &str) -> String {
         "audio.language" => s.audio.language.clone(),
         "audio.whisperModel" => s.audio.whisper_model.clone(),
         "privacy.nsfwDevice" => s.privacy.nsfw_device.clone(),
+        "privacy.nsfwLevel" if !s.privacy.nsfw_filter => "off".to_string(),
         "privacy.nsfwLevel" => s.privacy.nsfw_level.clone(),
         "privacy.nsfwPrecision" => s.privacy.nsfw_precision.clone(),
         "inference.embeddingModel" => s.inference.embedding_model.clone(),
@@ -2443,7 +2467,12 @@ pub fn set_string(s: &mut Settings, key: &str, v: String) {
         "audio.whisperModel" => s.audio.whisper_model = v,
 
         "privacy.nsfwDevice" => s.privacy.nsfw_device = v,
-        "privacy.nsfwLevel" => s.privacy.nsfw_level = v,
+        "privacy.nsfwLevel" => {
+            s.privacy.nsfw_filter = v != "off";
+            if v != "off" {
+                s.privacy.nsfw_level = v;
+            }
+        }
         "privacy.nsfwPrecision" => s.privacy.nsfw_precision = v,
         "inference.embeddingModel" => s.inference.embedding_model = v,
         "inference.runtime" => {
@@ -2897,7 +2926,9 @@ impl SettingsEditor {
             out.push("ai.model");
         }
         for d in ALL_SETTINGS {
-            if d.kind == SettingKind::ReadOnlyBool {
+            if d.kind == SettingKind::ReadOnlyBool
+                || (NSFW_MAIN_KEYS.contains(&d.key) && !nsfw_row_shown(d.key, &self.working))
+            {
                 continue;
             }
             if self.raw_inputs.contains_key(d.key) {
@@ -3363,13 +3394,16 @@ mod tests {
         let mut s = Settings::default();
         let precision = find_descriptor("privacy.nsfwPrecision").unwrap();
         let threshold = find_descriptor("privacy.nsfwThreshold").unwrap();
+        set_string(&mut s, "privacy.nsfwLevel", "strongest".to_string());
         assert!(precision.is_enabled(&s) && threshold.is_enabled(&s));
         set_string(&mut s, "privacy.nsfwLevel", "fast".to_string());
         assert!(!precision.is_enabled(&s) && threshold.is_enabled(&s));
         set_string(&mut s, "privacy.nsfwLevel", "balanced".to_string());
         assert!(precision.is_enabled(&s) && !threshold.is_enabled(&s));
-        s.privacy.nsfw_filter = false;
-        assert!(!precision.is_enabled(&s));
+        set_string(&mut s, "privacy.nsfwLevel", "off".to_string());
+        assert!(!precision.is_enabled(&s) && !threshold.is_enabled(&s));
+        assert!(!s.privacy.nsfw_filter);
+        assert_eq!("balanced", s.privacy.nsfw_level, "Off keeps the stored level");
         for key in ["privacy.nsfwLevel", "privacy.nsfwPrecision", "inference.embeddingModel"] {
             let d = find_descriptor(key).unwrap();
             for c in d.choices {

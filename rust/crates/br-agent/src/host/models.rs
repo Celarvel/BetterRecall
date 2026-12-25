@@ -23,10 +23,10 @@ use crate::util::AgentLog;
 use crate::worker::WorkerSupervisor;
 
 const COMPONENT_META: [(&str, &str, &str); 10] = [
-    ("embeddinggemma-2", "BetterRecall Embedding 1.1", "Search"),
+    ("embeddinggemma-2", "BetterRecall Embedding 1.2", "Search"),
     (
         "embeddinggemma-2-lite",
-        "BetterRecall Embedding 1.1 Lite",
+        "BetterRecall Embedding 1.0 Lite",
         "Text search (BetterRecall Lite)",
     ),
     ("nsfw-filter", "Celarvel NSFW Filter 1.1", "Explicit-image filter"),
@@ -79,8 +79,11 @@ pub fn settings_needs(models_dir: &Path, catalog: &Catalog, s: &br_contracts::Se
         }
     }
     let p = s.privacy.nsfw_precision.trim();
-    if s.privacy.nsfw_filter && matches!(p, "fp32" | "fp16" | "int8") {
-        let id = br_contracts::nsfw::FILTER_COMPONENT;
+    let id = br_contracts::nsfw::FILTER_COMPONENT;
+    let filter_wanted = br_contracts::nsfw::filter_model_wanted(s);
+    if filter_wanted && absent(id) {
+        out.add(id, &[]);
+    } else if filter_wanted && matches!(p, "fp32" | "fp16" | "int8") {
         let f = br_contracts::nsfw::filter_file(p);
         let listed = catalog
             .component(id)
@@ -215,7 +218,9 @@ pub fn set_bytes(
     set: ModelSet,
     selection: &br_fetch::Selection,
 ) -> u64 {
-    let everything = *selection == br_fetch::Selection::default();
+    let mut plain = selection.clone();
+    plain.exclude_components.remove(br_contracts::nsfw::FILTER_COMPONENT);
+    let everything = plain == br_fetch::Selection::default();
     let absent = |id: &str| {
         std::fs::read_dir(models_dir.join(id)).map_or(true, |mut d| d.next().is_none())
     };
@@ -223,7 +228,7 @@ pub fn set_bytes(
         .components_for(set)
         .into_iter()
         .map(|c| {
-            if everything && absent(&c.id) {
+            if everything && selection.wants_component(&c.id) && absent(&c.id) {
                 c.bytes
             } else {
                 remaining_bytes_with(models_dir, c, selection, false)
@@ -418,6 +423,16 @@ pub fn remove_empty_dir_tree(dir: &Path) -> bool {
     empty && std::fs::remove_dir(dir).is_ok()
 }
 
+fn left_out(models_dir: &Path) -> std::collections::BTreeSet<String> {
+    let sel = br_fetch::Selection::load(models_dir);
+    let filter = br_contracts::nsfw::FILTER_COMPONENT;
+    let mut out = sel.removed_components.clone();
+    if !sel.wants_component(filter) {
+        out.insert(filter.to_string());
+    }
+    out
+}
+
 pub fn stale_components(models_dir: &Path, catalog: &Catalog, edition: Edition) -> Vec<String> {
     let state: HashMap<String, ComponentState> =
         installed_state(models_dir, catalog).into_iter().collect();
@@ -427,7 +442,7 @@ pub fn stale_components(models_dir: &Path, catalog: &Catalog, edition: Edition) 
     match edition {
         Edition::Lite => {
             let in_lite = |c: &&br_fetch::Component| c.sets.iter().any(|s| s == ModelSet::Lite.as_str());
-            let removed = br_fetch::Selection::load(models_dir).removed_components;
+            let removed = left_out(models_dir);
             let done = |id: &str| complete(id) || (removed.contains(id) && !present(id));
             if !catalog.components.iter().filter(in_lite).all(|c| done(&c.id)) {
                 return Vec::new();
@@ -465,6 +480,32 @@ pub fn filter_fetch_wanted(models_dir: &Path, catalog: &Catalog) -> bool {
     present(filter) || (others && !removed)
 }
 
+pub fn head_update(models_dir: &Path, catalog: &Catalog) -> Option<Component> {
+    use br_contracts::embedding_models::{COMPONENT_FULL, EmbeddingPrecision, choice_files, files_for_precision};
+    let mut part = catalog.component(COMPONENT_FULL)?.clone();
+    let dir = models_dir.join(COMPONENT_FULL);
+    let here = |f: &str| dir.join(f).is_file();
+    let is_head = |f: &str| f.starts_with("nsfw_head.");
+    let ready: Vec<&str> = EmbeddingPrecision::ALL
+        .into_iter()
+        .map(|p| files_for_precision(p, false))
+        .filter(|files| files.iter().all(|f| is_head(f) || here(f)))
+        .flatten()
+        .collect();
+    if ready.is_empty() || !here("manifest.json") {
+        return None;
+    }
+    let choices = choice_files(false);
+    part.files.retain(|f| {
+        let path = f.path.as_str();
+        !choices.contains(&path) || ready.contains(&path) || here(path)
+    });
+    part.bytes = part.files.iter().map(|f| f.size).sum();
+    let outdated = br_fetch::outdated_files(models_dir, &part);
+    let only_head = !outdated.is_empty() && outdated.iter().all(|f| *f == "manifest.json" || is_head(f));
+    only_head.then_some(part)
+}
+
 pub fn setup_mode_after_download(
     models_dir: &Path,
     catalog: &Catalog,
@@ -478,14 +519,16 @@ pub fn setup_mode_after_download(
     let set = if lite { ModelSet::Lite } else { ModelSet::Minimal };
     let picked = stored.is_some_and(|s| ["full", "minimal"].iter().any(|m| s.eq_ignore_ascii_case(m)));
     let states = installed_state(models_dir, catalog);
-    let wanted = catalog.components_for(set);
+    let skipped = left_out(models_dir);
+    let mut wanted = catalog.components_for(set);
+    wanted.retain(|c| c.id != br_contracts::nsfw::FILTER_COMPONENT || !skipped.contains(&c.id));
     let complete = !wanted.is_empty()
         && wanted.iter().all(|c| states.iter().any(|(id, s)| *id == c.id && *s == ComponentState::Complete));
     (!picked && complete).then_some(ModelSet::Minimal.as_str())
 }
 
 pub fn edition_set_missing(models_dir: &Path, catalog: &Catalog, edition: Edition) -> Vec<String> {
-    let removed = br_fetch::Selection::load(models_dir).removed_components;
+    let removed = left_out(models_dir);
     let states: HashMap<String, ComponentState> = installed_state(models_dir, catalog).into_iter().collect();
     let set = if edition == Edition::Lite { ModelSet::Lite } else { ModelSet::Full };
     catalog
@@ -500,7 +543,7 @@ pub fn edition_set_pending(models_dir: &Path, catalog: &Catalog, edition: Editio
     let state: HashMap<String, ComponentState> =
         installed_state(models_dir, catalog).into_iter().collect();
     let present = |id: &str| state.get(id).is_some_and(|s| *s != ComponentState::Missing);
-    let removed = br_fetch::Selection::load(models_dir).removed_components;
+    let removed = left_out(models_dir);
     let complete = |id: &str| {
         state.get(id) == Some(&ComponentState::Complete) || (removed.contains(id) && !present(id))
     };
@@ -1156,11 +1199,11 @@ mod tests {
         std::fs::write(comp_dir.join("model.onnx.part"), [0u8; 10]).unwrap();
         let none = ModelFileList::default();
 
-        let new = br#"{"id":"celarvel/betterrecall-embedding-1.0","release":"1.1"}"#;
+        let new = br#"{"id":"celarvel/betterrecall-embedding-1.0","release":"1.2"}"#;
         let list = list_models(&base, &embedding_catalog(new), false, &none);
         let c = &list.components[0];
         assert_eq!("partial", c.state);
-        assert_eq!("BetterRecall Embedding 1.1", c.title);
+        assert_eq!("BetterRecall Embedding 1.2", c.title);
         assert!(c.update_pending);
 
         std::fs::write(comp_dir.join("model.onnx"), [0u8; 64]).unwrap();
@@ -1174,7 +1217,7 @@ mod tests {
         let list = list_models(&base, &embedding_catalog(new), false, &none);
         let c = &list.components[0];
         assert_eq!("partial", c.state);
-        assert_eq!("BetterRecall Embedding 1.1", c.title);
+        assert_eq!("BetterRecall Embedding 1.2", c.title);
         assert!(!c.update_pending);
         let _ = std::fs::remove_dir_all(&base);
     }
