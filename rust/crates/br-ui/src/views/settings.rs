@@ -3785,7 +3785,7 @@ impl SettingsShellView {
     }
 
     fn model_leaves_pc(&self, model: &str) -> bool {
-        let listed = self.local_probe.as_ref().and_then(|p| p.models.iter().find(|m| m.id == model));
+        let listed = self.local_probe.as_ref().and_then(|p| p.listed(model));
         listed.map_or_else(
             || {
                 let mut ai = self.editor.working.ai.clone();
@@ -3818,7 +3818,7 @@ impl SettingsShellView {
             self.editor.set_raw_text("ai.endpoint", p.endpoint.clone());
             self.local_sync_pending = true;
         }
-        if let Some(m) = p.models.iter().find(|m| m.id == self.editor.working.ai.model.trim()) {
+        if let Some(m) = p.listed(&self.editor.working.ai.model) {
             self.editor.set_bool("ai.localVision", m.vision);
         }
         self.local_error = None;
@@ -3831,7 +3831,7 @@ impl SettingsShellView {
         let cur = self.editor.working.ai.model.trim().to_string();
         let mut labels: Vec<SharedString> = p.models.iter().map(|m| local_model_label(m).into()).collect();
         let mut vals: Vec<String> = p.models.iter().map(|m| m.id.clone()).collect();
-        let idx = if let Some(pos) = vals.iter().position(|v| *v == cur) {
+        let idx = if let Some(pos) = p.listed(&cur).and_then(|m| vals.iter().position(|v| *v == m.id)) {
             pos
         } else if !cur.is_empty() {
             labels.insert(0, trf("{0} (not on server)", &[&cur]).into());
@@ -3970,7 +3970,7 @@ impl SettingsShellView {
         let picked = self
             .local_probe
             .as_ref()
-            .and_then(|p| p.models.iter().find(|m| m.id == cur_model))
+            .and_then(|p| p.listed(&cur_model))
             .cloned();
         let has_models = self.local_probe.as_ref().is_some_and(|p| !p.models.is_empty());
         let is_open = self.open_dropdown == Some(LOCAL_MODEL_KEY);
@@ -6757,7 +6757,7 @@ mod u29_tests {
 }
 
 fn local_model_mark(p: &crate::mock::LocalAiProbe, model: &str) -> String {
-    if p.models.iter().any(|m| m.id == model && m.runs_here && !m.leaves_pc) {
+    if p.listed(model).is_some_and(|m| m.runs_here && !m.leaves_pc) {
         br_contracts::AiDefaults::checked_mark(model, &p.endpoint)
     } else {
         br_contracts::AiDefaults::unconfirmed_mark(model, &p.endpoint)

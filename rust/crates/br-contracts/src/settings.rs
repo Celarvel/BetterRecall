@@ -389,6 +389,14 @@ impl AiDefaults {
         !Self::is_local(a) || (!m.is_empty() && m == a.local_cloud_model.trim()) || Self::local_model_leaves_pc(m, "")
     }
 
+    pub fn listed_model<'a>(server: &str, mut ids: impl Iterator<Item = &'a str> + Clone, model: &str) -> Option<usize> {
+        let model = model.trim();
+        let tagged = model.rsplit('/').next().is_some_and(|n| n.is_empty() || n.contains(':'));
+        ids.clone().position(|id| id == model).or_else(|| {
+            (server == "Ollama" && !tagged).then(|| ids.position(|id| id.strip_suffix(":latest") == Some(model))).flatten()
+        })
+    }
+
     // PRIVACY: Local servers can forward to a cloud; vendor prefixes count unless the name is an open-weight model a local server really runs.
     pub fn local_model_leaves_pc(model: &str, owned_by: &str) -> bool {
         let m = model.trim().to_ascii_lowercase();

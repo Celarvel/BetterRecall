@@ -718,6 +718,13 @@ pub struct LocalAiProbe {
     pub models: Vec<LocalAiModel>,
 }
 
+impl LocalAiProbe {
+    pub fn listed(&self, model: &str) -> Option<&LocalAiModel> {
+        let ids = self.models.iter().map(|m| m.id.as_str());
+        br_contracts::AiDefaults::listed_model(&self.server, ids, model).map(|i| &self.models[i])
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LocalAiFound {

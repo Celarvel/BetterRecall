@@ -4272,7 +4272,12 @@ impl CommandProcessor {
             let of_server = AiDefaults::checked_mark("", &p.endpoint);
             let mut proven = self.proven_local.lock().unwrap_or_else(|e| e.into_inner());
             proven.retain(|m| !m.ends_with(&of_server));
-            proven.extend(p.models.iter().filter(|m| m.runs_here).map(|m| AiDefaults::checked_mark(&m.id, &p.endpoint)));
+            for m in p.models.iter().filter(|m| m.runs_here) {
+                proven.insert(AiDefaults::checked_mark(&m.id, &p.endpoint));
+                if let Some(short) = m.id.strip_suffix(":latest").filter(|s| p.listed(s).is_some_and(|l| l.id == m.id)) {
+                    proven.insert(AiDefaults::checked_mark(short, &p.endpoint));
+                }
+            }
         }
         let ai = self.d.settings.current().ai.clone();
         let mark = AiDefaults::checked_mark(&ai.model, &p.endpoint);
@@ -4282,7 +4287,7 @@ impl CommandProcessor {
         {
             return;
         }
-        let mark = match p.models.iter().find(|m| m.id == ai.model.trim()) {
+        let mark = match p.listed(&ai.model) {
             Some(m) if m.leaves_pc => String::new(),
             Some(m) if m.runs_here => mark,
             _ => AiDefaults::unconfirmed_mark(&ai.model, &p.endpoint),
