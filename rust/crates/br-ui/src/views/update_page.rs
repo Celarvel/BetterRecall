@@ -662,7 +662,7 @@ impl Render for UpdateView {
             )
             .child(
                 caption(tr(
-                    "When on, BetterRecall checks GitHub every 12 hours and installs signed updates while you are away from the PC. When off, it connects only when you select Check for updates. Revocations reach this PC only through update checks.",
+                    "When on, BetterRecall checks GitHub every 12 hours and installs signed updates while you are away from the PC. When off, it looks for updates only when you select Check for updates. Model downloads are separate. Revocations reach this PC only through update checks.",
                 ))
                 .w_full()
                 .min_w_0()

@@ -17,7 +17,7 @@ use crate::fluent::controls::{
     render_fluent_text_box, scroll_dialog,
 };
 use crate::fluent::icons::{
-    BACK, CODE_PROMPT, DOCUMENT, HELP, HOME, LIGHTNING, MONITOR, OPEN_IN_NEW, ROBOT, SHIELD, glyph_icon,
+    BACK, CODE_PROMPT, DOCUMENT, DOWNLOAD, HELP, HOME, INFO, LIGHTNING, MONITOR, OPEN_IN_NEW, ROBOT, SHIELD, glyph_icon,
 };
 use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
@@ -49,9 +49,14 @@ pub struct HelpView {
 
 impl EventEmitter<HelpEvent> for HelpView {}
 
-fn group_glyph(group: &str) -> &'static str {
-    match group {
-        "Start" => HOME,
+fn page_glyph(page: &WikiPage) -> &'static str {
+    match page.id {
+        "home" => return HOME,
+        "install" => return DOWNLOAD,
+        _ => {}
+    }
+    match page.group {
+        "Start" => INFO,
         "Every day" => DOCUMENT,
         "Privacy and security" => SHIELD,
         "Capture and search" => MONITOR,
@@ -201,7 +206,7 @@ impl HelpView {
         section: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        FluentSettingsCard::new(id, group_glyph(page.group), title)
+        FluentSettingsCard::new(id, page_glyph(page), title)
             .description(text)
             .on_click(cx.listener(move |this, _, window, cx| this.show(page, section, window, cx)))
             .into_any_element()

@@ -577,6 +577,10 @@ impl MainShell {
             nav_toggle_focus.clone()
         };
         window.focus(&initial_focus, cx);
+        if initial_page == Page::Help && args.help_target.is_some() {
+            let target = args.help_target.clone();
+            help_view.update(cx, |v, cx| v.arrive(target, window, cx));
+        }
 
         let initial_pane_open = !in_settings(initial_page);
         if let Some(g) = crate::views::settings_schema::group_of_page(initial_page) {
@@ -3579,6 +3583,8 @@ fn names_banner(mut w: WarningBanner, codes: &[String], s: &crate::mock::Setting
         (s.privacy.redact_emails, tr("email addresses")),
         (s.privacy.redact_phones, tr("phone numbers")),
         (s.privacy.redact_cards, tr("card numbers")),
+        (s.privacy.redact_ids, tr("IBANs and ID numbers")),
+        (s.privacy.redact_birth_dates, tr("birth dates")),
         (s.privacy.redact_passwords, tr("passwords next to a label such as \"Password:\"")),
     ]
     .into_iter()
@@ -3995,7 +4001,7 @@ mod warning_banner_tests {
         (s.privacy.redact_emails, s.privacy.redact_phones, s.privacy.redact_cards, s.privacy.redact_passwords) = (true, false, true, false);
         let b = banner(&only, &s).unwrap();
         assert!(!b.closable && b.title == "Names are saved readable");
-        assert!(b.message.ends_with("without that model: email addresses, card numbers."), "{}", b.message);
+        assert!(b.message.ends_with("without that model: email addresses, card numbers, IBANs and ID numbers, birth dates."), "{}", b.message);
         assert!(!b.message.to_lowercase().contains("addresses stay"), "{}", b.message);
         assert!(banner(&codes(&["ocr-failing", "ner-unavailable"]), &s).is_none());
         s.ui.notices_hidden = format!("captureBorder,{NAMES_READABLE}");

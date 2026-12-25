@@ -122,6 +122,7 @@ pub struct LaunchArgs {
     pub page_explicit: bool,
     pub settings_group: Option<String>,
     pub replay_link: Option<String>,
+    pub help_target: Option<String>,
     pub stats: bool,
     pub video: Option<PathBuf>,
     pub offset_ms: u64,
@@ -177,6 +178,7 @@ impl Default for LaunchArgs {
             page_explicit: false,
             settings_group: None,
             replay_link: None,
+            help_target: None,
             stats: false,
             video: None,
             offset_ms: 0,
@@ -271,7 +273,7 @@ pub fn stats_enabled() -> bool {
 
 impl LaunchArgs {
     pub fn may_hide(&self) -> bool {
-        !self.show && self.settings_group.is_none() && self.replay_link.is_none()
+        !self.show && self.settings_group.is_none() && self.replay_link.is_none() && self.help_target.is_none()
     }
 
     pub fn parse_from_env() -> Self {
@@ -515,6 +517,7 @@ impl LaunchArgs {
                     args.page_explicit = true;
                     args.settings_group = if page == Page::Settings { param } else { None };
                     args.replay_link = None;
+                    args.help_target = None;
                 }
                 "--page" => {
                     let val = next_value("--page", &mut it)?;
@@ -526,6 +529,7 @@ impl LaunchArgs {
                     } else {
                         None
                     };
+                    args.help_target = if page == Page::Help { group.clone() } else { None };
                     args.replay_link = if page == Page::Replays { group } else { None };
                 }
                 "--mock-mcp-home" => {
@@ -771,5 +775,13 @@ mod tests {
             let args = parse_slice(&["--page", &format!("settings:{section}")]).unwrap();
             assert_eq!((Page::Settings, Some(section)), (args.page, args.settings_group.as_deref()));
         }
+    }
+    #[test]
+    fn a_help_page_and_heading_are_kept_at_start_r5() {
+        let _why = br_testwhy::why!("0.8.0 round 5: --page help:<page>#<heading> opened only the overview at start; the target is kept and given to the Help page");
+        let args = parse_slice(&["--page", "help:network#when-it-connects"]).unwrap();
+        assert_eq!((Page::Help, Some("network#when-it-connects")), (args.page, args.help_target.as_deref()));
+        assert!(!args.may_hide());
+        assert_eq!(None, parse_slice(&["--page", "help"]).unwrap().help_target);
     }
 }

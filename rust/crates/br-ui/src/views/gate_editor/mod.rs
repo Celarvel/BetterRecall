@@ -2543,13 +2543,15 @@ pub fn table_scrollbar(thumb: gpui::Hsla) -> impl Fn(&TableData, &mut Window, &m
         div()
             .relative()
             .w_full()
-            .h(Scrollbar::width())
+            .h_0()
             .child(
-                Scrollbar::horizontal(&handle)
-                    .id("gate-docs-table-scrollbar")
-                    .viewport_from_layout()
-                    .mode(ScrollbarMode::Always)
-                    .styles(move |s| s.thumb(move |b| b.bg(thumb))),
+                div().absolute().top_0().left_0().right_0().h(Scrollbar::width()).child(
+                    Scrollbar::horizontal(&handle)
+                        .id("gate-docs-table-scrollbar")
+                        .viewport_from_layout()
+                        .mode(ScrollbarMode::Always)
+                        .styles(move |s| s.thumb(move |b| b.bg(thumb))),
+                ),
             )
             .into_any_element()
     }

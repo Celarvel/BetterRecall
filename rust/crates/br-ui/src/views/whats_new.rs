@@ -283,8 +283,11 @@ impl WhatsNewView {
                         d.child(body(i18n::long_date(date)).text_color(t.text_primary))
                             .child(body("\u{2022}").text_color(t.text_primary))
                     })
-                    .child(link),
+                    .child(div().when(r.date.is_none(), |d| d.ml(px(-5.0))).child(link)),
             )
+            .when(i18n::current() != "en", |d| {
+                d.child(caption(tr("Release notes are in English only.")).text_color(t.text_secondary))
+            })
             .children(self.error.as_ref().map(|e| dialog_error(e.clone(), t)))
             .when(!r.summary.text.is_empty(), |d| {
                 d.child(subtitle(tr("Highlights")).mt(px(12.0)).text_color(t.text_primary))
