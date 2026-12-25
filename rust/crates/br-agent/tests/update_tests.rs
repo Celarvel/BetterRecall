@@ -3722,6 +3722,7 @@ struct U4 {
     launches: LaunchLog,
     hook: br_agent::host::InstallerLauncher,
     told: Mutex<Vec<String>>,
+    is_shown: std::sync::atomic::AtomicBool,
 }
 
 impl U4 {
@@ -3733,7 +3734,7 @@ impl U4 {
         let server = LocalHttpServer::start(HashMap::new());
         serve_trust(&server, &chain, 2, 2);
         let (launches, hook) = make_launcher();
-        Self { dir: TempDir::new(name), server, root, key, revoked, launches, hook, told: Mutex::new(Vec::new()) }
+        Self { dir: TempDir::new(name), server, root, key, revoked, launches, hook, told: Mutex::new(Vec::new()), is_shown: true.into() }
     }
 
     fn host(&self, version: &str) -> Arc<br_agent::host::AgentHost> {
@@ -3792,7 +3793,10 @@ impl U4 {
             on_metered_download: &|_, _| panic!("an urgent update has its own notification"),
             on_new_models: &|_, _, _| panic!("an urgent update does not ask for models"),
             may_cut_in: &|| may_cut_in,
-            tell_urgent: &|version, reason| self.told.lock().unwrap().push(format!("{version}: {reason}")),
+            tell_urgent: &|version, reason| {
+                self.told.lock().unwrap().push(format!("{version}: {reason}"));
+                self.is_shown.load(std::sync::atomic::Ordering::Acquire)
+            },
         };
         host.updater().auto_step_as(now, auto, &step, &CancelToken::none())
     }
@@ -3998,34 +4002,169 @@ fn u4_an_urgent_update_does_not_wait_for_an_unmetered_connection() {
     host.shutdown();
 }
 
+struct HeldSetup(windows::Win32::Foundation::HANDLE);
+
+impl HeldSetup {
+    fn new(dir: &TempDir) -> Self {
+        let name = br_contracts::PipeNames::setup_mutex_for(&dir.path().join("home"));
+        let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: `wide` is a NUL-terminated UTF-16 name that lives through the call.
+        Self(unsafe { windows::Win32::System::Threading::CreateMutexW(None, false, windows::core::PCWSTR(wide.as_ptr())) }.unwrap())
+    }
+}
+
+impl Drop for HeldSetup {
+    fn drop(&mut self) {
+        // SAFETY: the handle comes from CreateMutexW above and is closed once.
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
 fn update_state_of(dir: &TempDir) -> serde_json::Value {
     let path = DataPaths::updates_dir(&dir.path().join("home")).join("state.json");
     fs::read(path).ok().and_then(|raw| serde_json::from_slice(&raw).ok()).unwrap_or_default()
 }
 
 #[test]
-fn u1_the_loading_time_of_new_models_is_saved_while_they_load() {
-    let _why = br_testwhy::why!("U1 review 13: the time spent on new models was saved only when loading ended, so a PC that was switched off in the middle started with the full time again; it is saved every minute");
-    let dir = TempDir::new("u1-save-time");
-    let u = U1::new(&dir);
-    let host = u.host(&dir, "0.7.1");
-    u.server.set_slow("/m/weights.bin", 1, Duration::from_secs(2));
-    let plan = u.plan("0.8.0");
-    host.updater().set_model_hooks_for_test(Some(br_agent::host::ModelTestHooks {
-        planner: Arc::new(move |_| Ok(Some(plan.clone()))),
-        base_url: u.server.base_url(),
-        time_limit: Duration::from_secs(5),
-    }));
-    let cts = CancelSource::new();
-    thread::scope(|s| {
-        s.spawn(|| {
-            let saved = until(|| update_state_of(&dir)["modelsTryMs"].as_u64().unwrap_or(0) >= 500, Duration::from_secs(4));
-            let is_loading = host.update_downloading_for_test();
-            cts.cancel();
-            assert!(saved && is_loading, "saved {saved}, loading {is_loading}");
-        });
-        host.update_download(&mut |_| {}, &cts.token()).unwrap();
+fn u4_a_setup_that_ends_without_a_result_is_a_failure_with_a_waiting_time() {
+    let _why = br_testwhy::why!("U4 review 1: a Setup that died without a report (power cut, antivirus) left no trace, so every start of the agent installed again, 6 times in 55 minutes; the start is saved first, and the old version still running at the next start counts as a failure with the normal waiting time");
+    for urgent in [true, false] {
+        let u = U4::new("u4-no-report");
+        if urgent {
+            u.serve_urgent("0.8.1", "0.8.1");
+        } else {
+            u.serve(&U4::release("0.8.1", &u.key), "0.8.1", &[]);
+        }
+        let start_and_step = |minutes: i64| {
+            let host = u.host("0.8.0");
+            let out = if urgent {
+                u.step(&host, minutes, true, true)
+            } else {
+                let now = Utc.with_ymd_and_hms(2026, 12, 25, 12, 0, 0).unwrap() + chrono::Duration::minutes(minutes);
+                host.updater().auto_step(now, IDLE, false, true, &CancelToken::none())
+            };
+            let status = host.updater().status(true);
+            host.shutdown();
+            (out, status)
+        };
+        assert_eq!(start_and_step(0).0, AutoStepOutcome::Applied, "urgent {urgent}");
+        assert_eq!(update_state_of(&u.dir)["installStarted"]["version"], "0.8.1");
+        for minutes in [11, 22, 33, 44, 55] {
+            let (out, status) = start_and_step(minutes);
+            assert_eq!(out, AutoStepOutcome::Deferred, "urgent {urgent}, minute {minutes}");
+            if minutes == 11 {
+                assert!(status.error.unwrap().contains("ended before"));
+            }
+        }
+        assert_eq!(u.launched(), 1, "urgent {urgent}");
+        assert_eq!(start_and_step(72).0, AutoStepOutcome::Applied, "urgent {urgent}: tried again after an hour");
+        assert_eq!(start_and_step(73).0, AutoStepOutcome::Deferred);
+        assert_eq!(start_and_step(73 + 119).0, AutoStepOutcome::Deferred, "then after two hours");
+        assert_eq!((u.launched(), update_state_of(&u.dir)["failedCount"].as_u64()), (2, Some(2)), "urgent {urgent}");
+    }
+}
+
+#[test]
+fn u4_a_setup_that_says_ok_and_changes_nothing_is_a_failure() {
+    use std::os::windows::io::IntoRawHandle;
+    let _why = br_testwhy::why!("U4 review 1: a Setup that ended with code 0 without changing the version went back to ready, so the next step 15 minutes later installed again; code 0 while the old version still runs counts as a failure, but not while another Setup process still works");
+    let u = U4::new("u4-exit-0");
+    u.serve_urgent("0.8.1", "0.8.1");
+    let mut u = u;
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = runs.clone();
+    u.hook = Arc::new(move |_, _| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let child = std::process::Command::new("cmd").args(["/c", "exit", "0"]).spawn()?;
+        Ok(Some(windows::Win32::Foundation::HANDLE(child.into_raw_handle() as *mut _)))
     });
+    let host = u.host("0.8.0");
+    let base = Utc.with_ymd_and_hms(2026, 12, 25, 12, 0, 0).unwrap();
+    let minutes_now = || Utc::now().signed_duration_since(base).num_minutes();
+    let setup = HeldSetup::new(&u.dir);
+    assert_eq!(u.step(&host, minutes_now(), true, true), AutoStepOutcome::Applied);
+    thread::sleep(Duration::from_millis(1500));
+    assert_eq!(host.updater().status(true).state, "applying", "Setup still works");
+    assert!(update_state_of(&u.dir)["failedCount"].as_u64().unwrap_or(0) == 0);
+    drop(setup);
+    assert!(until(|| host.updater().status(true).state == "error", Duration::from_secs(10)));
+    assert!(host.updater().status(true).error.unwrap().contains("did not change"));
+    assert_eq!(u.step(&host, minutes_now() + 16, true, true), AutoStepOutcome::Deferred);
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(update_state_of(&u.dir)["installStarted"].is_null());
+    host.shutdown();
+}
+
+#[test]
+fn u4_a_running_setup_is_no_failure_and_a_finished_one_clears_its_start() {
+    let _why = br_testwhy::why!("U4 review 1: the saved start of an installation must not count as a failure while Setup still runs, and a new version that starts clears it");
+    let u = U4::new("u4-still-runs");
+    u.serve_urgent("0.8.1", "0.8.1");
+    let host = u.host("0.8.0");
+    assert_eq!(u.step(&host, 0, true, true), AutoStepOutcome::Applied);
+    host.shutdown();
+    drop(host);
+
+    let setup = HeldSetup::new(&u.dir);
+    let host = u.host("0.8.0");
+    host.updater().cleanup_on_start();
+    assert_eq!(host.updater().status(true).state, "applying");
+    assert_eq!(u.step(&host, 5, true, true), AutoStepOutcome::Deferred);
+    assert!(host.update_apply().is_err());
+    assert_eq!(update_state_of(&u.dir)["failedCount"], 0);
+    host.shutdown();
+    drop(host);
+    drop(setup);
+
+    let host = u.host("0.8.1");
+    host.updater().cleanup_on_start();
+    let state = update_state_of(&u.dir);
+    assert!(state["installStarted"].is_null() && state["failedVersion"].is_null() && state["failedCount"] == 0, "{state}");
+    assert!(host.updater().status(true).error.is_none());
+    assert_eq!(u.launched(), 1);
+    host.shutdown();
+}
+
+#[test]
+fn u4_an_urgent_update_that_keeps_failing_says_so_once_and_then_waits_until_the_user_is_away() {
+    let _why = br_testwhy::why!("U4 review 1: an urgent update that never succeeds closed the app again and again; after 3 failures the user is told once to install it himself, and from then on it waits for idle like a normal update");
+    let u = U4::new("u4-gives-up");
+    u.serve_urgent("0.8.1", "0.8.1");
+    let shown = Mutex::new(Vec::new());
+    let start = |minutes: i64| {
+        let host = u.host("0.8.0");
+        let out = u.step(&host, minutes, true, true);
+        for full in [true, false, false] {
+            host.urgent_told_tick_with(&|| full, &|title, body| {
+                assert!(!full, "full screen");
+                shown.lock().unwrap().push(format!("{title}: {body}"));
+                true
+            });
+        }
+        (host, out)
+    };
+    let mut at = 0;
+    for hours in [1, 2, 4] {
+        assert!(shown.lock().unwrap().is_empty(), "{hours}");
+        let (host, out) = start(at);
+        assert_eq!(out, AutoStepOutcome::Applied, "{hours}");
+        host.shutdown();
+        let (host, out) = start(at + 1);
+        assert_eq!(out, AutoStepOutcome::Deferred, "{hours}");
+        let offer = host.updater().offer(true).unwrap().urgent.unwrap();
+        assert!(offer.error.unwrap().contains("ended before"), "the banner says why");
+        host.shutdown();
+        at += 1 + hours * 60 + 1;
+    }
+    let (host, out) = start(at);
+    assert_eq!((out, u.launched()), (AutoStepOutcome::Deferred, 3), "the user is at the PC");
+    let texts = shown.lock().unwrap().clone();
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(texts[0].starts_with("Urgent update not installed") && texts[0].contains("0.8.1") && texts[0].contains("yourself"));
+    let away = Utc.with_ymd_and_hms(2026, 12, 25, 12, 0, 0).unwrap() + chrono::Duration::minutes(at + 15);
+    assert_eq!(host.updater().auto_step(away, IDLE, false, true, &CancelToken::none()), AutoStepOutcome::Applied);
     host.shutdown();
 }
 
@@ -4062,5 +4201,48 @@ fn u4_a_version_published_again_is_downloaded_again() {
     assert_eq!(u.step(&host, 0, true, true), AutoStepOutcome::Applied);
     let setup = u.launches.lock().unwrap()[0].0.clone();
     assert_eq!(fs::read(setup).unwrap(), b"payload of 0.8.1");
+    host.shutdown();
+}
+
+#[test]
+fn u4_the_notice_before_an_urgent_update_counts_only_when_it_was_shown() {
+    let _why = br_testwhy::why!("U4 review 11: the notice before an urgent update was marked as told although the tray icon was not there yet, so the user never saw it");
+    let u = U4::new("u4-not-shown");
+    u.serve_urgent("0.8.1", "0.8.1");
+    let host = u.host("0.8.0");
+    u.is_shown.store(false, std::sync::atomic::Ordering::Release);
+    assert_eq!(u.step(&host, 0, false, true), AutoStepOutcome::WaitsForWork);
+    let before = u.told.lock().unwrap().len();
+    u.is_shown.store(true, std::sync::atomic::Ordering::Release);
+    assert_eq!(u.step(&host, 1, false, true), AutoStepOutcome::WaitsForWork);
+    assert_eq!(u.told.lock().unwrap().len(), before + 1, "shown now");
+    assert_eq!(u.step(&host, 2, true, true), AutoStepOutcome::Applied);
+    assert_eq!(u.told.lock().unwrap().len(), before + 1, "and only once");
+    host.shutdown();
+}
+
+#[test]
+fn u1_the_loading_time_of_new_models_is_saved_while_they_load() {
+    let _why = br_testwhy::why!("U1 review 13: the time spent on new models was saved only when loading ended, so a PC that was switched off in the middle started with the full time again; it is saved every minute");
+    let dir = TempDir::new("u1-save-time");
+    let u = U1::new(&dir);
+    let host = u.host(&dir, "0.7.1");
+    u.server.set_slow("/m/weights.bin", 1, Duration::from_secs(2));
+    let plan = u.plan("0.8.0");
+    host.updater().set_model_hooks_for_test(Some(br_agent::host::ModelTestHooks {
+        planner: Arc::new(move |_| Ok(Some(plan.clone()))),
+        base_url: u.server.base_url(),
+        time_limit: Duration::from_secs(5),
+    }));
+    let cts = CancelSource::new();
+    thread::scope(|s| {
+        s.spawn(|| {
+            let saved = until(|| update_state_of(&dir)["modelsTryMs"].as_u64().unwrap_or(0) >= 500, Duration::from_secs(4));
+            let is_loading = host.update_downloading_for_test();
+            cts.cancel();
+            assert!(saved && is_loading, "saved {saved}, loading {is_loading}");
+        });
+        host.update_download(&mut |_| {}, &cts.token()).unwrap();
+    });
     host.shutdown();
 }

@@ -1,6 +1,6 @@
 ---
 about: automatic updates, About page
-full: d1e6ed1e015e
+full: 56b0c423e3cd
 ---
 `update.auto` "Install updates automatically": default on. Looks at GitHub every 4 hours; installs after 10 minutes without use. Not while capture paused or history locked by you. Signature and content checked before running.
 
@@ -8,7 +8,7 @@ Off: GitHub only on "Check for updates"; no message about security fixes, critic
 
 Waiting version: banner on every page (closed until next version or start), yellow dot on tray and taskbar icon (taskbar only while the window is open), one notification per start.
 
-Urgent version (privacy leak, lost data): installs at once, reason in a notification before and after. Waits only for a running save, export, backup, restore, delete or model download; pause and lock stay. History with a passphrase: enter it again after the restart. Needs automatic updates on.
+Urgent version (privacy leak, lost data): installs at once, reason in a notification before and after. Waits only for a running save, export, backup, restore, delete or model download; pause and lock stay. History with a passphrase: enter it again after the restart. Needs automatic updates on. After 3 failed tries: one notification asks the user to install it by hand; later tries only while the user is away.
 
 New AI models: downloaded with the update before it installs, only changed files of installed models; old models work until replaced. Offline, metered or over 30 minutes: the new version downloads the rest later.
 

@@ -59,6 +59,8 @@ const AGENT_TEXTS: &[&str] = &[
     "No newer update is available.",
     "Update {0} did not change the installed version ({1}).",
     "Update could not be installed (setup exit code {0}).",
+    "Setup ended before the update was installed.",
+    "The start of the installation could not be saved: {0}",
     "Update is already being installed.",
     "Could not prepare updates folder: {0}",
     "Could not create update folder: {0}",

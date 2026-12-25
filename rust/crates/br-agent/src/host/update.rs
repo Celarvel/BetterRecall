@@ -86,7 +86,9 @@ type ModelsDirFn = Arc<dyn Fn() -> PathBuf + Send + Sync>;
 
 const MODELS_LOCK_WAIT: Duration = Duration::from_secs(10);
 const NOTICE_WAIT_HOURS: i64 = 24;
+const MAX_URGENT_FAILURES: u32 = 3;
 const MODELS_TIME_SAVE_EVERY: Duration = Duration::from_secs(60);
+const SETUP_POLL: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
 #[doc(hidden)]
@@ -147,7 +149,7 @@ pub struct AutoStep<'a> {
     pub on_metered_download: &'a dyn Fn(&str, u64),
     pub on_new_models: &'a dyn Fn(&str, u64, u64) -> bool,
     pub may_cut_in: &'a dyn Fn() -> bool,
-    pub tell_urgent: &'a dyn Fn(&str, &str),
+    pub tell_urgent: &'a dyn Fn(&str, &str) -> bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,11 +198,38 @@ struct PersistedState {
     urgent_told_version: Option<String>,
     #[serde(default)]
     urgent_install: Option<UrgentInstall>,
+    #[serde(default)]
+    urgent_failed: Option<UrgentInstall>,
+    #[serde(default)]
+    urgent_failed_told_version: Option<String>,
+    #[serde(default)]
+    install_started: Option<InstallStarted>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InstallStarted {
+    version: String,
+    #[serde(with = "br_contracts::utc_timestamp")]
+    at: DateTime<Utc>,
 }
 
 impl PersistedState {
+    fn is_started(&self, version: &str) -> bool {
+        self.install_started.as_ref().is_some_and(|s| s.version == version)
+    }
+
     fn failures(&self, version: &str) -> u32 {
         if self.failed_version.as_deref() == Some(version) { self.failed_count } else { 0 }
+    }
+
+    fn note_urgent_failure(&mut self, version: &str) {
+        let marked = self.latest.as_ref().filter(|l| l.version == version).and_then(|l| l.emergency.as_ref());
+        let marked = marked.map(|m| UrgentInstall { version: version.to_string(), reason: m.mark.reason.clone() });
+        let urgent = self.urgent_install.take_if(|u| u.version == version).or(marked);
+        if self.failures(version) >= MAX_URGENT_FAILURES && self.urgent_failed_told_version.as_deref() != Some(version) && urgent.is_some() {
+            self.urgent_failed = urgent;
+        }
     }
 
     fn record_failure(&mut self, version: &str, now: DateTime<Utc>) {
@@ -211,6 +240,7 @@ impl PersistedState {
             self.failed_count = 1;
         }
         self.failed_at = Some(now);
+        self.note_urgent_failure(version);
     }
 
     fn record_metered_failure(&mut self, version: &str) {
@@ -236,6 +266,50 @@ struct LastInstallReport {
     version: String,
     exit_code: i32,
     utc: String,
+}
+
+fn read_install_report(home: &Path) -> Option<LastInstallReport> {
+    serde_json::from_str(&fs::read_to_string(DataPaths::updates_dir(home).join("last-install.json")).ok()?).ok()
+}
+
+fn unchanged_text(version: &str, running: &str) -> String {
+    format!("Update {version} did not change the installed version ({running}).")
+}
+
+fn take_install_report(persisted: &mut PersistedState, home: &Path, running_version: &str) -> Option<String> {
+    let report = read_install_report(home)?;
+    if persisted.last_install_handled_utc.as_deref() == Some(&report.utc) {
+        return None;
+    }
+    persisted.last_install_handled_utc = Some(report.utc.clone());
+    let version = report.version.as_str();
+    let versions = (Version::parse(version), Version::parse(running_version));
+    let is_running = version == running_version || matches!(&versions, (Ok(a), Ok(b)) if a == b);
+    let error = if report.exit_code == 0 && matches!(&versions, (Ok(a), Ok(b)) if a > b) {
+        AgentLog::warn(&format!(
+            "update {version} reported installed, but version {running_version} is running; not applying it again"
+        ));
+        Some(unchanged_text(version, running_version))
+    } else if report.exit_code != 0 && is_running {
+        AgentLog::warn(&format!(
+            "update post-swap step failed for {version} (setup exit code {}); running version already updated",
+            report.exit_code
+        ));
+        None
+    } else if report.exit_code != 0 && (persisted.downloaded.as_deref() == Some(version) || persisted.is_started(version)) {
+        Some(format!("Update could not be installed (setup exit code {}).", report.exit_code))
+    } else {
+        None
+    };
+    if error.is_some() {
+        let at = DateTime::parse_from_rfc3339(&report.utc).map_or_else(|_| Utc::now(), |t| t.with_timezone(&Utc));
+        persisted.record_failure(version, at);
+        if persisted.is_started(version) {
+            persisted.install_started = None;
+        }
+    }
+    let _ = save_state(&updates_state_path(home), persisted);
+    error
 }
 
 fn failure_backoff(failed_count: u32) -> ChronoDuration {
@@ -367,6 +441,7 @@ struct RuntimeState {
     denied_in_a_row: u32,
     metered_download: bool,
     is_checked: bool,
+    is_watched: bool,
     persisted: PersistedState,
 }
 
@@ -413,83 +488,28 @@ impl UpdateManager {
         running_version: &str,
     ) -> Self {
         let mut persisted = load_state(&updates_state_path(&home));
-        let mut initial_state = if persisted.downloaded.is_some() {
-            "ready".to_string()
+        let initial_error = take_install_report(&mut persisted, &home, running_version);
+        let initial_install_error = initial_error.is_some();
+        let initial_state = if initial_install_error {
+            "error"
+        } else if persisted.downloaded.is_some() {
+            "ready"
         } else {
-            "idle".to_string()
+            "idle"
         };
-        let mut initial_error = None;
-        let mut initial_install_error = false;
-
-        let last_install_path = DataPaths::updates_dir(&home).join("last-install.json");
-        if let Ok(content) = fs::read_to_string(&last_install_path)
-            && let Ok(report) = serde_json::from_str::<LastInstallReport>(&content)
-        {
-            let is_new = persisted.last_install_handled_utc.as_deref() != Some(&report.utc);
-
-            if is_new {
-                persisted.last_install_handled_utc = Some(report.utc.clone());
-                let still_older = report.exit_code == 0
-                    && matches!(
-                        (Version::parse(&report.version), Version::parse(running_version)),
-                        (Ok(a), Ok(b)) if a > b
-                    );
-                if still_older {
-                    AgentLog::warn(&format!(
-                        "update {} reported installed, but version {running_version} is running; not applying it again",
-                        report.version
-                    ));
-                    initial_state = "error".to_string();
-                    initial_error = Some(format!(
-                        "Update {} did not change the installed version ({running_version}).",
-                        report.version
-                    ));
-                    initial_install_error = true;
-                    let report_time = DateTime::parse_from_rfc3339(&report.utc)
-                        .map(|dt| dt.with_timezone(&Utc))
-                        .unwrap_or_else(|_| Utc::now());
-                    persisted.record_failure(&report.version, report_time);
-                }
-                if report.exit_code != 0 {
-                    let matches_running = report.version == running_version
-                        || matches!(
-                            (Version::parse(&report.version), Version::parse(running_version)),
-                            (Ok(a), Ok(b)) if a == b
-                        );
-                    if matches_running {
-                        AgentLog::warn(&format!(
-                            "update post-swap step failed for {} (setup exit code {}); running version already updated",
-                            report.version, report.exit_code
-                        ));
-                    } else if persisted.downloaded.as_deref() == Some(&report.version) {
-                        initial_state = "error".to_string();
-                        let err_msg = format!(
-                            "Update could not be installed (setup exit code {}).",
-                            report.exit_code
-                        );
-                        initial_error = Some(err_msg);
-                        initial_install_error = true;
-                        let report_time = DateTime::parse_from_rfc3339(&report.utc)
-                            .map(|dt| dt.with_timezone(&Utc))
-                            .unwrap_or_else(|_| Utc::now());
-                        persisted.record_failure(&report.version, report_time);
-                    }
-                }
-                let _ = save_state(&updates_state_path(&home), &persisted);
-            }
-        }
 
         Self {
             home,
             install_dir: None,
             test_config: Mutex::new(None),
             runtime: Arc::new(Mutex::new(RuntimeState {
-                state: initial_state,
+                state: initial_state.to_string(),
                 error: initial_error,
                 install_error: initial_install_error,
                 denied_in_a_row: 0,
                 metered_download: false,
                 is_checked: false,
+                is_watched: false,
                 persisted,
             })),
             update_downloading,
@@ -518,7 +538,7 @@ impl UpdateManager {
     }
 
     fn waits_when_metered(&self, version: Option<&str>) -> bool {
-        !(self.installed_key_revoked() || self.urgent().is_some())
+        !(self.installed_key_revoked() || self.cuts_in().is_some())
             || self
                 .runtime
                 .lock()
@@ -560,6 +580,69 @@ impl UpdateManager {
         rt.persisted.latest.as_ref()?.emergency.as_ref().map(|e| e.mark.clone()).filter(|e| e.applies_to(&running))
     }
 
+    fn cuts_in(&self) -> Option<EmergencyManifest> {
+        let urgent = self.urgent()?;
+        let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        (rt.persisted.failures(&urgent.version) < MAX_URGENT_FAILURES).then_some(urgent)
+    }
+
+    #[doc(hidden)]
+    pub fn settle_install(&self, now: DateTime<Utc>) {
+        let started = {
+            let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.persisted.install_started.clone().filter(|_| !rt.is_watched)
+        };
+        let Some(started) = started else {
+            return;
+        };
+        let running = self.effective_config().current_version;
+        let is_older = match (Version::parse(&started.version), Version::parse(&running)) {
+            (Ok(new), Ok(old)) => new > old,
+            _ => false,
+        };
+        let is_running = is_older && crate::setup_running(&self.home);
+        let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        if rt.is_watched || !rt.persisted.is_started(&started.version) {
+            return;
+        }
+        if is_running {
+            rt.settle("applying", None);
+            return;
+        }
+        let error = take_install_report(&mut rt.persisted, &self.home, &running).or_else(|| {
+            is_older.then(|| {
+                AgentLog::warn(&format!(
+                    "update {}: Setup started {} and ended without a result; version {running} is still running",
+                    started.version,
+                    started.at.to_rfc3339()
+                ));
+                rt.persisted.record_failure(&started.version, now);
+                "Setup ended before the update was installed.".to_string()
+            })
+        });
+        rt.persisted.install_started = None;
+        if let Some(e) = error {
+            rt.settle("error", Some(e));
+            rt.install_error = true;
+        } else if rt.state == "applying" {
+            let has_files = is_older && rt.persisted.downloaded.is_some();
+            rt.settle(if has_files { "ready" } else { "idle" }, None);
+        }
+        let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
+    }
+
+    pub fn urgent_failure_to_tell(&self) -> Option<UrgentInstall> {
+        let running = Version::parse(&self.effective_config().current_version).ok()?;
+        let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        rt.persisted.urgent_failed.clone().filter(|u| Version::parse(&u.version).is_ok_and(|v| v > running))
+    }
+
+    pub fn note_urgent_failure_told(&self) {
+        let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        rt.persisted.urgent_failed_told_version = rt.persisted.urgent_failed.take().map(|u| u.version);
+        let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
+    }
+
     pub fn offer(&self, auto_enabled: bool) -> Option<UpdateOffer> {
         let cfg = self.effective_config();
         if cfg.install_refusal().is_some() {
@@ -596,17 +679,19 @@ impl UpdateManager {
         let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
     }
 
-    fn tell_urgent_once(&self, urgent: &EmergencyManifest, tell: &dyn Fn(&str, &str)) {
-        {
-            let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-            if rt.persisted.urgent_told_version.as_deref() == Some(urgent.version.as_str()) {
-                return;
-            }
-            rt.persisted.urgent_told_version = Some(urgent.version.clone());
-            let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
+    fn tell_urgent_once(&self, urgent: &EmergencyManifest, tell: &dyn Fn(&str, &str) -> bool) {
+        let is_told = |rt: &RuntimeState| rt.persisted.urgent_told_version.as_deref() == Some(urgent.version.as_str());
+        if is_told(&self.runtime.lock().unwrap_or_else(|e| e.into_inner())) {
+            return;
         }
         AgentLog::info(&format!("auto-update: {} is urgent ({}), it installs now", urgent.version, urgent.class));
-        tell(&urgent.version, &urgent.reason);
+        if !tell(&urgent.version, &urgent.reason) {
+            AgentLog::info("auto-update: the notification about it could not be shown yet");
+            return;
+        }
+        let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        rt.persisted.urgent_told_version = Some(urgent.version.clone());
+        let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
     }
 
     pub fn is_loading(&self) -> bool {
@@ -844,6 +929,7 @@ impl UpdateManager {
 
     pub fn cleanup_on_start(&self) {
         let cfg = self.effective_config();
+        self.settle_install(cfg.now_override.unwrap_or_else(Utc::now));
         let Ok(running) = Version::parse(&cfg.current_version) else {
             return;
         };
@@ -1476,6 +1562,7 @@ impl UpdateManager {
         let running = Version::parse(&cfg.current_version).map_err(|e| {
             AgentError::Other(format!("invalid running version '{}': {e}", cfg.current_version))
         })?;
+        self.settle_install(now);
 
         let (downloaded_ver, mut applying_guard) = {
             let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
@@ -1611,10 +1698,17 @@ impl UpdateManager {
             return Err(broken("Downloaded installer failed verification."));
         }
 
-        self.runtime
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .denied_in_a_row = 0;
+        {
+            let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.denied_in_a_row = 0;
+            rt.persisted.install_started = Some(InstallStarted { version: downloaded_ver.clone(), at: now });
+            if let Err(e) = save_state(&updates_state_path(&self.home), &rt.persisted) {
+                rt.persisted.install_started = None;
+                AgentLog::warn(&format!("update apply refused: its start could not be saved: {e}"));
+                return Err(AgentError::InvalidOperation(format!("The start of the installation could not be saved: {e}")));
+            }
+            rt.is_watched = true;
+        }
         let launch_res = if let Some(ref hook) = cfg.launcher {
             hook(&installer_path, &["/S".to_string()])
         } else {
@@ -1637,6 +1731,8 @@ impl UpdateManager {
                 let err_msg = format!("Could not start the installer: {e}");
                 rt.error = Some(err_msg);
                 rt.install_error = true;
+                rt.is_watched = false;
+                rt.persisted.install_started = None;
                 rt.persisted.record_failure(&downloaded_ver, Utc::now());
                 let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
                 return Err(AgentError::InvalidOperation(format!(
@@ -1653,55 +1749,11 @@ impl UpdateManager {
             let runtime = Arc::clone(&self.runtime);
             let home = self.home.clone();
             let version = downloaded_ver.clone();
+            let running = cfg.current_version.clone();
             let wrapper = ProcessHandle(h);
             let _ = std::thread::Builder::new()
                 .name("br-installer-watcher".to_string())
-                .spawn(move || {
-                    let wrapper = wrapper;
-                    // SAFETY: wrapper owns a valid Win32 process handle alive until wrapper drops after this call.
-                    let wait_res = unsafe { WaitForSingleObject(wrapper.0, INFINITE) };
-                    if wait_res == WAIT_OBJECT_0 {
-                        let mut exit_code = 0u32;
-                        // SAFETY: wrapper.0 is an owned process handle and exit_code is a valid writable stack u32.
-                        let ok = unsafe { GetExitCodeProcess(wrapper.0, &mut exit_code) };
-                        if ok.is_ok() {
-                            let report_utc = fs::read_to_string(
-                                DataPaths::updates_dir(&home).join("last-install.json"),
-                            )
-                            .ok()
-                            .and_then(|c| serde_json::from_str::<LastInstallReport>(&c).ok())
-                            .filter(|r| r.version == version)
-                            .map(|r| r.utc);
-
-                            let mut rt = runtime.lock().unwrap_or_else(|e| e.into_inner());
-                            if let Some(utc) = report_utc {
-                                rt.persisted.last_install_handled_utc = Some(utc);
-                            }
-                            if exit_code == 0 {
-                                AgentLog::info(&format!(
-                                    "installer exited successfully (code 0) for {version}"
-                                ));
-                                let next_state = if rt.persisted.downloaded.is_some() {
-                                    "ready"
-                                } else {
-                                    "idle"
-                                };
-                                rt.settle(next_state, None);
-                            } else {
-                                AgentLog::warn(&format!(
-                                    "installer exited with code {exit_code} for {version}"
-                                ));
-                                rt.state = "error".to_string();
-                                rt.error = Some(format!(
-                                    "Update could not be installed (setup exit code {exit_code})."
-                                ));
-                                rt.install_error = true;
-                                rt.persisted.record_failure(&version, Utc::now());
-                            }
-                            let _ = save_state(&updates_state_path(&home), &rt.persisted);
-                        }
-                    }
-                });
+                .spawn(move || watch_installer(&wrapper, &runtime, &home, &version, &running));
         }
 
         let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
@@ -1767,7 +1819,7 @@ impl UpdateManager {
             on_metered_download,
             on_new_models,
             may_cut_in: &|| !idle_and_busy().1,
-            tell_urgent: &|_, _| {},
+            tell_urgent: &|_, _| true,
         };
         self.auto_step_as(now, auto_enabled, &step, ct)
     }
@@ -1779,6 +1831,7 @@ impl UpdateManager {
             return AutoStepOutcome::Disabled;
         }
 
+        self.settle_install(now);
         {
             let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
             if rt.state == "applying" {
@@ -1808,7 +1861,7 @@ impl UpdateManager {
             return AutoStepOutcome::NoUpdate;
         }
 
-        let urgent = self.urgent();
+        let urgent = self.cuts_in();
         let latest_ver = status.latest_version.clone();
         let already_downloaded = latest_ver.is_some() && status.downloaded_version == latest_ver;
 
@@ -1888,7 +1941,7 @@ impl UpdateManager {
             }
         }
 
-        if let Some(u) = self.urgent() {
+        if let Some(u) = self.cuts_in() {
             self.tell_urgent_once(&u, step.tell_urgent);
             if ct.is_cancelled() || !(step.may_cut_in)() {
                 return AutoStepOutcome::WaitsForWork;
@@ -1913,6 +1966,9 @@ impl UpdateManager {
             };
         }
 
+        if let Some(u) = self.urgent() {
+            self.note_urgent_install(Some(UrgentInstall { version: u.version, reason: u.reason }));
+        }
         match self.apply_at(now, auto_enabled) {
             Ok(_) => AutoStepOutcome::Applied,
             Err(e) => {
@@ -2518,6 +2574,46 @@ impl UpdateManager {
             signed_by: signed_by.owner,
         }))
     }
+}
+
+fn wait_for_exit(process: &ProcessHandle) -> Option<u32> {
+    // SAFETY: `process` owns a valid Win32 process handle that stays open for the whole call.
+    if unsafe { WaitForSingleObject(process.0, INFINITE) } != WAIT_OBJECT_0 {
+        return None;
+    }
+    let mut exit_code = 0u32;
+    // SAFETY: `process` owns a valid process handle and exit_code is a valid writable stack u32.
+    unsafe { GetExitCodeProcess(process.0, &mut exit_code) }.is_ok().then_some(exit_code)
+}
+
+fn watch_installer(process: &ProcessHandle, runtime: &Mutex<RuntimeState>, home: &Path, version: &str, running: &str) {
+    let exit_code = wait_for_exit(process);
+    let waited = Instant::now();
+    while waited.elapsed() < crate::SETUP_WAIT_MAX && crate::setup_running(home) {
+        std::thread::sleep(SETUP_POLL);
+    }
+    let is_busy = crate::setup_running(home);
+    let mut rt = runtime.lock().unwrap_or_else(|e| e.into_inner());
+    rt.is_watched = false;
+    let Some(exit_code) = exit_code.filter(|_| !is_busy) else {
+        AgentLog::warn(&format!("the result of the installer for {version} is not known yet"));
+        return;
+    };
+    if let Some(report) = read_install_report(home).filter(|r| r.version == version) {
+        rt.persisted.last_install_handled_utc = Some(report.utc);
+    }
+    let error = if exit_code == 0 {
+        AgentLog::warn(&format!("installer exited with code 0 for {version}, but version {running} is still running"));
+        unchanged_text(version, running)
+    } else {
+        AgentLog::warn(&format!("installer exited with code {exit_code} for {version}"));
+        format!("Update could not be installed (setup exit code {exit_code}).")
+    };
+    rt.settle("error", Some(error));
+    rt.install_error = true;
+    rt.persisted.install_started = None;
+    rt.persisted.record_failure(version, Utc::now());
+    let _ = save_state(&updates_state_path(home), &rt.persisted);
 }
 
 enum TrustFetchErr {

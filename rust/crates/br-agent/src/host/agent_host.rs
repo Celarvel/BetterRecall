@@ -6078,6 +6078,7 @@ impl AgentHost {
 
     #[doc(hidden)]
     pub fn urgent_tick(&self) {
+        self.updater.settle_install(Utc::now());
         if !self.core.is_work_held() || self.updater.is_applying() || self.is_update_step.load(Ordering::Acquire) {
             self.held_ticks.store(0, Ordering::Release);
         } else if self.held_ticks.fetch_add(1, Ordering::AcqRel) > 0 {
@@ -6090,14 +6091,15 @@ impl AgentHost {
 
     #[doc(hidden)]
     pub fn urgent_told_tick_with(&self, fullscreen: &dyn Fn() -> bool, show: &dyn Fn(&str, &str) -> bool) {
-        let Some(done) = self.updater.urgent_install_to_tell() else {
-            return;
-        };
-        if self.settings().notifications.quiet_fullscreen && fullscreen() {
+        let (done, failed) = (self.updater.urgent_install_to_tell(), self.updater.urgent_failure_to_tell());
+        if (done.is_none() && failed.is_none()) || (self.settings().notifications.quiet_fullscreen && fullscreen()) {
             return;
         }
-        if show("Urgent update installed", &urgent_done_text(&done)) {
+        if done.is_some_and(|d| show("Urgent update installed", &urgent_done_text(&d))) {
             self.updater.note_urgent_install(None);
+        }
+        if failed.is_some_and(|f| show("Urgent update not installed", &urgent_failed_text(&f.version))) {
+            self.updater.note_urgent_failure_told();
         }
     }
 
@@ -6120,12 +6122,12 @@ impl AgentHost {
         out
     }
 
-    fn tell_urgent_update(&self, version: &str, reason: &str) {
+    fn tell_urgent_update(&self, version: &str, reason: &str) -> bool {
         self.say_balloon(
             "Urgent update",
             &format!("BetterRecall {version} repairs a critical problem and is installed now. BetterRecall restarts. Reason: {reason}"),
             balloon_click_page_for(Notification::UpdateAvailable),
-        );
+        )
     }
 
     // PRIVACY: An install restarts the agent, so it waits while the user paused, locked or used panic.
@@ -9818,6 +9820,12 @@ fn bypass_line(active: &[BypassEnd], now: DateTime<Local>) -> Option<String> {
 
 fn urgent_done_text(done: &UrgentInstall) -> String {
     format!("BetterRecall {} was installed because it repairs a critical problem. Reason: {}", done.version, done.reason)
+}
+
+fn urgent_failed_text(version: &str) -> String {
+    format!(
+        "BetterRecall {version} repairs a critical problem, but it could not be installed. Click to open the update page and install it yourself. BetterRecall now tries again only while you are away."
+    )
 }
 
 #[derive(Default)]

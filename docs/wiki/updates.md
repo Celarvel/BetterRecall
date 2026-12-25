@@ -24,7 +24,7 @@ If BetterRecall is pinned to the taskbar, Windows draws the dot at the bottom ri
 
 ## Urgent updates
 
-If a version repairs a critical problem, such as a privacy leak or lost data, BetterRecall installs it at once and does not wait until you are away. A notification gives the reason before and after. It waits only for a save, export, backup, restore, delete or model download that is running, and a pause or lock stays on. If your history has a passphrase, you enter it again after the restart. Automatic updates must be on for this.
+If a version repairs a critical problem, such as a privacy leak or lost data, BetterRecall installs it at once and does not wait until you are away. A notification gives the reason before and after. It waits only for a save, export, backup, restore, delete or model download that is running, and a pause or lock stays on. If your history has a passphrase, you enter it again after the restart. Automatic updates must be on for this. If it can't be installed after three tries, a notification asks you to install it yourself, and BetterRecall then tries again only while you are away.
 
 ## New AI models
 
