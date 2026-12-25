@@ -251,7 +251,7 @@ def cmd_emergency(a: argparse.Namespace) -> None:
     info = json.loads((out / "build-info.json").read_text(encoding="utf-8"))
     env = os.environ
     mark = em.planned(info["version"], env.get("EMERGENCY") == "true", env.get("EMERGENCY_CLASS", ""),
-                      env.get("EMERGENCY_REASON", ""))
+                      env.get("EMERGENCY_REASON", ""), lambda: sign)
     if mark is None:
         print("ci_release: normal release, no emergency.json")
         return

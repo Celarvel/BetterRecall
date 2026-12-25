@@ -225,6 +225,7 @@ jobs:
           EMERGENCY: ${{ inputs.emergency || false }}
           EMERGENCY_CLASS: ${{ inputs.emergency_class }}
           EMERGENCY_REASON: ${{ inputs.emergency_reason }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           python Scripts/ci_release.py emergency --out "$env:OUT"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

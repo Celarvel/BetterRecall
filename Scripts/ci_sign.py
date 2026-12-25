@@ -227,10 +227,17 @@ def emergency_inputs(a: argparse.Namespace) -> list[str]:
             "-f", f"emergency_reason={a.emergency_reason}"]
 
 
+_CONFIRMED: list[tuple[str, dict]] = []
+
+
 def emergency_plan(a: argparse.Namespace, version: str) -> dict | None:
     import release_emergency as em
-    mark = em.planned(version, getattr(a, "emergency", False), getattr(a, "emergency_class", ""),
-                      getattr(a, "emergency_reason", ""))
+    on = getattr(a, "emergency", False)
+    mark = em.planned(version, on, getattr(a, "emergency_class", ""), getattr(a, "emergency_reason", ""),
+                      lambda: rk.find_br_sign(getattr(a, "br_sign", None)))
+    if mark and not on and (version, mark) not in _CONFIRMED:
+        em.confirm_carried(version, mark)
+        _CONFIRMED.append((version, mark))
     if mark:
         print(f"EMERGENCY MARK: PCs with a {em.line_name(version)} version older than {mark['emergencySince']} install "
               f"this release at once.\n  class {mark['class']}, reason shown to users: {mark['reason']}")
@@ -562,6 +569,20 @@ def _self_test() -> None:
         assert "emergency=true" in calls[0] and "emergency_reason=Why it hurries" in calls[0], \
             "U4: release-pack gets the emergency options of ci_sign"
         assert emergency_inputs(argparse.Namespace()) == [], "U4: off by default"
+        import release_emergency as em
+        carried, asked = {"class": "privacy", "reason": "Why", "emergencySince": "0.8.1"}, []
+        real_em = em.planned, em.confirm_carried
+        em.planned, em.confirm_carried = lambda *_: dict(carried), lambda v, m: asked.append((v, m["reason"]))
+        try:
+            for a in (argparse.Namespace(), argparse.Namespace(), urgent):
+                assert emergency_plan(a, "0.8.2") == carried
+            assert asked == [("0.8.2", "Why")], "review 2: a carried mark is confirmed once, one asked for is not"
+            carried["reason"] = "Other"
+            emergency_plan(argparse.Namespace(), "0.8.2")
+            assert len(asked) == 2, "review 2: a mark that changed meanwhile is asked for again"
+        finally:
+            em.planned, em.confirm_carried = real_em
+            _CONFIRMED.clear()
         calls.clear()
         done = run(12, rel, status="completed", conclusion="success")
         assert start_pack("release", rel, [done, old], pushed_now=False) == "12" and not calls, \
