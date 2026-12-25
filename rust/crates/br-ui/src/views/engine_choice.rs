@@ -7,14 +7,18 @@ use crate::i18n::{tr, trf};
 use crate::views::settings_schema::SettingChoice;
 
 pub const CHOICES_NSFW_LEVEL: &[SettingChoice] = &[
-    SettingChoice { value: "fast", label: "Fast: checks the search vector only" },
-    SettingChoice { value: "balanced", label: "Balanced: the image filter only" },
-    SettingChoice { value: "strongest", label: "Strongest: both; blocks if either finds explicit content" },
+    SettingChoice { value: "off", label: "Off" },
+    SettingChoice { value: "fast", label: "Normal: checked by the search model" },
+    SettingChoice { value: "balanced", label: "High: checked by the image filter model" },
+    SettingChoice { value: "strongest", label: "Strictest: both; blocks if either finds explicit content" },
 ];
 
-pub const NSFW_LEVEL_LABEL: &str = "Filter strength";
-pub const NSFW_LEVEL_DESC: &str = "Lite and PCs that index screens by text use Balanced.";
-pub const NSFW_LEVEL_NO_HEAD: &str = "Fast and Strongest need BetterRecall Embedding.";
+pub const NSFW_FILTER_LABEL: &str = "Filter explicit images";
+pub const NSFW_LEVEL_DESC: &str = "Explicit frames are deleted and never indexed. High and Strictest need the image filter model.";
+pub const NSFW_LEVEL_NO_HEAD: &str = "The search model cannot check images on this PC right now, so the image filter model checks them at every level.";
+pub const NSFW_DOWNLOAD_TITLE: &str = "Download the image filter model?";
+pub const NSFW_DOWNLOAD_TEXT: &str = "This setting needs the image filter model ({0}). The setting changes when the model is downloaded and checked. Until then, the current setting stays.";
+pub const NSFW_DOWNLOAD_SAVED: &str = "The image filter model is downloading. The filter setting changes when it is ready.";
 
 pub const CHOICES_NSFW_PRECISION: &[SettingChoice] = &[
     SettingChoice { value: "auto", label: "Automatic (benchmark picks)" },
@@ -27,12 +31,18 @@ pub const NSFW_PRECISION_LABEL: &str = "Image filter precision";
 pub const NSFW_THRESHOLD_LABEL: &str = "Sensitivity of the search-vector check";
 pub const NSFW_THRESHOLD_DESC: &str = "0.8 is the tested setting. Lower blocks more.";
 
-pub fn embedding_head_available(lite: bool, family: &str) -> bool {
-    !lite && !matches!(family, "siglip2" | "text")
+pub fn filter_model_asked(old: &br_contracts::Settings, new: &br_contracts::Settings) -> bool {
+    let touched = old.privacy.nsfw_filter != new.privacy.nsfw_filter
+        || old.privacy.nsfw_level != new.privacy.nsfw_level;
+    touched && br_contracts::nsfw::filter_model_wanted(new)
 }
 
-pub fn nsfw_level_offered(value: &str, current: &str, head_available: bool) -> bool {
-    head_available || value == "balanced" || value == current
+pub fn filter_model_to_fetch(list: &crate::mock::ModelsList) -> Option<i64> {
+    list.components
+        .iter()
+        .find(|c| c.id == br_contracts::nsfw::FILTER_COMPONENT)
+        .filter(|c| c.state != "complete")
+        .map(|c| c.bytes)
 }
 
 pub fn nsfw_loaded_line(precision: Option<&str>) -> Option<String> {
@@ -499,20 +509,14 @@ mod tests {
 
     #[test]
     fn nsfw_choices_match_the_contract() {
-        let _why = br_testwhy::why!("documented: UI NSFW level/precision and embedding family choices must match br_contracts enums and gate fast mode on Embedding 1.1 head (agents.md 3.10, 3.12)");
-        let levels: Vec<_> = CHOICES_NSFW_LEVEL.iter().map(|c| c.value).collect();
+        let _why = br_testwhy::why!("documented: UI NSFW level/precision and embedding family choices must match br_contracts enums with Off as an extra first entry (D-59)");
+        assert_eq!("off", CHOICES_NSFW_LEVEL[0].value);
+        let levels: Vec<_> = CHOICES_NSFW_LEVEL[1..].iter().map(|c| c.value).collect();
         assert_eq!(br_contracts::nsfw::NSFW_LEVELS.to_vec(), levels);
         let precisions: Vec<_> = CHOICES_NSFW_PRECISION.iter().map(|c| c.value).collect();
         assert_eq!(br_contracts::nsfw::NSFW_PRECISIONS.to_vec(), precisions);
         let families: Vec<_> = CHOICES_EMBEDDING_MODEL.iter().map(|c| c.value).collect();
         assert_eq!(br_contracts::embedding_models::EMBEDDING_MODELS.to_vec(), families);
-        assert!(embedding_head_available(false, "auto"));
-        assert!(!embedding_head_available(true, "auto"));
-        assert!(!embedding_head_available(false, "siglip2"));
-        assert!(nsfw_level_offered("fast", "balanced", true));
-        assert!(!nsfw_level_offered("fast", "balanced", false));
-        assert!(nsfw_level_offered("strongest", "strongest", false));
-        assert!(nsfw_level_offered("balanced", "strongest", false));
     }
 
     #[test]

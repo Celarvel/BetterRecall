@@ -50,6 +50,17 @@ pub fn filter_model_wanted(s: &crate::Settings) -> bool {
     s.privacy.nsfw_filter && runs_filter(effective_level(&s.privacy.nsfw_level, head_possible(s)))
 }
 
+pub fn download_then_level(level: &str) -> String {
+    format!("{FILTER_COMPONENT}@{level}")
+}
+
+pub fn level_after_download(target: &str) -> (&str, Option<&str>) {
+    match target.split_once('@') {
+        Some((FILTER_COMPONENT, level)) if NSFW_LEVELS.contains(&level) => (FILTER_COMPONENT, Some(level)),
+        _ => (target, None),
+    }
+}
+
 pub fn filter_needed_after_load(pre_level: &str, level: &str) -> bool {
     !runs_filter(pre_level) && runs_filter(level)
 }

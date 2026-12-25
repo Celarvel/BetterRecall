@@ -6956,7 +6956,7 @@ impl AgentHost {
         };
         let s = self.core.settings().effective();
         let models_dir = DataPaths::models_dir(&self.opt.home, &s);
-        if !models_dir.is_dir() {
+        if !models_dir.is_dir() || self.models_downloading.load(Ordering::Acquire) {
             return;
         }
         let filter = br_contracts::nsfw::FILTER_COMPONENT;
@@ -6973,6 +6973,37 @@ impl AgentHost {
             sel.set_wanted_if_absent(&models_dir, &catalog, filter, wanted);
         }) {
             AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
+        }
+    }
+
+    fn raise_filter_level(
+        &self,
+        level: &str,
+        before: &Settings,
+        models_dir: &std::path::Path,
+        catalog: &br_fetch::Catalog,
+    ) {
+        let filter = br_contracts::nsfw::FILTER_COMPONENT;
+        if !models_dir.join(filter).join("manifest.json").is_file() {
+            return;
+        }
+        let _ = br_fetch::Selection::update(models_dir, |sel| {
+            sel.set_wanted_if_absent(models_dir, catalog, filter, true);
+        });
+        let now = self.core.settings().current();
+        let same = now.privacy.nsfw_filter == before.privacy.nsfw_filter
+            && now.privacy.nsfw_level == before.privacy.nsfw_level;
+        // PRIVACY: Only a stronger check is set here; a weaker one needs the user's confirmation.
+        let stronger = !now.privacy.nsfw_filter
+            || br_contracts::nsfw::level_rank(level) > br_contracts::nsfw::level_rank(&now.privacy.nsfw_level);
+        if !same || !stronger {
+            AgentLog::info("models: the filter level changed during the download and stays as it is");
+            return;
+        }
+        let partial = serde_json::json!({"privacy": {"nsfwFilter": true, "nsfwLevel": level}});
+        match self.core.settings().try_update(&partial) {
+            None => AgentLog::info(&format!("models: explicit-image filter level is now {level}")),
+            Some(e) => AgentLog::warn(&format!("models: the filter level could not be saved: {e}")),
         }
     }
 
@@ -8569,6 +8600,7 @@ impl AgentControl for AgentHost {
                 br_core::CommandProcessor::ERR_UPDATE_APPLYING_FOR_MODELS.to_string(),
             ));
         }
+        let (target, level_after) = br_contracts::nsfw::level_after_download(target);
         let (catalog, is_test) = self.effective_catalog()?;
         let _ocr_gate = if !target.eq_ignore_ascii_case("needed")
             && !self.models_downloading.load(Ordering::Acquire)
@@ -8757,6 +8789,12 @@ impl AgentControl for AgentHost {
             self.updater.metered().models_changed();
             self.settle_models_later(&models_dir, &catalog);
             self.tell_setup_model_mode(&models_dir, &catalog, lite_edition, target);
+        }
+        if res.is_ok()
+            && held_done.is_some()
+            && let Some(level) = level_after
+        {
+            self.raise_filter_level(level, &live_settings, &models_dir, &catalog);
         }
         if res.is_ok() {
             if ["lite", "full"].iter().any(|t| target.eq_ignore_ascii_case(t)) {
