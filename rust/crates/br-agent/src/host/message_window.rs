@@ -194,7 +194,6 @@ impl ClickPages {
         self.newest = Some(page.to_string());
     }
 
-    // LOCK: Windows shows a notification within moments of the call or of the end of the one before it. One that waited longer with nothing on the screen was held back, for example by Do not disturb, and its page goes with it.
     pub fn shown(&mut self, now: Instant) {
         if self.shown.is_some() {
             self.free_since = Some(now);
