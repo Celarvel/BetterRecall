@@ -90,10 +90,36 @@ Unsigned builds are flagged more often by heuristic engines; that is one reason 
 ## 5. Publish
 
 1. Tag `v<version>` on the release commit and push the tag.
-2. Create the GitHub release from the tag. Attach the installer, its notices file, `update.json`, `update.pq.sig.json` and `update.sig.json`. Without `update.pq.sig.json`, versions from 0.4.5 on do not see the release. The agent's update check only accepts releases under `https://github.com/Celarvel/BetterRecall/releases/`.
+2. Create the GitHub release from the tag. Attach the installer, its notices file, `update.json`, `update.pq.sig.json` and `update.sig.json`, and `emergency.json` with its two signatures if the build made them (section 7). Without `update.pq.sig.json`, versions from 0.4.5 on do not see the release. The agent's update check only accepts releases under `https://github.com/Celarvel/BetterRecall/releases/`.
 3. Release notes: what changed, known issues, the VirusTotal links, and any documented detections. Since 0.4.3 they live in two files under `docs/releases/`: `v<version>-release-notes.md` (new features and changes, upgrade notes, known issues, downloads and checks) and `CHANGELOG-<version>.md` (every fix and every problem found, by area, with sweep IDs and commits). The GitHub release text is the release notes file; attach or link the changelog.
 
 ## 6. After release
 
 - Triage new GitHub issues daily for the first week (labels: `bug`, `enhancement`, `question`, `needs-info`, `needs-triage`, `release-blocker`; the issue forms apply `needs-triage`, so the label must exist in the repository; security reports go through private advisories, see `SECURITY.md`).
 - If a release is broken, publish a fixed version rather than deleting the release: installed copies only ever move forward.
+
+## 7. Emergency release (from 0.8.0)
+
+An emergency release makes installed copies update at once instead of waiting until the PC is idle. Use it only for a critical fault: a privacy leak, lost data, a security hole, or something as bad. It is a patch that holds critical fixes and nothing else. No feature goes in, and no fix for anything else.
+
+1. Take the last published version, add only the critical fixes, and raise only the last number (0.8.0 to 0.8.1).
+2. Write `docs\releases\CHANGELOG-<version>.md` with the heading `## Critical fixes` and one line for each fix: `- **privacy** ...`, `- **data-loss** ...`, `- **security** ...` or `- **other-critical** ...`. The only other heading allowed is `## Checked`.
+3. Start the release with the class and a reason in one plain English sentence of at most 120 characters. Users see the reason in the notification.
+
+```powershell
+python Scripts/ci_sign.py release --emergency --emergency-class privacy --emergency-reason "Screens of hidden programs were saved"
+```
+
+The script refuses a missing class or reason, a new major or minor number, and a changelog with anything but critical fixes. `release-pack` then writes `emergency.json`, `ci_sign.py` compares it with your options and signs it with the release key in the same step as `update.json`. The approval and the one passphrase stay as they are.
+
+4. Attach `emergency.json`, `emergency.pq.sig.json` and `emergency.sig.json` to the GitHub release together with the other files, before you publish it.
+
+Later releases with the same major and minor number carry the mark on by themselves: `emergencySince` keeps the version of the last emergency patch, so a PC that missed 0.8.1 still updates at once to 0.8.2, and a PC that has 0.8.1 updates to 0.8.2 as usual. The build adds these files without the option; attach them. A new minor version starts without a mark.
+
+What an installed copy does with it:
+
+- It checks GitHub every 4 hours, so a PC that is on and online sees the mark 4 hours and 15 minutes after publishing at the latest, or 10 minutes after BetterRecall starts if the last check is older than 4 hours.
+- It installs at once, also on a metered connection and with notifications muted. It waits only while a save, export, backup, restore, delete or model download runs.
+- It shows the reason before and after. If the install fails it tries again after 1 hour, then 2, 4 and up to 24 hours, and the banner in the window says why.
+- With "Install updates automatically" off, it is a normal update.
+- 0.7.x and older do not know the file. A mark that is missing, damaged or not signed with a valid key leaves a normal update.

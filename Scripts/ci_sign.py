@@ -220,7 +220,33 @@ def pushed_signature(branch: str, head: str, request: dict) -> str | None:
     return commit
 
 
-def start_pack(kind: str, branch: str, before: list[dict], pushed_now: bool) -> str:
+def emergency_inputs(a: argparse.Namespace) -> list[str]:
+    if not getattr(a, "emergency", False):
+        return []
+    return ["-f", "emergency=true", "-f", f"emergency_class={a.emergency_class}",
+            "-f", f"emergency_reason={a.emergency_reason}"]
+
+
+def emergency_plan(a: argparse.Namespace, version: str) -> dict | None:
+    import release_emergency as em
+    mark = em.planned(version, getattr(a, "emergency", False), getattr(a, "emergency_class", ""),
+                      getattr(a, "emergency_reason", ""))
+    if mark:
+        print(f"EMERGENCY MARK: PCs with a {em.line_name(version)} version older than {mark['emergencySince']} install "
+              f"this release at once.\n  class {mark['class']}, reason shown to users: {mark['reason']}")
+    return mark
+
+
+def sign_emergency(br_sign: Path, folder: Path, key: Path, pq: Path, classic: Path, version: str, pw: str) -> None:
+    import release_emergency as em
+    args = [str(folder / em.MARK), "--kind", "emergency", "--trust", str(pq), "--classic-trust", str(classic),
+            "--version", version]
+    rk.run([str(br_sign), "sign-file", *args, "--key", str(key)], pw)
+    sh([str(br_sign), "verify-file", *args], capture=False)
+
+
+def start_pack(kind: str, branch: str, before: list[dict], pushed_now: bool,
+               extra: list[str] | None = None) -> str:
     last = newest(before)
     if not pushed_now and last["id"]:
         if last.get("status") != "completed" or last.get("conclusion") == "success":
@@ -231,7 +257,7 @@ def start_pack(kind: str, branch: str, before: list[dict], pushed_now: bool) -> 
                              f"`gh run rerun {last['id']} --repo {REPO}`, then this command again")
     if kind == "release":
         sh(["gh", "workflow", "run", Path(PACK_WORKFLOW).name, "--repo", REPO, "--ref", "main",
-            "-f", f"sig_branch={branch}"])
+            "-f", f"sig_branch={branch}", *(extra or [])])
     run_id = wait_new_run(lambda: pack_runs(kind, branch), last["id"], f"release-pack ({branch})")
     print(f"release-pack run {run_id} started for {branch}")
     return run_id
@@ -259,6 +285,7 @@ def cmd_seal(a: argparse.Namespace) -> str:
         raise SystemExit("ci_sign: release builds must come from a workflow_dispatch run on main")
     print(f"run {a.run}: {run.get('event')} on {run.get('head_branch')} at {head}")
     print(f"version {version}, trust {kind.upper()}, {len(manifest.get('files', []))} files in integrity.json")
+    emergency_plan(a, version)
     br_sign, key, pq, _, pw = setup_key(a, version, kind)
     request = {"format": 1, "version": version, "buildRunId": a.run, "buildCommit": head,
                "trustKind": kind, "integritySha256": info["integritySha256"]}
@@ -272,7 +299,7 @@ def cmd_seal(a: argparse.Namespace) -> str:
             sh(["git", "show", f"{commit}:{REQUEST_DIR}/integrity.sig.json"], cwd=ROOT) + "\n", encoding="utf-8")
         sh(verify, capture=False)
         print(f"{branch} ({commit}) already holds this run's signature; using it")
-        return start_pack(kind, branch, before, pushed_now=False)
+        return start_pack(kind, branch, before, pushed_now=False, extra=emergency_inputs(a))
     rk.run([str(br_sign), "sign-file", str(integrity), "--kind", "integrity", "--key", str(key),
             "--trust", str(pq), "--version", version], pw)
     sh(verify, capture=False)
@@ -298,7 +325,7 @@ def cmd_seal(a: argparse.Namespace) -> str:
         print(f"pushed {branch} ({commit})")
     finally:
         sh(["git", "worktree", "remove", "--force", str(wt)], cwd=ROOT)
-    return start_pack(kind, branch, before, pushed_now=True)
+    return start_pack(kind, branch, before, pushed_now=True, extra=emergency_inputs(a))
 
 
 def symbol_problems(setup: Path, symbols: Path, exes: dict[str, dict]) -> list[str]:
@@ -347,6 +374,13 @@ def cmd_update(a: argparse.Namespace) -> None:
             or upd.get("installer") != setup.name:
         raise SystemExit(f"ci_sign: update.json {upd} does not describe {setup.name} ({digest})")
     print(f"run {a.run}: {setup.name}, {setup.stat().st_size} bytes, sha256 {digest}, trust {kind.upper()}")
+    import release_emergency as em
+    mark = emergency_plan(a, version)
+    wrong = em.file_problems(staging, mark)
+    if wrong:
+        raise SystemExit("ci_sign: " + "; ".join(wrong) + ". Give the same --emergency options to seal and update.")
+    if mark:
+        attest(staging / em.MARK, PACK_WORKFLOW, run["head_sha"])
     import ci_release
     unsigned = ci_release.authenticode_problems([setup])
     if info.get("installerAuthenticode") and unsigned:
@@ -366,6 +400,8 @@ def cmd_update(a: argparse.Namespace) -> None:
             "--classic-trust", str(classic), "--version", version], pw)
     sh([str(br_sign), "verify-file", str(update), "--kind", "update", "--trust", str(pq),
         "--classic-trust", str(classic), "--version", version], capture=False)
+    if mark:
+        sign_emergency(br_sign, staging, key, pq, classic, version, pw)
     dest = ROOT / "artifacts" / ("release-ci" if kind == "release" else "release-ci-test") / version
     if dest.exists():
         shutil.rmtree(dest)
@@ -380,6 +416,7 @@ def cmd_release(a: argparse.Namespace) -> None:
     import build_installer as bi
     kind = "test" if a.test else "release"
     version = bi.read_cargo_version()
+    emergency_plan(a, version)
     setup_key(a, version, kind)
     if a.run:
         run_a = a.run
@@ -519,6 +556,13 @@ def _self_test() -> None:
         assert calls[0].startswith("gh workflow run release-pack.yml") and "--ref main" in calls[0] \
             and f"sig_branch={rel}" in calls[0], "s20 C2: release-pack starts from main with the branch as input"
         calls.clear()
+        urgent = argparse.Namespace(emergency=True, emergency_class="privacy", emergency_reason="Why it hurries")
+        answers["event=workflow_dispatch"] = [{"workflow_runs": [new, old]}]
+        start_pack("release", rel, [old], pushed_now=False, extra=emergency_inputs(urgent))
+        assert "emergency=true" in calls[0] and "emergency_reason=Why it hurries" in calls[0], \
+            "U4: release-pack gets the emergency options of ci_sign"
+        assert emergency_inputs(argparse.Namespace()) == [], "U4: off by default"
+        calls.clear()
         done = run(12, rel, status="completed", conclusion="success")
         assert start_pack("release", rel, [done, old], pushed_now=False) == "12" and not calls, \
             "s20 C4: a second try uses the release-pack run that already did the work"
@@ -622,6 +666,11 @@ def main() -> None:
     p.add_argument("--test", action="store_true", help="dry run with the test trust chain and the test vault")
     p.add_argument("--vault", default="")
     p.add_argument("--br-sign", default="")
+    for p in sub.choices.values():
+        p.add_argument("--emergency", action="store_true",
+                       help="installed versions with the same major.minor install this release at once; critical fixes only")
+        p.add_argument("--emergency-class", default="", help="privacy, data-loss, security or other-critical")
+        p.add_argument("--emergency-reason", default="", help="one plain English sentence, shown to users")
     p = sub.add_parser("pins")
     p.add_argument("--vault", default="")
     p.add_argument("--check", action="store_true")

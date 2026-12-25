@@ -8,7 +8,7 @@ settings: about
 keys: update.auto
 related: network, install, developer-mode, whats-new
 ---
-**Install updates automatically** is on by default. BetterRecall then looks at GitHub every 12 hours. It installs an update when you have not used the PC for 10 minutes. It does not install while capture is paused or your history is locked by you.
+**Install updates automatically** is on by default. BetterRecall then looks at GitHub every 4 hours. It installs an update when you have not used the PC for 10 minutes. It does not install while capture is paused or your history is locked by you.
 
 Each update is signed. BetterRecall checks the signature and the content before it runs the file.
 
@@ -21,6 +21,10 @@ On a metered connection the automatic download waits. An update that replaces a 
 While a new version is waiting, the main window shows a banner on every page, and the icons in the notification area and on the taskbar have a small yellow dot. Windows shows one notification after each start of BetterRecall. Close the banner to hide it until the next version or the next start.
 
 If BetterRecall is pinned to the taskbar, Windows draws the dot at the bottom right of the icon. The taskbar has a dot only while the window is open.
+
+## Urgent updates
+
+If a version repairs a critical problem, such as a privacy leak or lost data, BetterRecall installs it at once and does not wait until you are away. A notification gives the reason before and after. It waits only for a save, export, backup, restore, delete or model download that is running, and a pause or lock stays on. If your history has a passphrase, you enter it again after the restart. Automatic updates must be on for this.
 
 ## New AI models
 

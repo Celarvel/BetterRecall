@@ -20,6 +20,18 @@ on:
         description: Signature branch pushed by ci_sign.py (release-sigs/<version>-<run>)
         type: string
         required: true
+      emergency:
+        description: Installed versions with the same major.minor install this release at once. Critical fixes only.
+        type: boolean
+        default: false
+      emergency_class:
+        description: 'With emergency: privacy, data-loss, security or other-critical'
+        type: string
+        default: ''
+      emergency_reason:
+        description: 'With emergency: one plain English sentence, shown to users (120 characters at most)'
+        type: string
+        default: ''
   push:
     branches: ['dry-run-sigs/**']
 
@@ -207,6 +219,21 @@ jobs:
           New-Item -ItemType Directory -Force $rel | Out-Null
           Copy-Item "$env:OUT\BetterRecall-Setup-$env:VERSION.exe", "$env:OUT\BetterRecall-Setup-$env:VERSION.notices.txt", "$env:OUT\update.json", "$env:OUT\build-info.json", "$env:OUT\build-stamp.json" $rel
           Get-Content "$env:OUT\build-info.json" | Add-Content $env:GITHUB_STEP_SUMMARY
+      - id: mark
+        name: emergency.json (unsigned, only for an emergency release or one after it)
+        env:
+          EMERGENCY: ${{ inputs.emergency || false }}
+          EMERGENCY_CLASS: ${{ inputs.emergency_class }}
+          EMERGENCY_REASON: ${{ inputs.emergency_reason }}
+        run: |
+          python Scripts/ci_release.py emergency --out "$env:OUT"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path "$env:OUT\emergency.json") { Copy-Item "$env:OUT\emergency.json" "$env:OUT\release" }
+      - name: Attest emergency.json
+        if: steps.mark.outputs.made == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}\out\release\emergency.json
       - name: Attest the installer, update.json and build-info.json
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
