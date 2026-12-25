@@ -119,6 +119,7 @@ pub struct MainShell {
     last_settings_fit: Option<bool>,
     storage_bar_closed: bool,
     offline_bar_closed: bool,
+    update_bar_closed: Option<br_contracts::UpdateOffer>,
     store_bar_closed: bool,
     banner_scroll: gpui::ScrollHandle,
     banners_folded: bool,
@@ -621,6 +622,7 @@ impl MainShell {
             last_settings_fit: None,
             storage_bar_closed: false,
             offline_bar_closed: false,
+            update_bar_closed: None,
             store_bar_closed: false,
             banner_scroll: gpui::ScrollHandle::new(),
             banners_folded: false,
@@ -2347,6 +2349,28 @@ impl Render for MainShell {
                 }
                 d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
             })
+            .when_some(
+                st.update_offer
+                    .clone()
+                    .filter(|o| show_banners && self.update_bar_closed.as_ref() != Some(o)),
+                |d, offer| {
+                    let (severity, title, text) = update_bar_texts(&offer);
+                    let bar = FluentInfoBar::new("main-update-bar", severity, title, text)
+                    .closable(true)
+                    .available_width(bar_avail_w)
+                    .action(
+                        tr("Open update"),
+                        cx.listener(|this, _, window, cx| {
+                            this.navigate(Page::About, None, window, cx);
+                        }),
+                    )
+                    .on_close(cx.listener(move |this, _, _window, cx| {
+                        this.update_bar_closed = Some(offer.clone());
+                        cx.notify();
+                    }));
+                    d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
+                },
+            )
             .when_some(store_reason.filter(|_| !self.store_bar_closed), |d, reason| {
                 let lost = reason == "keylost";
                 let newer = reason == br_contracts::PAUSE_HISTORY_NEWER;
@@ -3601,6 +3625,27 @@ pub fn fake_inference_banner_visible(
     s.developer.mode = dev_mode_active;
     s.inference.fake = inference_fake;
     br_contracts::developer::effective_fake_inference_with(&s, release_build, dev_mode_active)
+}
+
+fn update_bar_texts(offer: &br_contracts::UpdateOffer) -> (InfoBarSeverity, &'static str, String) {
+    let Some(urgent) = &offer.urgent else {
+        return (
+            InfoBarSeverity::Informational,
+            tr("Update available"),
+            trf("BetterRecall {0} is available.", &[&offer.version]),
+        );
+    };
+    let text = match &urgent.error {
+        None => trf(
+            "BetterRecall {0} repairs a critical problem and is installed by itself. Reason: {1}",
+            &[&offer.version, &urgent.reason],
+        ),
+        Some(e) => trf(
+            "BetterRecall {0} repairs a critical problem but is not installed yet. BetterRecall tries again. {1}",
+            &[&offer.version, &crate::agent_text::agent_text(e)],
+        ),
+    };
+    (InfoBarSeverity::Warning, tr("Urgent update"), text)
 }
 
 fn backup_notices(active: &[br_contracts::ActiveFallback]) -> [bool; 5] {

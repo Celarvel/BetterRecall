@@ -19,6 +19,7 @@ pub enum Step {
     DownloadingModels = 11,
     RemovingModels = 12,
     CheckingSpeed = 13,
+    StagingModels = 14,
 }
 
 impl Step {
@@ -37,6 +38,7 @@ impl Step {
             11 => Some(Self::DownloadingModels),
             12 => Some(Self::RemovingModels),
             13 => Some(Self::CheckingSpeed),
+            14 => Some(Self::StagingModels),
             _ => None,
         }
     }

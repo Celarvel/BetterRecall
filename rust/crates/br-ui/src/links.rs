@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 
 pub const WEBSITE: &str = "https://celarvel.com";
 pub const GITHUB: &str = "https://github.com/Celarvel/BetterRecall";
+pub const RELEASES: &str = "https://github.com/Celarvel/BetterRecall/releases";
 pub const MODELS: &str = "https://huggingface.co/Celarvel/BetterRecall-models";
 pub const LICENCES: &str = "https://github.com/Celarvel/BetterRecall/blob/main/LICENSING.md";
 pub const ISSUES_NEW: &str = "https://github.com/Celarvel/BetterRecall/issues/new";

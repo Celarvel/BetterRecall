@@ -297,6 +297,20 @@ impl CoreHost {
             .is_some_and(|p| p.is_export_running())
     }
 
+    pub fn is_work_running(&self) -> bool {
+        self.processor().is_some_and(|p| p.is_work_running()) || self.purging_all() || self.backup.is_running()
+    }
+
+    pub fn is_work_held(&self) -> bool {
+        self.processor().is_some_and(|p| p.is_work_held())
+    }
+
+    pub fn hold_work(&self, on: bool) {
+        if let Some(p) = self.processor() {
+            p.hold_work(on);
+        }
+    }
+
     pub fn on_clients_changed(&self, cb: impl Fn(i32) + Send + Sync + 'static) {
         self.clients_changed
             .lock()

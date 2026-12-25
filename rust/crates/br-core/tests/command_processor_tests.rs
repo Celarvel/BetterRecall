@@ -1502,3 +1502,29 @@ fn the_users_own_rule_needs_no_control_switch() {
     assert!(f.call(&mut rule, "pause 60").0);
     assert_eq!(off, f.err(&mut rule, "purge last 60"));
 }
+
+#[test]
+fn u4_new_work_is_refused_while_an_urgent_update_installs_and_running_work_is_seen() {
+    let _why = br_testwhy::why!("U4 (D-55 c) verified 2026-12-25: a replay export counts as running work, and while an urgent update holds work no save, export, backup or delete starts that the restart would cut off; reading goes on");
+    let f = Arc::new(CmdFixture::new());
+    let mut ui_s = CmdFixture::ui_sess();
+    let saw = Arc::new(AtomicBool::new(false));
+    let (saw_cb, f_cb) = (saw.clone(), f.clone());
+    *f.agent.on_export_replay.lock().unwrap() = Some(Box::new(move |_, _, _| {
+        saw_cb.store(f_cb.p.is_work_running(), Ordering::Release);
+        Ok(())
+    }));
+    let export = format!("replay export clip1 {}", f.home.path().join("out.mp4").display());
+    assert!(f.call(&mut ui_s, &export).0);
+    assert!(saw.load(Ordering::Acquire) && !f.p.is_work_running());
+
+    f.p.hold_work(true);
+    for line in [export.as_str(), "replay save", "replay delete clip1", "purge {}", "backup now {}", "export {}", "logs-export {}"] {
+        let (ok, _, err) = f.call(&mut ui_s, line);
+        assert!(!ok && err.as_deref() == Some(br_core::CommandProcessor::ERR_UPDATE_INSTALLING), "{line}: {err:?}");
+    }
+    assert!(f.call(&mut ui_s, "status").0);
+    assert!(!f.p.is_work_running());
+    f.p.hold_work(false);
+    assert!(f.call(&mut ui_s, &export).0);
+}

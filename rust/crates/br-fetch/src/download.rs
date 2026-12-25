@@ -153,6 +153,7 @@ pub struct InstallOptions {
     pub free_space: FreeSpaceFn,
     pub wait_for_other_download: bool,
     pub switch_with: Option<SwitchFn>,
+    pub local_source: Option<PathBuf>,
 }
 
 pub type SwitchFn = Box<dyn Fn(&mut dyn FnMut())>;
@@ -228,7 +229,13 @@ impl InstallOptions {
             free_space: Box::new(available_disk_space),
             wait_for_other_download: false,
             switch_with: None,
+            local_source: None,
         }
+    }
+
+    pub fn with_local_source(mut self, dir: Option<PathBuf>) -> Self {
+        self.local_source = dir;
+        self
     }
 
     pub fn waiting_for_other_download(mut self) -> Self {
@@ -271,26 +278,34 @@ impl Default for Downloader {
 
 impl Downloader {
     pub fn new() -> Self {
+        Self {
+            agent: Self::agent(CONNECT_TIMEOUT, None, READ_STALL_TIMEOUT),
+            user_agent: format!("BetterRecall/{}", env!("CARGO_PKG_VERSION")),
+            retry_delays: DEFAULT_RETRY_DELAYS.to_vec(),
+            stall: StallPolicy::default(),
+        }
+    }
+
+    pub fn with_answer_timeout(mut self, limit: Duration) -> Self {
+        self.agent = Self::agent(limit, Some(limit), limit);
+        self
+    }
+
+    fn agent(connect: Duration, resolve: Option<Duration>, answer: Duration) -> ureq::Agent {
         let config = ureq::Agent::config_builder()
             .max_redirects(0)
             .http_status_as_error(false)
-            .timeout_connect(Some(CONNECT_TIMEOUT))
-            .timeout_send_request(Some(READ_STALL_TIMEOUT))
-            .timeout_recv_response(Some(READ_STALL_TIMEOUT))
+            .timeout_connect(Some(connect))
+            .timeout_resolve(resolve)
+            .timeout_send_request(Some(answer))
+            .timeout_recv_response(Some(answer))
             .tls_config(
                 ureq::tls::TlsConfig::builder()
                     .provider(ureq::tls::TlsProvider::NativeTls)
                     .build(),
             )
             .build();
-        let agent = ureq::Agent::new_with_config(config);
-        let user_agent = format!("BetterRecall/{}", env!("CARGO_PKG_VERSION"));
-        Self {
-            agent,
-            user_agent,
-            retry_delays: DEFAULT_RETRY_DELAYS.to_vec(),
-            stall: StallPolicy::default(),
-        }
+        ureq::Agent::new_with_config(config)
     }
 
     pub fn with_stall_policy(mut self, policy: StallPolicy) -> Self {
@@ -317,7 +332,7 @@ impl Downloader {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn download_file_in_run(
+    pub(crate) fn download_file_in_run(
         &self,
         url: &str,
         dest: &Path,
@@ -1079,6 +1094,18 @@ pub fn install_components(
 
     progress.total(bytes_to_fetch);
 
+    if let Some(source) = &opts.local_source {
+        let mut incomplete = Vec::new();
+        for item in &pending {
+            let src = source.join(item.component_id).join(item.rel_path);
+            progress.file(&format!("{}/{}", item.component_id, item.rel_path));
+            if !copy_to_part(&src, &item.dest, item.size, item.remaining, progress, cancel)? {
+                incomplete.push(item.component_id);
+            }
+        }
+        pending.sort_by_key(|p| incomplete.contains(&p.component_id));
+    }
+
     let mut downloaded_files = 0usize;
     let mut bytes_downloaded = 0u64;
     let online = Cell::new(false);
@@ -1138,13 +1165,14 @@ pub(crate) const UPDATE_READY_FILE: &str = "ready";
 pub(crate) const UPDATE_OLD_DIR: &str = ".old";
 const SWITCH_RETRY_FOR: Duration = Duration::from_secs(5);
 
-fn update_dir(comp_dir: &Path, comp: &Component) -> Option<PathBuf> {
+pub(crate) fn update_dir(comp_dir: &Path, comp: &Component) -> Option<PathBuf> {
     let manifest = comp.files.iter().find(|f| f.path == "manifest.json")?;
-    crate::selection::old_manifest_in_use(comp_dir, comp)
-        .then(|| comp_dir.join(format!("{UPDATE_DIR_PREFIX}{}", manifest.sha256.get(..12).unwrap_or("0"))))
+    let dir = comp_dir.join(format!("{UPDATE_DIR_PREFIX}{}", manifest.sha256.get(..12).unwrap_or("0")));
+    let is_cut = || is_update_ready(&dir) && !comp_dir.join("manifest.json").exists();
+    (crate::selection::old_manifest_in_use(comp_dir, comp) || is_cut()).then_some(dir)
 }
 
-fn drop_other_updates(comp_dir: &Path, current: Option<&Path>) -> Result<(), FetchError> {
+pub(crate) fn drop_other_updates(comp_dir: &Path, current: Option<&Path>) -> Result<(), FetchError> {
     for dir in crate::selection::update_dirs(comp_dir) {
         if Some(dir.as_path()) != current {
             fs::remove_dir_all(&dir)
@@ -1154,7 +1182,7 @@ fn drop_other_updates(comp_dir: &Path, current: Option<&Path>) -> Result<(), Fet
     Ok(())
 }
 
-fn write_synced(path: &Path) -> Result<(), FetchError> {
+pub(crate) fn write_synced(path: &Path) -> Result<(), FetchError> {
     path.parent()
         .map_or(Ok(()), fs::create_dir_all)
         .and_then(|()| File::create(path))
@@ -1167,7 +1195,7 @@ fn switch_order(comp: &Component) -> impl DoubleEndedIterator<Item = &crate::Cat
     comp.files.iter().filter(move |f| !last(f)).chain(comp.files.iter().filter(last))
 }
 
-fn move_in_switch(from: &Path, to: &Path, model_file: &Path, started: Instant) -> Result<(), FetchError> {
+pub(crate) fn move_in_switch(from: &Path, to: &Path, model_file: &Path, started: Instant) -> Result<(), FetchError> {
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent).map_err(|e| FetchError::io(format!("creating {}", parent.display()), e))?;
     }
@@ -1232,6 +1260,13 @@ fn switch_back(comp_dir: &Path, staged: &Path, comp: &Component, added: &[&str])
     Ok(())
 }
 
+pub(crate) fn undo_update(comp_dir: &Path, comp: &Component) -> Result<(), FetchError> {
+    if let Some(staged) = update_dir(comp_dir, comp).filter(|d| d.exists()) {
+        switch_back(comp_dir, &staged, comp, &[])?;
+    }
+    drop_other_updates(comp_dir, None)
+}
+
 fn keep_part(old_part: &Path, staged_part: &Path) {
     if old_part.is_file()
         && (staged_part.exists()
@@ -1243,33 +1278,71 @@ fn keep_part(old_part: &Path, staged_part: &Path) {
 }
 
 pub fn finish_model_updates(models_dir: &Path, catalog: &Catalog) -> Result<Vec<String>, FetchError> {
-    let staged_of = |c: &Component| update_dir(&models_dir.join(&c.id), c);
-    let is_ready = |dir: &PathBuf| dir.join(UPDATE_READY_FILE).is_file();
-    let open: Vec<&Component> = catalog
+    if open_updates(models_dir, catalog).is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(lock) = ModelsDirLock::try_acquire(models_dir)? else {
+        return Err(FetchError::InUse);
+    };
+    finish_updates_held(models_dir, catalog, &|_| false, &lock)
+}
+
+fn damaged_file(comp_dir: &Path, staged: &Path, comp: &Component) -> Result<Option<PathBuf>, FetchError> {
+    for file in &comp.files {
+        validate_rel_path(&file.path)?;
+        let new = staged.join(&file.path);
+        let path = if new.exists() {
+            new
+        } else if staged.join(UPDATE_OLD_DIR).join(&file.path).exists() {
+            comp_dir.join(&file.path)
+        } else {
+            continue;
+        };
+        if !file_matches_catalog(&path, file.size, &file.sha256, &|| false)? {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
+fn is_update_ready(dir: &Path) -> bool {
+    dir.join(UPDATE_READY_FILE).is_file()
+}
+
+fn open_updates<'a>(models_dir: &Path, catalog: &'a Catalog) -> Vec<&'a Component> {
+    catalog
         .components
         .iter()
         .filter(|c| validate_component_id(&c.id).is_ok())
         .filter(|c| {
             let dirs = crate::selection::update_dirs(&models_dir.join(&c.id));
             !dirs.is_empty() && {
-                let current = staged_of(c);
-                current.as_ref().is_some_and(is_ready) || dirs.iter().any(|d| Some(d) != current.as_ref())
+                let current = update_dir(&models_dir.join(&c.id), c);
+                current.as_deref().is_some_and(is_update_ready) || dirs.iter().any(|d| Some(d) != current.as_ref())
             }
         })
-        .collect();
-    if open.is_empty() {
-        return Ok(Vec::new());
-    }
-    let Some(_lock) = ModelsDirLock::try_acquire(models_dir)? else {
-        return Err(FetchError::InUse);
-    };
+        .collect()
+}
+
+pub(crate) fn finish_updates_held(
+    models_dir: &Path,
+    catalog: &Catalog,
+    is_checked: &dyn Fn(&str) -> bool,
+    _lock: &ModelsDirLock,
+) -> Result<Vec<String>, FetchError> {
     let mut done = Vec::new();
     let mut failed = None;
-    for comp in open {
+    for comp in open_updates(models_dir, catalog) {
         let comp_dir = models_dir.join(&comp.id);
-        let staged = staged_of(comp);
-        let res = drop_other_updates(&comp_dir, staged.as_deref()).and_then(|()| match staged.filter(is_ready) {
-            Some(dir) => switch_update(&comp_dir, &dir, comp).map(|()| done.push(comp.id.clone())),
+        let staged = update_dir(&comp_dir, comp);
+        let res = drop_other_updates(&comp_dir, staged.as_deref()).and_then(|()| match staged.filter(|d| is_update_ready(d)) {
+            Some(dir) => {
+                let damaged = if is_checked(&comp.id) { None } else { damaged_file(&comp_dir, &dir, comp)? };
+                if let Some(path) = damaged {
+                    return undo_update(&comp_dir, comp).and(Err(FetchError::Verify { path }));
+                }
+                switch_update(&comp_dir, &dir, comp).map(|()| done.push(comp.id.clone()))
+            }
             None => Ok(()),
         });
         if let Err(e) = res {
@@ -1513,13 +1586,13 @@ pub fn available_disk_space(path: &Path) -> Result<u64, FetchError> {
     Ok(free_available)
 }
 
-fn part_path(dest: &Path) -> PathBuf {
+pub(crate) fn part_path(dest: &Path) -> PathBuf {
     let mut os = dest.as_os_str().to_os_string();
     os.push(".part");
     PathBuf::from(os)
 }
 
-fn existing_part_len(part: &Path) -> Result<u64, FetchError> {
+pub(crate) fn existing_part_len(part: &Path) -> Result<u64, FetchError> {
     match fs::metadata(part) {
         Ok(meta) => Ok(meta.len()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
@@ -1528,6 +1601,54 @@ fn existing_part_len(part: &Path) -> Result<u64, FetchError> {
             e,
         )),
     }
+}
+
+pub(crate) fn copy_to_part(
+    src: &Path,
+    dest: &Path,
+    size: u64,
+    counted: u64,
+    progress: &dyn FetchProgress,
+    cancel: &dyn Fn() -> bool,
+) -> Result<bool, FetchError> {
+    let part = part_path(dest);
+    if size > 0 && existing_part_len(&part)? == size {
+        return Ok(true);
+    }
+    if !fs::metadata(src).is_ok_and(|m| m.is_file() && m.len() == size) {
+        return Ok(false);
+    }
+    let Ok(mut from) = File::open(src) else {
+        return Ok(false);
+    };
+    let write_error = |e| FetchError::io(format!("writing {}", part.display()), e);
+    if let Some(parent) = part.parent() {
+        fs::create_dir_all(parent).map_err(write_error)?;
+    }
+    let mut to = File::create(&part).map_err(write_error)?;
+    let mut buf = vec![0u8; IO_BUF_LEN];
+    let mut left = counted;
+    loop {
+        if cancel() {
+            return Err(FetchError::Cancelled);
+        }
+        let n = match from.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => {
+                drop(to);
+                remove_file_if_exists(&part)?;
+                return Ok(false);
+            }
+        };
+        to.write_all(&buf[..n]).map_err(write_error)?;
+        let step = left.min(n as u64);
+        left -= step;
+        progress.bytes(step);
+    }
+    to.sync_all().map_err(write_error)?;
+    Ok(existing_part_len(&part)? == size)
 }
 
 fn is_in_use_error(e: &io::Error) -> bool {
@@ -1648,7 +1769,7 @@ pub(crate) fn remove_dir_patiently(dir: &Path, limit: Duration) -> io::Result<()
     }
 }
 
-fn is_replace_blocked(e: &io::Error) -> bool {
+pub(crate) fn is_replace_blocked(e: &io::Error) -> bool {
     matches!(e.raw_os_error(), Some(5 | 32 | 33 | 1224))
 }
 

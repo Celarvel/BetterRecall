@@ -13,6 +13,8 @@ pub mod hotkey_probe;
 #[cfg(windows)]
 pub mod shell;
 #[cfg(windows)]
+pub mod update_dot;
+#[cfg(windows)]
 pub mod video;
 #[cfg(windows)]
 pub mod window;

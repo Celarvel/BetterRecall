@@ -479,6 +479,23 @@ pub fn index_queue_long(waiting_new: i64, wait_secs: Option<i64>, was_long: bool
     !(time_clear && waiting_new < INDEX_QUEUE_LONG_COUNT / 2)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateOffer {
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urgent: Option<UrgentUpdate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UrgentUpdate {
+    pub class: String,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentStatus {
@@ -542,6 +559,8 @@ pub struct AgentStatus {
     pub bypass: Option<Vec<crate::bypass::BypassActive>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bypass_programs: Option<Vec<crate::bypass::ProgramBypass>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_offer: Option<UpdateOffer>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub excluded_visible: bool,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1761,6 +1780,8 @@ pub struct UpdateStatus {
     pub waits_for_unmetered: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub metered_download: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

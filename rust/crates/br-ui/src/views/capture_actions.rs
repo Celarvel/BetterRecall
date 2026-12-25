@@ -98,7 +98,7 @@ fn file_name(path: &std::path::Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-fn copy_result(res: Result<(), String>) -> (InfoBarSeverity, String) {
+pub(crate) fn copy_result(res: Result<(), String>) -> (InfoBarSeverity, String) {
     match res {
         Ok(()) => (
             InfoBarSeverity::Success,
