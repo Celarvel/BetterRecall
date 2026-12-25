@@ -124,6 +124,10 @@ impl InstallLayout {
     pub const FROM_SETUP_FLAG: &'static str = "--from-setup";
     pub const SETUP_RUNNING_EXIT_CODE: i32 = 4;
     pub const UI_SHOW_FLAG: &'static str = "--show";
+    pub const UI_ASK_FLAG: &'static str = "--program-ask";
+    pub const UI_APPROVAL_FLAG: &'static str = "--approval-prompt";
+    pub const UI_SHOT_FLAG: &'static str = "--shot-prompt";
+    pub const UI_SIDE_FLAGS: [&'static str; 3] = [Self::UI_ASK_FLAG, Self::UI_APPROVAL_FLAG, Self::UI_SHOT_FLAG];
     pub const UI_SHOW_HOME: [&'static str; 3] = ["--page", "home", Self::UI_SHOW_FLAG];
 
     pub fn default_install_dir() -> PathBuf {

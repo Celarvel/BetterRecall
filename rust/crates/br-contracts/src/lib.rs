@@ -37,6 +37,7 @@ pub mod ocr_models;
 pub mod performance;
 pub mod pipe_open;
 pub mod privacy_guard;
+pub mod process_args;
 pub mod replay_folders;
 pub mod settings;
 pub mod text;

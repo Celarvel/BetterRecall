@@ -320,6 +320,11 @@ impl SettingsStore {
         if kept { Ok(()) } else { Err(Self::ERR_WRITE.to_string()) }
     }
 
+    // PRIVACY: true while an end is known only to this run; after a restart the stored bypass could be on again.
+    pub fn bypass_end_unsaved(&self) -> bool {
+        self.bypass.ends_only_in_memory()
+    }
+
     fn home(&self) -> &Path {
         self.path.parent().unwrap_or(Path::new(""))
     }

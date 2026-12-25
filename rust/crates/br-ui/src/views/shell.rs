@@ -794,7 +794,7 @@ impl MainShell {
             }
             Page::Replays => self.replays_view.update(cx, |r, cx| r.on_leave(cx)),
             Page::Chat => self.chat_view.update(cx, |c, cx| c.on_leave(window, cx)),
-            Page::Danger => self.danger_view.update(cx, |d, cx| d.on_leave(cx)),
+            Page::Danger => self.danger_view.update(cx, |d, cx| d.on_leave(window, cx)),
             _ => {}
         }
         self.settings_view.update(cx, |v, _| v.stop_status_retry());
@@ -1522,6 +1522,15 @@ impl MainShell {
         if !in_settings(page) || self.settings_view.read(cx).route().sub() != Some("ipc") {
             self.program_access_view.update(cx, |v, cx| v.drop_prompts(window, cx));
         }
+        if page != Page::Gate && (!in_settings(page) || self.settings_view.read(cx).route().sub() != Some("gate")) {
+            self.settings_view.read(cx).gate_view().update(cx, |v, cx| v.drop_prompts(window, cx));
+        }
+        if page != Page::Bench {
+            self.bench_view.update(cx, |v, cx| v.drop_prompts(cx));
+        }
+        if page != Page::Shortcuts {
+            self.shortcuts_view.update(cx, |v, cx| v.drop_prompts(cx));
+        }
         if page != Page::Mcp {
             self.mcp_view.update(cx, |v, cx| v.drop_prompts(window, cx));
         }
@@ -1616,7 +1625,7 @@ impl MainShell {
         } else if prev == Page::Chat && page != Page::Chat {
             self.chat_view.update(cx, |c, cx| c.on_leave(window, cx));
         } else if prev == Page::Danger && page != Page::Danger {
-            self.danger_view.update(cx, |d, cx| d.on_leave(cx));
+            self.danger_view.update(cx, |d, cx| d.on_leave(window, cx));
         }
 
         self.active_page = page;

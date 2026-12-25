@@ -297,6 +297,7 @@ impl PresencePrompt {
     fn open_dialog<V: 'static>(&mut self, error: Option<String>, window: &mut Window, cx: &mut Context<V>) {
         self.input.update(cx, |i, cx| {
             i.set_value(String::new(), window, cx);
+            i.set_placeholder(tr("Unlock password"), window, cx);
             i.focus(window, cx);
         });
         self.dialog = Some(error);

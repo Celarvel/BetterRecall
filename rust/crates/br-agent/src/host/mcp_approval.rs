@@ -4,13 +4,14 @@
 //! MCP client identity and approval prompts (plan 0.4.2 item 7.3).
 
 use std::collections::HashMap;
-use std::ffi::c_void;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use br_contracts::InstallLayout;
+use br_contracts::process_args::process_command_line;
+pub use br_contracts::process_args::split_command_line;
 use br_core::ipc::gate_callers::OutsideCaller;
 use br_contracts::mcp_prompt::{self, PromptLine, PromptText};
 use br_contracts::mcp_tools::McpApproval;
@@ -19,7 +20,7 @@ use br_core::ipc::mcp_gate::{
 };
 use br_osintegrity::{SigState, SystemProvider, WindowsProvider};
 use sha2::{Digest, Sha256};
-use windows::Win32::Foundation::{CloseHandle, HINSTANCE, HWND, LPARAM, S_OK, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, S_OK, WPARAM};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::Controls::{
     TASKDIALOG_BUTTON, TASKDIALOG_NOTIFICATIONS, TASKDIALOGCONFIG, TD_WARNING_ICON,
@@ -443,27 +444,6 @@ fn shorten(s: &str, max: usize) -> String {
     }
 }
 
-pub fn split_command_line(line: &str) -> Vec<String> {
-    use windows::Win32::Foundation::{HLOCAL, LocalFree};
-    use windows::Win32::UI::Shell::CommandLineToArgvW;
-    let w = wide(line);
-    let mut n = 0i32;
-    // SAFETY: w is NUL-terminated UTF-16 alive for the call and n is a valid out-pointer; argv is freed via LocalFree below.
-    let argv = unsafe { CommandLineToArgvW(PCWSTR(w.as_ptr()), &mut n) };
-    if argv.is_null() {
-        return Vec::new();
-    }
-    // SAFETY: argv is a non-null array of n PWSTR entries allocated by CommandLineToArgvW and alive until LocalFree below.
-    let args = (0..n.max(0) as usize)
-        .map(|i| unsafe { (*argv.add(i)).to_string().unwrap_or_default() })
-        .collect();
-    // SAFETY: argv was allocated by CommandLineToArgvW via LocalAlloc and is freed once here.
-    unsafe {
-        let _ = LocalFree(Some(HLOCAL(argv as *mut c_void)));
-    }
-    args
-}
-
 pub fn script_of(host_file: &str, args: &[String]) -> Option<String> {
     let host = host_file.to_ascii_lowercase();
     let rest: &[String] = args.get(1..).unwrap_or(&[]);
@@ -633,54 +613,6 @@ pub fn script_of(host_file: &str, args: &[String]) -> Option<String> {
         None
     };
     found.map(|f| lower(&f)).filter(|f| !f.is_empty())
-}
-
-fn process_command_line(pid: u32) -> Option<String> {
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-    type NtQueryInformationProcess =
-        unsafe extern "system" fn(HANDLE, u32, *mut c_void, u32, *mut u32) -> i32;
-    const PROCESS_COMMAND_LINE_INFORMATION: u32 = 60;
-    // SAFETY: NtQueryInformationProcess matches the ntdll ABI; buf is 8-byte-aligned with len bytes, UNICODE_STRING points into buf on NTSTATUS >= 0, and h is closed before return.
-    unsafe {
-        let ntdll = GetModuleHandleW(windows::core::w!("ntdll.dll")).ok()?;
-        let proc = GetProcAddress(ntdll, windows::core::s!("NtQueryInformationProcess"))?;
-        let query = std::mem::transmute::<
-            unsafe extern "system" fn() -> isize,
-            NtQueryInformationProcess,
-        >(proc);
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut len = 0u32;
-        let _ = query(
-            h,
-            PROCESS_COMMAND_LINE_INFORMATION,
-            std::ptr::null_mut(),
-            0,
-            &mut len,
-        );
-        let mut out = None;
-        if len > 0 && len < 1 << 20 {
-            let mut buf = vec![0u64; (len as usize).div_ceil(8) + 1];
-            let status = query(
-                h,
-                PROCESS_COMMAND_LINE_INFORMATION,
-                buf.as_mut_ptr().cast(),
-                (buf.len() * 8) as u32,
-                &mut len,
-            );
-            if status >= 0 {
-                let bytes = *(buf.as_ptr() as *const u16);
-                let text = *(buf.as_ptr().cast::<u8>().add(8) as *const *const u16);
-                if !text.is_null() {
-                    let slice = std::slice::from_raw_parts(text, bytes as usize / 2);
-                    out = Some(String::from_utf16_lossy(slice));
-                }
-            }
-        }
-        let _ = CloseHandle(h);
-        out
-    }
 }
 
 pub(crate) fn signer_of(path: &Path) -> Option<String> {

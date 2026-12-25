@@ -1982,12 +1982,16 @@ impl AgentHost {
             .filter(|&p| p != 0)
     }
 
+    fn is_side_window(&self, pid: u32) -> bool {
+        self.side_windows.holds(pid) || br_contracts::process_args::is_side_window(pid)
+    }
+
     pub(crate) fn memory_report_ui_pids(&self) -> Vec<u32> {
         let ui = *self.hello_owner.lock().unwrap_or_else(|e| e.into_inner());
         let owner = ui
             .filter(|&(h, p)| p > 0 && window_pid(h) == Some(p as u32))
             .map(|(_, p)| p as u32)
-            .filter(|&p| !self.side_windows.holds(p));
+            .filter(|&p| !self.is_side_window(p));
         let last = self.last_ui_pid.load(Ordering::Acquire);
         owner
             .or_else(|| (last != 0 && is_ui_process(last)).then_some(last))
@@ -3358,7 +3362,7 @@ impl AgentHost {
                 }
             }
             "replay" => self.save_replay_from_hotkey(),
-            "panic" => self.panic_off_loop(format!("Press {}", self.settings().hotkeys.panic)),
+            "panic" => self.panic_off_loop(format!("Press {}", self.settings().hotkeys.panic), false),
             "timeline" => {
                 UiLauncher::start(&self.opt.install_dir, &["--page", "timeline"]);
             }
@@ -3389,20 +3393,20 @@ impl AgentHost {
             });
     }
 
-    fn panic_off_loop(self: &Arc<Self>, again: String) {
-        let act = self.panic_press(again);
+    fn panic_off_loop(self: &Arc<Self>, again: String, tray: bool) {
+        let act = self.panic_press(again, tray);
         let _ = thread::Builder::new().name("BetterRecall.Panic".to_string()).spawn(act);
     }
 
     // PRIVACY: hotkey, tray and Danger zone share these presses: the first locks at once, only a second one within the window deletes.
-    fn panic_press(self: &Arc<Self>, again: String) -> impl FnOnce() + Send + 'static {
+    fn panic_press(self: &Arc<Self>, again: String, tray: bool) -> impl FnOnce() + Send + 'static {
         let minutes = self.settings().privacy.panic_purge_minutes.max(0);
         let now = Instant::now();
-        let action = self
-            .panic_presses
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .press(now, minutes);
+        let (action, window) = {
+            let mut p = self.panic_presses.lock().unwrap_or_else(|e| e.into_inner());
+            let action = if tray { p.press_in_tray(now, minutes) } else { p.press(now, minutes) };
+            (action, p.window())
+        };
         AgentLog::info(&format!("panic press: {action:?}"));
         let me = self.clone();
         move || match action {
@@ -3415,11 +3419,11 @@ impl AgentHost {
                 me.panic_lock();
                 let text = format!(
                     "BetterRecall is locked. {again} again within {} seconds to delete the last {minutes} min.",
-                    PanicPresses::WINDOW.as_secs()
+                    window.as_secs()
                 );
                 me.panic_notify(&text);
                 me.panic_tip(&format!("BetterRecall: locked. {again} again to delete the last {minutes} min."));
-                me.panic_arm_timeout(now);
+                me.panic_arm_timeout(now, window);
             }
             PressAction::Purge => {
                 me.panic_lock();
@@ -3443,8 +3447,8 @@ impl AgentHost {
     }
 
     fn panic_armed(&self) -> bool {
-        let armed = self.panic_presses.lock().unwrap_or_else(|e| e.into_inner()).armed_at();
-        armed.is_some_and(|at| at.elapsed() <= PanicPresses::WINDOW)
+        let p = self.panic_presses.lock().unwrap_or_else(|e| e.into_inner());
+        p.armed_at().is_some_and(|at| at.elapsed() <= p.window())
     }
 
     fn tray_panic_text(&self) -> String {
@@ -3456,12 +3460,12 @@ impl AgentHost {
         }
     }
 
-    fn panic_arm_timeout(self: &Arc<Self>, armed: Instant) {
+    fn panic_arm_timeout(self: &Arc<Self>, armed: Instant, window: Duration) {
         let me = self.clone();
         let _ = thread::Builder::new()
             .name("BetterRecall.PanicWindow".to_string())
             .spawn(move || {
-                thread::sleep(PanicPresses::WINDOW);
+                thread::sleep(window);
                 let expired = me
                     .panic_presses
                     .lock()
@@ -3475,7 +3479,12 @@ impl AgentHost {
     }
 
     fn panic_notify(&self, text: &str) {
-        self.notify(Notification::Panic, "BetterRecall", text, None);
+        let text = if self.core.settings().bypass_end_unsaved() {
+            format!("{text} Bypass permissions are off, but this could not be saved yet and may not last after a restart.")
+        } else {
+            text.to_string()
+        };
+        self.notify(Notification::Panic, "BetterRecall", &text, None);
     }
 
     fn panic_tip(&self, tip: &str) {
@@ -3692,7 +3701,7 @@ impl AgentHost {
             TrayCommand::PauseUntilResume => self.pause(None, "user"),
             TrayCommand::Resume => self.resume("user"),
             TrayCommand::SaveReplay => self.save_replay_from_hotkey(),
-            TrayCommand::Panic => self.panic_off_loop("Choose Panic".to_string()),
+            TrayCommand::Panic => self.panic_off_loop("Choose Panic".to_string(), true),
             TrayCommand::Settings => {
                 UiLauncher::start(&self.opt.install_dir, &["--settings"]);
             }
@@ -5325,7 +5334,7 @@ impl AgentHost {
         if self.core.keys().dpapi_fallback_notice() {
             list.push("key-protection-dpapi".to_string());
         }
-        if self.settings().ui.bypass_notice {
+        if self.settings().ui.bypass_notice && self.core.settings().bypass().active().is_empty() {
             list.push(br_core::ipc::command_processor::BYPASS_REPLACED.to_string());
         }
         if self.settings().security.os_integrity && self.os_integrity.critical_open() {
@@ -7509,7 +7518,7 @@ impl AgentControl for AgentHost {
     }
 
     fn note_ui_pid(&self, pid: i32) {
-        if pid > 0 && !self.side_windows.holds(pid as u32) {
+        if pid > 0 && !self.is_side_window(pid as u32) {
             self.last_ui_pid.store(pid as u32, Ordering::Release);
         }
     }
@@ -7521,7 +7530,7 @@ impl AgentControl for AgentHost {
         if pid == 0
             || self.ui_tether.tracked() == pid
             || self.quit_requested_at.load(Ordering::Acquire) != 0
-            || self.side_windows.holds(pid)
+            || self.is_side_window(pid)
             || !is_ui_process(pid)
         {
             return;
@@ -8003,7 +8012,7 @@ impl AgentControl for AgentHost {
     fn panic(&self) {
         let me = self.weak_self.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
         match me {
-            Some(me) => me.panic_press("Choose Panic".to_string())(),
+            Some(me) => me.panic_press("Choose Panic".to_string(), false)(),
             None => self.panic_lock(),
         }
     }
