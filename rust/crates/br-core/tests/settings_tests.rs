@@ -955,7 +955,9 @@ fn only_a_new_install_starts_at_the_normal_filter_level() {
     assert_eq!((false, "strongest".to_string()), level(Some(r#"{"privacy":{"nsfwFilter":false}}"#)));
 
     let h = TempHome::new(None);
-    fs::write(DataPaths::settings_guard_file(h.path()), "{}").unwrap();
+    let guard = DataPaths::settings_guard_file(h.path());
+    fs::create_dir_all(guard.parent().unwrap()).unwrap();
+    fs::write(guard, "{}").unwrap();
     assert_eq!("strongest", SettingsStore::load(h.path()).current().privacy.nsfw_level);
 }
 

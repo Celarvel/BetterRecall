@@ -3438,6 +3438,9 @@ impl AgentHost {
         if old.update.auto != s.update.auto {
             self.sync_auto_updater();
         }
+        if br_contracts::nsfw::filter_model_wanted(&old) != br_contracts::nsfw::filter_model_wanted(&s) {
+            self.sync_filter_selection(true);
+        }
         self.record_settings_needs(&s);
     }
 
@@ -6572,6 +6575,7 @@ impl AgentHost {
                 .collect();
         let mut targets: Vec<&'static str> = Vec::new();
         if catalog.component(br_contracts::nsfw::FILTER_COMPONENT).is_some()
+            && self.filter_wanted_now(&eff)
             && !self.models_later(br_contracts::Edition::parse(&live.inference.edition))
             && states.get(br_contracts::nsfw::FILTER_COMPONENT)
                 != Some(&br_fetch::ComponentState::Complete)
@@ -6621,6 +6625,7 @@ impl AgentHost {
 
     fn run_nsfw_model_fetch(&self) {
         let ct = self.cts.token();
+        self.sync_filter_selection(false);
         if ct.is_cancelled() || !self.nsfw_fetch_wanted() || self.fetch_nsfw_models() {
             return;
         }
@@ -6934,6 +6939,47 @@ impl AgentHost {
             out.add(id, &files);
         }
         Some(out)
+    }
+
+    fn filter_wanted_now(&self, s: &Settings) -> bool {
+        let filter = br_contracts::nsfw::FILTER_COMPONENT;
+        let asked_for = || {
+            let needed = br_contracts::ModelFileList::load(&DataPaths::models_needed(&self.opt.home));
+            needed.components.contains_key(filter) && !crate::host::models::put_off(&needed, filter)
+        };
+        br_contracts::nsfw::filter_model_wanted(s) || (s.privacy.nsfw_filter && asked_for())
+    }
+
+    fn sync_filter_selection(&self, level_changed: bool) {
+        let Ok((catalog, _)) = self.effective_catalog() else {
+            return;
+        };
+        let s = self.core.settings().effective();
+        let models_dir = DataPaths::models_dir(&self.opt.home, &s);
+        if !models_dir.is_dir() {
+            return;
+        }
+        let filter = br_contracts::nsfw::FILTER_COMPONENT;
+        if level_changed
+            && !br_contracts::nsfw::filter_model_wanted(&s)
+            && let Err(e) = br_contracts::ModelFileList::update(&DataPaths::models_needed(&self.opt.home), |l| {
+                l.components.remove(filter).is_some()
+            })
+        {
+            AgentLog::warn(&format!("models-needed.json: {e}"));
+        }
+        let wanted = self.filter_wanted_now(&s);
+        if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
+            sel.set_wanted_if_absent(&models_dir, &catalog, filter, wanted);
+        }) {
+            AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn sync_filter_selection_for_test(&self) {
+        self.sync_filter_selection(true);
+        self.record_settings_needs(&self.core.settings().effective());
     }
 
     fn record_settings_needs(&self, s: &Settings) {
@@ -8470,6 +8516,8 @@ impl AgentControl for AgentHost {
             s.inference.edition = edition.as_str().to_string();
             let mut sel = selection.clone();
             self.keep_measured_files(&mut sel, &models_dir, &catalog, &s);
+            let filter = br_contracts::nsfw::FILTER_COMPONENT;
+            sel.set_wanted_if_absent(&models_dir, &catalog, filter, br_contracts::nsfw::filter_model_wanted(&s));
             sets.iter()
                 .map(|set| crate::host::models::set_bytes(&models_dir, &catalog, *set, &sel))
                 .collect()
@@ -8640,6 +8688,8 @@ impl AgentControl for AgentHost {
             if head_only {
                 return;
             }
+            let filter = br_contracts::nsfw::FILTER_COMPONENT;
+            sel.set_wanted_if_absent(&models_dir, &catalog, filter, self.filter_wanted_now(&live_settings));
             if variants {
                 for c in &components {
                     sel.include(&catalog, &c.id, None);

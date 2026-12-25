@@ -200,6 +200,14 @@ impl Selection {
         }
     }
 
+    pub fn set_wanted_if_absent(&mut self, models_dir: &Path, catalog: &Catalog, comp_id: &str, wanted: bool) {
+        if wanted {
+            self.include(catalog, comp_id, Some(&[]));
+        } else if !models_dir.join(comp_id).join("manifest.json").is_file() {
+            self.exclude_components.insert(comp_id.to_string());
+        }
+    }
+
     pub fn include(&mut self, catalog: &Catalog, comp_id: &str, files: Option<&[String]>) {
         self.exclude_components.remove(comp_id);
         let Some(comp) = catalog.component(comp_id) else {
