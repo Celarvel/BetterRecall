@@ -226,7 +226,7 @@ pub fn render_detail_pane(
         })
         .flex_shrink_0()
         .rounded(px(6.0))
-        .bg(t.subtle_fill_secondary)
+        .bg(t.passive_fill(t.subtle_fill_secondary))
         .overflow_hidden()
         .flex()
         .items_center()

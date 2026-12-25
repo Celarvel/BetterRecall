@@ -20,7 +20,7 @@ use crate::fluent::controls::{
     FluentButton, FluentCheckBox, FluentToggleSwitch, dialog_error, fluent_card, keyboard_target, keyed_focus_handle,
     render_content_dialog,
 };
-use crate::fluent::tokens::FluentTheme;
+use crate::fluent::tokens::{FillStyle, FluentTheme};
 use crate::fluent::typography::{body, body_strong, caption};
 use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, AgentErrorKind, AgentErrors, AgentStatus, Settings, friendly_error_text};
@@ -418,7 +418,7 @@ impl BypassView {
             let label = minutes_label(minutes);
             let id: gpui::ElementId = ("bypass-time", i).into();
             let focus = keyed_focus_handle(window, cx, &id, "bypass-time-focus");
-            let hover = t.subtle_fill_secondary;
+            let hover = t.fill(t.subtle_fill_secondary, t.text_primary);
             times = times.child(
                 keyboard_target(div().id(id), &focus, gpui::Role::RadioButton, label.clone(), t)
                     .aria_toggled(if picked { gpui::Toggled::True } else { gpui::Toggled::False })
@@ -429,9 +429,9 @@ impl BypassView {
                     .cursor_pointer()
                     .map(|b| {
                         if picked {
-                            b.bg(t.accent_fill_default).border_color(t.accent_fill_default)
+                            b.painted(t.fill(t.accent_fill_default, t.text_on_accent_primary)).border_color(t.accent_fill_default)
                         } else {
-                            b.border_color(t.control_stroke_default).hover(move |s| s.bg(hover))
+                            b.text_color(t.text_primary).border_color(t.control_stroke_default).hover(move |s| s.painted(hover))
                         }
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -440,7 +440,7 @@ impl BypassView {
                         }
                         cx.notify();
                     }))
-                    .child(body(label).text_color(if picked { t.text_on_accent_primary } else { t.text_primary })),
+                    .child(body(label)),
             );
         }
         let body_el = v_flex()

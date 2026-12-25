@@ -31,7 +31,7 @@ use crate::fluent::controls::FluentSettingsCard;
 use crate::fluent::controls::DropdownNav;
 use crate::fluent::icons::{BACK, MORE, OPEN_IN_NEW, SEARCH, glyph_icon};
 use crate::fluent::page::{PAGE_PAD_BOTTOM, PAGE_PAD_TOP, PAGE_PAD_X, row_width};
-use crate::fluent::tokens::{FluentTheme, ThemeVariant};
+use crate::fluent::tokens::{FillStyle, FluentTheme, ThemeVariant};
 use crate::fluent::typography::{body, body_strong, caption, subtitle};
 use crate::i18n::{tr, trf, trn};
 use crate::mock::{
@@ -2683,7 +2683,7 @@ impl SettingsShellView {
                 let sel_idx = self.list_selected.get(d.key).copied().flatten();
                 let key = d.key;
                 let hover_bg = t.subtle_fill_secondary;
-                let sel_bg = t.subtle_fill_secondary;
+                let hover = t.fill(hover_bg, if enabled { t.text_primary } else { t.text_disabled });
 
                 let list_rows: Vec<AnyElement> = items
                     .iter()
@@ -2692,7 +2692,7 @@ impl SettingsShellView {
                         let is_sel = sel_idx == Some(i);
                         h_flex()
                             .id((key, i))
-                            .bg(crate::motion::clear_of(hover_bg))
+                            .painted(t.fill(crate::motion::clear_of(hover_bg), hover.fg))
                             .relative()
                             .w_full()
                             .min_h(px(38.0))
@@ -2701,13 +2701,13 @@ impl SettingsShellView {
                             .py(px(8.0))
                             .items_center()
                             .rounded(px(4.0))
-                            .when(is_sel, |r| r.bg(sel_bg))
+                            .when(is_sel, |r| r.painted(hover))
                             .when(enabled, |r| {
                                 keyboard_target(r, &self.row_focus(key, i, cx), gpui::Role::ListBoxOption, text.clone(), t)
                                     .aria_selected(is_sel)
                                     .cursor_pointer()
                                     .transitions(crate::motion::brushes)
-                                    .hover(move |s| s.bg(hover_bg))
+                                    .hover(move |s| s.painted(hover))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.list_selected.insert(key, Some(i));
                                         cx.notify();
@@ -2725,9 +2725,7 @@ impl SettingsShellView {
                                         .bg(t.accent_fill_default),
                                 )
                             })
-                            .child(div().flex_1().min_w_0().child(body(text.clone()).text_color(
-                                if enabled { t.text_primary } else { t.text_disabled },
-                            )))
+                            .child(div().flex_1().min_w_0().child(body(text.clone())))
                             .into_any_element()
                     })
                     .collect();
@@ -4531,7 +4529,7 @@ impl SettingsShellView {
                             .px(px(12.0))
                             .py(px(10.0))
                             .rounded(px(4.0))
-                            .bg(t.control_fill_secondary)
+                            .bg(t.passive_fill(t.control_fill_secondary))
                             .child(body(crate::views::detail_pane::breakable(token)).text_color(t.text_primary)),
                     )
                     .child(
@@ -4748,7 +4746,7 @@ impl SettingsShellView {
                             .px(px(12.0))
                             .py(px(10.0))
                             .rounded(px(4.0))
-                            .bg(t.control_fill_secondary)
+                            .bg(t.passive_fill(t.control_fill_secondary))
                             .child(subtitle(code.clone()).text_color(t.text_primary)),
                     )
                     .child(
@@ -5051,6 +5049,7 @@ impl SettingsShellView {
         let selected = PerfMode::parse(selected_mode);
         let hover_bg = t.subtle_fill_secondary;
         let active_bg = t.subtle_fill_tertiary;
+        let hover = t.fill(hover_bg, t.text_primary);
         let items = PerfMode::ALL.into_iter().enumerate().map(|(ix, m)| {
             let is_sel = m == selected;
             let code = m.as_str();
@@ -5072,11 +5071,11 @@ impl SettingsShellView {
                 .rounded(px(3.0))
                 .cursor_pointer()
                 .transitions(crate::motion::brushes)
-                .bg(if is_sel { active_bg } else { crate::motion::clear_of(hover_bg) })
+                .painted(t.fill(if is_sel { active_bg } else { crate::motion::clear_of(hover_bg) }, t.text_primary))
                 .when(is_sel, |d| {
                     d.border_1().border_color(t.control_stroke_default)
                 })
-                .when(!is_sel, |d| d.hover(move |s| s.bg(hover_bg)))
+                .when(!is_sel, |d| d.hover(move |s| s.painted(hover)))
                 .on_click(move |_, window, cx| {
                     let _ = weak.update(cx, |this, cx| {
                         this.apply_perf_mode(battery, code, window, cx);
@@ -5089,10 +5088,10 @@ impl SettingsShellView {
                         .items_center()
                         .child(if is_sel {
                             body_strong(crate::views::settings_schema::perf_mode_label(m))
-                                .text_color(t.text_primary)
+                                .text_in_fill(t, t.text_primary)
                         } else {
                             body(crate::views::settings_schema::perf_mode_label(m))
-                                .text_color(t.text_secondary)
+                                .text_in_fill(t, t.text_secondary)
                         }),
                 )
                 .when(is_sel, |d| {
@@ -6001,14 +6000,14 @@ impl SettingsShellView {
         bc
     }
 
-    fn render_back_button(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_back_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         (!self.back.is_empty()).then(|| {
             FluentButton::new("settings-back")
                 .accessible_name(tr("Back"))
                 .subtle()
                 .size(px(40.0), px(36.0))
                 .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                .content(glyph_icon(BACK, 16.0).text_color(t.text_primary))
+                .content(glyph_icon(BACK, 16.0))
                 .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx)))
                 .into_any_element()
         })
@@ -6078,21 +6077,21 @@ impl SettingsShellView {
                         .justify_center()
                         .rounded(px(4.0))
                         .cursor_pointer()
-                        .bg(if sel { hover_bg } else { crate::motion::clear_of(hover_bg) })
-                        .hover(move |s| s.bg(hover_bg))
+                        .painted(t.fill(if sel { hover_bg } else { crate::motion::clear_of(hover_bg) }, t.text_primary))
+                        .hover(move |s| s.painted(t.fill(hover_bg, t.text_primary)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_search_hit(Some(i), window, cx);
                         }))
                         .child(
                             body(hit.label.clone())
-                                .text_color(t.text_primary)
+                                .text_in_fill(t, t.text_primary)
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis(),
                         )
                         .child(
                             caption(hit.path.clone())
-                                .text_color(t.text_secondary)
+                                .text_in_fill(t, t.text_secondary)
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis(),
@@ -6150,6 +6149,8 @@ impl SettingsShellView {
     fn render_category_list(&mut self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         let hover_bg = t.subtle_fill_secondary;
         let active_bg = t.subtle_fill_tertiary;
+        let hover = t.fill(hover_bg, t.text_primary);
+        let active = t.fill(active_bg, t.text_primary);
         let sel_bg = t.subtle_fill_secondary;
         let on_fill_fg = t.text_on_subtle_selected();
         let sel_cat = self.route.category().id;
@@ -6213,8 +6214,8 @@ impl SettingsShellView {
                     .text_color(if is_sel { on_fill_fg } else { t.text_primary })
                     .when(is_sel, |r| r.bg(sel_bg))
                     .transitions(crate::motion::brushes)
-                    .hover(move |s| s.bg(hover_bg).text_color(on_fill_fg))
-                    .active(move |s| s.bg(active_bg).text_color(on_fill_fg))
+                    .hover(move |s| s.painted(hover))
+                    .active(move |s| s.painted(active))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.go(to, true, window, cx);
                     }))
@@ -6370,7 +6371,9 @@ impl Render for SettingsShellView {
 
         let hover_bg = t.subtle_fill_secondary;
         let active_bg = t.subtle_fill_tertiary;
-        let back_button = self.render_back_button(&t, cx);
+        let hover = t.fill(hover_bg, t.text_primary);
+        let active = t.fill(active_bg, t.text_primary);
+        let back_button = self.render_back_button(cx);
 
         let layout = if top_mode {
             let sel_idx = SETTINGS_CATEGORIES
@@ -6393,7 +6396,7 @@ impl Render for SettingsShellView {
                         .aria_label(tr(c.label))
                         .aria_position_in_set(idx + 1)
                         .aria_size_of_set(n)
-                        .bg(crate::motion::clear_of(hover_bg))
+                        .painted(t.fill(crate::motion::clear_of(hover_bg), t.text_primary))
                         .relative()
                         .h(px(44.0))
                         .min_w_0()
@@ -6403,15 +6406,14 @@ impl Render for SettingsShellView {
                         .rounded(px(4.0))
                         .cursor_pointer()
                         .transitions(crate::motion::brushes)
-                        .hover(move |s| s.bg(hover_bg))
-                        .active(move |s| s.bg(active_bg))
+                        .hover(move |s| s.painted(hover))
+                        .active(move |s| s.painted(active))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.go(to, true, window, cx);
                         }))
-                        .child(glyph_icon(c.glyph, 15.0).text_color(t.text_primary))
+                        .child(glyph_icon(c.glyph, 15.0))
                         .child(
                             body(tr(c.label))
-                                .text_color(t.text_primary)
                                 .min_w_0()
                                 .overflow_hidden()
                                 .whitespace_nowrap()
@@ -6503,7 +6505,7 @@ impl Render for SettingsShellView {
                                         .subtle()
                                         .size(px(40.0), px(40.0))
                                         .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                                        .content(glyph_icon(MORE, 15.0).text_color(t.text_primary))
+                                        .content(glyph_icon(MORE, 15.0))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.overflow_open = !this.overflow_open;
                                             cx.notify();
@@ -6549,7 +6551,7 @@ impl Render for SettingsShellView {
                                             .subtle()
                                             .size(px(40.0), px(40.0))
                                             .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                                            .content(glyph_icon(SEARCH, 15.0).text_color(t.text_primary))
+                                            .content(glyph_icon(SEARCH, 15.0))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.focus_search(window, cx);
                                             })),

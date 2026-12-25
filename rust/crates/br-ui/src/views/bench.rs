@@ -24,7 +24,7 @@ use crate::fluent::controls::{
 };
 use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, glyph_icon};
 use crate::fluent::page::page_column;
-use crate::fluent::tokens::FluentTheme;
+use crate::fluent::tokens::{FillStyle, FluentTheme};
 use crate::fluent::typography::{body, body_strong, caption};
 use crate::mock::{
     AgentApi, AgentError, BenchReport, BenchResult, ModelsList, Recommendation, Settings, format_date_time_g,
@@ -1819,7 +1819,7 @@ impl Render for BenchView {
                                                 .py(px(4.0))
                                                 .gap(px(10.0))
                                                 .rounded(px(4.0))
-                                                .bg(t.subtle_fill_secondary)
+                                                .bg(t.passive_fill(t.subtle_fill_secondary))
                                                 .child(caption(tr("Adapter")).w(px(170.0)).truncate().text_color(t.text_primary))
                                                 .child(caption(tr("Codec")).w(px(50.0)).truncate().text_color(t.text_primary))
                                                 .child(caption("API").w(px(40.0)).text_color(t.text_primary))
@@ -1852,7 +1852,7 @@ impl Render for BenchView {
                         .child(
                             h_flex()
                                 .id("bench-raw-header")
-                                .bg(crate::motion::clear_of(hover_bg))
+                                .painted(t.fill(crate::motion::clear_of(hover_bg), t.text_primary))
                                 .w_full()
                                 .h(px(48.0))
                                 .px(px(16.0))
@@ -1860,18 +1860,18 @@ impl Render for BenchView {
                                 .justify_between()
                                 .cursor_pointer()
                                 .transitions(crate::motion::brushes)
-                                .hover(move |s| s.bg(hover_bg))
+                                .hover(|s| s.painted(t.fill(hover_bg, t.text_primary)))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.raw_expanded = !this.raw_expanded;
                                     cx.notify();
                                 }))
-                                .child(body(tr("Raw results")).text_color(t.text_primary))
+                                .child(body(tr("Raw results")).text_in_fill(&t, t.text_primary))
                                 .child(
                                     glyph_icon(
                                         if expanded { CHEVRON_UP } else { CHEVRON_DOWN },
                                         12.0,
                                     )
-                                    .text_color(t.text_primary),
+                                    .text_in_fill(&t, t.text_primary),
                                 ),
                         )
                         .when_some(body_content, |col, el| col.child(raw_reveal.wrap(el))),

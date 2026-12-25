@@ -18,7 +18,7 @@ use gpui_component::{h_flex, v_flex};
 use crate::fluent::controls::{
     FluentButton, FluentInfoBar, InfoBarSeverity, focus_visual_shadows_inset, list_step,
 };
-use crate::fluent::tokens::FluentTheme;
+use crate::fluent::tokens::{FillStyle, FluentTheme};
 use crate::fluent::typography::{body, caption};
 use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, AuditEntry, format_date_time_upper_g};
@@ -111,7 +111,7 @@ impl AuditView {
         let e = self.entries.get(i)?;
         let (verb_w, client_min_w) = audit_narrow_widths(narrow);
         let hover_bg = t.subtle_fill_secondary;
-        let sel_bg = t.subtle_fill_secondary;
+        let hover = t.fill(hover_bg, t.text_primary);
         let is_sel = self.selected_idx == Some(i);
         let hash_line = (!e.query_sha256.is_empty()).then(|| {
             let prefix: String = e.query_sha256.chars().take(16).collect();
@@ -124,7 +124,7 @@ impl AuditView {
             .aria_label(format!("{}, {}, {}", format_date_time_upper_g(e.ts), e.verb, e.client_image))
             .aria_selected(is_sel)
             .when(is_sel && ring, |r| r.shadow(focus_visual_shadows_inset(t)))
-            .bg(crate::motion::clear_of(hover_bg))
+            .painted(t.fill(crate::motion::clear_of(hover_bg), t.text_primary))
             .relative()
             .w_full()
             .h(px(43.0))
@@ -134,9 +134,9 @@ impl AuditView {
             .items_start()
             .rounded(px(4.0))
             .cursor_pointer()
-            .when(is_sel, |r| r.bg(sel_bg))
+            .when(is_sel, |r| r.painted(hover))
             .transitions(crate::motion::brushes)
-            .hover(move |s| s.bg(hover_bg))
+            .hover(move |s| s.painted(hover))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.selected_idx = Some(i);
                 cx.notify();
@@ -160,7 +160,7 @@ impl AuditView {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .text_color(t.text_primary),
+                    .text_in_fill(t, t.text_primary),
             )
             .child(
                 body(e.pipe.clone())
@@ -169,7 +169,7 @@ impl AuditView {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .text_color(t.text_primary),
+                    .text_in_fill(t, t.text_primary),
             )
             .child(
                 body(e.verb.clone())
@@ -178,20 +178,20 @@ impl AuditView {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .text_color(t.text_primary),
+                    .text_in_fill(t, t.text_primary),
             )
             .when(!narrow, |r| {
                 r.child(
                     body(e.result_count.to_string())
                         .w(px(52.0))
                         .flex_shrink_0()
-                        .text_color(t.text_primary),
+                        .text_in_fill(t, t.text_primary),
                 )
                 .child(
                     body(e.client_pid.to_string())
                         .w(px(60.0))
                         .flex_shrink_0()
-                        .text_color(t.text_primary),
+                        .text_in_fill(t, t.text_primary),
                 )
             })
             .child(
@@ -205,7 +205,7 @@ impl AuditView {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .text_color(t.text_primary),
+                            .text_in_fill(t, t.text_primary),
                     )
                     .child(
                         caption(hash_line.unwrap_or_default())
@@ -215,7 +215,7 @@ impl AuditView {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .text_color(t.text_secondary),
+                            .text_in_fill(t, t.text_secondary),
                     ),
             )
             .into_any_element()
@@ -263,7 +263,7 @@ impl Render for AuditView {
                     .py(px(4.0))
                     .gap(px(12.0))
                     .rounded(px(4.0))
-                    .bg(t.subtle_fill_secondary)
+                    .bg(t.passive_fill(t.subtle_fill_secondary))
                     .child(caption(tr("Time")).w(px(150.0)).flex_shrink_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.text_primary))
                     .child(caption(tr("Pipe")).w(px(44.0)).flex_shrink_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.text_primary))
                     .child(caption(tr("Request")).w(px(verb_w)).flex_shrink_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.text_primary))

@@ -26,7 +26,7 @@ use br_contracts::bypass::BypassFeature;
 use crate::views::bypass;
 use crate::views::presence::PresencePrompt;
 use crate::fluent::page::page_column;
-use crate::fluent::tokens::FluentTheme;
+use crate::fluent::tokens::{FillStyle, FluentTheme};
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::platform;
 use crate::views::tip::render_tip;
@@ -598,7 +598,8 @@ impl McpView {
             .px(px(16.0))
             .py(px(12.0))
             .cursor_pointer()
-            .hover(|d| d.bg(t.subtle_fill_secondary))
+            .text_color(t.text_primary)
+            .hover(|d| d.painted(t.fill(t.subtle_fill_secondary, t.text_primary)))
             .on_click(move |_, window, cx| {
                 if let Some(nav) = nav.as_ref() {
                     nav(group, window, cx);
@@ -614,7 +615,7 @@ impl McpView {
                         v_flex()
                             .flex_1()
                             .child(body(tr(header)))
-                            .child(caption(tr(desc)).text_color(t.text_secondary)),
+                            .child(caption(tr(desc)).text_in_fill(t, t.text_secondary)),
                     )
                     .child(glyph_icon(CHEVRON_RIGHT, 12.0)),
             )

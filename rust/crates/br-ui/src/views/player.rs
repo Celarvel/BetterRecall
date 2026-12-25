@@ -651,13 +651,7 @@ impl Render for PlayerView {
                                     .size(px(36.0), px(36.0))
                                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
                                     .disabled(!can_control)
-                                    .content(glyph_icon(SKIP_BACK, 16.0).text_color(
-                                        if can_control {
-                                            t.text_primary
-                                        } else {
-                                            t.text_disabled
-                                        },
-                                    ))
+                                    .content(glyph_icon(SKIP_BACK, 16.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.seek_relative(-10_000, cx);
                                     })),
@@ -673,12 +667,7 @@ impl Render for PlayerView {
                                         glyph_icon(
                                             if self.snapshot.playing { PAUSE } else { PLAY },
                                             16.0,
-                                        )
-                                        .text_color(if can_control {
-                                            t.text_primary
-                                        } else {
-                                            t.text_disabled
-                                        }),
+                                        ),
                                     )
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.toggle_play(cx);
@@ -691,13 +680,7 @@ impl Render for PlayerView {
                                     .size(px(36.0), px(36.0))
                                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
                                     .disabled(!can_control)
-                                    .content(glyph_icon(SKIP_FORWARD, 16.0).text_color(
-                                        if can_control {
-                                            t.text_primary
-                                        } else {
-                                            t.text_disabled
-                                        },
-                                    ))
+                                    .content(glyph_icon(SKIP_FORWARD, 16.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.seek_relative(30_000, cx);
                                     })),
@@ -726,7 +709,7 @@ impl Render for PlayerView {
                                     .subtle()
                                     .size(px(36.0), px(36.0))
                                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                                    .content(glyph_icon(vol_glyph, 16.0).text_color(t.text_primary))
+                                    .content(glyph_icon(vol_glyph, 16.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.toggle_mute(cx);
                                     })),
@@ -759,7 +742,7 @@ impl Render for PlayerView {
                                     .subtle()
                                     .size(px(36.0), px(36.0))
                                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                                    .content(glyph_icon(full_glyph, 15.0).text_color(t.text_primary))
+                                    .content(glyph_icon(full_glyph, 15.0))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_full_window(window, cx);
                                     })),

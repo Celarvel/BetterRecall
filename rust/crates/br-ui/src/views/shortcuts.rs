@@ -402,11 +402,7 @@ impl Render for ShortcutsView {
                             .size(px(38.0), px(27.0))
                             .padding(px(0.0), px(0.0), px(0.0), px(0.0))
                             .disabled(!has_keys)
-                            .content(glyph_icon(DELETE, 14.0).text_color(if has_keys {
-                                t.text_primary
-                            } else {
-                                t.text_disabled
-                            }))
+                            .content(glyph_icon(DELETE, 14.0))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.save_shortcut(spec, String::new(), window, cx);
                             })),

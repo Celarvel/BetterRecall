@@ -1316,7 +1316,7 @@ impl TimelineView {
                             .w_full()
                             .h(px(180.0))
                             .rounded(px(6.0))
-                            .bg(t.subtle_fill_secondary)
+                            .bg(t.passive_fill(t.subtle_fill_secondary))
                             .overflow_hidden()
                             .flex()
                             .items_center()
@@ -1863,7 +1863,7 @@ impl Render for TimelineView {
                     .accessible_name(tr("Previous day"))
                     .size(px(38.0), px(27.0))
                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                    .content(glyph_icon(CHEVRON_LEFT, 14.0).text_color(t.text_primary))
+                    .content(glyph_icon(CHEVRON_LEFT, 14.0))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_day(prev_day, cx);
                     })),
@@ -1891,7 +1891,7 @@ impl Render for TimelineView {
                     .accessible_name(tr("Next day"))
                     .size(px(38.0), px(27.0))
                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                    .content(glyph_icon(CHEVRON_RIGHT, 14.0).text_color(t.text_primary))
+                    .content(glyph_icon(CHEVRON_RIGHT, 14.0))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_day(next_day, cx);
                     })),
@@ -2404,7 +2404,7 @@ impl Render for TimelineView {
                                         .size(px(32.0), px(28.0))
                                         .padding(px(0.0), px(0.0), px(0.0), px(0.0))
                                         .content(
-                                            glyph_icon(DISMISS, 12.0).text_color(t.text_primary),
+                                            glyph_icon(DISMISS, 12.0),
                                         )
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.clear_selection(cx);

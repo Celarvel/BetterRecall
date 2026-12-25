@@ -770,7 +770,7 @@ impl Render for ChatView {
                 .accessible_name(tr("Stop"))
                         .size(px(38.0), px(36.0))
                         .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                        .content(glyph_icon(STOP, 14.0).text_color(t.text_primary))
+                        .content(glyph_icon(STOP, 14.0))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.stop();
                             cx.notify();
@@ -875,7 +875,7 @@ impl ChatView {
                     .gap(px(10.0))
                     .items_center()
                     .rounded(px(6.0))
-                    .bg(t.subtle_fill_secondary)
+                    .bg(t.passive_fill(t.subtle_fill_secondary))
                     .child({
                         let view = view.clone();
                         FluentCheckBox::new(("chat-approval-check", i), r.include).on_toggle(

@@ -27,7 +27,7 @@ use super::icons::{
     DISMISS, STATUS_CIRCLE_CHECKMARK, STATUS_CIRCLE_ERROR_X, STATUS_CIRCLE_EXCLAMATION, STATUS_CIRCLE_INFO,
     STATUS_CIRCLE_OUTER, glyph_icon,
 };
-use super::tokens::{FluentTheme, ThemeVariant, hex_argb};
+use super::tokens::{FillStyle, FluentTheme, ThemeVariant, hex_argb};
 use super::typography::{
     FONT_TEXT, TypeStyle, apply_type_style, body, body_strong, caption, subtitle,
 };
@@ -101,6 +101,10 @@ pub fn focus_visual_shadows(t: &FluentTheme) -> Vec<BoxShadow> {
 }
 
 pub const TOGGLE_FOCUS_PAD: f32 = 6.0;
+
+pub fn mark_row<E: gpui::Styled>(row: E, bg: gpui::Hsla, t: &FluentTheme) -> E {
+    if t.is_high_contrast() { row.shadow(focus_visual_shadows_inset(t)) } else { row.bg(bg) }
+}
 
 pub fn focus_visual_shadows_inset(t: &FluentTheme) -> Vec<BoxShadow> {
     vec![
@@ -184,10 +188,9 @@ impl RenderOnce for FluentSettingsCard {
         let t = FluentTheme::of(cx);
         let focus = keyed_focus_handle(window, cx, &self.id, "fluent-settings-card-focus");
         let shadows = focus_visual_shadows(&t);
-        let hover_bg = t.control_fill_secondary;
-        let active_bg = t.control_fill_tertiary;
-        let hover_fg = if t.is_high_contrast() { t.text_on_accent_primary } else { t.text_primary };
-        let second_fg = (!t.is_high_contrast()).then_some(t.text_secondary);
+        let rest = t.fill(t.card_bg_default, t.text_primary);
+        let hover = t.fill(t.control_fill_secondary, t.text_primary);
+        let active = t.fill(t.control_fill_tertiary, t.text_primary);
         let line = self.disabled_note.clone().or(self.description.clone());
         let on_click_mouse = self.on_click.clone();
         let on_click_key = self.on_click;
@@ -204,17 +207,16 @@ impl RenderOnce for FluentSettingsCard {
             .gap(px(16.0))
             .px(px(16.0))
             .py(px(12.0))
-            .bg(t.card_bg_default)
+            .painted(rest)
             .border_1()
             .border_color(t.card_stroke_default)
             .rounded(px(8.0))
-            .text_color(t.text_primary)
             .cursor_pointer()
             .track_focus(&focus)
             .focus_visible(move |s| s.shadow(shadows.clone()))
             .transitions(motion::brushes)
-            .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-            .active(move |s| s.bg(active_bg).text_color(hover_fg))
+            .hover(move |s| s.painted(hover))
+            .active(move |s| s.painted(active))
             .when_some(on_click_mouse, |d, cb| {
                 d.on_click(move |ev, window, cx| {
                     if !ev.is_keyboard() {
@@ -241,10 +243,10 @@ impl RenderOnce for FluentSettingsCard {
                     .min_w_0()
                     .gap(px(2.0))
                     .child(body(self.header))
-                    .when_some(line, |d, l| d.child(caption(l).when_some(second_fg, |d, c| d.text_color(c)))),
+                    .when_some(line, |d, l| d.child(caption(l).text_in_fill(&t, t.text_secondary))),
             )
             .when_some(self.action_glyph, |d, g| {
-                d.child(glyph_icon(g, 13.0).flex_none().when_some(second_fg, |d, c| d.text_color(c)))
+                d.child(glyph_icon(g, 13.0).flex_none().text_in_fill(&t, t.text_secondary))
             })
     }
 }
@@ -615,21 +617,16 @@ impl RenderOnce for FluentHyperlinkButton {
         base = apply_type_style(base, TypeStyle::Body);
 
         if !self.disabled {
-            let hover_bg = t.subtle_fill_secondary;
-            let active_bg = t.subtle_fill_tertiary;
-            let (hover_fg, active_fg) = if t.is_high_contrast() {
-                (t.text_on_accent_primary, t.text_on_accent_primary)
-            } else {
-                (t.accent_text_secondary, t.accent_text_tertiary)
-            };
+            let hover = t.fill(t.subtle_fill_secondary, t.accent_text_secondary);
+            let active = t.fill(t.subtle_fill_tertiary, t.accent_text_tertiary);
 
             base = base
                 .cursor_pointer()
                 .track_focus(&focus_handle)
                 .focus_visible(move |s| s.shadow(shadows.clone()))
                 .transitions(motion::brushes)
-                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-                .active(move |s| s.bg(active_bg).text_color(active_fg))
+                .hover(move |s| s.painted(hover))
+                .active(move |s| s.painted(active))
                 .when_some(on_click_mouse, |d, cb| {
                     d.on_click(move |ev, window, cx| {
                         if !ev.is_keyboard() {
@@ -1196,7 +1193,7 @@ impl RenderOnce for FluentInfoBar {
                         .subtle()
                         .size(px(28.0), px(28.0))
                         .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                        .content(glyph_icon(DISMISS, 12.0).text_color(t.text_primary));
+                        .content(glyph_icon(DISMISS, 12.0));
                     if let Some(cb) = on_close {
                         close_btn = close_btn.on_click(move |ev, window, cx| cb(ev, window, cx));
                     }
@@ -1298,7 +1295,7 @@ impl RenderOnce for FluentInfoBar {
                     .subtle()
                     .size(px(38.0), px(38.0))
                     .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                    .content(glyph_icon(DISMISS, 12.0).text_color(t.text_primary));
+                    .content(glyph_icon(DISMISS, 12.0));
                 if let Some(cb) = on_close {
                     let close_state_click = close_state.clone();
                     close_btn = close_btn.on_click(move |ev, window, cx| {
@@ -1721,8 +1718,8 @@ impl RenderOnce for FluentDropdownButton {
         } else {
             t.control_fill_default
         };
-        let bg_hover = t.control_fill_secondary;
-        let bg_active = t.control_fill_tertiary;
+        let hover = t.fill(t.control_fill_secondary, t.text_primary);
+        let active = t.fill(t.control_fill_tertiary, t.text_primary);
         let bd = if disabled {
             t.control_stroke_default
         } else {
@@ -1789,9 +1786,8 @@ impl RenderOnce for FluentDropdownButton {
             .justify_between()
             .rounded(px(4.0))
             .border_1()
-            .bg(bg)
-            .border_color(bd)
-            .text_color(fg);
+            .painted(t.fill(bg, fg))
+            .border_color(bd);
 
         base = apply_type_style(base, TypeStyle::Body);
 
@@ -1801,8 +1797,8 @@ impl RenderOnce for FluentDropdownButton {
                 .track_focus(&focus_handle)
                 .focus_visible(move |s| s.shadow(shadows.clone()))
                 .transitions(motion::brushes)
-                .hover(move |s| s.bg(bg_hover).border_color(bd_hover))
-                .active(move |s| s.bg(bg_active))
+                .hover(move |s| s.painted(hover).border_color(bd_hover))
+                .active(move |s| s.painted(active))
                 .when_some(on_click_mouse, |d, cb| {
                     d.on_click(move |ev, window, cx| {
                         if !ev.is_keyboard() {
@@ -1860,7 +1856,7 @@ impl RenderOnce for FluentDropdownButton {
                 .whitespace_nowrap()
                 .child(self.label),
         )
-        .child(glyph_icon(CHEVRON_DOWN, 10.0).text_color(chevron_fg))
+        .child(glyph_icon(CHEVRON_DOWN, 10.0).text_in_fill(&t, chevron_fg))
     }
 }
 
@@ -1958,8 +1954,8 @@ impl RenderOnce for DropdownList {
                 let filled = is_highlighted || (is_selected && highlighted_idx.is_none());
                 let cb = on_select.clone();
                 let hover_bg = t.subtle_fill_secondary;
-                let active_bg = t.subtle_fill_tertiary;
-                let on_fill_fg = t.text_on_subtle_selected();
+                let hover = t.fill(hover_bg, t.text_primary);
+                let active = t.fill(t.subtle_fill_tertiary, t.text_primary);
                 h_flex()
                     .id((id, i))
                     .bg(motion::clear_of(hover_bg))
@@ -1973,10 +1969,10 @@ impl RenderOnce for DropdownList {
                     .rounded(px(4.0))
                     .cursor_pointer()
                     .text_color(t.text_primary)
-                    .when(filled, |d| d.bg(t.subtle_fill_secondary).text_color(on_fill_fg))
+                    .when(filled, |d| d.painted(hover))
                     .transitions(motion::brushes)
-                    .hover(move |s| s.bg(hover_bg).text_color(on_fill_fg))
-                    .active(move |s| s.bg(active_bg).text_color(on_fill_fg))
+                    .hover(move |s| s.painted(hover))
+                    .active(move |s| s.painted(active))
                     .on_click(move |_, window, cx| {
                         cb(i, window, cx);
                         cx.stop_propagation();
@@ -2144,6 +2140,7 @@ fn menu_flyout_div(
     t: &FluentTheme,
 ) -> Div {
     let mut item_counter = 0usize;
+    let theme = t.clone();
     let hover_bg = t.subtle_fill_secondary;
     let active_bg = t.subtle_fill_tertiary;
     let text_primary = t.text_primary;
@@ -2207,6 +2204,8 @@ fn menu_flyout_div(
                     on_click,
                 } => {
                     let item_fg = if danger { text_critical } else { text_primary };
+                    let hover = theme.fill(hover_bg, item_fg);
+                    let active = theme.fill(active_bg, item_fg);
                     let my_idx = item_counter;
                     item_counter += 1;
                     let is_hi = highlighted_item_idx == Some(my_idx);
@@ -2215,6 +2214,7 @@ fn menu_flyout_div(
                     h_flex()
                         .id(id)
                         .bg(motion::clear_of(hover_bg))
+                        .text_color(item_fg)
                         .w_full()
                         .h(px(row_h))
                         .px(px(10.0))
@@ -2228,18 +2228,17 @@ fn menu_flyout_div(
                             transparent
                         })
                         .cursor_pointer()
-                        .when(is_hi && !show_focus_ring, |d| d.bg(hover_bg))
+                        .when(is_hi && !show_focus_ring, |d| d.painted(hover))
                         .transitions(motion::brushes)
-                        .hover(move |s| s.bg(hover_bg))
-                        .active(move |s| s.bg(active_bg))
+                        .hover(move |s| s.painted(hover))
+                        .active(move |s| s.painted(active))
                         .on_click(move |_, window, cx| {
                             on_click(window, cx);
                             cx.stop_propagation();
                         })
-                        .child(glyph_icon(glyph, 16.0).text_color(item_fg))
+                        .child(glyph_icon(glyph, 16.0))
                         .child(
                             body(label)
-                                .text_color(item_fg)
                                 .flex_1()
                                 .min_w_0()
                                 .whitespace_nowrap()
@@ -2249,7 +2248,7 @@ fn menu_flyout_div(
                         .when_some(accelerator, |d, accel| {
                             d.child(
                                 caption(accel)
-                                    .text_color(text_secondary)
+                                    .text_in_fill(&theme, text_secondary)
                                     .ml(px(16.0))
                                     .flex_shrink_0(),
                             )
@@ -3736,8 +3735,8 @@ fn picker_trigger(
     } else {
         t.control_fill_default
     };
-    let bg_hover = t.control_fill_secondary;
-    let bg_active = t.control_fill_tertiary;
+    let hover = t.fill(t.control_fill_secondary, t.text_primary);
+    let active = t.fill(t.control_fill_tertiary, t.text_primary);
     let bd = t.control_elevation_bottom;
     let bd_hover = t.control_elevation_top;
     let on_click_mouse = on_click.clone();
@@ -3746,13 +3745,8 @@ fn picker_trigger(
     let mut base = base
         .rounded(px(4.0))
         .border_1()
-        .bg(bg)
         .border_color(bd)
-        .text_color(if disabled {
-            t.text_disabled
-        } else {
-            t.text_primary
-        });
+        .painted(t.fill(bg, if disabled { t.text_disabled } else { t.text_primary }));
 
     base = apply_type_style(base, TypeStyle::Body);
 
@@ -3762,8 +3756,8 @@ fn picker_trigger(
             .track_focus(focus_handle)
             .focus_visible(move |s| s.shadow(shadows.clone()))
             .transitions(motion::brushes)
-            .hover(move |s| s.bg(bg_hover).border_color(bd_hover))
-            .active(move |s| s.bg(bg_active))
+            .hover(move |s| s.painted(hover).border_color(bd_hover))
+            .active(move |s| s.painted(active))
             .when_some(on_click_mouse, |d, cb| {
                 d.on_click(move |ev, window, cx| {
                     if !ev.is_keyboard() {
@@ -3844,7 +3838,7 @@ impl RenderOnce for FluentCalendarDatePicker {
 
         picker_trigger(base, self.disabled, self.open, self.on_click, &focus_handle, &t)
             .child(self.label)
-            .child(glyph_icon(CALENDAR, 14.0).text_color(t.text_secondary))
+            .child(glyph_icon(CALENDAR, 14.0).text_in_fill(&t, t.text_secondary))
     }
 }
 
@@ -4106,12 +4100,13 @@ fn calendar_popup_div(
                 );
 
             if !is_future {
-                let hover_fg = if t.is_high_contrast() { t.text_on_accent_primary } else { text_col };
+                let hover = t.fill(hover_bg, text_col);
+                let active = t.fill(active_bg, text_col);
                 cell = cell
                     .cursor_pointer()
                     .when(!is_filled, |d| {
-                        d.transitions(motion::brushes).hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-                            .active(move |s| s.bg(active_bg).text_color(hover_fg))
+                        d.transitions(motion::brushes).hover(move |s| s.painted(hover))
+                            .active(move |s| s.painted(active))
                     })
                     .on_click(move |_, window, cx| {
                         cb(day, window, cx);
@@ -4151,7 +4146,7 @@ fn calendar_popup_div(
                                 .subtle()
                                 .size(px(32.0), px(32.0))
                                 .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                                .content(glyph_icon(CHEVRON_LEFT, 12.0).text_color(t.text_primary))
+                                .content(glyph_icon(CHEVRON_LEFT, 12.0))
                                 .on_click(on_prev_month),
                         )
                         .child(
@@ -4161,11 +4156,7 @@ fn calendar_popup_div(
                                 .size(px(32.0), px(32.0))
                                 .padding(px(0.0), px(0.0), px(0.0), px(0.0))
                                 .disabled(!can_next)
-                                .content(glyph_icon(CHEVRON_RIGHT, 12.0).text_color(if can_next {
-                                    t.text_primary
-                                } else {
-                                    t.text_disabled
-                                }))
+                                .content(glyph_icon(CHEVRON_RIGHT, 12.0))
                                 .on_click(on_next_month),
                         ),
                 ),
@@ -4339,6 +4330,8 @@ pub fn render_time_picker_popup(
 
     let make_row = |row_id: usize, label: String, selected: bool, next_h: u32, next_m: u32| {
         let cb = on_change.clone();
+        let hover = t.fill(hover_bg, primary_fg);
+        let active = t.fill(active_bg, primary_fg);
         let inner = div()
             .id((id, row_id))
             .size_full()
@@ -4347,17 +4340,17 @@ pub fn render_time_picker_popup(
             .justify_center()
             .rounded(px(4.0))
             .cursor_pointer()
-            .bg(if selected { accent_bg } else { motion::clear_of(hover_bg) })
+            .painted(if selected { t.fill(accent_bg, accent_fg) } else { t.fill(motion::clear_of(hover_bg), primary_fg) })
             .when(!selected, |d| {
                 d.transitions(motion::brushes)
-                    .hover(move |s| s.bg(hover_bg))
-                    .active(move |s| s.bg(active_bg))
+                    .hover(move |s| s.painted(hover))
+                    .active(move |s| s.painted(active))
             })
             .on_click(move |_, window, cx| {
                 cb(next_h, next_m, window, cx);
                 cx.stop_propagation();
             })
-            .child(body(label).text_color(if selected { accent_fg } else { primary_fg }));
+            .child(body(label));
 
         div()
             .w_full()
@@ -4471,7 +4464,7 @@ pub fn render_time_picker_popup(
                         .accessible_name(crate::i18n::tr("Accept"))
                         .size(px(120.0), px(40.0))
                         .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                        .content(glyph_icon(ACCEPT, 14.0).text_color(t.text_primary))
+                        .content(glyph_icon(ACCEPT, 14.0))
                         .on_click(move |_, window, cx| {
                             on_accept(window, cx);
                             cx.stop_propagation();
@@ -4483,7 +4476,7 @@ pub fn render_time_picker_popup(
                         .accessible_name(crate::i18n::tr("Dismiss"))
                         .size(px(120.0), px(40.0))
                         .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                        .content(glyph_icon(DISMISS, 14.0).text_color(t.text_primary))
+                        .content(glyph_icon(DISMISS, 14.0))
                         .on_click(move |_, window, cx| {
                             on_dismiss(window, cx);
                             cx.stop_propagation();
@@ -4735,8 +4728,9 @@ pub fn render_fluent_number_box(
         });
     input = gpui::Styled::h(input, px(28.0));
 
-    let hover_bg = t.subtle_fill_secondary;
-    let active_bg = t.subtle_fill_tertiary;
+    let over_glyph = |bg| if t.is_high_contrast() { t.control_fill_transparent } else { bg };
+    let overlay_hover = over_glyph(t.subtle_fill_secondary);
+    let overlay_active = over_glyph(t.subtle_fill_tertiary);
     let glyph_col = if disabled {
         t.text_disabled
     } else {
@@ -4760,28 +4754,28 @@ pub fn render_fluent_number_box(
                 .child(
                     div()
                         .id((id_prefix, 1usize))
-                        .bg(motion::clear_of(hover_bg))
+                        .bg(motion::clear_of(overlay_hover))
                         .w_full()
                         .h(px(15.0))
                         .when(!disabled, |d| {
                             d.cursor_pointer()
                                 .transitions(motion::brushes)
-                                .hover(move |s| s.bg(hover_bg))
-                                .active(move |s| s.bg(active_bg))
+                                .hover(move |s| s.bg(overlay_hover))
+                                .active(move |s| s.bg(overlay_active))
                                 .on_click(on_increment)
                         }),
                 )
                 .child(
                     div()
                         .id((id_prefix, 2usize))
-                        .bg(motion::clear_of(hover_bg))
+                        .bg(motion::clear_of(overlay_hover))
                         .w_full()
                         .h(px(15.0))
                         .when(!disabled, |d| {
                             d.cursor_pointer()
                                 .transitions(motion::brushes)
-                                .hover(move |s| s.bg(hover_bg))
-                                .active(move |s| s.bg(active_bg))
+                                .hover(move |s| s.bg(overlay_hover))
+                                .active(move |s| s.bg(overlay_active))
                                 .on_click(on_decrement)
                         }),
                 ),
