@@ -1594,6 +1594,7 @@ fn nsfw_drop_logs_scores_without_content() {
 
     let mut s = Settings::default();
     s.privacy.nsfw_threshold = 0.8;
+    s.privacy.nsfw_level = "strongest".to_string();
 
     let by_head = nsfw_drop_line(
         Some(&NsfwScores {

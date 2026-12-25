@@ -8795,6 +8795,8 @@ impl AgentControl for AgentHost {
             && let Some(level) = level_after
         {
             self.raise_filter_level(level, &live_settings, &models_dir, &catalog);
+        } else if level_after.is_some() {
+            self.sync_filter_selection(false);
         }
         if res.is_ok() {
             if ["lite", "full"].iter().any(|t| target.eq_ignore_ascii_case(t)) {

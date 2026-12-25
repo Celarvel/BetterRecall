@@ -2450,6 +2450,29 @@ mod tests {
     use crate::payload::{SETUP_JSON, SetupManifest, append_payload};
 
     #[test]
+    fn setup_plans_the_filter_model_only_where_the_level_uses_it() {
+        let _why = br_testwhy::why!("D-58, D-59 b, D-63 (0.8.0): a new Full install downloads no filter model; Lite, an older install and a text index still get it");
+        let base = std::env::var_os("BR_TEST_TMP").map_or_else(std::env::temp_dir, PathBuf::from);
+        let home = &base.join(format!("br-filter-plan-{}", std::process::id()));
+        let _ = fs::remove_dir_all(home);
+        assert!(!filter_model_planned(home, false));
+        assert!(filter_model_planned(home, true));
+        let stored = |json: &str| {
+            let file = DataPaths::settings_file(home);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, json).unwrap();
+            (filter_model_planned(home, false), filter_model_planned(home, true))
+        };
+        assert_eq!((true, true), stored("{}"), "an older install without the key keeps the strongest level");
+        assert_eq!((true, true), stored(r#"{"privacy":{"nsfwLevel":"balanced"}}"#));
+        assert_eq!((false, true), stored(r#"{"privacy":{"nsfwLevel":"fast"}}"#));
+        assert_eq!((true, true), stored(r#"{"privacy":{"nsfwLevel":"fast"},"inference":{"embeddingModel":"text"}}"#));
+        assert_eq!((false, false), stored(r#"{"privacy":{"nsfwFilter":false,"nsfwLevel":"strongest"}}"#));
+        assert_eq!((true, true), stored("not json"));
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn setup_selection_brings_back_every_pruned_variant_but_not_siglip() {
         let _why = br_testwhy::why!("6d3b2ed: Setup clears prior OCR and NSFW file exclusions so benchmarks test all variants while keeping SigLIP 2 excluded (agents.md 3.9)");
         let mut sel = br_fetch::Selection::default();

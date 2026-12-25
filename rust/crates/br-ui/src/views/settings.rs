@@ -7438,6 +7438,7 @@ mod password_text_tests {
         next.inference.runtime = "ort".to_string();
         next.inference.device = "cpu".to_string();
         next.privacy.nsfw_level = "balanced".to_string();
+        next.privacy.nsfw_filter = false;
         assert!(agent.apply_settings(next.clone()).is_err());
         agent.confirm_presence(None).unwrap();
         let saved = agent.apply_settings(next).unwrap();

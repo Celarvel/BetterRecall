@@ -1711,6 +1711,45 @@ fn the_filter_model_is_wanted_only_where_the_level_uses_it() {
 }
 
 #[test]
+fn a_higher_filter_level_starts_only_when_its_model_is_there() {
+    let _why = br_testwhy::why!("D-59 d (0.8.0): High or Strictest goes on when the model is downloaded and checked; after a failed download the old level stays, and a finished download never lowers a level");
+    let dir = TempDir::new("filter-level-after");
+    let (m, w) = (br#"{"id":"nsfw-filter"}"#.to_vec(), b"weights".to_vec());
+    let component = Component {
+        id: "nsfw-filter".to_string(),
+        sets: ["full", "minimal", "lite"].map(str::to_string).to_vec(),
+        bytes: (m.len() + w.len()) as u64,
+        files: vec![catalog_file("manifest.json", &m), catalog_file("model.fp16.onnx", &w)],
+    };
+    let (core, host) = host_with_core(&dir);
+    host.set_on_worker_restart_for_test(Some(Arc::new(|_| {})));
+    let models = DataPaths::models_dir(&dir.path().join("home"), &Default::default());
+    fs::create_dir_all(&models).unwrap();
+    let state = || {
+        let p = core.settings().current().privacy;
+        (p.nsfw_filter, p.nsfw_level, host.models_list().unwrap().components[0].state.clone())
+    };
+    let is = |on: bool, level: &str, model: &str| (on, level.to_string(), model.to_string());
+    let get = |target: &str| host.models_download(target, &mut |_| {}, &CancelToken::none());
+
+    let empty = LocalHttpServer::start(HashMap::new());
+    host.set_catalog_for_test(Some(make_test_catalog(&empty.base_url(), vec![component.clone()])));
+    host.sync_filter_selection_for_test();
+    let _ = get("nsfw-filter@strongest");
+    assert_eq!(is(true, "fast", "not-needed"), state());
+
+    let server = LocalHttpServer::start(
+        [("/nsfw-filter/manifest.json".into(), m.clone()), ("/nsfw-filter/model.fp16.onnx".into(), w.clone())].into_iter().collect(),
+    );
+    host.set_catalog_for_test(Some(make_test_catalog(&server.base_url(), vec![component])));
+    get("nsfw-filter@strongest").unwrap();
+    assert_eq!(is(true, "strongest", "complete"), state());
+    get("nsfw-filter@fast").unwrap();
+    assert_eq!(is(true, "strongest", "complete"), state());
+    host.shutdown();
+}
+
+#[test]
 fn an_automatic_model_download_waits_for_an_unmetered_connection() {
     let _why = br_testwhy::why!("D-7 automatic model downloads ran on a metered connection; they wait, the model list says so, and they go on by themselves");
     let dir = TempDir::new("fetch-metered");

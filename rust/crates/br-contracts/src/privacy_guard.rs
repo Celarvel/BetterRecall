@@ -167,7 +167,7 @@ pub fn guarded_key_label(key: &str) -> Option<&'static str> {
         "privacy.pauseOnLock" => "Pause when the PC is locked",
         "privacy.browserBadgeDetection" => "Detect private browser windows",
         "privacy.nsfwFilter" => "Filter explicit images",
-        "privacy.nsfwLevel" => "Filter strength",
+        "privacy.nsfwLevel" => "Filter explicit images",
         "privacy.nsfwPrecision" => "Image filter precision",
         "privacy.redactPasswords" => "Hide passwords",
         "privacy.redactCards" => "Hide card numbers",
