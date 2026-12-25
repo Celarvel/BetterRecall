@@ -52,7 +52,7 @@ use crate::views::settings_schema::{
     SETTINGS_CATEGORIES, SETTINGS_NAV_GROUPS, SearchHit, SettingDescriptor, SettingKind,
     SettingsEditor, SettingsRoute, SubTarget, adapter_choices, category_label, descriptors_in_group,
     find_descriptor, format_num, format_setting_for_input, get_bool, get_double, get_int,
-    get_string, get_string_list, group_label, resolve_route, search_settings, sub_category,
+    dev_mode_locks, get_string, get_string_list, group_label, shown_bool, state_text, resolve_route, search_settings, sub_category,
     subs_for,
 };
 use crate::views::backup_page::BackupView;
@@ -922,10 +922,18 @@ impl SettingsShellView {
         self.leave_search_for(format!("search={words}"), window, cx);
     }
 
-    fn leave_search_for(&mut self, target: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search_open = false;
-        self.search_narrow_open = false;
+        self.search_hits.clear();
+        self.search_words = 0;
+        self.search_sel = 0;
         self.search_input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        self.meaning.update(cx, |m, cx| m.typed("", cx));
+    }
+
+    fn leave_search_for(&mut self, target: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_narrow_open = false;
+        self.clear_search(window, cx);
         if let Some(open) = cx.try_global::<crate::wiki::WikiOpener>().map(|o| o.0.clone()) {
             window.defer(cx, move |window, cx| open(&target, window, cx));
         }
@@ -988,6 +996,9 @@ impl SettingsShellView {
     }
 
     fn open_search_hit(&mut self, idx: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_input.read(cx).value().trim().is_empty() {
+            return;
+        }
         let Some(hit) = self
             .search_hits
             .get(idx.unwrap_or(self.search_sel))
@@ -996,12 +1007,8 @@ impl SettingsShellView {
         else {
             return;
         };
-        self.search_open = false;
         self.search_narrow_open = false;
-        self.search_input
-            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
-        self.search_hits.clear();
-        self.search_words = 0;
+        self.clear_search(window, cx);
         self.go(hit.route, true, window, cx);
         window.focus(&self.header_focus, cx);
     }
@@ -1767,15 +1774,13 @@ impl SettingsShellView {
         )
     }
 
+    fn mode_settings(&self, key: &str) -> Option<&crate::mock::Settings> {
+        let eff = self.effective.as_ref().filter(|_| br_contracts::performance::MODE_KEYS.contains(&key))?;
+        eff.sources.get(key).is_some_and(|s| s.starts_with("mode:")).then_some(&eff.settings)
+    }
+
     fn displayed_settings(&self, key: &str) -> &crate::mock::Settings {
-        if br_contracts::performance::MODE_KEYS.contains(&key)
-            && !self.editor.is_key_changed(key)
-            && let Some(eff) = &self.effective
-            && eff.sources.get(key).is_some_and(|s| s.starts_with("mode:"))
-        {
-            return &eff.settings;
-        }
-        &self.editor.working
+        self.mode_settings(key).filter(|_| !self.editor.is_key_changed(key)).unwrap_or(&self.editor.working)
     }
 
     fn mode_source_caption(&self, key: &str) -> Option<String> {
@@ -2628,12 +2633,7 @@ impl SettingsShellView {
                     .into_any_element()
             }
             SettingKind::Bool => {
-                let checked = crate::views::edition::shown_on(
-                    d.key,
-                    get_bool(self.displayed_settings(d.key), d.key),
-                    &self.editor.working,
-                )
-                    && !dev_mode_locks(d.key, || self.dev_mode_active());
+                let checked = shown_bool(d.key, self.displayed_settings(d.key), &self.editor.working, || self.dev_mode_active());
                 let weak = cx.entity().downgrade();
                 let key = d.key;
                 FluentToggleSwitch::new(key_id("set-bool", key), checked)
@@ -6317,7 +6317,8 @@ impl SettingsShellView {
         if !self.search_shown(cx) {
             return None;
         }
-        let live = self.agent.settings();
+        let live = self.agent.settings_known().then(|| self.agent.settings());
+        let dev_active = self.dev_mode_active();
         let mut rows: Vec<AnyElement> = if count == 0 {
             vec![
                 div()
@@ -6334,7 +6335,7 @@ impl SettingsShellView {
                 .enumerate()
                 .map(|(i, hit)| {
                     let sel = i == self.search_sel;
-                    let state = crate::views::settings_schema::state_text(hit.route, &live);
+                    let state = live.as_ref().and_then(|s| state_text(hit.route, s, |key| self.mode_settings(key).cloned(), dev_active));
                     let name = match &state {
                         Some(state) => format!("{}, {state}, {}", hit.label, hit.path),
                         None => format!("{}, {}", hit.label, hit.path),
@@ -7443,10 +7444,6 @@ fn password_dialog_text(hello_available: bool) -> &'static str {
     } else {
         "6 to 256 characters. BetterRecall cannot recover a forgotten password; keep it somewhere safe."
     }
-}
-
-fn dev_mode_locks(key: &str, dev_active: impl FnOnce() -> bool) -> bool {
-    matches!(key, "security.requireUnlock" | "security.unlockMethod") && dev_active()
 }
 
 #[cfg(test)]

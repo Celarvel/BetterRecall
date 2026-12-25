@@ -618,20 +618,31 @@ pub fn hit_of(route: SettingsRoute) -> Option<SearchHit> {
     Some(SearchHit { route, label: tr(t.label).to_string(), path: search_path(route, &|en| tr(en)), score: 0 })
 }
 
+pub fn dev_mode_locks(key: &str, dev_active: impl FnOnce() -> bool) -> bool {
+    matches!(key, "security.requireUnlock" | "security.unlockMethod") && dev_active()
+}
+
+pub fn shown_bool(key: &str, from: &Settings, s: &Settings, dev_active: impl FnOnce() -> bool) -> bool {
+    super::edition::shown_on(key, get_bool(from, key), s) && !dev_mode_locks(key, dev_active)
+}
+
 // PRIVACY: free text, paths and lists can hold names, addresses or credentials, so a result never shows them.
-pub fn state_text(route: SettingsRoute, s: &Settings) -> Option<String> {
+pub fn state_text(route: SettingsRoute, saved: &Settings, in_force: impl Fn(&str) -> Option<Settings>, dev_active: bool) -> Option<String> {
     let SettingsRoute::Setting { key, .. } = route else {
         return None;
     };
     let on_off = |on: bool| tr(if on { "On" } else { "Off" }).to_string();
-    let key = shown_row(key, s);
+    let key = shown_row(key, saved);
+    let s = &in_force(key).unwrap_or_else(|| saved.clone());
     if key == "privacy.nsfwLevel" && !s.privacy.nsfw_filter {
         return Some(on_off(false));
     }
     let d = ALL_SETTINGS.iter().find(|d| d.key == key)?;
     let chosen = |value: String| d.choices.iter().find(|c| c.value.eq_ignore_ascii_case(&value)).map(|c| choice_label(key, c).to_string());
     match d.kind {
-        SettingKind::Bool | SettingKind::ReadOnlyBool => Some(on_off(get_bool(s, key))),
+        SettingKind::Bool => Some(on_off(shown_bool(key, s, saved, || dev_active))),
+        SettingKind::ReadOnlyBool => Some(tr(if get_bool(s, key) { "Yes" } else { "No" }).to_string()),
+        SettingKind::Choice if dev_mode_locks(key, || dev_active) => None,
         SettingKind::Choice => chosen(get_string(s, key)),
         SettingKind::IntChoice => chosen(get_int(s, key).to_string()).or_else(|| Some(get_int(s, key).to_string())),
         SettingKind::Int => Some(crate::i18n::group_int(get_int(s, key))),
@@ -3614,6 +3625,31 @@ mod tests {
         assert_eq!(2, resolve_route(Some("bench")).crumbs().len());
         assert_eq!("inferencePerformance", resolve_route(Some("bench")).category().id);
         assert_eq!("userGuide", resolve_route(Some("log.level")).category().id);
+    }
+
+    #[test]
+    fn a_result_shows_the_same_state_as_its_card_u8() {
+        let _why = br_testwhy::why!("U8 review 1: the search read the stored value, so Lite showed On for instant replay and audio, and Developer Mode showed On for the unlock although the history was open");
+        let state = |key: &str, s: &Settings, dev: bool| {
+            let d = ALL_SETTINGS.iter().find(|d| d.key == key).unwrap();
+            state_text(SettingsRoute::Setting { sub: d.group, key: d.key }, s, |_| None, dev)
+        };
+        let mut lite = Settings::default();
+        lite.inference.edition = "lite".into();
+        lite.replay.enabled = true;
+        lite.audio.system = true;
+        for key in ["replay.enabled", "audio.system", "notifications.show.replaySaved", "notifications.show.replayFailed", "notifications.show.fallbackWhisper"] {
+            assert_eq!(Some("Off"), state(key, &lite, false).as_deref(), "{key}");
+        }
+        assert_eq!(Some("On"), state("capture.enabled", &lite, false).as_deref());
+        let full = Settings::default();
+        assert_eq!(Some("On"), state("security.requireUnlock", &full, false).as_deref());
+        assert_eq!(Some("Off"), state("security.requireUnlock", &full, true).as_deref());
+        assert_eq!(None, state("security.unlockMethod", &full, true));
+        let route = SettingsRoute::Setting { sub: "capture", key: "capture.enabled" };
+        let mut mode = Settings::default();
+        mode.capture.enabled = false;
+        assert_eq!(Some("Off"), state_text(route, &full, |_| Some(mode.clone()), false).as_deref(), "the value the mode sets is in force");
     }
 
     #[test]

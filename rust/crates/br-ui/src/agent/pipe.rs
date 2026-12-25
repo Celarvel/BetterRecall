@@ -940,6 +940,10 @@ impl AgentApi for PipeAgent {
         self.state.read().unwrap().settings.clone()
     }
 
+    fn settings_known(&self) -> bool {
+        self.state.read().unwrap().settings_loaded
+    }
+
     fn apply_settings(&self, next: ui::Settings) -> Result<ui::Settings, AgentError> {
         let updated = self.settings_diff_and_send(next)?;
         self.refresh_ai_status();
