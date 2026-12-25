@@ -277,6 +277,76 @@ Decisions of the user (D-24 to D-34), and a check of features that contradict ea
 - **M9** `153f4ea4` `00fb4944` `c3cf6848`: Panic key, tray and button delete the last minutes only on a second press within 10 seconds, and every press locks.
 - **M11, L1 to L9** `3c00ed7b` `20f39653` `a66567fa` `e9d07134` `219a416b` `73eda7e4` `1c66c654`: true texts for replays, Describe, devices, notifications, protections and exclusions.
 
+## Round 5: new features and small faults (2026-12-25)
+
+### New
+
+- `8d842178`: The banner about readable names can be ignored (D-36).
+- `975e0abc`: "What's new in BetterRecall" window.
+- `dc410d0e`: What's new window layout: limited release column, banner, Settings.
+- `b6522b22`: Stage and name Celarvel NSFW Filter 1.1.
+- `917618a3`: Celarvel NSFW Filter 1.1 in the catalog.
+- `fe39d2ac`: Capture-amount rings in the Timeline date picker.
+- `6a3ec873`: Prompts and dialogs centred on the whole window.
+- `f2ed164a`: User guide in the app with search and Learn more links (0.8.0 F3).
+
+### Fixes
+
+- `2355c31a`: The notice that bypass is off goes away when bypass is turned on (0.8.0 r5 1).
+- `7a23dc15`: A program blocked in the question is listed with path and script (0.8.0 r5 2).
+- `44117a25`: Closing a small window started by hand does not end BetterRecall (0.8.0 r5 3).
+- `06712466`: Setup does not count a small window as the main one (0.8.0 r5 4).
+- `6525c938`: The panic notification says when the end of a bypass is not saved (0.8.0 r5 5).
+- `1e1ca5c9`: Screen readers say the question of the small windows and dialogs (0.8.0 r5 6).
+- `336322f4`: The hint in the unlock password box follows the language (0.8.0 r5 7).
+- `b3b7852a`: Dialogs close with their page, and the API token fits its box (0.8.0 r5 8).
+- `518b1eed`: The second Panic in the tray may come within 30 seconds (0.8.0 r5 9).
+- `85606f2b`: A clock set forward does not end the wait after wrong passwords (0.8.0 r5 10).
+- `83057241`: Find the password box behind a popup of the same window (R5-1).
+- `026cf600`: Hide an IBAN that lost one digit in text recognition (R5-2).
+- `b5db9861`: Pause on a nearly full drive with the check on, stop transcripts too (R5-4).
+- `68bb9189`: Do not log replay text as checked while it is not (R5-6).
+- `c1219749`: Tell that the search model in use is missing when another is installed (R5-5).
+- `91c2f95f`: One needless reference in the API token box (0.8.0 r5 8).
+- `b69a7b36`: A graphics driver restart does not end the window process (0.8.0 round 5).
+- `a6afeabe`: Say in every language why a change was not saved, and name a full drive.
+- `08b5a9e2`: A replay that does not fit on the drive says so.
+- `4b25aeaa`: Models put off in Setup show and load only the files for this PC.
+- `d02d132d`: The uninstall warning names a models folder elsewhere.
+- `793201bc`: No "You can still install BetterRecall" on a Windows that is refused.
+- `d9ccbc8f`: A test install keeps its own window state.
+- `d8ef3b68`: Count failed protections on their own and show those of the worker.
+- `b4e1290e`: Keep the "Recall Gate stays on" note until it was shown (B11).
+- `bfb547ec`: A dialog that closes does not take the focus back (guide, "Set a password").
+- `a3b89550`: Hide login data in the text of a rule step from AI clients (r5 1).
+- `5b8c28cf`: An emit counts only for the rules that hear it (r5 2).
+- `ab52d658`: A rule that is off counts for the guarantee once the user ran it (r5 3).
+- `f244769d`: Resume_capture says when another pause stays on (r5 6).
+- `d5379edd`: An Ollama model typed without its tag is found (r5 4).
+- `181ffb92`: Remove script approvals that have no effect (r5 5).
+- `0a0780cc`: A missing index model has no bar with a bare code (0.8.0 r5 review 1).
+- `fa003bc9`: Saving a replay has a connection of its own (r5 8).
+- `e6f5a25d`: The What's new window does not open on a first install (0.8.0 r5 review 2).
+- `aa18b68f`: Retry in the readable names banner when the model is installed (0.8.0 r5 review 3).
+- `56717dfb`: A notification is kept while the tray icon is taken away (0.8.0 r5 review 4).
+- `9796d86e`: A full drive does not ask to turn on Overwrite oldest when it is on (0.8.0 r5 review 5).
+- `e0f25406`: The uninstall page reads the model folder setting once (0.8.0 r5 review 2, S1).
+- `931c61c4`: Put-off and needed models together have their own reason (0.8.0 r5 review 2, S2).
+- `97e8ee00`: A dialog card is whole over the open navigation pane, month counts are quick.
+- `7c68a98e`: Hide a login value whole when it has separators in it (r5 1, M2).
+- `19ec56b2`: A started program counts for the guarantee until the agent ends (r5 3, M1).
+
+### Tests, texts and documents
+
+- `a638da17`: Texts of the storage round in all languages.
+- `0a819dde`: Release notes: 30 seconds for the second Panic in the tray (0.8.0 r5 review 6).
+- `295fd210`: User guide as pages for every setting and page, with a check (0.8.0 F3).
+- `8e025448`: A variable after a key name that only the new rule covers (r5 1).
+- `030e95f6`: Exact words on black replays in the user guide (0.8.0 F3).
+- `bd0444d0`: Exact limits of rules, the settings tool and first connections in the user guide (0.8.0 r5 review 2, W1-W8).
+- `6b8c59a9`: Line endings of models_tests.rs.
+- `27f4b6e1`: The reason for a missing picture filter names the filter (0.8.0 r5 review 1).
+
 ## Tests and texts
 
 - `50cc8af8` `fa95d31f` `cd321d03` `f4d87e76` `10fb80b9` `9915b2b7` `d2a8f43b` `97d92812` `f80c0c18`: Tests no longer depend on the load of the PC.
@@ -285,7 +355,7 @@ Decisions of the user (D-24 to D-34), and a check of features that contradict ea
 
 ## Not done or deferred
 
-- Features of `docs\v0.8.0-plan.md` section 1 and the centred prompts of section 2: not in this version.
+- Backup and restore: built, still under review; it ships only after a restore on a second PC has passed.
 - K5, K6 and M9 of section 3: not built.
 - Windows notifications are in English only, also those about images that are not deleted yet.
 - The window doesn't say when a delete left images behind; only a notification does.
