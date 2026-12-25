@@ -93,6 +93,7 @@
  "If one shows what you deleted, switch to the full BetterRecall and delete it on its Replays page, or use Delete everything, which also deletes your history.": "Если в каком-то видно то, что вы удалили, удалите его в полной версии BetterRecall на странице «Повторы» или используйте «Удалить всё» — это удалит и вашу историю.",
  "If one shows what you deleted, use Delete everything, which also deletes your history.": "Если в каком-то видно то, что вы удалили, используйте «Удалить всё» — это удалит и вашу историю.",
  "Image filter precision": "Точность фильтра изображений",
+ "Images from {0} that are damaged and cannot be recovered: {1}. You can still search the text of these captures.": "Повреждённые изображения за {0}, которые нельзя восстановить: {1}. Текст этих снимков по-прежнему доступен для поиска.",
  "Install updates automatically": "Автообновление",
  "Instant replay is not in BetterRecall Lite.": "В BetterRecall Lite нет мгновенного повтора.",
  "Instant replay is off. You can turn it on in Settings.": "Мгновенный повтор выключен. Его можно включить в Параметрах.",

@@ -21,6 +21,7 @@ use br_contracts::{
     PurgeNotice, PurgeScope, PurgedWindowError, SearchHit, SearchMode, SearchRequest,
     SearchResponse, Settings, StoreStats, ThumbData,
 };
+use br_contracts::embedding_models::{INDEX_VERSION, is_own_model};
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use zeroize::Zeroizing;
 
@@ -30,6 +31,7 @@ use crate::log::Log;
 use crate::sqlite::{Connection, SqliteError, Statement, Transaction, Value};
 use crate::store::schema_guard::is_month;
 use crate::store::ids::Ids;
+use crate::store::index_version;
 use crate::store::set_aside::is_unreadable;
 use crate::store::side_index::OCR_ROWS;
 use crate::store::snapshot::SnapshotGate;
@@ -105,11 +107,11 @@ const FTS_SPLIT_REV: &str = "2";
 const FTS_REBUILD_ROWS: usize = 64;
 const MARK_WORD_BASE: u32 = 0xF0000;
 const FTS_REBUILD_SLICE: Duration = Duration::from_millis(25);
-const FTS_REBUILD_PAUSE: Duration = Duration::from_millis(5);
+pub(crate) const FTS_REBUILD_PAUSE: Duration = Duration::from_millis(5);
 pub(crate) const BULK_DELETE_ROWS: usize = 1000;
 const BULK_SLICE_ROWS: usize = 500;
 const RETENTION_SLICE_ROWS: usize = 250;
-const TRUNCATE_BATCH_ROWS: i64 = 500;
+pub(crate) const TRUNCATE_BATCH_ROWS: i64 = 500;
 const LONGEST_SOUND_MS: i64 = 3_600_000;
 
 pub(crate) type KeyFn = Arc<dyn Fn() -> Result<Zeroizing<Vec<u8>>, StoreError> + Send + Sync>;
@@ -194,9 +196,12 @@ pub struct EncryptedStore {
     next_listener_id: AtomicU64,
     pub(crate) months_set_aside: Mutex<Vec<String>>,
     pub(crate) aside_told: Mutex<HashSet<PathBuf>>,
+    pub(crate) images_lost: Mutex<Vec<(String, usize)>>,
     last_timings: Mutex<Option<String>>,
     last_vector_timings: Mutex<Option<String>>,
     boot_instant: Instant,
+    pub(crate) app_index: i32,
+    pub(crate) other_index: AtomicBool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -225,7 +230,17 @@ impl EncryptedStore {
         index: Option<Arc<dyn VectorIndex>>,
     ) -> Result<Self, StoreError> {
         let key_fn: KeyFn = Arc::new(move || Ok(Zeroizing::new(key())));
-        Self::open_inner(home, key_fn, index)
+        Self::open_inner(home, key_fn, index, INDEX_VERSION)
+    }
+
+    #[doc(hidden)]
+    pub fn open_as_index_version(
+        home: &Path,
+        key: impl Fn() -> Vec<u8> + Send + Sync + 'static,
+        app_index: i32,
+    ) -> Result<Self, StoreError> {
+        let key_fn: KeyFn = Arc::new(move || Ok(Zeroizing::new(key())));
+        Self::open_inner(home, key_fn, None, app_index)
     }
 
     pub fn open_with_vault(
@@ -241,7 +256,7 @@ impl EncryptedStore {
                 .derive(crate::crypto::key_vault::STORE_LABEL)
                 .map_err(StoreError::Crypto)
         });
-        Self::open_inner(home, key_fn, index).map_err(|e| {
+        Self::open_inner(home, key_fn, index, INDEX_VERSION).map_err(|e| {
             if e.is_not_a_db() {
                 StoreError::KeyLost("The data key does not open this store.".to_string())
             } else {
@@ -254,6 +269,7 @@ impl EncryptedStore {
         home: &Path,
         key_fn: KeyFn,
         index: Option<Arc<dyn VectorIndex>>,
+        app_index: i32,
     ) -> Result<Self, StoreError> {
         let kf_dir = DataPaths::keyframes_dir(home);
         fs::create_dir_all(home)?;
@@ -304,9 +320,12 @@ impl EncryptedStore {
             next_listener_id: AtomicU64::new(1),
             months_set_aside: Mutex::new(Vec::new()),
             aside_told: Mutex::new(HashSet::new()),
+            images_lost: Mutex::new(Vec::new()),
             last_timings: Mutex::new(None),
             last_vector_timings: Mutex::new(None),
             boot_instant,
+            app_index,
+            other_index: AtomicBool::new(false),
         };
         store.open_main()?;
         store.finish_stopped_purge(None);
@@ -417,6 +436,11 @@ impl EncryptedStore {
     fn open_main(&self) -> Result<(), StoreError> {
         let path = DataPaths::store_db(&self.home);
         let w = self.open_encrypted(&path, false)?;
+        // PRIVACY: a history of a newer version is left exactly as it is, so the check comes before the first write.
+        if let Err(e) = index_version::check(&w, self.app_index) {
+            w.set_no_checkpoint_on_close()?;
+            return Err(e);
+        }
         Self::make_tables(&w, win32::free_disk_bytes(&self.home))?;
 
         let r = self.open_encrypted(&path, false)?;
@@ -842,7 +866,7 @@ impl EncryptedStore {
         Ok(())
     }
 
-    fn load_index_locked(&self, st: &WriteState) -> Result<(), StoreError> {
+    pub(crate) fn load_index_locked(&self, st: &WriteState) -> Result<(), StoreError> {
         self.index.clear();
         let Some(ref space) = st.space else {
             return Ok(());
@@ -882,6 +906,16 @@ impl EncryptedStore {
     }
 
     pub fn ensure_embedding_space(&self, info: &EmbeddingInfo) -> Result<(), StoreError> {
+        self.enter_space(info, None)
+    }
+
+    pub(crate) fn enter_space(&self, info: &EmbeddingInfo, version: Option<i32>) -> Result<(), StoreError> {
+        self.change_space(info, version)?;
+        self.other_index.store(false, Ordering::Release);
+        Ok(())
+    }
+
+    fn change_space(&self, info: &EmbeddingInfo, version: Option<i32>) -> Result<(), StoreError> {
         if info.dim <= 0 || info.dim > 8192 {
             return Err(StoreError::InvalidArgument("Bad dim.".to_string()));
         }
@@ -891,10 +925,17 @@ impl EncryptedStore {
         let mut st = self.wl.lock();
         st.check_open()?;
         let old = st.space.clone();
+        let raised = match version {
+            Some(v) => index_version::read(st.w()?)?.is_some_and(|h| v > h),
+            None => false,
+        };
         if let Some(ref old_space) = old
             && old_space.model_id == info.model_id
             && old_space.revision == info.revision
         {
+            if let Some(v) = version {
+                index_version::write(st.w()?, v)?;
+            }
             if info.dim < old_space.dim {
                 while Self::truncate_vectors(st.w()?, info.dim)? > 0 {}
                 Log::info(&format!("vectors shortened to {}-d", info.dim));
@@ -932,7 +973,13 @@ impl EncryptedStore {
                 )?
                 .unwrap_or(0);
             if other == 0 {
-                write_space(st.w()?, info)?;
+                let w = st.w()?;
+                let tx = Self::begin_write(w)?;
+                write_space(w, info)?;
+                if let Some(v) = version {
+                    index_version::write(w, v)?;
+                }
+                tx.commit()?;
                 st.space = Some(info.clone());
                 self.load_index_locked(&st)?;
                 return Ok(());
@@ -949,6 +996,12 @@ impl EncryptedStore {
             let w = st.w()?;
             let tx = Self::begin_write(w)?;
             write_space(w, info)?;
+            if let Some(v) = version {
+                index_version::write(w, v)?;
+                if raised && old.as_ref().is_none_or(|o| is_own_model(&o.model_id)) {
+                    index_version::plan_reindex(w)?;
+                }
+            }
             if text_compat
                 && let Some(ref old_space) = old
             {
@@ -1402,7 +1455,7 @@ impl EncryptedStore {
         Ok(Self::truncate_vectors(st.w()?, info.dim)? as i64 == TRUNCATE_BATCH_ROWS)
     }
 
-    fn truncate_vectors(w: &Connection, dim: i32) -> Result<usize, StoreError> {
+    pub(crate) fn truncate_vectors(w: &Connection, dim: i32) -> Result<usize, StoreError> {
         let mut rows = Vec::new();
         {
             let mut stmt = w.prepare("SELECT rid, vec FROM vectors WHERE dim > $d LIMIT $n")?;
@@ -1905,7 +1958,7 @@ impl EncryptedStore {
     pub fn pending_new_count(&self) -> Result<i64, StoreError> {
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
-        Ok(r.query_scalar_i64(PENDING_NEW_COUNT_SQL, &[])?.unwrap_or(0))
+        Ok(r.query_scalar_i64(&format!("{PENDING_NEW_COUNT_SQL}{}", self.not_aside_sql(r, "c.")?), &[])?.unwrap_or(0))
     }
 
     #[doc(hidden)]
@@ -3525,7 +3578,8 @@ impl EncryptedStore {
             .filter(|s| !s.trim().is_empty())
             .map(|s| Self::normalize_site(Some(s)));
         let use_text = request.mode != SearchMode::Vector;
-        let use_vec = request.mode != SearchMode::Text && !query_vector.is_empty();
+        let use_vec =
+            request.mode != SearchMode::Text && !query_vector.is_empty() && !self.other_index.load(Ordering::Acquire);
 
         let (text_res, vec_res, t_vec_ms, t_text_ms) = thread::scope(|scope| {
             let text_handle = if use_text {
@@ -4113,13 +4167,13 @@ impl EncryptedStore {
         fs::metadata(p).map(|m| m.len() as i64).unwrap_or(0)
     }
 
-    fn keyframe_bytes(&self) -> i64 {
+    fn keyframe_bytes(&self, c: &Connection) -> i64 {
         let mut t = 0i64;
         for m in self.kf_months() {
             let p = self.kf_path(&m);
             t += Self::file_size(&p) + Self::file_size(&wal_path(&p));
         }
-        t + self.set_aside_bytes()
+        t + self.set_aside_bytes(c)
     }
 
     pub fn stats(&self) -> Result<StoreStats, StoreError> {
@@ -4129,14 +4183,20 @@ impl EncryptedStore {
         let vectors = self.vectors.load(Ordering::Relaxed);
         let oldest = r.query_scalar_i64("SELECT min(ts) FROM captures WHERE state=1", &[])?;
         let newest = r.query_scalar_i64("SELECT max(ts) FROM captures WHERE state=1", &[])?;
+        let not_aside = self.not_aside_sql(r, "c.")?;
+        let all_jobs = if not_aside.is_empty() {
+            "SELECT count(*) FROM jobs".to_string()
+        } else {
+            format!("SELECT count(*) FROM jobs j JOIN captures c ON c.rid = j.rid WHERE 1{not_aside}")
+        };
         let pending = r
-            .query_scalar_i64("SELECT count(*) FROM jobs", &[])?
+            .query_scalar_i64(&all_jobs, &[])?
             .unwrap_or(0);
         let pending_new = r
-            .query_scalar_i64(PENDING_NEW_COUNT_SQL, &[])?
+            .query_scalar_i64(&format!("{PENDING_NEW_COUNT_SQL}{not_aside}"), &[])?
             .unwrap_or(0);
         let db = DataPaths::store_db(&self.home);
-        let kf_bytes = self.keyframe_bytes();
+        let kf_bytes = self.keyframe_bytes(r);
         Ok(StoreStats {
             rows,
             bytes: Self::file_size(&db) + Self::file_size(&wal_path(&db)) + kf_bytes,

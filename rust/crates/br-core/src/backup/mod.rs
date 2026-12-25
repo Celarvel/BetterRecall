@@ -97,6 +97,7 @@ impl From<StoreError> for BackupError {
     fn from(e: StoreError) -> Self {
         match e {
             StoreError::BackupBusy => Self::Busy,
+            StoreError::NewerIndex { .. } => Self::Newer,
             e if e.is_busy() => Self::Busy,
             StoreError::Io(e) => Self::Io(e),
             StoreError::Disposed | StoreError::NotOpen => Self::Busy,
@@ -337,6 +338,7 @@ fn create_inner(
         created_ms: job.now.timestamp_millis(),
         automatic: job.automatic,
         schema: snap.schema,
+        index_version: snap.index_version,
         captures: snap.captures,
         oldest_ms: snap.oldest_ms,
         newest_ms: snap.newest_ms,

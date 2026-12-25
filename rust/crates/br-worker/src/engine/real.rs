@@ -71,6 +71,26 @@ struct TokenRow {
     row: TokenBench,
 }
 
+struct ExpectedEmbedder {
+    model: String,
+    revision: String,
+    text_revision: Option<String>,
+    index_version: Option<i32>,
+    ep: Option<String>,
+}
+
+impl ExpectedEmbedder {
+    fn of(m: &ModelManifest, ep: Option<String>) -> Self {
+        Self {
+            model: m.id.clone(),
+            revision: m.revision.clone(),
+            text_revision: m.text_revision.clone(),
+            index_version: m.index_version,
+            ep,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Preload {
     pub ocr: bool,
@@ -943,7 +963,7 @@ impl RealState {
         }
     }
 
-    fn expected_embedder(&mut self) -> Option<(String, String, Option<String>, Option<String>)> {
+    fn expected_embedder(&mut self) -> Option<ExpectedEmbedder> {
         let (primary, fallback, key) = self.models().ok()?;
         if let Some(cached) = DeviceCache::read(&DataPaths::device_cache(&self.home), &key)
             && let Some(cc) = cached.chosen
@@ -953,17 +973,10 @@ impl RealState {
             } else {
                 primary.as_ref()
             }?;
-            return Some((
-                m.id.clone(),
-                m.revision.clone(),
-                m.text_revision.clone(),
-                Some(cc.ep),
-            ));
+            return Some(ExpectedEmbedder::of(m, Some(cc.ep)));
         }
         match (primary, fallback) {
-            (Some(m), None) | (None, Some(m)) => {
-                Some((m.id, m.revision, m.text_revision, None))
-            }
+            (Some(m), None) | (None, Some(m)) => Some(ExpectedEmbedder::of(&m, None)),
             _ => None,
         }
     }
@@ -4913,6 +4926,7 @@ impl IWorkerEngine for RealEngine {
         let mut model = br_contracts::embedding_models::MODEL_ID_BETTERRECALL_1_0.to_string();
         let mut rev = String::new();
         let mut text_revision: Option<String> = None;
+        let mut index_version: Option<i32> = None;
         let mut embedding_model: Option<String> = None;
         if let (Some(c), Some(e)) = (&st.choice, &st.embedder) {
             device = c.shown_device();
@@ -4920,6 +4934,7 @@ impl IWorkerEngine for RealEngine {
             model = e.manifest.id.clone();
             rev = e.manifest.revision.clone();
             text_revision = e.manifest.text_revision.clone();
+            index_version = e.manifest.index_version;
             embedding_model = if !e.has_vision() {
                 Some("text".to_string())
             } else {
@@ -4928,11 +4943,12 @@ impl IWorkerEngine for RealEngine {
             };
         } else if st.preload.embedder {
             device = "none".to_string();
-            if let Some((m, r, tr, e)) = st.expected_embedder() {
-                model = m;
-                rev = r;
-                text_revision = tr;
-                if let Some(e) = e {
+            if let Some(m) = st.expected_embedder() {
+                model = m.model;
+                rev = m.revision;
+                text_revision = m.text_revision;
+                index_version = m.index_version;
+                if let Some(e) = m.ep {
                     ep = e;
                 }
             }
@@ -4991,6 +5007,7 @@ impl IWorkerEngine for RealEngine {
             embedding_model,
             nsfw_head,
             lanes: None,
+            index_version,
         })
     }
 
@@ -5450,6 +5467,7 @@ impl IWorkerEngine for RealEngine {
         Some(EmbedderIdentity {
             model: e.manifest.id.clone(),
             revision: e.manifest.revision.clone(),
+            index_version: e.manifest.index_version,
             device: c.shown_device(),
         })
     }

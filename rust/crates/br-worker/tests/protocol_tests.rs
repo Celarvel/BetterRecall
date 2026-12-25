@@ -779,6 +779,7 @@ impl IWorkerEngine for OcrStubEngine {
             embedding_model: None,
             nsfw_head: None,
             lanes: None,
+            index_version: None,
         })
     }
     fn embed_image(

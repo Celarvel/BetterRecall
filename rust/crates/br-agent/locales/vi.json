@@ -93,6 +93,7 @@
  "If one shows what you deleted, switch to the full BetterRecall and delete it on its Replays page, or use Delete everything, which also deletes your history.": "Nếu có bản nào hiện nội dung bạn đã xóa, hãy chuyển sang BetterRecall đầy đủ và xóa trên trang Phát lại, hoặc dùng Xóa tất cả, thao tác này cũng xóa lịch sử của bạn.",
  "If one shows what you deleted, use Delete everything, which also deletes your history.": "Nếu có bản nào hiện nội dung bạn đã xóa, hãy dùng Xóa tất cả, thao tác này cũng xóa lịch sử của bạn.",
  "Image filter precision": "Độ chính xác của bộ lọc ảnh",
+ "Images from {0} that are damaged and cannot be recovered: {1}. You can still search the text of these captures.": "Số hình ảnh của {0} bị hỏng và không khôi phục được: {1}. Bạn vẫn tìm kiếm được văn bản của các bản ghi này.",
  "Install updates automatically": "Tự động cài cập nhật",
  "Instant replay is not in BetterRecall Lite.": "BetterRecall Lite không có tính năng phát lại tức thì.",
  "Instant replay is off. You can turn it on in Settings.": "Phát lại tức thì đang tắt. Bạn có thể bật trong Cài đặt.",

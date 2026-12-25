@@ -5,7 +5,7 @@ order: 450
 summary: The model that finds pictures and text by what they mean.
 settings: index
 keys: inference.embeddingModel, inference.runtime, index.dim, index.weakMatchBelow, inference.embeddingPrecision
-related: search, models, benchmark
+related: search, models, benchmark, troubleshooting
 ---
 BetterRecall stores a row of numbers for each capture. It describes what the capture is about. That is how a search finds a picture that shows what you typed.
 
@@ -15,6 +15,12 @@ BetterRecall stores a row of numbers for each capture. It describes what the cap
 - **Label results below this score as weak matches (0 turns it off)**: only changes the label of a result. Nothing is hidden.
 
 The precision of the model is chosen on the Models page.
+
+## After an update
+
+Most updates of our search model work with what is already stored, so nothing is read again. If a new model needs its own index, BetterRecall reads your history again by itself, in the background. Search by text finds everything during that time. Search by meaning finds only the captures that are already done. Nothing is deleted.
+
+This works in one direction only. An older version of BetterRecall can't use a history that a newer version has read again. See [Something does not work](troubleshooting.md).
 
 ## Update older captures
 

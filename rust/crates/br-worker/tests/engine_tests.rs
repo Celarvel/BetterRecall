@@ -1102,6 +1102,40 @@ fn replan_after_a_device_loss_keeps_the_model() {
     assert_eq!(Some("CPU"), after.device.as_deref());
 }
 
+#[test]
+fn the_index_version_of_the_manifest_reaches_hello_and_every_reply() {
+    let _why = br_testwhy::why!("D-52: hello and every embed reply must name the index version of the manifest; without it a newer model counts as version 1 and writes into the old index");
+    let dir = ScopedDir::new("index-version");
+    let models = dir.path().join("models");
+    install_embedding_gemma(&models, None);
+    let file = ModelCatalog::dir(&models, ModelCatalog::EMBEDDING_GEMMA).join("manifest.json");
+    let mut manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(manifest.get("indexVersion").is_none());
+    let s = test_settings(dir.path(), |x| {
+        x.privacy.nsfw_filter = false;
+        x.ocr.enabled = false;
+    });
+    for want in [None, Some(7)] {
+        if let Some(v) = want {
+            manifest["indexVersion"] = v.into();
+            std::fs::write(&file, manifest.to_string()).unwrap();
+        }
+        let engine = RealEngine::with_backends(
+            s.clone(),
+            dir.path().to_path_buf(),
+            Arc::new(OnnxBackend::new(true).unwrap()),
+            Arc::new(OnnxBackend::new(true).unwrap()),
+        );
+        let h = RequestHandler::new(&engine, || s.clone());
+        let hello = WorkerRequest { id: 1, op: "hello".into(), ..Default::default() };
+        assert_eq!(want, send_req(&h, &hello, &[]).hello.unwrap().index_version);
+        let text = WorkerRequest { id: 2, op: "embed_text".into(), text: Some("a".into()), kind: Some("query".into()), ..Default::default() };
+        let r = send_req(&h, &text, &[]);
+        assert!(r.ok, "{:?}", r.error);
+        assert_eq!((Some("synthetic/embeddinggemma-2"), want), (r.model.as_deref(), r.index_version));
+    }
+}
+
 fn run_gpu_failure_replan_case(
     label: &str,
     break_eg_before_failures: bool,
@@ -1670,6 +1704,7 @@ fn hello_json_says_image_embedding_only_when_off() {
         embedding_model: None,
         nsfw_head: None,
         lanes: None,
+        index_version: None,
     };
     assert!(!serde_json::to_string(&h).unwrap().contains("imageEmbedding"));
     h.image_embedding = Some(false);

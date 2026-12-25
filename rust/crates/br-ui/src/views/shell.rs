@@ -2063,7 +2063,7 @@ impl Render for MainShell {
         let store_reason = st
             .pause_reason
             .as_deref()
-            .filter(|r| matches!(*r, "keylost" | "storeerror") && show_banners && !is_offline)
+            .filter(|r| matches!(*r, "keylost" | "storeerror" | br_contracts::PAUSE_HISTORY_NEWER) && show_banners && !is_offline)
             .map(str::to_string);
         let key_detail = st.pause_detail.clone();
         let wrong_account = st.wrong_account;
@@ -2342,20 +2342,39 @@ impl Render for MainShell {
             })
             .when_some(store_reason.filter(|_| !self.store_bar_closed), |d, reason| {
                 let lost = reason == "keylost";
-                let (title, message) = key_lost_texts(lost, wrong_account, key_detail.as_deref(), recovery_set);
+                let newer = reason == br_contracts::PAUSE_HISTORY_NEWER;
+                let (title, message) = if newer {
+                    newer_history_texts()
+                } else {
+                    key_lost_texts(lost, wrong_account, key_detail.as_deref(), recovery_set)
+                };
                 let mut bar = FluentInfoBar::new(
                     "main-store-bar",
-                    if lost { InfoBarSeverity::Error } else { InfoBarSeverity::Warning },
+                    if lost || newer { InfoBarSeverity::Error } else { InfoBarSeverity::Warning },
                     title,
                     message,
                 )
-                .closable(!lost)
+                .closable(!lost && !newer)
                 .available_width(bar_avail_w)
                 .on_close(cx.listener(|this, _, _window, cx| {
                     this.store_bar_closed = true;
                     cx.notify();
                 }));
-                if lost && recovery_set == Some(true) {
+                if newer {
+                    bar = bar
+                        .action(
+                            tr("Update"),
+                            cx.listener(|this, _, window, cx| {
+                                this.navigate(Page::About, None, window, cx);
+                            }),
+                        )
+                        .secondary_action(
+                            tr("Delete everything"),
+                            cx.listener(|this, _, window, cx| {
+                                this.navigate(Page::Danger, None, window, cx);
+                            }),
+                        );
+                } else if lost && recovery_set == Some(true) {
                     bar = bar.action(
                         tr("Use a recovery code"),
                         cx.listener(|this, _, window, cx| {
@@ -3322,6 +3341,13 @@ impl MainShell {
         let backdrop = crate::fluent::controls::dialog_focus_trap(backdrop, "shell-recovery-backdrop");
         crate::motion::fade_in(backdrop, "shell-recovery-enter", crate::motion::NORMAL).into_any_element()
     }
+}
+
+fn newer_history_texts() -> (String, String) {
+    (
+        tr("This history was made by a newer version of BetterRecall").to_string(),
+        tr("Capture is paused, and nothing in the history is changed or deleted. Update BetterRecall to use it again, or delete everything to start over.").to_string(),
+    )
 }
 
 fn key_lost_texts(

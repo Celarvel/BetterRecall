@@ -494,6 +494,7 @@ pub fn resp_ok(id: i64) -> WorkerResponse {
         cpu_threads: None,
         nsfw_scores: None,
         fallbacks: None,
+        index_version: None,
     }
 }
 
@@ -530,6 +531,7 @@ pub fn default_hello(rev: &str, dim: i32, device: &str) -> WorkerHello {
         embedding_model: None,
         nsfw_head: None,
         lanes: None,
+        index_version: None,
     }
 }
 

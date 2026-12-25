@@ -1221,6 +1221,7 @@ pub fn pause_reason_text(reason: Option<&str>) -> &'static str {
         "mcp" => tr("by an AI app"),
         "keylocked" => tr("waiting for passphrase"),
         "storeerror" => tr("storage could not be opened, retrying"),
+        br_contracts::PAUSE_HISTORY_NEWER => tr("this history needs a newer version of BetterRecall"),
         "keylost" => tr("data key missing, purge all in Danger zone to start over"),
         "lock" => tr("session locked"),
         "panic" => tr("after panic, unlock to resume"),

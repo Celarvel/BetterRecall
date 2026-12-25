@@ -86,6 +86,7 @@ impl IWorkerEngine for FakeEngine {
             embedding_model: Some("betterrecall".to_string()),
             nsfw_head: None,
             lanes: None,
+            index_version: None,
         })
     }
 
@@ -230,6 +231,7 @@ impl IWorkerEngine for FakeEngine {
         Some(EmbedderIdentity {
             model: Self::MODEL_ID.to_string(),
             revision: Self::REVISION.to_string(),
+            index_version: None,
             device: "CPU".to_string(),
         })
     }

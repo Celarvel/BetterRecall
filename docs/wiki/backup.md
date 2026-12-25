@@ -44,7 +44,8 @@ A restore works on another PC too. It replaces the history, the settings and the
 - The unlock password of the backup is not taken over. If this PC has none, a message says so until you set one or close it.
 - If you used a passphrase, turn it on again in Settings > Privacy & Security > Security.
 - Automatic backup is off after a restore.
-- A backup from a newer version needs an update first.
+- A backup from a newer version needs an update first. Your present history stays as it is.
+- After you restore a backup from an older version, BetterRecall may read its captures again for search by meaning.
 
 If the restore cannot be finished during the restart, for example because another program has a file open, the history from before comes back by itself. The Backup page says so, and you can try again. Only if that is not possible either, a message asks what to do. Nothing is recorded until you answer.
 

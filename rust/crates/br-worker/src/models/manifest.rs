@@ -25,6 +25,8 @@ pub struct ModelManifest {
     pub variant: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_version: Option<i32>,
     pub licence: String,
     pub source: String,
     pub dim: i32,

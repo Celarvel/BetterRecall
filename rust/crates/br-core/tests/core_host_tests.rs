@@ -495,3 +495,39 @@ fn purge_all_clears_replays_in_a_folder_used_before_the_setting_changed() {
     assert!(!clip.exists());
     assert!(!br_contracts::DataPaths::replay_folders_file(h.path()).exists(), "the list of used folders goes with the clips");
 }
+
+#[test]
+fn a_history_of_a_newer_version_stays_until_everything_is_deleted() {
+    let _why = br_testwhy::why!("D-53 e: with a history of a higher index version the host opens nothing and changes nothing; Delete everything works and starts an empty history");
+    let h = TempHome::new(Some("dpapi"));
+    let host = || {
+        CoreHost::create_with_hello_probe(
+            CoreHostOptions { home: h.path().to_path_buf(), install_dir: h.path().to_path_buf() },
+            false,
+        )
+    };
+    let first = host();
+    first.open_store(&CancelToken::none()).unwrap();
+    first.store().unwrap().add_audio_capture(&audio(Utc::now(), "hello", "teams.exe")).unwrap();
+    first.store().unwrap().set_meta(br_core::store::index_version::INDEX_VERSION_KEY, Some(&(br_contracts::embedding_models::INDEX_VERSION + 1).to_string())).unwrap();
+    first.shutdown();
+    drop(first);
+    let db = DataPaths::store_db(h.path());
+    let before = fs::read(&db).unwrap();
+
+    let host = host();
+    for _ in 0..2 {
+        assert!(matches!(
+            host.open_store(&CancelToken::none()),
+            Err(br_core::StoreError::NewerIndex { history: Some(_), .. })
+        ));
+    }
+    assert!(host.store().is_none());
+    assert_eq!(before, fs::read(&db).unwrap());
+
+    host.purge_all(&CancelToken::none());
+    let store = host.store().expect("an empty history is open");
+    assert_eq!((0, None), (store.stats().unwrap().rows, store.get_meta(br_core::store::index_version::INDEX_VERSION_KEY).unwrap()));
+    drop(store);
+    host.shutdown();
+}

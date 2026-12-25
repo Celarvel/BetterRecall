@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use br_contracts::embedding_models::INDEX_VERSION;
 use br_contracts::backup::{BackupInfo, EARLIER_HISTORY_DAYS, RecoveryCode, RestorePhase, RestoreState};
 use br_contracts::privacy_guard::{extract_guarded_values, restore_weakened_keys};
 use br_contracts::{AuditEntry, DataPaths, Settings, atomic_file};
@@ -164,7 +165,7 @@ fn numbers(v: &str) -> [u64; 3] {
 }
 
 fn check_version(r: &ArchiveReader) -> Result<(), BackupError> {
-    if r.index.schema > SCHEMA || numbers(&r.index.app_version) > numbers(env!("CARGO_PKG_VERSION")) {
+    if r.index.schema > SCHEMA || !(1..=INDEX_VERSION).contains(&r.index.index_version) || numbers(&r.index.app_version) > numbers(env!("CARGO_PKG_VERSION")) {
         return Err(BackupError::Newer);
     }
     Ok(())
@@ -890,6 +891,8 @@ fn opens(home: &Path, captures: i64, prepare: Option<&dyn Fn(&KeyVault)>) -> boo
     };
     match res {
         Ok(n) => n >= captures.min(1),
+        // PRIVACY: a history of a newer version is whole; only this app cannot use it, so it is never put away for another one.
+        Err(BackupError::Newer) => true,
         Err(e) => {
             Log::error_err("restore: open failed", &e.to_string());
             false

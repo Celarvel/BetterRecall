@@ -28,6 +28,9 @@ pub type JobDoneFn = Arc<dyn Fn(&str) + Send + Sync>;
 pub trait EmbeddingStore: Send + Sync {
     fn store_identity(&self) -> usize;
     fn ensure_embedding_space(&self, info: &EmbeddingInfo) -> Result<(), String>;
+    fn ensure_own_space(&self, info: &EmbeddingInfo, _version: i32) -> Result<EmbeddingInfo, String> {
+        self.ensure_embedding_space(info).map(|()| info.clone())
+    }
     fn take_pending_embeddings(&self, max: usize) -> Result<Vec<PendingJob>, String>;
     fn take_new_embeddings(&self, max: usize) -> Result<Vec<PendingJob>, String> {
         self.take_pending_embeddings(max)
@@ -57,6 +60,10 @@ impl EmbeddingStore for EncryptedStore {
 
     fn ensure_embedding_space(&self, info: &EmbeddingInfo) -> Result<(), String> {
         self.ensure_embedding_space(info).map_err(|e| e.to_string())
+    }
+
+    fn ensure_own_space(&self, info: &EmbeddingInfo, version: i32) -> Result<EmbeddingInfo, String> {
+        self.ensure_own_space(info, version).map_err(|e| e.to_string())
     }
 
     fn take_pending_embeddings(&self, max: usize) -> Result<Vec<PendingJob>, String> {
@@ -132,6 +139,9 @@ struct AsideState {
 struct SpaceState {
     space: Option<EmbeddingInfo>,
     space_store_id: Option<usize>,
+    index_version: Option<i32>,
+    label: Option<EmbeddingInfo>,
+    refused: Option<String>,
 }
 
 type StoreProvider = Arc<dyn Fn() -> Option<Arc<dyn EmbeddingStore>> + Send + Sync>;
@@ -243,6 +253,9 @@ impl EmbeddingScheduler {
             space: Mutex::new(SpaceState {
                 space: None,
                 space_store_id: None,
+                index_version: None,
+                label: None,
+                refused: None,
             }),
             attempts: Mutex::new(HashMap::new()),
             check_only: Mutex::new(HashSet::new()),
@@ -556,9 +569,13 @@ impl EmbeddingScheduler {
                 text_revision: h.text_revision.clone(),
                 text_only,
             };
-            if sp.space.as_ref() != Some(&info) {
+            let index_version = br_contracts::embedding_models::index_version_of(&h.model, h.index_version);
+            if sp.space.as_ref() != Some(&info) || sp.index_version != index_version {
                 sp.space = Some(info);
+                sp.index_version = index_version;
                 sp.space_store_id = None;
+                sp.label = None;
+                sp.refused = None;
                 self.aside_due_now();
             }
         }
@@ -581,9 +598,15 @@ impl EmbeddingScheduler {
         if sp.space_store_id == Some(id) {
             return;
         }
-        match store.ensure_embedding_space(info) {
-            Ok(()) => {
+        let entered = match sp.index_version {
+            Some(v) => store.ensure_own_space(info, v),
+            None => store.ensure_embedding_space(info).map(|()| info.clone()),
+        };
+        match entered {
+            Ok(label) => {
                 sp.space_store_id = Some(id);
+                sp.label = Some(label);
+                sp.refused = None;
                 // LOCK: Drop space before invoking on_space_ensured so callbacks cannot deadlock on scheduler locks.
                 drop(sp);
                 if let Some(cb) = self
@@ -596,8 +619,19 @@ impl EmbeddingScheduler {
                     cb();
                 }
             }
-            Err(e) => AgentLog::warn_err("EnsureEmbeddingSpace", &e),
+            Err(e) => {
+                sp.label = None;
+                if sp.refused.as_ref() != Some(&e) {
+                    AgentLog::warn_err("EnsureEmbeddingSpace", &e);
+                    sp.refused = Some(e);
+                }
+            }
         }
+    }
+
+    fn own_model_refused(&self) -> bool {
+        let sp = self.inner.space.lock().unwrap_or_else(|e| e.into_inner());
+        sp.index_version.is_some() && sp.label.is_none()
     }
 
     fn has_accepted_space(&self) -> bool {
@@ -875,6 +909,9 @@ impl EmbeddingScheduler {
             return Duration::from_secs(5);
         };
         if (self.inner.paused)() {
+            if self.own_model_refused() {
+                self.ensure_space(&store);
+            }
             self.set_decision("paused");
             return Duration::from_secs(5);
         }
@@ -988,6 +1025,10 @@ impl EmbeddingScheduler {
         } else {
             let mut w = self.inner.wake.lock().unwrap_or_else(|e| e.into_inner());
             w.step_hello_seq = w.hello_seq;
+        }
+        if self.own_model_refused() {
+            self.set_decision("space-refused");
+            return Duration::from_secs(60);
         }
 
         for _ in 0..decision.batch_size {
@@ -1343,7 +1384,7 @@ impl EmbeddingScheduler {
                 return self.process_job(store, job, &now, ct);
             }
             let space = self.space_for(vec.len() as i32, r.model.as_deref(), r.revision.as_deref())?;
-            self.ensure_space(store);
+            let space = self.entered_space(store, space)?;
             store
                 .set_embedding(&job.id, &vec, &space)
                 .map_err(JobErr::store)?;
@@ -1378,7 +1419,7 @@ impl EmbeddingScheduler {
             }
             let space =
                 self.space_for(t.vector.len() as i32, t.model.as_deref(), t.revision.as_deref())?;
-            self.ensure_space(store);
+            let space = self.entered_space(store, space)?;
             store
                 .set_embedding(&job.id, &t.vector, &space)
                 .map_err(JobErr::store)?;
@@ -1387,6 +1428,19 @@ impl EmbeddingScheduler {
             self.inner.processed.fetch_add(1, Ordering::AcqRel);
         }
         Ok(())
+    }
+
+    fn entered_space(&self, store: &Arc<dyn EmbeddingStore>, model: EmbeddingInfo) -> Result<EmbeddingInfo, JobErr> {
+        self.ensure_space(store);
+        let sp = self.inner.space.lock().unwrap_or_else(|e| e.into_inner());
+        if sp.space.as_ref() != Some(&model) {
+            return Err(JobErr::SpaceRefused("the search model changed".to_string()));
+        }
+        match (&sp.label, sp.index_version) {
+            (Some(label), _) => Ok(label.clone()),
+            (None, None) => Ok(model),
+            (None, Some(v)) => Err(JobErr::SpaceRefused(format!("the search model has index version {v}"))),
+        }
     }
 
     fn space_for(
