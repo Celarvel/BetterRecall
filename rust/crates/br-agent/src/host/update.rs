@@ -168,6 +168,10 @@ struct PersistedState {
     models_notice_version: Option<String>,
     #[serde(default, with = "br_contracts::utc_timestamp::opt")]
     models_notice_waits_since: Option<DateTime<Utc>>,
+    #[serde(default)]
+    models_try_version: Option<String>,
+    #[serde(default, with = "br_contracts::utc_timestamp::opt")]
+    models_try_since: Option<DateTime<Utc>>,
 }
 
 impl PersistedState {
@@ -591,6 +595,17 @@ impl UpdateManager {
         told || waited
     }
 
+    fn time_left_for_models(&self, version: &str, limit: Duration, now: DateTime<Utc>) -> Duration {
+        let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        let p = &mut rt.persisted;
+        let is_same = p.models_try_version.as_deref() == Some(version);
+        let since = p.models_try_since.filter(|t| is_same && *t <= now).unwrap_or(now);
+        p.models_try_version = Some(version.to_string());
+        p.models_try_since = Some(since);
+        let _ = save_state(&updates_state_path(&self.home), p);
+        limit.saturating_sub(now.signed_duration_since(since).to_std().unwrap_or_default())
+    }
+
     fn load_new_models(
         &self,
         installer: &Path,
@@ -657,6 +672,7 @@ impl UpdateManager {
             opts.base_url.clone_from(&h.base_url);
             limit = h.time_limit;
         }
+        let limit = self.time_left_for_models(&plan.version, limit, now);
         sink.start_models(plan.bytes());
         let res = br_fetch::stage_within(limit, &models_dir, &plan, &opts, &lock, sink, &|| ct.is_cancelled());
         let drop_them = match &res {

@@ -3296,6 +3296,43 @@ fn u1_slow_model_download_ends_at_the_time_limit_and_the_update_goes_on() {
 }
 
 #[test]
+fn u1_model_time_limit_counts_from_the_first_try_of_a_version() {
+    let _why = br_testwhy::why!("U1 re-check A: the 30 min limit started again on every try, so a slow model server held an update back on a PC that is on for short times; it counts from the first try, also after a restart, and a clock that was moved does not hold the update either");
+    let t0 = Utc.with_ymd_and_hms(2026, 12, 25, 10, 0, 0).unwrap();
+    for (minutes, loads_on) in [(10, true), (31, false), (60 * 24 * 365, false), (-60 * 24, true)] {
+        let dir = TempDir::new("u1-limit");
+        let u = U1::new(&dir);
+        let step = |now, ct: &CancelToken| {
+            let host = u.host(&dir, "0.7.1");
+            let plan = u.plan("0.8.0");
+            host.updater().set_model_hooks_for_test(Some(br_agent::host::ModelTestHooks {
+                planner: Arc::new(move |_| Ok(Some(plan.clone()))),
+                base_url: u.server.base_url(),
+                time_limit: Duration::from_secs(30 * 60),
+            }));
+            let out = host.updater().auto_step_telling(now, &|| (60_000, false), true, &|_, _| {}, &|_, _, _| true, ct);
+            host.shutdown();
+            out
+        };
+        let cts = CancelSource::new();
+        u.server.set_slow("/m/weights.bin", 1, Duration::from_secs(3));
+        thread::scope(|s| {
+            s.spawn(|| {
+                assert!(until(|| u.loads("/m/") > 0, Duration::from_secs(20)));
+                cts.cancel();
+            });
+            assert_ne!(AutoStepOutcome::Downloaded, step(t0, &cts.token()));
+        });
+        u.server.clear_slow();
+        let before = u.loads("/m/");
+        assert_eq!(AutoStepOutcome::Downloaded, step(t0 + chrono::Duration::minutes(minutes), &CancelToken::none()));
+        assert_eq!(loads_on, u.loads("/m/") > before, "after {minutes} minutes");
+        assert_eq!(loads_on, br_fetch::staged_plan(&u.models).expect("the plan stays").1, "after {minutes} minutes");
+        assert!(u.model_is(false));
+    }
+}
+
+#[test]
 fn u1_update_for_a_withdrawn_key_does_not_wait_for_its_models() {
     let _why = br_testwhy::why!("U1 review 1: an update that replaces a withdrawn signing key waited up to 24 h for the model notice while an app was full screen; it is ready at once and the new version loads the models");
     let dir = TempDir::new("u1-revoked");
