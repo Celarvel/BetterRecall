@@ -465,6 +465,32 @@ pub fn filter_fetch_wanted(models_dir: &Path, catalog: &Catalog) -> bool {
     present(filter) || (others && !removed)
 }
 
+pub fn head_update(models_dir: &Path, catalog: &Catalog) -> Option<Component> {
+    use br_contracts::embedding_models::{COMPONENT_FULL, EmbeddingPrecision, choice_files, files_for_precision};
+    let mut part = catalog.component(COMPONENT_FULL)?.clone();
+    let dir = models_dir.join(COMPONENT_FULL);
+    let here = |f: &str| dir.join(f).is_file();
+    let is_head = |f: &str| f.starts_with("nsfw_head.");
+    let ready: Vec<&str> = EmbeddingPrecision::ALL
+        .into_iter()
+        .map(|p| files_for_precision(p, false))
+        .filter(|files| files.iter().all(|f| is_head(f) || here(f)))
+        .flatten()
+        .collect();
+    if ready.is_empty() || !here("manifest.json") {
+        return None;
+    }
+    let choices = choice_files(false);
+    part.files.retain(|f| {
+        let path = f.path.as_str();
+        !choices.contains(&path) || ready.contains(&path) || here(path)
+    });
+    part.bytes = part.files.iter().map(|f| f.size).sum();
+    let outdated = br_fetch::outdated_files(models_dir, &part);
+    let only_head = !outdated.is_empty() && outdated.iter().all(|f| *f == "manifest.json" || is_head(f));
+    only_head.then_some(part)
+}
+
 pub fn setup_mode_after_download(
     models_dir: &Path,
     catalog: &Catalog,

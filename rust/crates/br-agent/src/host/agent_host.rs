@@ -86,6 +86,7 @@ const HK_LOCK: i32 = 7;
 const TEXT_INDEX_STEP: Duration = Duration::from_secs(10);
 
 const EDITION_SET_TARGET: &str = crate::host::metered::EDITION;
+const HEAD_UPDATE_TARGET: &str = "embeddinggemma-2:head";
 
 static STARTED_BY_SETUP: AtomicBool = AtomicBool::new(false);
 
@@ -6433,10 +6434,14 @@ impl AgentHost {
     }
 
     fn models_download_to_end(&self, target: &str) -> Result<(), AgentError> {
+        self.models_download_part_to_end(target, target)
+    }
+
+    fn models_download_part_to_end(&self, target: &str, part: &str) -> Result<(), AgentError> {
         let mut last = None;
         let (res, stop) = self.run_agent_download(target, |note, ct| {
             self.models_download(
-                target,
+                part,
                 &mut |p| {
                     note(&p);
                     last = Some(p);
@@ -6564,24 +6569,10 @@ impl AgentHost {
             targets.push(br_contracts::nsfw::FILTER_COMPONENT);
         }
         if states.get("embeddinggemma-2") == Some(&br_fetch::ComponentState::Partial)
-            && let Some(comp) = catalog.component("embeddinggemma-2")
+            && br_contracts::Edition::parse(&live.inference.edition) != br_contracts::Edition::Lite
+            && crate::host::models::head_update(&models_dir, &catalog).is_some()
         {
-            let sel = br_fetch::Selection::load(&models_dir);
-            let comp_dir = models_dir.join("embeddinggemma-2");
-            let wanted: Vec<&str> = comp
-                .files
-                .iter()
-                .filter(|f| sel.wants_file("embeddinggemma-2", f))
-                .map(|f| f.path.as_str())
-                .filter(|p| !comp_dir.join(p).is_file())
-                .collect();
-            let only_head_or_manifest = !wanted.is_empty()
-                && wanted
-                    .iter()
-                    .all(|p| *p == "manifest.json" || p.starts_with("nsfw_head."));
-            if only_head_or_manifest {
-                targets.push("embeddinggemma-2");
-            }
+            targets.push("embeddinggemma-2");
         }
         if targets.is_empty() {
             return true;
@@ -6596,7 +6587,8 @@ impl AgentHost {
         ));
         let mut all_ok = true;
         for id in targets {
-            match self.models_download_to_end(id) {
+            let part = if id == br_contracts::embedding_models::COMPONENT_FULL { HEAD_UPDATE_TARGET } else { id };
+            match self.models_download_part_to_end(id, part) {
                 Ok(()) => AgentLog::info(&format!("models: {id} fetched")),
                 Err(ref e) if stopped_metered(e) => return self.fetch_nsfw_models(),
                 Err(ref e) if stopped_by_user(e) => return true,
@@ -8534,7 +8526,12 @@ impl AgentControl for AgentHost {
         let edition = br_contracts::Edition::parse(&live_settings.inference.edition);
         let lite_edition = edition == br_contracts::Edition::Lite;
         let automatic = target == EDITION_SET_TARGET;
-        let target = if automatic { edition.as_str() } else { target };
+        let head_only = target == HEAD_UPDATE_TARGET;
+        let target = match target {
+            EDITION_SET_TARGET => edition.as_str(),
+            HEAD_UPDATE_TARGET => br_contracts::embedding_models::COMPONENT_FULL,
+            other => other,
+        };
         let not_lite = |id: &str| {
             catalog
                 .component(id)
@@ -8601,7 +8598,20 @@ impl AgentControl for AgentHost {
             worker: Some(&self.supervisor),
         };
         let variants = target.eq_ignore_ascii_case("variants");
-        let mut components = if variants {
+        let head = if head_only { crate::host::models::head_update(&models_dir, &catalog) } else { None };
+        if head_only && head.is_none() {
+            emit(ModelsProgress {
+                phase: "done".to_string(),
+                done_bytes: 0,
+                total_bytes: 0,
+                file: None,
+                error: None,
+            });
+            return Ok(());
+        }
+        let mut components = if let Some(part) = &head {
+            vec![part]
+        } else if variants {
             crate::host::models::variant_components(&models_dir, &catalog, lite_edition)
         } else {
             crate::host::models::resolve_download(&ctx, target)?
@@ -8615,6 +8625,9 @@ impl AgentControl for AgentHost {
         br_fetch::Selection::update(&models_dir, |sel| {
             for c in &components {
                 sel.removed_components.remove(&c.id);
+            }
+            if head_only {
+                return;
             }
             if variants {
                 for c in &components {

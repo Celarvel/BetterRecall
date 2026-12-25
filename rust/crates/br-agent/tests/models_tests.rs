@@ -1581,6 +1581,81 @@ fn fetch_nsfw_models_when_missing() {
 }
 
 #[test]
+fn an_outdated_head_is_fetched_alone_and_the_graphs_stay() {
+    let _why = br_testwhy::why!("R6 Embedding 1.2: a PC with Embedding 1.1 kept the old head for good, because the automatic fetch only looked for missing files, and a missing int8 build would have come along; only the manifest and the head are fetched, and the old ones stay in use offline");
+    let dir = TempDir::new("fetch-head");
+    let manifest = |release: &str, head: &[u8]| {
+        serde_json::to_vec(&serde_json::json!({
+            "id": "Celarvel/BetterRecall-Embedding-1.0",
+            "release": release,
+            "files": [
+                { "file": "nsfw_head.fp32.onnx", "size": head.len(), "sha256": sha256_hex(head) },
+                { "file": "text.fp16.onnx", "size": 4, "sha256": sha256_hex(b"text") },
+            ],
+        }))
+        .unwrap()
+    };
+    let (old, new) = (manifest("1.1", b"head-one"), manifest("1.2", b"head-two"));
+    assert_eq!(old.len(), new.len());
+    let server = LocalHttpServer::start(HashMap::new());
+    let (core, host) = host_with_core(&dir);
+    host.set_catalog_for_test(Some(make_test_catalog(
+        &server.base_url(),
+        vec![Component {
+            id: "embeddinggemma-2".to_string(),
+            sets: vec!["full".to_string(), "minimal".to_string()],
+            bytes: 0,
+            files: vec![
+                catalog_file("manifest.json", &new),
+                catalog_file("nsfw_head.fp32.onnx", b"head-two"),
+                catalog_file("nsfw_head.int8.onnx", b"head-two-int8"),
+                catalog_file("text.fp16.onnx", b"text"),
+                catalog_file("text.int8.onnx", b"text-int8"),
+                catalog_file("tokenizer.model", b"tok"),
+                catalog_file("vision.fp16.onnx", b"vision"),
+                catalog_file("vision.int8.onnx", b"vision-int8"),
+            ],
+        }],
+    )));
+    assert!(
+        core.settings()
+            .try_update(&serde_json::json!({ "privacy": { "nsfwFilter": true } }))
+            .is_none()
+    );
+    let model = DataPaths::models_dir(&dir.path().join("home"), &Default::default()).join("embeddinggemma-2");
+    fs::create_dir_all(&model).unwrap();
+    for (name, data) in [
+        ("manifest.json", old.as_slice()),
+        ("nsfw_head.fp32.onnx", b"head-one"),
+        ("text.fp16.onnx", b"text"),
+        ("tokenizer.model", b"tok"),
+        ("vision.fp16.onnx", b"vision"),
+    ] {
+        fs::write(model.join(name), data).unwrap();
+    }
+
+    assert!(!host.fetch_nsfw_models());
+    assert_eq!(old, fs::read(model.join("manifest.json")).unwrap());
+    assert_eq!(b"head-one".to_vec(), fs::read(model.join("nsfw_head.fp32.onnx")).unwrap());
+
+    server.set_file("/embeddinggemma-2/manifest.json", new.clone());
+    server.set_file("/embeddinggemma-2/nsfw_head.fp32.onnx", b"head-two".to_vec());
+    let before = server.requests().len();
+    assert!(host.fetch_nsfw_models());
+    let asked: Vec<String> = server.requests()[before..].iter().map(|r| r.path.clone()).collect();
+    assert_eq!(
+        vec!["/embeddinggemma-2/nsfw_head.fp32.onnx", "/embeddinggemma-2/manifest.json"],
+        asked
+    );
+    assert_eq!(new, fs::read(model.join("manifest.json")).unwrap());
+    assert_eq!(b"head-two".to_vec(), fs::read(model.join("nsfw_head.fp32.onnx")).unwrap());
+    assert!(!model.join("vision.int8.onnx").exists());
+    assert!(host.fetch_nsfw_models());
+    assert_eq!(before + 2, server.requests().len());
+    host.shutdown();
+}
+
+#[test]
 fn an_automatic_model_download_waits_for_an_unmetered_connection() {
     let _why = br_testwhy::why!("D-7 automatic model downloads ran on a metered connection; they wait, the model list says so, and they go on by themselves");
     let dir = TempDir::new("fetch-metered");
