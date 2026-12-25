@@ -4246,3 +4246,23 @@ fn u1_the_loading_time_of_new_models_is_saved_while_they_load() {
     });
     host.shutdown();
 }
+
+#[test]
+fn u4_only_the_user_can_install_while_the_start_cannot_be_saved() {
+    let _why = br_testwhy::why!("U4 re-check 3: with a state.json that can't be written every installation was refused, also one the user started; his goes on with a warning, automatic and urgent ones wait, because without the saved start they could repeat without end");
+    let u = U4::new("u4-no-state");
+    u.serve_urgent("0.8.1", "0.8.1");
+    let host = u.host("0.8.0");
+    host.update_check(&CancelToken::none()).unwrap();
+    host.update_download(&mut |_| {}, &CancelToken::none()).unwrap();
+    let state = DataPaths::updates_dir(&u.dir.path().join("home")).join("state.json");
+    fs::remove_file(&state).unwrap();
+    fs::create_dir_all(state.join("blocked")).unwrap();
+    assert_eq!(u.step(&host, 0, true, true), AutoStepOutcome::Failed);
+    let away = Utc.with_ymd_and_hms(2026, 12, 25, 12, 0, 0).unwrap();
+    assert!(host.updater().apply_at(away, true).unwrap_err().to_string().contains("could not be saved"));
+    assert_eq!(u.launched(), 0);
+    assert_eq!(host.update_apply().unwrap().state, "applying");
+    assert_eq!(u.launched(), 1);
+    host.shutdown();
+}

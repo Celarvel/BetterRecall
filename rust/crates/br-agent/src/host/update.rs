@@ -1539,14 +1539,14 @@ impl UpdateManager {
             .effective_config()
             .now_override
             .unwrap_or_else(Utc::now);
-        self.apply_at(now, auto_enabled)
+        self.apply_on(now, auto_enabled, true)
     }
 
-    pub fn apply_at(
-        &self,
-        now: DateTime<Utc>,
-        auto_enabled: bool,
-    ) -> Result<UpdateStatus, AgentError> {
+    pub fn apply_at(&self, now: DateTime<Utc>, auto_enabled: bool) -> Result<UpdateStatus, AgentError> {
+        self.apply_on(now, auto_enabled, false)
+    }
+
+    fn apply_on(&self, now: DateTime<Utc>, auto_enabled: bool, by_user: bool) -> Result<UpdateStatus, AgentError> {
         let cfg = self.effective_config();
         let Some(ref v1) = cfg.trust_root else {
             return Err(AgentError::InvalidOperation(NO_KEY_REASON.to_string()));
@@ -1702,7 +1702,12 @@ impl UpdateManager {
             let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
             rt.denied_in_a_row = 0;
             rt.persisted.install_started = Some(InstallStarted { version: downloaded_ver.clone(), at: now });
-            if let Err(e) = save_state(&updates_state_path(&self.home), &rt.persisted) {
+            let saved = save_state(&updates_state_path(&self.home), &rt.persisted);
+            if let Err(e) = &saved
+                && by_user
+            {
+                AgentLog::warn(&format!("update apply: its start could not be saved ({e}); the user asked for it, so it goes on"));
+            } else if let Err(e) = saved {
                 rt.persisted.install_started = None;
                 AgentLog::warn(&format!("update apply refused: its start could not be saved: {e}"));
                 return Err(AgentError::InvalidOperation(format!("The start of the installation could not be saved: {e}")));
