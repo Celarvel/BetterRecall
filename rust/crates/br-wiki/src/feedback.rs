@@ -59,3 +59,35 @@ pub fn feedback_section(query: &str) -> Option<&'static str> {
     }
     started
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trouble_words_lead_to_the_feedback_page_d76() {
+        let _why = br_testwhy::why!("D-76, verified behavior: crash, bug, logs, contact and the like lead straight to the page Diagnostics & feedback in every language of the app, words of other subjects don't");
+        let (page, logs) = (Some("feedback"), Some("feedback#logs-and-diagnostics"));
+        for (typed, to) in [
+            ("crash", page), ("Crashed", page), ("it crashed again", page), ("bug", page), ("error", page), ("broken", page), ("not working", page),
+            ("it doesn\u{2019}t work", page), ("report", page), ("feedback", page), ("contact", page), ("email", page), ("logs", logs), ("log", logs), ("export logs", logs),
+            ("abgestürzt", page), ("Fehler", page), ("Protokolle", logs),
+            ("no funciona", page), ("correo electrónico", page), ("registros", logs),
+            ("ça ne marche pas", page), ("erreur", page), ("journaux", logs),
+            ("não funciona", page), ("erro", page), ("diagnóstico", logs),
+            ("ứng dụng bị văng", page), ("loi", page), ("nhật ký", logs),
+            ("не работает", page), ("ошибка", page), ("журнал", logs),
+            ("アプリがクラッシュする", page), ("エラー", page), ("ログ", logs),
+            ("버그", page), ("오류", page), ("로그", logs),
+            ("闪退", page), ("错误", page), ("日志", logs),
+            ("log in with my face", None), ("hide my email address", None), ("audit log", None), ("replay", None), ("cat", None), ("", None),
+        ] {
+            assert_eq!(to, feedback_section(typed), "{typed}");
+        }
+        for typed in ["crash", "logs", "エラー"] {
+            let hits = crate::find(typed).hits;
+            assert_eq!("feedback", hits[0].page, "{typed}");
+        }
+        assert_eq!("feedback", crate::find("log.level").hits[0].page);
+    }
+}

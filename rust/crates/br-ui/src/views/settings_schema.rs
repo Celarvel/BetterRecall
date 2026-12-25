@@ -3552,6 +3552,50 @@ mod tests {
     }
 
     #[test]
+    fn old_ways_into_diagnostic_and_feedback_still_arrive_d75() {
+        let _why = br_testwhy::why!("D-75, verified behavior: the category Diagnostic & Feedback is gone, and its links, page names and searches still open the log controls, the guide, About and Benchmark");
+        use crate::args::Page;
+        let logs = || Some((Page::Help, Some("feedback#logs-and-diagnostics".to_string())));
+        let feedback = || Some((Page::Help, Some("feedback".to_string())));
+        for (param, to) in [
+            ("log", logs()), ("log.level", logs()), ("feedback", feedback()), ("diagnosticFeedback", feedback()),
+            ("help", Some((Page::Help, None))), ("userGuide", Some((Page::Help, None))), ("about", Some((Page::About, None))),
+            ("update", Some((Page::About, None))), ("bench", Some((Page::Bench, None))),
+        ] {
+            assert_eq!(to, page_of_route(resolve_route(Some(param))), "{param}");
+        }
+        for (link, to) in [
+            ("settings/diagnostic-feedback/log", logs()), ("settings/diagnostic-feedback/log/log.level", logs()), ("settings/diagnostic-feedback", feedback()),
+            ("settings/diagnostic-feedback/bench", Some((Page::Bench, None))), ("settings/inference-performance/bench", Some((Page::Bench, None))),
+            ("settings/diagnostic-feedback/about", Some((Page::About, None))), ("settings/about", Some((Page::About, None))),
+            ("settings/diagnostic-feedback/help", Some((Page::Help, None))), ("settings/user-guide", Some((Page::Help, None))),
+        ] {
+            assert_eq!(to, parse_page_route(link), "{link}");
+        }
+        let place = br_wiki::target("feedback#logs-and-diagnostics").unwrap();
+        assert_eq!("Logs and diagnostics", place.0.sections[place.1].heading);
+        assert_eq!(1, resolve_route(Some("about")).crumbs().len());
+        assert_eq!(2, resolve_route(Some("bench")).crumbs().len());
+        assert_eq!("inferencePerformance", resolve_route(Some("bench")).category().id);
+        assert_eq!("userGuide", resolve_route(Some("log.level")).category().id);
+    }
+
+    #[test]
+    fn trouble_words_open_the_feedback_page_first_d76() {
+        let _why = br_testwhy::why!("D-76, verified behavior: crash, bug, logs and the like give the page Diagnostics & feedback as the first page, below settings that have the word in their name");
+        let en = |q: &str| search_settings_in(q, usize::MAX, &|en| en).into_iter().map(|h| h.route).collect::<Vec<_>>();
+        for q in ["crash", "bug", "broken", "not working", "contact", "email", "feedback", "report"] {
+            let hits = en(q);
+            let first_page = hits.iter().find(|r| matches!(r, SettingsRoute::Sub(_)));
+            assert_eq!(Some(&SettingsRoute::Sub("feedback")), first_page, "{q}");
+            assert_eq!(1, hits.iter().filter(|r| **r == SettingsRoute::Sub("feedback")).count(), "{q}");
+        }
+        assert_eq!(SettingsRoute::Setting { sub: "log", key: "log.level" }, en("log")[0]);
+        assert_eq!(Some(&SettingsRoute::Sub("log")), en("logs").first());
+        assert!(!en("replay").contains(&SettingsRoute::Sub("feedback")));
+    }
+
+    #[test]
     fn every_category_and_sub_label_translated() {
         let _why = br_testwhy::why!("documented: all 9 non-English UI locale catalogs must translate every Settings category, subcategory and description (agents.md 3.12)");
         let same_word = ["Audio", "Benchmark", "Keyframes", "Notifications", "Recall Gate"];

@@ -413,7 +413,7 @@ pub fn find(query: &str) -> WikiSearch {
         return WikiSearch::default();
     }
     let several = words.len() > 1;
-    let feedback = feedback_section(&query).and_then(|section| target(section)).map(|(page, section)| (page.id, section));
+    let feedback = feedback_section(&query).and_then(target).map(|(page, section)| (page.id, section));
     let mut found: Vec<(Vec<u32>, WikiHit)> = Vec::new();
     for page in pages() {
         let title = page.title.to_lowercase();
@@ -613,5 +613,29 @@ mod tests {
         assert_eq!(("one-thing", "Eine Sache", "B"), (&*local.sections[1].anchor, &*local.sections[1].heading, &*local.sections[1].body));
         assert!(translate(&english, head).is_none());
         assert_eq!("shortcuts", page_in("shortcuts", "xx").expect("English instead").id);
+    }
+
+    #[test]
+    fn controls_have_steps_for_everybody_else_d76() {
+        let _why = br_testwhy::why!("D-76, verified behavior: the live controls of a guide page replace only the steps below their line, every other reader gets the steps and never the name of a control");
+        use markdown::{CONTROLS, Part, parts};
+        let text = "Before\n\n<!-- controls: log-level, logs -->\n1. Open it\n2. Read it\n\nAfter\n";
+        assert_eq!(vec![Part::Text("Before".into()), Part::Controls(vec!["log-level", "logs"]), Part::Text("After".into())], parts(text));
+        assert_eq!("Before Open it Read it After", plain(&blocks(text)));
+        let unknown = text.replace("logs", "nothing");
+        assert!(parts(&unknown).iter().all(|p| matches!(p, Part::Text(_))));
+        let mut used = Vec::new();
+        for s in pages().iter().flat_map(|p| &p.sections) {
+            for part in parts(&s.body) {
+                match part {
+                    Part::Controls(names) => used.extend(names),
+                    Part::Text(text) => assert!(!text.contains("<!--"), "{text}"),
+                }
+            }
+        }
+        assert_eq!(CONTROLS, used);
+        let shown = ascii::page_text(page("feedback").unwrap(), None, 80);
+        assert!(!shown.contains("<!--") && shown.contains("Not public: br-feedback@celarvel.com\n") && !shown.contains("mailto"), "{shown}");
+        assert!(ai::answer(Some("feedback"), None, None).unwrap().contains("the user does them"));
     }
 }
