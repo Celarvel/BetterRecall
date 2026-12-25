@@ -83,6 +83,8 @@ pub enum MotionArg {
     Limited,
 }
 
+pub const BACKUP_STATES: [&str; 7] = ["new", "on", "running", "failed", "restoring", "restored", "not-restored"];
+
 #[derive(Debug, Clone)]
 pub struct LaunchArgs {
     pub mock: bool,
@@ -416,10 +418,10 @@ impl LaunchArgs {
                 "--mock-backup" => {
                     args.mock = true;
                     let val = next_value("--mock-backup", &mut it)?;
-                    if !crate::mock::agent::BACKUP_STATES.contains(&val.as_str()) {
+                    if !BACKUP_STATES.contains(&val.as_str()) {
                         return Err(format!(
                             "--mock-backup expects one of {} (got '{val}')",
-                            crate::mock::agent::BACKUP_STATES.join(", ")
+                            BACKUP_STATES.join(", ")
                         ));
                     }
                     args.mock_backup = Some(val);

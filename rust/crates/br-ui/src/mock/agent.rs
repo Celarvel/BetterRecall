@@ -3990,8 +3990,6 @@ fn mock_replay_text(st: &MockState) -> Option<br_contracts::ReplayTextStatus> {
 }
 
 const MOCK_DAY_MS: i64 = 24 * 60 * 60 * 1000;
-pub const BACKUP_STATES: [&str; 7] = ["new", "on", "running", "failed", "restoring", "restored", "not-restored"];
-
 fn mock_backup(state: &str) -> br_contracts::backup::BackupStatus {
     use br_contracts::backup::{
         BackupFailed, BackupMade, BackupPhase, BackupRunning, BackupStatus, RestorePhase, RestoreState,
