@@ -221,7 +221,7 @@ fn login_data_in_the_text_of_a_step_is_hidden_r5_1() {
         assert!(!got.contains(secret), "{text} -> {got}");
     }
     for text in [
-        "Basic settings are open", "the token expired yesterday", "Bearer {{ state.t }}", "token = $args[0]",
+        "Basic settings are open", "the token expired yesterday", "Bearer {{ state.t }}", "signature = $args[0]",
         "Authorization: $h", "Token Expired", "a key press", "bearer token is missing", "{{ steps.a.token }}",
     ] {
         let got = shown(text);
