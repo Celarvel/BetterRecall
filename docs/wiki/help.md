@@ -9,6 +9,8 @@ related: troubleshooting, first-start
 ---
 The user guide is part of BetterRecall. It works without internet and while your history is locked.
 
+- The contents on the left list all pages. The open page shows its headings there; select one to go to it. In a narrow window the contents are behind the "Contents" button.
+- In the contents, the arrow keys move and open or close a branch, Home and End go to the first and last row, and Enter opens the page. Typing letters starts a search.
 - Type in the search box to look through all pages. The names of settings work too, also in your language.
 - "Learn more" at the top of a page or of a group of settings opens the page about it.
 - "Set up BetterRecall again" shows the guide from the first start again.
