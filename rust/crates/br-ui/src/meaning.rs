@@ -245,7 +245,7 @@ impl MeaningBox {
                 if sent.chars().count() < MIN_CHARS || index().is_none() {
                     return None;
                 }
-                agent.embed_words(&sent).ok().map(|r| (r.ready, near(&r.vector)))
+                agent.embed_words(&sent).ok().map(|r| (r.ready && !r.vector.is_empty(), near(&r.vector)))
             })
             .await;
         weak.update(cx, |this, cx| {
