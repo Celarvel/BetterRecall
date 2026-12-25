@@ -17,7 +17,7 @@ use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{
     FluentButton, FluentInfoBar, FluentSettingsCard, InfoBarSeverity, fluent_card, flyout_shadows, focus_visual_shadows,
-    focus_visual_shadows_inset, keyed_focus_handle, page_scroll, render_fluent_text_box, scroll_dialog,
+    focus_visual_shadows_inset, keyed_focus_handle, measure_text_px, page_scroll, render_fluent_text_box, scroll_dialog,
 };
 use crate::fluent::icons::{
     BACK, CHECKMARK_GLYPH, CHEVRON_RIGHT, CODE_PROMPT, COPY, DISMISS, DOCUMENT, DOWNLOAD, GLOBAL_NAV, HELP, HOME, INFO,
@@ -106,9 +106,11 @@ pub struct HelpView {
     turn_dx: f32,
     tree: TreeState,
     tree_scroll: ScrollHandle,
+    tree_width: f32,
     tree_focus: FocusHandle,
     cursor: Option<Key>,
     reveal: bool,
+    wide: bool,
     drawer: bool,
     drawer_move: Tween,
     focus: FocusHandle,
@@ -132,6 +134,7 @@ fn page_glyph(page: &WikiPage) -> &'static str {
         "Speed and models" => LIGHTNING,
         "AI" => ROBOT,
         "Recall Gate" => CODE_PROMPT,
+        "Help" => HELP,
         _ => HELP,
     }
 }
@@ -208,9 +211,11 @@ impl HelpView {
             turn_dx: 0.0,
             tree: TreeState::default(),
             tree_scroll: ScrollHandle::new(),
+            tree_width: TREE_WIDTH,
             tree_focus: cx.focus_handle().tab_stop(true),
             cursor: None,
             reveal: false,
+            wide: true,
             drawer: false,
             drawer_move: Tween::new(0.0, motion::NORMAL),
             focus: cx.focus_handle(),
@@ -229,6 +234,8 @@ impl HelpView {
         };
         self.query.update(cx, |i, cx| i.set_value(query, window, cx));
         self.place = Place::Contents;
+        self.cursor = None;
+        self.scroll_to(Spot::Top(0.0));
         self.typed(cx);
         match wiki::target(&param) {
             Some((page, section)) => self.go(Place::Page(page), section, cx),
@@ -490,6 +497,10 @@ impl HelpView {
             "down" => {
                 let rows = self.tree.rows(&self.branches());
                 self.cursor = self.cursor.or_else(|| rows.first().map(|r| r.key));
+                if !self.wide {
+                    self.drawer = true;
+                }
+                self.reveal = true;
                 window.focus(&self.tree_focus, cx);
             }
             "escape" if self.searching(cx) => {
@@ -545,7 +556,7 @@ impl HelpView {
             })
     }
 
-    fn render_row(&self, row: &TreeRow, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(&self, row: &TreeRow, t: &FluentTheme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let key = row.key;
         let (rest, fg) = if row.active {
             (t.nav_item_selected_bg, if t.is_high_contrast() { t.nav_item_selected_fg } else { t.accent_text_primary })
@@ -557,6 +568,10 @@ impl HelpView {
         };
         let (rest, hover, press) = (t.fill(rest, fg), t.fill(t.nav_item_hover_bg, fg), t.fill(t.nav_item_pressed_bg, fg));
         let strong = row.active || matches!(key, Key::Group(_));
+        let room = self.tree_width - 16.0 - 12.0 - 12.0 * row.level as f32 - 6.0 - if row.branch { 30.0 } else { 0.0 };
+        let weight = if strong { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::NORMAL };
+        let cut = measure_text_px(&row.text, weight, window) > room;
+        let tip = row.text.clone();
         let text = if strong { body_strong(row.text.clone()) } else { body(row.text.clone()) };
         h_flex()
             .id(SharedString::from(format!("help-tree-{key:?}")))
@@ -582,6 +597,7 @@ impl HelpView {
             .hover(move |s| s.painted(hover))
             .active(move |s| s.painted(press))
             .when(row.ring, |d| d.shadow(focus_visual_shadows_inset(t)))
+            .when(cut, |d| d.tooltip(move |_, cx| cx.new(|_| FullName(tip.clone())).into()))
             .on_click(cx.listener(move |this, _, window, cx| this.use_row(key, window, cx)))
             .when(row.marked, |d| {
                 d.child(
@@ -617,7 +633,7 @@ impl HelpView {
             .into_any_element()
     }
 
-    fn render_branches(&mut self, list: &[Branch], level: usize, look: &TreeLook, cx: &mut Context<Self>) -> (Vec<AnyElement>, f32, bool) {
+    fn render_branches(&mut self, list: &[Branch], level: usize, look: &TreeLook, window: &Window, cx: &mut Context<Self>) -> (Vec<AnyElement>, f32, bool) {
         let mut out = Vec::new();
         let (mut height, mut moving) = (0.0, false);
         for (i, b) in list.iter().enumerate() {
@@ -643,10 +659,10 @@ impl HelpView {
                 cursor: self.cursor.or(look.active) == Some(b.key),
                 ring: look.ring && self.cursor.or(look.active) == Some(b.key),
             };
-            out.push(self.render_row(&row, &look.t, cx));
+            out.push(self.render_row(&row, &look.t, window, cx));
             height += ROW_H;
             if part > 0.0 {
-                let (inner, inner_height, inner_moving) = self.render_branches(&b.children, level + 1, look, cx);
+                let (inner, inner_height, inner_moving) = self.render_branches(&b.children, level + 1, look, window, cx);
                 moving |= inner_moving;
                 height += part * inner_height;
                 out.push(
@@ -674,7 +690,7 @@ impl HelpView {
             marked: page.zip(marked).map(|(p, i)| Key::Heading(p.id, i)),
             ring: self.tree_focus.is_focused(window) && window.last_input_was_keyboard(),
         };
-        let (rows, height, moving) = self.render_branches(&list, 0, &look, cx);
+        let (rows, height, moving) = self.render_branches(&list, 0, &look, window, cx);
         if moving {
             window.request_animation_frame();
         } else if self.reveal {
@@ -783,15 +799,15 @@ impl HelpView {
         let line = |d: Div| d.w_full().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis();
         self.page_card(h_flex().id(("help-page", page.order as usize)), page, page.title.to_string(), t, window, cx)
             .aria_description(page.summary)
-            .items_center()
+            .items_start()
             .gap(px(16.0))
-            .child(div().flex_none().child(glyph_icon(page_glyph(page), 20.0)))
+            .child(div().flex_none().pt(px(8.0)).child(glyph_icon(page_glyph(page), 20.0)))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .child(line(body_strong(page.title)))
-                    .child(line(caption(page.summary)).text_in_fill(t, t.text_secondary)),
+                    .child(caption(page.summary).w_full().min_w_0().line_clamp(2).text_ellipsis().text_in_fill(t, t.text_secondary)),
             )
             .into_any_element()
     }
@@ -810,7 +826,7 @@ impl HelpView {
         for (g, group) in br_wiki::groups().iter().enumerate() {
             let mut rows = Vec::new();
             for pages in group.pages.chunks(per_row) {
-                let mut row = h_flex().w_full().gap(px(8.0));
+                let mut row = h_flex().w_full().items_stretch().gap(px(8.0));
                 for page in pages {
                     row = row.child(self.contents_card(page, t, window, cx));
                 }
@@ -1074,6 +1090,25 @@ impl HelpView {
     }
 }
 
+struct FullName(SharedString);
+
+impl Render for FullName {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        div()
+            .max_w(px(320.0))
+            .px(px(9.0))
+            .py(px(6.0))
+            .rounded(px(4.0))
+            .bg(t.solid_bg_quarternary)
+            .border_1()
+            .border_color(t.surface_stroke_flyout)
+            .shadow(flyout_shadows(&t))
+            .font(crate::i18n::ui_font())
+            .child(caption(self.0.clone()).text_color(t.text_primary))
+    }
+}
+
 struct TreeLook {
     t: FluentTheme,
     now: Instant,
@@ -1108,6 +1143,8 @@ impl Render for HelpView {
         }
         let width = crate::views::settings::settings_page_width(f32::from(window.viewport_size().width).max(360.0));
         let wide = width >= TREE_MIN_PAGE;
+        self.wide = wide;
+        self.tree_width = if wide { TREE_WIDTH } else { TREE_WIDTH.min(width - 40.0) } - 1.0;
         if wide {
             self.drawer = false;
             self.drawer_move = Tween::new(0.0, motion::NORMAL);

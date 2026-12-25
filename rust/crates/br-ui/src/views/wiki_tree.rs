@@ -42,14 +42,23 @@ pub enum Step {
 
 fn headings(page: &'static WikiPage, keep: &dyn Fn(usize) -> bool) -> Vec<Branch> {
     let mut out: Vec<Branch> = Vec::new();
+    let mut above = None;
     for (i, s) in page.sections.iter().enumerate().skip(1) {
+        let new = |i| Branch { key: Key::Heading(page.id, i), children: Vec::new() };
+        if s.level <= 2 {
+            above = Some(i);
+        }
         if !keep(i) {
             continue;
         }
-        let branch = Branch { key: Key::Heading(page.id, i), children: Vec::new() };
-        match out.last_mut().filter(|_| s.level > 2) {
-            Some(above) => above.children.push(branch),
-            None => out.push(branch),
+        match above.filter(|_| s.level > 2) {
+            Some(parent) => {
+                if out.last().is_none_or(|b| b.key != Key::Heading(page.id, parent)) {
+                    out.push(new(parent));
+                }
+                out.last_mut().unwrap().children.push(new(i));
+            }
+            None => out.push(new(i)),
         }
     }
     out
@@ -77,6 +86,7 @@ pub fn branches(hits: Option<&[WikiHit]>) -> Vec<Branch> {
 #[derive(Debug, Default)]
 pub struct TreeState {
     open: HashSet<Key>,
+    shut: HashSet<Key>,
     followed: Option<Key>,
     moves: HashMap<Key, Tween>,
     pub all_open: bool,
@@ -84,10 +94,14 @@ pub struct TreeState {
 
 impl TreeState {
     pub fn is_open(&self, key: Key) -> bool {
-        self.all_open || self.open.contains(&key)
+        if self.all_open { !self.shut.contains(&key) } else { self.open.contains(&key) }
     }
 
     pub fn set_open(&mut self, key: Key, open: bool) {
+        if self.all_open {
+            if open { self.shut.remove(&key) } else { self.shut.insert(key) };
+            return;
+        }
         if open {
             self.open.insert(key);
         } else {
@@ -116,6 +130,7 @@ impl TreeState {
 
     pub fn filter(&mut self, on: bool) {
         self.all_open = on;
+        self.shut.clear();
         self.moves.clear();
     }
 
@@ -183,6 +198,25 @@ mod tests {
         t.follow(first);
         t.follow(second);
         assert!(t.is_open(Key::Page("shortcuts")), "opened by hand");
+    }
+
+    #[test]
+    fn a_search_keeps_the_heading_above_and_closes_at_once_u7() {
+        let _why = br_testwhy::why!("U7 review 8: a found ### heading hung below the wrong ## heading, and a branch closed during a search closed only after it");
+        let page = page("gate-code").unwrap();
+        let (low, high) = (page.section("actions").unwrap(), page.section("steps").unwrap());
+        let hit = |section| WikiHit { page: page.id, section, title: String::new(), text: String::new(), score: 1 };
+        let list = branches(Some(&[hit(1), hit(low)]));
+        let heads = &list[0].children[0].children;
+        assert_eq!(vec![Key::Heading(page.id, 1), Key::Heading(page.id, high)], heads.iter().map(|b| b.key).collect::<Vec<_>>());
+        assert_eq!(Key::Heading(page.id, low), heads[1].children[0].key);
+        let mut t = TreeState::default();
+        t.set_open(list[0].key, true);
+        t.filter(true);
+        t.set_open(list[0].key, false);
+        assert_eq!(1, t.rows(&list).len());
+        t.filter(false);
+        assert!(t.is_open(list[0].key), "as before the search");
     }
 
     #[test]
