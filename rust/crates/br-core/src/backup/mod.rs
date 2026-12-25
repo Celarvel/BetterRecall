@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use br_contracts::backup::BACKUP_EXTENSION;
 use br_contracts::{DataPaths, Settings};
 use chrono::{DateTime, Local, Utc};
 use thiserror::Error;
@@ -261,8 +262,11 @@ impl Partial<'_> {
     fn delete(&self) {
         match at_target(|| fs::remove_file(&self.path)) {
             Ok(()) => ExportJournal::forget(Some(self.home), &self.path),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => ExportJournal::forget(Some(self.home), &self.path),
-            Err(e) => Log::warn_err("backup: the unfinished file could not be deleted, tried again at the next start", &e.to_string()),
+            // PRIVACY: with the drive gone the file is not found either, but it is still there. It stays listed until its folder is back.
+            Err(e) if e.kind() == io::ErrorKind::NotFound && at_target(|| self.path.parent().is_some_and(Path::is_dir)) => {
+                ExportJournal::forget(Some(self.home), &self.path);
+            }
+            Err(e) => Log::warn_err("backup: the unfinished file could not be deleted, tried again before the next backup and at the next start", &e.to_string()),
         }
     }
 }
@@ -315,6 +319,7 @@ fn create_inner(
     if !at_target(|| job.folder.is_dir()) {
         return Err(BackupError::FolderMissing);
     }
+    at_target(|| ExportJournal::sweep_in(job.home, job.folder, &format!(".{BACKUP_EXTENSION}.partial")));
     let snap = job.store.snapshot()?;
     let user_deleted = snap.user_deleted();
     let ends = || if user_deleted() { Err(BackupError::HistoryChanged) } else if stop() { Err(BackupError::Cancelled) } else { Ok(()) };
@@ -415,4 +420,36 @@ pub fn check(
         }
     }
     r.finish()
+}
+
+#[cfg(test)]
+mod partial_tests {
+    use super::*;
+
+    #[test]
+    fn an_unfinished_backup_on_a_drive_that_left_goes_before_the_next_one() {
+        let _why = br_testwhy::why!("Optiplex F2 of 0.8.0: with the drive gone the unfinished file was not found and taken from the list as deleted, so 180 MB stayed on it for ever; it stays listed and goes with the next backup or start");
+        let root = PathBuf::from(std::env::var("BR_TEST_TMP").unwrap_or_else(|_| std::env::temp_dir().display().to_string())).join(format!("partial-{}", std::process::id()));
+        let (home, folder) = (root.join("home"), root.join("drive"));
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("BetterRecall 2026-01-02 030405.brarchive.partial");
+        let others = ["BetterRecall 2026-01-02 030405.brarchive", "BetterRecall 2026-01-03 030405.brarchive.partial", "clip.mp4.partial"];
+        ExportJournal::add(Some(&home), &path);
+        ExportJournal::add(Some(&home), &folder.join(others[2]));
+        fs::remove_dir(&folder).unwrap();
+        drop(Partial { home: &home, path: path.clone() });
+
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(&path, "unfinished").unwrap();
+        for o in others {
+            fs::write(folder.join(o), "not ours to delete").unwrap();
+        }
+        let ending = format!(".{BACKUP_EXTENSION}.partial");
+        assert_eq!(0, ExportJournal::sweep_in(&home, &root, &ending), "only the folder of this backup");
+        assert_eq!(1, ExportJournal::sweep_in(&home, &folder, &ending));
+        assert!(!path.exists());
+        assert!(others.iter().all(|o| folder.join(o).exists()), "a finished backup, one of another BetterRecall and a running export stay");
+        fs::remove_dir_all(&root).unwrap();
+    }
 }

@@ -3225,6 +3225,7 @@ impl AgentHost {
         let stored = s;
         let ctx = self.core.settings().perf_context();
         let s = self.core.settings().effective_of(&stored);
+        let bench = self.current_bench();
         let (old, stricter) = {
             let mut snap = self
                 .settings_snapshot
@@ -3238,7 +3239,6 @@ impl AgentHost {
             (std::mem::replace(&mut *snap, s.clone()), stricter)
         };
         // PRIVACY: the worker has the filter's strength from its start, so its restart is asked for before anything else reads the new settings; a check that starts now waits for the new worker.
-        let bench = self.current_bench();
         if let Some(key) = WorkerSettingsDiff::changed_with_bench(&old, &s, bench.as_ref()) {
             self.supervisor.request_restart_drain(key);
         }

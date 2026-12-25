@@ -174,6 +174,7 @@ pub struct MainShell {
     gate_main: Entity<crate::views::gate_main::GateMainView>,
     onboarding_view: Entity<OnboardingView>,
     whats_new_checked: bool,
+    backup_failed: bool,
     release_window_due: bool,
     donate_open: bool,
     dev_machine_flag: Arc<dyn crate::platform::dev_mode::DevModeMachineFlag>,
@@ -466,6 +467,7 @@ impl MainShell {
             |this, _, ev: &OnboardingEvent, window, cx| match ev {
                 OnboardingEvent::Done(page, param) => {
                     this.show_intro_wizard = false;
+                    this.whats_new_checked = true;
                     this.navigate(*page, param.clone(), window, cx);
                     window.focus(&this.focus_handle, cx);
                     this.maybe_show_donate(true, window, cx);
@@ -671,6 +673,7 @@ impl MainShell {
             gate_main,
             onboarding_view,
             whats_new_checked: false,
+            backup_failed: false,
             release_window_due: false,
             donate_open: args.mock_dialog,
             dev_machine_flag,
@@ -832,6 +835,10 @@ impl MainShell {
             self.chat_view.update(cx, |v, cx| v.on_pictures_changed(cx));
         }
         self.last_reindex = now;
+        let failed = self.agent.status().fallbacks.iter().any(|f| f.component == "backup-failed");
+        if std::mem::replace(&mut self.backup_failed, failed) != failed {
+            self.settings_view.update(cx, |v, cx| v.reload_backup(cx));
+        }
         self.refresh_bypass(cx);
         self.on_bench_changed(window, cx);
         self.refresh_gate_callers(cx);
@@ -1303,7 +1310,7 @@ impl MainShell {
     }
 
     pub fn maybe_show_whats_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.whats_new_checked || self.show_intro_wizard {
+        if self.whats_new_checked || self.show_intro_wizard || self.active_page == Page::Consent {
             return;
         }
         let s = self.agent.settings();
@@ -3561,7 +3568,7 @@ pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningB
                 "whisper-off" => tr("The speech model keeps failing to load, so audio is not turned into text. BetterRecall keeps trying.").to_string(),
                 "integration-webhook" => tr("A Recall Gate webhook keeps failing, so its events are not delivered. This goes away by itself when a webhook is delivered again.").to_string(),
                 "integration-home-assistant" => tr("Calls to Home Assistant keep failing, so Recall Gate rules cannot control it. This goes away by itself when a call works again.").to_string(),
-                "backup-failed" => tr("The automatic backup was not made. Settings > Backup shows why. This goes away by itself when a backup works again.").to_string(),
+                "backup-failed" => tr("Settings > Backup shows why. This goes away by itself when a backup works again.").to_string(),
                 "no-unlock-password" if f.fallback == "asked" => tr("This PC has no unlock password. The one from the backup was not taken over. The backup asked for a password to unlock BetterRecall; this PC does not.").to_string(),
                 "no-unlock-password" => tr("This PC has no unlock password. The one from the backup was not taken over.").to_string(),
                 "recovery-code" if f.fallback == "gone" => tr("The recovery code from before the restore no longer works, and the backup had none. Create a new one.").to_string(),
@@ -3943,6 +3950,16 @@ fn bench_question_shown(asks: bool, locked: bool, other_dialog: bool) -> bool {
 #[cfg(test)]
 mod warning_banner_tests {
     use super::*;
+
+    #[test]
+    fn a_banner_does_not_say_its_title_again_in_the_text() {
+        let _why = br_testwhy::why!("Optiplex 5 of 0.8.0: the banners of a restore and of a failed backup said the same sentence as title and as text");
+        for id in ["backup-failed", "restored-rules", "recovery-code", "restore-unread", "no-unlock-password"] {
+            let f = br_contracts::ActiveFallback { id: id.to_string(), component: id.to_string(), fallback: String::new(), device: None, failures: 1, since_unix_ms: 0 };
+            let b = fallback_banners(&[f]).remove(0);
+            assert!(!b.message.starts_with(b.title.trim_end_matches('.')), "{id}: {} / {}", b.title, b.message);
+        }
+    }
 
     #[test]
     fn text_recognition_off_has_its_own_banner_m7() {
