@@ -624,6 +624,7 @@ fn main() {
                             PipeUiEvent::StatusChanged => {
                                 launcher.with(cx, |v, window, cx| v.on_status_changed(window, cx));
                                 main_win.with(cx, |s, window, cx| s.on_status_changed(window, cx));
+                                follow_update_offer(&agent_ev, cx);
                             }
                             PipeUiEvent::StoreRetry => {
                                 cx.update(crate::views::gate_editor::on_store_retry);
@@ -633,6 +634,7 @@ fn main() {
                             PipeUiEvent::ConnectionChanged => {
                                 launcher.with(cx, |v, _, cx| v.on_connection_changed(cx));
                                 main_win.with(cx, |s, _, cx| s.on_connection_changed(cx));
+                                follow_update_offer(&agent_ev, cx);
                             }
                             PipeUiEvent::Reconnected => {
                                 cx.update(crate::views::gate_editor::on_reconnected);
@@ -706,6 +708,30 @@ fn main() {
                 .detach();
             }
         });
+}
+
+const UPDATE_DOT_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+
+fn follow_update_offer(agent: &Arc<dyn AgentApi>, cx: &gpui::AsyncApp) {
+    thread_local! {
+        static FOLLOWS: Cell<bool> = const { Cell::new(false) };
+    }
+    if agent.status().update_offer.is_none() || FOLLOWS.replace(true) {
+        return;
+    }
+    let agent = agent.clone();
+    cx.spawn(async move |cx| {
+        loop {
+            let is_offered = agent.status().update_offer.is_some();
+            platform::update_dot::apply(is_offered, i18n::tr("Update available"));
+            if !is_offered {
+                break;
+            }
+            cx.background_executor().timer(UPDATE_DOT_EVERY).await;
+        }
+        FOLLOWS.set(false);
+    })
+    .detach();
 }
 
 fn spawn_usage_thread() {

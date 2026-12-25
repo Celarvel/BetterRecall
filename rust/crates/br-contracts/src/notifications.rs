@@ -25,6 +25,7 @@ pub enum Notification {
     SecurityUpdate,
     BypassHint,
     ModelUpdate,
+    UpdateAvailable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +56,7 @@ pub const NOTIFICATIONS: &[NotificationDef] = &[
     n(Notification::SecurityUpdate, "securityUpdate"),
     n(Notification::BypassHint, "bypassHint"),
     n(Notification::ModelUpdate, "modelUpdate"),
+    n(Notification::UpdateAvailable, "updateAvailable"),
 ];
 
 impl Notification {
@@ -166,7 +168,8 @@ mod tests {
             | Notification::DeveloperMode
             | Notification::SecurityUpdate
             | Notification::BypassHint
-            | Notification::ModelUpdate => NOTIFICATIONS.iter().filter(|d| d.kind == n).count() == 1,
+            | Notification::ModelUpdate
+            | Notification::UpdateAvailable => NOTIFICATIONS.iter().filter(|d| d.kind == n).count() == 1,
         }
     }
 

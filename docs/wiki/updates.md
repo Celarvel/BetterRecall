@@ -16,6 +16,12 @@ When automatic updates are off, BetterRecall goes to GitHub only when you select
 
 On a metered connection the automatic download waits. An update that replaces a withdrawn signing key does not wait, and a notification tells you.
 
+## How you see an update
+
+While a new version is waiting, the main window shows a banner on every page, and the icons in the notification area and on the taskbar have a small yellow dot. Windows shows one notification after each start of BetterRecall. Close the banner to hide it until the next version or the next start.
+
+If BetterRecall is pinned to the taskbar, Windows draws the dot at the bottom right of the icon. The taskbar has a dot only while the window is open.
+
 ## New AI models
 
 If a new version has new AI models, BetterRecall downloads them together with the update, before it installs. An automatic update first shows a notification with both sizes. Only changed files of models you have are downloaded. The old models keep working until the new ones replace them.

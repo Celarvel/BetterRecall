@@ -86,7 +86,7 @@ pub use models::{
     RecoveryStatus, ReindexStatus, RemovedEvent, ReplayClip, ReplayTextReason, ReplayTextStatus,
     SearchBench, SearchHit, SearchMode, SearchRequest,
     SearchResponse, StorageUse, StoreStats, ThumbData, TokenBench, TranscribeResult,
-    TranscriptSegment, UnlockReply, UpdateProgress, UpdateStatus, VersionReply, WorkerHello,
+    TranscriptSegment, UnlockReply, UpdateOffer, UpdateProgress, UpdateStatus, VersionReply, WorkerHello,
     WorkerRequest, WorkerResponse,
 };
 pub use ner_models::*;

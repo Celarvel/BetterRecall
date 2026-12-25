@@ -18,7 +18,7 @@ use br_contracts::{
     AgentStatus, AudioState, BenchReport, BenchResult, CaptureDrops, CaptureMeta, DataPaths,
     Hotkey, HotkeySettings, InstallLayout, ModelsList, ModelsProgress, OsIntegrityState, PerfMode,
     PipeNames, PrivacySettings, PurgeNotice, PurgeScope, QueueState, ReplayClip,
-    ReplayTextStatus, Settings, StorageSettings, StoreStats, UpdateProgress, UpdateStatus,
+    ReplayTextStatus, Settings, StorageSettings, StoreStats, UpdateOffer, UpdateProgress, UpdateStatus,
 };
 use br_contracts::notifications::{Notification, NotifyDecision};
 use br_core::{
@@ -460,6 +460,7 @@ pub struct AgentHost {
     store_open_done: Mutex<Weak<EncryptedStore>>,
     privacy_guard_notice: Mutex<Option<(bool, Vec<String>)>>,
     bypass_notice_shown: AtomicBool,
+    update_notice: Mutex<UpdateNotice>,
     bypass_balloon: AtomicBool,
     names_ignore_over: AtomicBool,
     setup_lowered: AtomicBool,
@@ -977,6 +978,7 @@ impl AgentHost {
             store_open_done: Mutex::new(Weak::new()),
             privacy_guard_notice: Mutex::new(None),
             bypass_notice_shown: AtomicBool::new(false),
+            update_notice: Mutex::new(UpdateNotice::default()),
             bypass_balloon: AtomicBool::new(false),
             names_ignore_over: AtomicBool::new(false),
             setup_lowered: AtomicBool::new(false),
@@ -4891,6 +4893,8 @@ impl AgentHost {
         self.gate_tick(&s, store_open);
         self.bypass_tick();
         self.names_ignore_tick();
+        let offer = self.updater.offer();
+        self.update_notice_tick(offer.as_ref());
         self.raise_status(false);
         let check_lock = self.connect_checks_left.load(Ordering::Acquire) != 0;
         if let Some(win) = self
@@ -4915,9 +4919,61 @@ impl AgentHost {
                     }
                 });
             }
-            if let Some(tip) = self.status_tip() {
-                let win_cb = win.clone();
-                win.invoke(move || win_cb.update_tip(&tip));
+            let tip = self.status_tip();
+            let win_cb = win.clone();
+            win.invoke(move || {
+                win_cb.set_update_dot(offer.is_some());
+                if let Some(tip) = tip {
+                    win_cb.update_tip(&tip);
+                }
+            });
+        }
+    }
+
+    fn update_notice_tick(&self, offer: Option<&UpdateOffer>) {
+        let page = balloon_click_page_for(Notification::UpdateAvailable);
+        self.update_notice_tick_with(offer, &Self::fullscreen_now, &|title, body| self.say_balloon(title, body, page));
+    }
+
+    #[doc(hidden)]
+    pub fn update_notice_tick_with(
+        &self,
+        offer: Option<&UpdateOffer>,
+        fullscreen: &dyn Fn() -> bool,
+        show: &dyn Fn(&str, &str) -> bool,
+    ) {
+        let version = offer.map(|o| o.version.clone());
+        let is_due = {
+            let mut st = self.update_notice.lock().unwrap_or_else(|e| e.into_inner());
+            let is_same = st.seen == version;
+            st.seen = version;
+            is_same && !st.is_told
+        };
+        let Some(offer) = offer.filter(|_| is_due && !self.updater.is_loading() && self.is_first_run_done()) else {
+            return;
+        };
+        let told = self.told(Notification::UpdateAvailable, fullscreen, &|| {
+            show("Update available", &format!("BetterRecall {} is available. Click to open the update page.", offer.version))
+        });
+        if told {
+            self.update_notice.lock().unwrap_or_else(|e| e.into_inner()).is_told = true;
+        }
+    }
+
+    fn told(&self, kind: Notification, fullscreen: &dyn Fn() -> bool, show: &dyn Fn() -> bool) -> bool {
+        let ns = self.settings().notifications;
+        match br_contracts::notifications::decide_for(&ns, kind, ns.quiet_fullscreen && ns.is_on(kind) && fullscreen()) {
+            NotifyDecision::Muted => {
+                AgentLog::info(&format!("notification muted: {}", kind.id()));
+                true
+            }
+            NotifyDecision::Held => false,
+            NotifyDecision::Show => {
+                let is_shown = show();
+                if is_shown {
+                    self.update_notice.lock().unwrap_or_else(|e| e.into_inner()).is_told = true;
+                }
+                is_shown
             }
         }
     }
@@ -5023,9 +5079,10 @@ impl AgentHost {
             return None;
         }
         let bypass = bypass_until(&self.bypass_ends(), Local::now());
+        let name = if self.updater.offer().is_some() { "BetterRecall (update available)" } else { "BetterRecall" };
         Some(match bypass {
-            Some(until) => format!("BetterRecall: {until}. {}", self.status_line()),
-            None => format!("BetterRecall: {}", self.status_line()),
+            Some(until) => format!("{name}: {until}. {}", self.status_line()),
+            None => format!("{name}: {}", self.status_line()),
         })
     }
 
@@ -5187,7 +5244,7 @@ impl AgentHost {
             })
             .unwrap_or_default();
         let key = format!(
-            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}|{gpu_key}|{:?}|{:?}|{}|{}|{:?}|{:?}|{:?}",
+            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}|{gpu_key}|{:?}|{:?}|{}|{}|{:?}|{:?}|{:?}|{:?}",
             st.capturing,
             st.paused,
             st.pause_reason,
@@ -5203,7 +5260,8 @@ impl AgentHost {
             st.excluded_visible,
             st.bypass,
             st.bypass_programs,
-            st.pause_detail
+            st.pause_detail,
+            st.update_offer
         );
         {
             let mut last = self
@@ -6024,7 +6082,7 @@ impl AgentHost {
     fn notify_model_update(&self, version: &str, app: u64, models: u64) -> bool {
         let page = balloon_click_page_for(Notification::ModelUpdate);
         self.notify_model_update_with(version, app, models, &Self::fullscreen_now, &|title, body| {
-            self.show_balloon(title, body, page)
+            self.say_balloon(title, body, page)
         })
     }
 
@@ -6037,16 +6095,9 @@ impl AgentHost {
         fullscreen: &dyn Fn() -> bool,
         show: &dyn Fn(&str, &str) -> bool,
     ) -> bool {
-        let kind = Notification::ModelUpdate;
-        let ns = self.settings().notifications;
-        match br_contracts::notifications::decide_for(&ns, kind, ns.quiet_fullscreen && ns.is_on(kind) && fullscreen()) {
-            NotifyDecision::Muted => {
-                AgentLog::info(&format!("notification muted: {}", kind.id()));
-                true
-            }
-            NotifyDecision::Held => false,
-            NotifyDecision::Show => show("New AI models", &model_update_text(version, app, models)),
-        }
+        self.told(Notification::ModelUpdate, fullscreen, &|| {
+            show("New AI models", &model_update_text(version, app, models))
+        })
     }
 
     fn flush_security_notice(&self) {
@@ -6063,17 +6114,9 @@ impl AgentHost {
         let Some(done) = self.updater.is_downloaded(version) else {
             return;
         };
-        let kind = Notification::SecurityUpdate;
-        let ns = self.settings().notifications;
-        let fullscreen = ns.quiet_fullscreen && ns.is_on(kind) && fullscreen();
-        let told = match br_contracts::notifications::decide_for(&ns, kind, fullscreen) {
-            NotifyDecision::Muted => {
-                AgentLog::info(&format!("notification muted: {}", kind.id()));
-                true
-            }
-            NotifyDecision::Held => false,
-            NotifyDecision::Show => show("Security update", &security_update_text(version, *bytes, done)),
-        };
+        let told = self.told(Notification::SecurityUpdate, fullscreen, &|| {
+            show("Security update", &security_update_text(version, *bytes, done))
+        });
         if told {
             self.updater.metered_notice_told(version);
             *slot = None;
@@ -7950,6 +7993,7 @@ impl AgentControl for AgentHost {
             excluded_visible: self.capture().is_some_and(|c| c.excluded_visible()),
             bypass: Some(self.core.settings().bypass().active()).filter(|b| !b.is_empty()),
             bypass_programs: Some(self.core.settings().bypass().programs()).filter(|b| !b.is_empty()),
+            update_offer: self.updater.offer(),
             gate_programs: self.gate_rt().is_some_and(|g| g.runs_programs()),
             gate_program_ran: self.gate_rt().is_some_and(|g| g.program_ran()),
             network_folder: network_folder_key(&s)
@@ -9465,6 +9509,12 @@ fn bypass_line(active: &[BypassEnd], now: DateTime<Local>) -> Option<String> {
     bypass_until(active, now).map(|until| format!("{until} ({})", names.join(", ")))
 }
 
+#[derive(Default)]
+struct UpdateNotice {
+    is_told: bool,
+    seen: Option<String>,
+}
+
 fn model_update_text(version: &str, app: u64, models: u64) -> String {
     format!(
         "BetterRecall {version} ({} MB) comes with new AI models ({} MB). They are downloading now, replace the old ones and are installed with the update.",
@@ -9477,7 +9527,7 @@ pub fn balloon_click_page_for(kind: Notification) -> &'static str {
     match kind {
         Notification::ReplaySaved | Notification::ReplayFailed => "replays",
         Notification::RecallGate => "gate",
-        Notification::SecurityUpdate | Notification::ModelUpdate => "settings:update",
+        Notification::SecurityUpdate | Notification::ModelUpdate | Notification::UpdateAvailable => "settings:update",
         _ => "home",
     }
 }

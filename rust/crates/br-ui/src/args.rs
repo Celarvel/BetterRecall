@@ -108,6 +108,7 @@ pub struct LaunchArgs {
     pub mock_os_integrity: Option<String>,
     pub mock_backup: Option<String>,
     pub mock_ocr: Option<String>,
+    pub mock_update: Option<String>,
     pub mock_capture_border: Option<String>,
     pub mock_onboarding: Option<String>,
     pub mock_edition: Option<String>,
@@ -165,6 +166,7 @@ impl Default for LaunchArgs {
             mock_os_integrity: None,
             mock_backup: None,
             mock_ocr: None,
+            mock_update: None,
             mock_capture_border: None,
             mock_onboarding: None,
             mock_edition: None,
@@ -221,6 +223,7 @@ impl LaunchArgs {
             },
             edition: self.mock_edition.clone(),
             ocr: self.mock_ocr.clone(),
+            update: self.mock_update.clone(),
             capture_border: self.mock_capture_border.clone(),
             reindex: self.mock_reindex,
             index_queue: self.mock_index_queue,
@@ -236,7 +239,7 @@ impl LaunchArgs {
 pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|bench|danger|audit|shortcuts|consent|settings[:category|group|key]|player|mcp|about|help] \
     [--replays] [--settings] [--hidden] [--mock-capturable] [--mock-locked] [--mock-password] [--mock-passphrase] \
     [--mock-firstrun] [--mock-storage] [--mock-reindex] [--mock-index-queue] [--mock-bench-running] [--mock-gate-rejected] [--mock-gate-callers] [--mock-access] [--mock-bypass] [--mock-program-ask a1|a2|over] [--mock-approval-prompt hello|password] 
-[--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-ocr failing|no-models|ner|behind|starting] [--mock-capture-border allowed|off-device|off-user|off-desktop|off-policy]
+[--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-update VERSION] [--mock-ocr failing|no-models|ner|behind|starting] [--mock-capture-border allowed|off-device|off-user|off-desktop|off-policy]
  [--mock-onboarding 1-9|new] [--mock-page <route>] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-gate-editor] [--mock-calendar] [--mock-dialog] [--mock-whats-new] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
     [--motion system|full|limited] [--assets <abs-path>] [--stats] [--mock-mcp-home <abs-path>] \
     [--mock-no-shell] [--mock-days-used <n>] [--mock-tips] [--mock-theme <ui.theme>] [--mock-accent <name>] [--mock-lang <code>]";
@@ -435,6 +438,10 @@ impl LaunchArgs {
                         ));
                     }
                     args.mock_ocr = Some(val);
+                }
+                "--mock-update" => {
+                    args.mock = true;
+                    args.mock_update = Some(next_value("--mock-update", &mut it)?);
                 }
                 "--mock-capture-border" => {
                     args.mock = true;

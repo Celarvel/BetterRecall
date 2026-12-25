@@ -30,6 +30,7 @@ pub struct MockOptions {
     pub onboarded: Option<String>,
     pub edition: Option<String>,
     pub ocr: Option<String>,
+    pub update: Option<String>,
     pub capture_border: Option<String>,
     pub reindex: bool,
     pub index_queue: bool,
@@ -56,6 +57,7 @@ impl Default for MockOptions {
             onboarded: None,
             edition: None,
             ocr: None,
+            update: None,
             capture_border: None,
             reindex: false,
             index_queue: false,
@@ -292,6 +294,7 @@ struct MockState {
     backup_password: String,
     osi_ignored: HashSet<(String, String)>,
     ocr_state: Option<String>,
+    offered: Option<String>,
     capture_border: Option<String>,
     reindex: Option<ReindexStatus>,
     reindex_ocr_target: i64,
@@ -859,6 +862,7 @@ impl MockAgent {
                 backup_password: "password".to_string(),
                 osi_ignored: HashSet::new(),
                 ocr_state: options.ocr.clone(),
+                offered: options.update.clone(),
                 capture_border: options.capture_border.clone(),
                 reindex: options.reindex.then_some(ReindexStatus {
                     offer_ocr: 12_345,
@@ -1225,6 +1229,7 @@ impl AgentApi for MockAgent {
             excluded_visible: false,
             bypass: st.access.active(now),
             bypass_programs: st.access.programs(now),
+            update_offer: st.offered.clone().map(|version| br_contracts::UpdateOffer { version }),
             exits: Default::default(),
         }
     }
@@ -3450,8 +3455,8 @@ fn build_models_list(st: &MockState) -> ModelsList {
 fn build_update_status(st: &MockState) -> UpdateStatus {
     UpdateStatus {
         current_version: "0.1.0-mock".to_string(),
-        latest_version: Some("0.1.0-mock".to_string()),
-        available: false,
+        latest_version: Some(st.offered.clone().unwrap_or_else(|| "0.1.0-mock".to_string())),
+        available: st.offered.is_some(),
         can_install: true,
         reason: None,
         notes_url: None,

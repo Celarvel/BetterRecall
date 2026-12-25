@@ -119,6 +119,7 @@ pub struct MainShell {
     last_settings_fit: Option<bool>,
     storage_bar_closed: bool,
     offline_bar_closed: bool,
+    update_bar_closed: Option<String>,
     store_bar_closed: bool,
     banner_scroll: gpui::ScrollHandle,
     banners_folded: bool,
@@ -617,6 +618,7 @@ impl MainShell {
             last_settings_fit: None,
             storage_bar_closed: false,
             offline_bar_closed: false,
+            update_bar_closed: None,
             store_bar_closed: false,
             banner_scroll: gpui::ScrollHandle::new(),
             banners_folded: false,
@@ -2340,6 +2342,32 @@ impl Render for MainShell {
                 }
                 d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
             })
+            .when_some(
+                st.update_offer
+                    .clone()
+                    .filter(|o| show_banners && self.update_bar_closed.as_ref() != Some(&o.version)),
+                |d, offer| {
+                    let bar = FluentInfoBar::new(
+                        "main-update-bar",
+                        InfoBarSeverity::Informational,
+                        tr("Update available"),
+                        trf("BetterRecall {0} is available.", &[&offer.version]),
+                    )
+                    .closable(true)
+                    .available_width(bar_avail_w)
+                    .action(
+                        tr("Open update"),
+                        cx.listener(|this, _, window, cx| {
+                            this.navigate(Page::About, None, window, cx);
+                        }),
+                    )
+                    .on_close(cx.listener(move |this, _, _window, cx| {
+                        this.update_bar_closed = Some(offer.version.clone());
+                        cx.notify();
+                    }));
+                    d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
+                },
+            )
             .when_some(store_reason.filter(|_| !self.store_bar_closed), |d, reason| {
                 let lost = reason == "keylost";
                 let (title, message) = key_lost_texts(lost, wrong_account, key_detail.as_deref(), recovery_set);

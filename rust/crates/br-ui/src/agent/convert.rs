@@ -291,6 +291,7 @@ pub fn to_ui_status(s: c::AgentStatus) -> ui::AgentStatus {
         excluded_visible: s.excluded_visible,
         bypass: s.bypass.unwrap_or_default(),
         bypass_programs: s.bypass_programs.unwrap_or_default(),
+        update_offer: s.update_offer,
         exits: ui::AgentExits { gate_programs: s.gate_programs, gate_program_ran: s.gate_program_ran, network_folder: s.network_folder.map(|k| match k.as_str() {
             "replay.exportDir" => "replay.exportDir",
             "backup.folder" => "backup",

@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use br_contracts::{DataPaths, UpdateProgress, UpdateStatus};
+use br_contracts::{DataPaths, UpdateOffer, UpdateProgress, UpdateStatus};
 use br_core::{AgentError, CancelToken, CommandProcessor, atomic_file};
 use br_fetch::{Downloader, FetchError, FetchProgress, ModelPlan, ModelsDirLock, StallPolicy, Staged};
 use br_integrity::{
@@ -497,6 +497,26 @@ impl UpdateManager {
 
     pub fn running_version(&self) -> String {
         self.effective_config().current_version
+    }
+
+    pub fn offer(&self) -> Option<UpdateOffer> {
+        let cfg = self.effective_config();
+        if cfg.install_refusal().is_some() {
+            return None;
+        }
+        let latest = {
+            let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.persisted.latest.as_ref()?.version.clone()
+        };
+        let is_newer = match (Version::parse(&latest), Version::parse(&cfg.current_version)) {
+            (Ok(v), Ok(running)) => v > running,
+            _ => false,
+        };
+        is_newer.then_some(UpdateOffer { version: latest })
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.update_downloading.load(Ordering::Acquire) || self.is_applying()
     }
 
     pub fn is_offered(&self, version: &str) -> bool {

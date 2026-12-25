@@ -3544,3 +3544,97 @@ fn u1_model_notice_names_both_sizes_and_follows_the_notification_rules() {
     assert!(text.encode_utf16().count() < 256);
     host.shutdown();
 }
+
+fn host_in_use(dir: &TempDir, notifications: serde_json::Value) -> (Arc<br_agent::host::AgentHost>, LocalHttpServer) {
+    let (home, install_dir) = (dir.path().join("home"), dir.path().join("install"));
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&install_dir).unwrap();
+    let core = br_core::CoreHost::create_with_hello_probe(
+        br_contracts::CoreHostOptions { home: home.clone(), install_dir: install_dir.clone() },
+        false,
+    );
+    let used = serde_json::json!({"capture": {"consented": true}, "ui": {"onboarded": "0.2.0"}, "notifications": notifications});
+    assert!(core.settings().try_update(&used).is_none());
+    let host = br_agent::host::AgentHost::new(core, br_agent::host::AgentOptions { install_dir, home, autostart: false });
+    let (priv_pem, pub_pem) = gen_keypair();
+    let server = LocalHttpServer::start(HashMap::new());
+    serve_version(&server, "0.3.0", b"payload", &priv_pem);
+    host.set_update_test_config(Some(UpdateTestConfig {
+        feed_url: server.feed_url(),
+        allowed_prefix: server.release_prefix(),
+        trust_root: Some(pub_pem),
+        current_version: Some("0.2.0".to_string()),
+        fast_retries: true,
+        launcher: Some(make_launcher().1),
+        now_override: None,
+    }));
+    (host, server)
+}
+
+#[test]
+fn u3_an_offered_update_is_told_once_per_start_and_waits_for_full_screen_and_the_download() {
+    let _why = br_testwhy::why!("U3 (D-54) verified 2026-12-25: one notification per start while an update is offered; full screen and a running download hold it, a muted kind stays quiet, and the offer ends with the installed version");
+    let dir = TempDir::new("u3-notice");
+    let (host, _server) = host_in_use(&dir, serde_json::json!({}));
+    let shown = Mutex::new(Vec::new());
+    let tick = |full: bool| {
+        let offer = host.updater().offer();
+        host.update_notice_tick_with(offer.as_ref(), &|| full, &|title, body| {
+            shown.lock().unwrap().push(format!("{title}: {body}"));
+            true
+        });
+    };
+    tick(false);
+    tick(false);
+    assert!(shown.lock().unwrap().is_empty(), "nothing is offered yet");
+    assert!(host.get_status().update_offer.is_none());
+
+    host.updater().check(true, &CancelToken::none()).unwrap();
+    assert_eq!(host.updater().offer().unwrap().version, "0.3.0");
+    assert_eq!(host.get_status().update_offer.unwrap().version, "0.3.0");
+    tick(false);
+    assert!(shown.lock().unwrap().is_empty(), "the first look waits, a download may start right after the check");
+    tick(true);
+    assert!(shown.lock().unwrap().is_empty(), "full screen");
+    tick(false);
+    tick(false);
+    assert_eq!(shown.lock().unwrap().as_slice(), ["Update available: BetterRecall 0.3.0 is available. Click to open the update page."]);
+
+    let cfg = |current: &str, trust: bool| UpdateTestConfig {
+        feed_url: String::new(),
+        allowed_prefix: String::new(),
+        trust_root: trust.then(|| gen_keypair().1),
+        current_version: Some(current.to_string()),
+        fast_retries: true,
+        launcher: None,
+        now_override: None,
+    };
+    host.set_update_test_config(Some(cfg("0.3.0", true)));
+    assert!(host.updater().offer().is_none(), "installed");
+    host.set_update_test_config(Some(cfg("0.2.0", false)));
+    assert!(host.updater().offer().is_none(), "this build cannot install updates");
+    host.shutdown();
+}
+
+#[test]
+fn u3_a_muted_update_notification_stays_quiet_and_the_model_notice_counts_as_the_one() {
+    let _why = br_testwhy::why!("U3 (D-54) verified 2026-12-25: a muted update notification is not sent, and a start that already showed the notice about new models does not show a second one");
+    for models_first in [false, true] {
+        let dir = TempDir::new("u3-muted");
+        let muted: &[&str] = if models_first { &[] } else { &["updateAvailable"] };
+        let (host, _server) = host_in_use(&dir, serde_json::json!({"muted": muted}));
+        if models_first {
+            assert!(host.notify_model_update_with("0.3.0", 1, 1, &|| false, &|_, _| true));
+        }
+        host.updater().check(true, &CancelToken::none()).unwrap();
+        let shown = Mutex::new(0);
+        for _ in 0..3 {
+            host.update_notice_tick_with(host.updater().offer().as_ref(), &|| false, &|_, _| {
+                *shown.lock().unwrap() += 1;
+                true
+            });
+        }
+        assert_eq!(*shown.lock().unwrap(), 0, "models_first {models_first}");
+        host.shutdown();
+    }
+}

@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use br_contracts::Hotkey;
+use br_core::icon_dot::{self, OwnedIcon};
 use windows::Win32::Foundation::{
     ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
@@ -168,6 +169,8 @@ struct WindowInner {
     tray_fail_logged: AtomicBool,
     tray_icon: AtomicIsize,
     tray_light: AtomicBool,
+    update_dot: AtomicBool,
+    dotted_icon: Mutex<Option<OwnedIcon>>,
     tip: Mutex<String>,
     hotkey_names: Mutex<HashMap<i32, String>>,
     hotkey_repeat: Mutex<HotkeyRepeatFilter>,
@@ -281,6 +284,8 @@ impl MessageWindow {
             tray_fail_logged: AtomicBool::new(false),
             tray_icon: AtomicIsize::new(0),
             tray_light: AtomicBool::new(false),
+            update_dot: AtomicBool::new(false),
+            dotted_icon: Mutex::new(None),
             tip: Mutex::new("BetterRecall".to_string()),
             hotkey_names: Mutex::new(HashMap::new()),
             hotkey_repeat: Mutex::new(HotkeyRepeatFilter::default()),
@@ -601,6 +606,12 @@ impl MessageWindow {
         }
     }
 
+    pub fn set_update_dot(&self, on: bool) {
+        if self.inner.update_dot.swap(on, Ordering::AcqRel) != on && self.inner.icon_added.load(Ordering::Acquire) {
+            change_tray_icon(&self.inner);
+        }
+    }
+
     pub fn can_notify(&self) -> bool {
         self.inner.hwnd.load(Ordering::Acquire) != 0
             && (self.inner.icon_added.load(Ordering::Acquire) || self.inner.taking_back.load(Ordering::Acquire))
@@ -666,6 +677,7 @@ impl MessageWindow {
                 let _ = DestroyIcon(HICON(icon as *mut c_void));
             }
         }
+        *self.inner.dotted_icon.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let ids: Vec<i32> = self
             .inner
             .hotkey_names
@@ -786,6 +798,14 @@ fn tray_icon(inner: &WindowInner) -> HICON {
     icon
 }
 
+fn shown_icon(inner: &WindowInner) -> HICON {
+    let plain = tray_icon(inner);
+    let dotted = if inner.update_dot.load(Ordering::Acquire) { icon_dot::with_dot(plain) } else { None };
+    let mut slot = inner.dotted_icon.lock().unwrap_or_else(|e| e.into_inner());
+    *slot = dotted;
+    slot.as_ref().map_or(plain, OwnedIcon::handle)
+}
+
 const TRAY_RETRY_MS: i64 = 10_000;
 const ICON_GONE_FOR: std::time::Duration = std::time::Duration::from_millis(200);
 
@@ -798,7 +818,7 @@ fn show_tray_inner(inner: &WindowInner, tip: &str) {
     let mut d = new_notify_data(inner);
     d.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     d.uCallbackMessage = WM_TRAY;
-    d.hIcon = tray_icon(inner);
+    d.hIcon = shown_icon(inner);
     set_wide_buf(&mut d.szTip, tip);
     if !inner.icon_added.load(Ordering::Acquire) {
         let again = inner.tray_tried_ms.load(Ordering::Acquire) != 0;
@@ -838,9 +858,13 @@ fn refresh_tray_icon(inner: &WindowInner) {
     {
         return;
     }
+    change_tray_icon(inner);
+}
+
+fn change_tray_icon(inner: &WindowInner) {
     let mut d = new_notify_data(inner);
     d.uFlags = NIF_ICON;
-    d.hIcon = tray_icon(inner);
+    d.hIcon = shown_icon(inner);
     // SAFETY: d is an initialized NOTIFYICONDATAW updating the existing tray icon handle.
     unsafe {
         let _ = Shell_NotifyIconW(NIM_MODIFY, &d);

@@ -591,6 +591,7 @@ pub struct AgentStatus {
     pub excluded_visible: bool,
     pub bypass: Vec<br_contracts::bypass::BypassActive>,
     pub bypass_programs: Vec<br_contracts::bypass::ProgramBypass>,
+    pub update_offer: Option<br_contracts::UpdateOffer>,
     pub exits: AgentExits,
 }
 

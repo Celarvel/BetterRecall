@@ -410,6 +410,7 @@ impl Default for CachedState {
                 excluded_visible: false,
                 bypass: Vec::new(),
                 bypass_programs: Vec::new(),
+                update_offer: None,
                 exits: Default::default(),
             },
 
