@@ -114,6 +114,7 @@ pub struct LaunchArgs {
     pub mock_calendar: bool,
     pub mock_dialog: bool,
     pub mock_gate_editor: bool,
+    pub mock_whats_new: bool,
     pub mock_now: Option<DateTime<Utc>>,
     pub hidden: bool,
     pub show: bool,
@@ -168,6 +169,7 @@ impl Default for LaunchArgs {
             mock_calendar: false,
             mock_dialog: false,
             mock_gate_editor: false,
+            mock_whats_new: false,
             mock_now: None,
             hidden: false,
             show: false,
@@ -228,7 +230,7 @@ pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|
     [--replays] [--settings] [--hidden] [--mock-capturable] [--mock-locked] [--mock-password] [--mock-passphrase] \
     [--mock-firstrun] [--mock-storage] [--mock-reindex] [--mock-index-queue] [--mock-bench-running] [--mock-gate-rejected] [--mock-gate-callers] [--mock-access] [--mock-bypass] [--mock-program-ask a1|a2|over] [--mock-approval-prompt hello|password] 
 [--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-ocr failing|no-models|ner|behind|starting] [--mock-capture-border allowed|off-device|off-user|off-desktop|off-policy]
- [--mock-onboarding 1-9|new] [--mock-page <route>] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-gate-editor] [--mock-calendar] [--mock-dialog] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
+ [--mock-onboarding 1-9|new] [--mock-page <route>] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-gate-editor] [--mock-calendar] [--mock-dialog] [--mock-whats-new] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
     [--motion system|full|limited] [--assets <abs-path>] [--stats] [--mock-mcp-home <abs-path>] \
     [--mock-no-shell] [--mock-days-used <n>] [--mock-tips] [--mock-theme <ui.theme>] [--mock-accent <name>] [--mock-lang <code>]";
 
@@ -458,6 +460,10 @@ impl LaunchArgs {
                 "--mock-gate-editor" => {
                     args.mock = true;
                     args.mock_gate_editor = true;
+                }
+                "--mock-whats-new" => {
+                    args.mock = true;
+                    args.mock_whats_new = true;
                 }
                 "--mock-now" => {
                     args.mock = true;

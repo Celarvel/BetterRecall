@@ -700,6 +700,7 @@ fn to_ui_models_list(m: c::ModelsList) -> ui::ModelsList {
                 id: n.id,
                 title: n.title,
                 bytes: n.bytes.min(i64::MAX as u64) as i64,
+                later: n.later,
             })
             .collect(),
         waits_for_unmetered: m.waits_for_unmetered,

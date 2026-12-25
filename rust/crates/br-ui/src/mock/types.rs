@@ -954,9 +954,20 @@ pub struct NeededModel {
     pub id: String,
     pub title: String,
     pub bytes: i64,
+    pub later: bool,
 }
 
 impl ModelsList {
+    pub fn needed_reason(&self) -> &'static str {
+        if self.needed.iter().all(|n| n.later) {
+            "{0}. You chose to install them later."
+        } else if self.needed.iter().any(|n| n.later) {
+            "{0}. BetterRecall needs them now."
+        } else {
+            "{0}. Left out because this PC did not use them; BetterRecall needs them now."
+        }
+    }
+
     pub fn needed_text(&self) -> Option<String> {
         if self.needed.is_empty() {
             return None;
@@ -972,6 +983,10 @@ impl ModelsList {
                 (c.id == "embedder" || c.id.starts_with("embeddinggemma")) && c.state == "complete"
             })
     }
+}
+
+pub fn search_models_missing(list: &ModelsList, st: &AgentStatus) -> bool {
+    list.search_models_missing() || st.warnings.iter().any(|w| w == br_contracts::SEARCH_MODEL_MISSING)
 }
 
 pub const SEARCH_MODELS_MISSING_TITLE: &str = "Search models are not installed";
@@ -1243,11 +1258,19 @@ pub fn drops_without_text(st: &AgentStatus) -> bool {
 pub fn is_drive_nearly_full(st: &AgentStatus) -> bool {
     st.paused
         && st.pause_reason.as_deref() == Some("storage")
-        && st.pause_detail.as_deref() == Some(br_contracts::StorageSettings::FLOOR_PAUSE_DETAIL)
+        && matches!(
+            st.pause_detail.as_deref(),
+            Some(br_contracts::StorageSettings::FLOOR_PAUSE_DETAIL | br_contracts::StorageSettings::FLOOR_OVERWRITE_DETAIL)
+        )
 }
 
 pub fn storage_bar_texts(st: &AgentStatus) -> (&'static str, &'static str) {
-    if is_drive_nearly_full(st) {
+    if is_drive_nearly_full(st) && st.pause_detail.as_deref() == Some(br_contracts::StorageSettings::FLOOR_OVERWRITE_DETAIL) {
+        (
+            tr("Capture is paused: drive nearly full"),
+            tr("Overwrite oldest is on, but deleting old captures does not free enough space. Free up space on the data drive."),
+        )
+    } else if is_drive_nearly_full(st) {
         (
             tr("Capture is paused: drive nearly full"),
             tr("The free space check is off, but the data drive is nearly full. Capture resumes when 200 MB are free."),
@@ -1678,6 +1701,9 @@ mod tests {
         let (title, text) = storage_bar_texts(&st);
         assert_eq!("Capture is paused: drive nearly full", title);
         assert!(text.contains(&format!("{} MB", br_contracts::StorageSettings::FLOOR_RESUME_MB)));
+        st.pause_detail = Some("drive-nearly-full-overwrite".to_string());
+        assert_eq!("Paused: drive nearly full", status_state_parts(&st, Utc::now())[0]);
+        assert!(!storage_bar_texts(&st).1.contains("turn on"), "it is on already");
         let setting = crate::views::settings_schema::ALL_SETTINGS.iter().find(|s| s.key == "storage.minFreeGb").unwrap();
         assert!(setting.description.unwrap().contains(&format!("below {} MB", br_contracts::StorageSettings::FLOOR_MB)));
     }
@@ -1802,5 +1828,16 @@ mod models_missing_tests {
         assert!(list(&[("embeddinggemma-2", "partial")]).search_models_missing());
         assert!(!list(&[("embeddinggemma-2-lite", "complete")]).search_models_missing());
         assert!(!list(&[("embedder", "complete")]).search_models_missing());
+    }
+
+    #[test]
+    fn a_missing_search_model_in_use_is_told_although_another_is_installed() {
+        let _why = br_testwhy::why!("R5 capture 5: with another search model installed the window said nothing while new screens waited for the missing one; the agent now reports that indexing waits for a model");
+        let other = list(&[("embeddinggemma-2", "missing"), ("embeddinggemma-2-lite", "complete")]);
+        use crate::mock::{AgentApi, MockAgent, MockOptions, search_models_missing};
+        let mut st = MockAgent::new(MockOptions::default()).status();
+        assert!(!search_models_missing(&other, &st));
+        st.warnings = vec![br_contracts::SEARCH_MODEL_MISSING.to_string()];
+        assert!(search_models_missing(&other, &st));
     }
 }

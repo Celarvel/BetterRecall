@@ -615,6 +615,19 @@ fn an_export_to_a_full_drive_says_so() {
 }
 
 #[test]
+fn a_settings_save_on_a_full_drive_says_so() {
+    let _why = br_testwhy::why!("0.8.0 round 5: a setting that could not be saved showed 'settings.json could not be written' in English and did not name the full drive; both causes have their own translated text");
+    let shown = |code: i32| {
+        let e = std::io::Error::from_raw_os_error(code);
+        crate::mock::friendly_server_error(Some(br_core::SettingsStore::write_error(&e)))
+    };
+    for code in [112, 39] {
+        assert!(shown(code).contains("the drive is full"), "{code}: {}", shown(code));
+    }
+    assert!(!shown(5).contains("full") && !shown(5).contains("settings.json"), "{}", shown(5));
+}
+
+#[test]
 fn an_agent_out_of_reach_does_not_say_there_is_no_recovery_code_n2() {
     let _why = br_testwhy::why!("N2: with the agent out of reach the locked page read the code status as none and kept it, so the way in with a recovery code stayed away; no answer is unknown, only the agent says there is no code");
     let (tx, _rx) = async_channel::unbounded();

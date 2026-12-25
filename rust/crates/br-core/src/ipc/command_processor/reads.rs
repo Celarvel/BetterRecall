@@ -518,7 +518,8 @@ impl CommandProcessor {
                 Ok(())
             }
             "block" => {
-                let res = self.block_program(s, &who, &ask.name);
+                let name = if ask.display.is_empty() { &ask.name } else { &ask.display };
+                let res = self.block_program(s, &who, name);
                 self.audit(s, &format!("program blocked ({})", ask.name), i32::from(res.is_ok()), "");
                 res
             }

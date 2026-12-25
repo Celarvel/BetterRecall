@@ -28,7 +28,7 @@ CNN_FILES = [
 ]
 
 EMB11_SOURCE = "https://huggingface.co/Celarvel/BetterRecall-Embedding-1.1"
-CNN_SOURCE = "https://huggingface.co/Celarvel/Celarvel-NSFW-Filter-1.0"
+HF_CELARVEL = "https://huggingface.co/Celarvel/"
 
 
 def parse_card_hashes(readme: Path) -> dict[str, str]:
@@ -47,6 +47,7 @@ def stage_cnn(cnn_src: Path, out: Path, cnn_rev: str) -> None:
     dst_dir = out / "nsfw-filter"
     dst_dir.mkdir(parents=True, exist_ok=True)
     card_hashes = parse_card_hashes(cnn_src / "README.md")
+    config = json.loads((cnn_src / "config.json").read_text(encoding="utf-8"))
     files_meta = []
     for src_name, dst_name in CNN_FILES:
         src = cnn_src / src_name
@@ -62,9 +63,9 @@ def stage_cnn(cnn_src: Path, out: Path, cnn_rev: str) -> None:
 
     manifest = {
         "name": "nsfw-filter",
-        "id": "Celarvel/Celarvel-NSFW-Filter-1.0",
+        "id": "Celarvel/" + config["name"],
         "revision": cnn_rev,
-        "source": CNN_SOURCE,
+        "source": HF_CELARVEL + config["name"],
         "licence": "Apache-2.0",
         "precisions": ["fp32", "fp16", "int8"],
         "filter": {
@@ -80,9 +81,8 @@ def stage_cnn(cnn_src: Path, out: Path, cnn_rev: str) -> None:
             "classes": ["safe", "borderline", "nsfw"],
             "blockBorderline": True,
             "thresholds": {
-                "fp32": {"nsfw": 0.7, "border": 0.8},
-                "fp16": {"nsfw": 0.7, "border": 0.8},
-                "int8": {"nsfw": 0.45, "border": 0.65},
+                p: {"nsfw": t["nsfw"], "border": t["borderline"]}
+                for p, t in config["thresholds"].items()
             },
         },
         "files": files_meta,
@@ -155,9 +155,9 @@ def stage_emb(emb10_dir: Path, emb11_dir: Path, out: Path) -> None:
     )
 
 
-def check_staged(out: Path) -> int:
+def check_staged(out: Path, comps: tuple[str, ...]) -> int:
     bad = 0
-    for comp in ("nsfw-filter", "embeddinggemma-2"):
+    for comp in comps:
         mpath = out / comp / "manifest.json"
         if not mpath.is_file():
             print(f"MISSING {mpath}")
@@ -182,21 +182,24 @@ def check_staged(out: Path) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--cnn-src", default="K:/artifacts/hf-page/Celarvel-NSFW-Filter-1.0")
+    ap.add_argument("--cnn-src", default="K:/artifacts/hf-page/Celarvel-NSFW-Filter-1.1")
     ap.add_argument("--emb10", default="J:/Agent/projects/models-emb10/embeddinggemma-2")
     ap.add_argument("--emb11", default="J:/Agent/projects/hf-embedding-1.1/full")
     ap.add_argument("--cnn-rev", default="TODO(user)")
     ap.add_argument("--out", default="K:/scratch/br-feat/nsfw-046-hf")
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--only-filter", action="store_true", help="stage nsfw-filter alone")
     a = ap.parse_args()
 
     out = Path(a.out)
+    comps = ("nsfw-filter",) if a.only_filter else ("nsfw-filter", "embeddinggemma-2")
     if a.check:
-        return check_staged(out)
+        return check_staged(out, comps)
 
     stage_cnn(Path(a.cnn_src), out, a.cnn_rev)
-    stage_emb(Path(a.emb10), Path(a.emb11), out)
-    return check_staged(out)
+    if not a.only_filter:
+        stage_emb(Path(a.emb10), Path(a.emb11), out)
+    return check_staged(out, comps)
 
 
 if __name__ == "__main__":

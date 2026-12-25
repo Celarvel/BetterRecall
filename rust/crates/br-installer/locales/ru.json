@@ -125,6 +125,7 @@
  "System Check": "Проверка системы",
  "Text recognition (OCR) and text search: everything BetterRecall Lite needs.": "Распознавание текста (OCR) и поиск по тексту: всё, что нужно BetterRecall Lite.",
  "The BetterRecall data has been deleted.": "Данные BetterRecall удалены.",
+ "The BetterRecall models in {0} are deleted too. Other files in that folder stay.": "Модели BetterRecall в {0} тоже удаляются. Остальные файлы в этой папке сохраняются.",
  "The downloaded models were kept in {0}.": "Скачанные модели остались в папке {0}.",
  "The full edition needs Windows 11 or later.": "Для полной версии требуется Windows 11 или новее.",
  "The installer file may be incomplete or damaged. Download BetterRecall Setup again.": "Возможно, файл установщика скачан не полностью или повреждён. Скачайте программу установки BetterRecall ещё раз.",

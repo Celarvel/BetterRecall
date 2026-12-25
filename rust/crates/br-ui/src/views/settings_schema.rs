@@ -272,6 +272,7 @@ pub const PAGE_KEYS: &[(&str, &str)] = &[
 pub const HIDDEN_KEYS: &[&str] = &[
     "ui.onboarded",
     "ui.donateShown",
+    "ui.whatsNewSeen",
     "replay.notify",
     "ai.localCloudModel",
     "ai.localCheckedModel",

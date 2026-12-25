@@ -168,6 +168,9 @@ impl ReplaysView {
     pub fn on_leave(&mut self, cx: &mut Context<Self>) {
         self.in_app_player.update(cx, |p, cx| p.on_leave(cx));
         self.away = true;
+        if !matches!(self.dialog, Some(ReplayDialog::InAppPlayer { .. })) {
+            self.dialog = None;
+        }
     }
 
     // PRIVACY: stop active video playback, cancel exports, and drop replay metadata as soon as history locks.

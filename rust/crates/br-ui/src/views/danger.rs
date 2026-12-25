@@ -741,9 +741,13 @@ impl DangerZoneView {
         cx.notify();
     }
 
-    pub fn on_leave(&mut self, cx: &mut Context<Self>) {
+    pub fn on_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.visit += 1;
         self.open_picker = None;
+        self.dialog = None;
+        if self.all_confirm_open && !self.wipe_only {
+            self.cancel_all_confirm(window, cx);
+        }
         cx.notify();
     }
 

@@ -183,14 +183,20 @@ fn gate_item(s: &Settings) -> StatusItem {
     }
 }
 
-fn fallback_item(active: usize) -> StatusItem {
-    let (detail, tone) = if active == 0 {
+fn fallback_item(active: &[br_contracts::ActiveFallback]) -> StatusItem {
+    let off = active.iter().filter(|f| f.component.starts_with("isolation-")).count() as i64;
+    let parts = active.len() as i64 - off;
+    let mut lines = Vec::new();
+    if off > 0 {
+        lines.push(trn(off, "1 protection could not be turned on", "{0} protections could not be turned on"));
+    }
+    if parts > 0 {
+        lines.push(trn(parts, "1 part runs on a fallback", "{0} parts run on a fallback"));
+    }
+    let (detail, tone) = if lines.is_empty() {
         (tr("None active").to_string(), Tone::Good)
     } else {
-        (
-            trn(active as i64, "1 part runs on a fallback", "{0} parts run on a fallback"),
-            Tone::Caution,
-        )
+        (lines.join(" · "), Tone::Caution)
     };
     StatusItem {
         glyph: WARNING,
@@ -295,7 +301,7 @@ pub fn render_home_page(
     let mut status_items = vec![capture_item, update_item(&agent.update_status())];
     if !is_offline && !is_connecting {
         status_items.push(gate_item(&settings));
-        status_items.push(fallback_item(st.fallbacks.len()));
+        status_items.push(fallback_item(&st.fallbacks));
     }
 
     let app_block = h_flex()
@@ -826,7 +832,7 @@ pub fn home_banners(
             .into_any_element(),
         );
     }
-    if agent.models_list().search_models_missing() {
+    if crate::mock::types::search_models_missing(&agent.models_list(), &agent.status()) {
         bars.push(
             FluentInfoBar::new(
                 "home-models-bar",
@@ -872,6 +878,24 @@ fn stat_columns(n: usize, avail_w: f32, item_w: f32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_protection_is_no_fallback_on_home() {
+        let _why = br_testwhy::why!("0.8.0 round 5: Home counted a protection that could not be turned on as a part that runs on a fallback; both are counted on their own");
+        let f = |component: &str| br_contracts::ActiveFallback {
+            id: component.to_string(),
+            component: component.to_string(),
+            fallback: String::new(),
+            device: None,
+            failures: 1,
+            since_unix_ms: 0,
+        };
+        let text = |list: &[&str]| fallback_item(&list.iter().map(|c| f(c)).collect::<Vec<_>>()).detail;
+        assert_eq!("None active", text(&[]));
+        assert_eq!("1 protection could not be turned on", text(&["isolation-wer"]));
+        assert_eq!("2 parts run on a fallback", text(&["device-ocr", "capture-wgc"]));
+        assert_eq!("1 protection could not be turned on · 1 part runs on a fallback", text(&["device-ocr", "isolation-wer"]));
+    }
 
     #[test]
     fn a_test_in_lite_asks_for_the_replay_part_after_a_switch_to_full_l80_35() {

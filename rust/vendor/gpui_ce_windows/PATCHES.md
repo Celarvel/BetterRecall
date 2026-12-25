@@ -27,3 +27,13 @@ Symptom: with every window hidden in the tray, the process woke at the refresh r
 Cause: the vsync thread waits for the compositor and invalidates every window in a loop, also when all of them are hidden or minimized.
 
 Fix: after a round without a window on screen the thread waits for `WM_WINDOWPOSCHANGED` of any window, at most one second, so a lost graphics device and the stop flag are still noticed. The messages are counted and each vsync thread remembers the last count it saw: patch 1 starts a new thread when it changes the adapter, and the old one, which may still be waiting, must not use up the signal meant for the new one.
+
+## 3. A driver restart does not end the process (0.8.0)
+
+Files: `src/platform.rs` (`connect_initially`, `begin_vsync_thread`, `handle_gpu_device_lost`), `src/events.rs` (`handle_device_lost`), `src/directx_renderer.rs` (`disable_direct_composition`), `src/directx_devices.rs` (`DEVICE_LOST_FAILED`).
+
+Symptom: opening the window during the seconds of a graphics driver restart ended the process without a message.
+
+Cause: three panics. The start panicked when no device could be created, the vsync thread when the devices could not be created again, and a window when its renderer failed five times within half a second. A failed try also forgot that the window uses DirectComposition, so the next try used the wrong kind of swap chain.
+
+Fix: the start tries for about five seconds and then goes on without devices, so `open_window` returns an error and the app shows its message. A failed recovery is tried again every second until it works. The renderer keeps whether it uses DirectComposition.

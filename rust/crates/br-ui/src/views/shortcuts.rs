@@ -119,6 +119,12 @@ impl ShortcutsView {
         cx.notify();
     }
 
+    pub fn drop_prompts(&mut self, cx: &mut Context<Self>) {
+        if self.recorder.take().is_some() {
+            cx.notify();
+        }
+    }
+
     fn save_shortcut(
         &mut self,
         spec: ShortcutSpec,

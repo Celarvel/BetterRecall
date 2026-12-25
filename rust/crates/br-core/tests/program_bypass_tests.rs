@@ -301,3 +301,23 @@ fn the_suggestion_names_every_kind_and_shows_the_whole_program() {
     let ask = Bypass::tick(&f.settings, Some(&f.store)).asks.remove(0);
     assert_eq!(("to?ol", "to?ol (C:\\t?ool.exe, not signed)"), (ask.name.as_str(), ask.display.as_str()));
 }
+
+#[test]
+fn a_program_blocked_in_the_question_is_listed_with_its_path_and_script() {
+    let _why = br_testwhy::why!("0.8.0 r5 2: a program blocked in the 'asked 5 times' window was listed by its short name, so two scripts of one host looked the same; the list shows path and script as for the other blocks");
+    let fx = Fx::new();
+    let shown = |n: usize| format!(r"node (C:\n\node.exe, signed by Test) running c:\app\{n}.js");
+    for n in [1, 2] {
+        let key = format!("script:{n}");
+        let who = ProgramId { id: key, lasting: true, rule: false };
+        for _ in 0..5 {
+            fx.f.settings.bypass().note_approved(Some(&who), &shown(n), AskKind::McpText);
+        }
+        let ask = fx.suggested().remove(0);
+        assert_eq!("node", ask.name, "the question itself stays short");
+        assert!(fx.ui(&format!("program-ask {} block", ask.id)).0);
+    }
+    let list = fx.ui("read-access").1.unwrap()["blocked"].clone();
+    let names: Vec<&str> = list.as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
+    assert_eq!(vec![shown(1), shown(2)], names);
+}
