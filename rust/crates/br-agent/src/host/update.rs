@@ -665,7 +665,7 @@ impl UpdateManager {
                 AgentLog::info("update: the new models load too slowly; the new version loads the rest");
                 false
             }
-            Err(FetchError::Cancelled) => new.by_user,
+            Err(FetchError::Cancelled) => false,
             Err(e) => !e.may_pass(),
         };
         if let Err(e) = &res

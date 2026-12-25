@@ -3364,7 +3364,7 @@ fn u1_models_wait_on_a_metered_connection_and_are_loaded_by_the_new_version() {
 
 #[test]
 fn u1_cancel_or_failure_while_models_load_keeps_the_old_model() {
-    let _why = br_testwhy::why!("U1 (D-52/D-53) verified 2026-12-25: Cancel while models load removes them and keeps Setup for the next try; models that can't be loaded don't stop the update; a plan for another folder is not used");
+    let _why = br_testwhy::why!("U1 (D-52/D-53) verified 2026-12-25, U1 review 4: Cancel, a closed window or a lost pipe while models load deleted what was loaded; it stays with Setup for the next try and goes with the update; models that can't be loaded don't stop the update; a plan for another folder is not used");
     let dir = TempDir::new("u1-cancel");
     let u = U1::new(&dir);
     let host = u.host(&dir, "0.7.1");
@@ -3381,11 +3381,40 @@ fn u1_cancel_or_failure_while_models_load_keeps_the_old_model() {
     )
     .unwrap();
     assert_eq!(Some("cancelled"), phases.last().map(String::as_str), "{phases:?}");
-    assert!(!u.models.join(br_fetch::STAGED_DIR).exists());
+    assert!(!br_fetch::staged_plan(&u.models).expect("kept for the next try").1);
     assert!(host.updater().status(true).downloaded_version.is_none());
+    host.settle_update_models();
+    assert!(br_fetch::staged_plan(&u.models).is_some(), "the update is still offered");
+    fs::remove_dir_all(DataPaths::updates_dir(&dir.path().join("home")).join("0.8.0")).unwrap();
+    host.settle_update_models();
+    assert!(!u.models.join(br_fetch::STAGED_DIR).exists(), "gone with the update");
 
-    u.server.set_file("/m/weights.bin", b"bad new weights".to_vec());
+    let cts = CancelSource::new();
+    u.server.set_slow("/m/manifest.json", 1, Duration::from_secs(3));
+    let mut seen = 0;
+    host.update_download(
+        &mut |p| {
+            if p.phase == "models" && p.done_bytes > 0 {
+                seen = p.done_bytes;
+                cts.cancel();
+            }
+        },
+        &cts.token(),
+    )
+    .unwrap();
+    assert!(seen > 0);
+    u.server.clear_slow();
     let mut last = String::new();
+    host.update_download(&mut |p| last = p.phase, &CancelToken::none()).unwrap();
+    assert_eq!("done", last);
+    assert!(br_fetch::staged_plan(&u.models).unwrap().1);
+    assert_eq!(1, u.loads("/m/weights.bin"), "the loaded file is used again");
+    host.shutdown();
+
+    let dir = TempDir::new("u1-bad-file");
+    let u = U1::new(&dir);
+    let host = u.host(&dir, "0.7.1");
+    u.server.set_file("/m/weights.bin", b"bad new weights".to_vec());
     host.update_download(&mut |p| last = p.phase, &CancelToken::none()).unwrap();
     assert_eq!("done", last);
     assert_eq!(1, u.loads("Setup.exe"));
