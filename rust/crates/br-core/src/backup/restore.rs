@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use br_contracts::embedding_models::INDEX_VERSION;
 use br_contracts::backup::{BackupInfo, EARLIER_HISTORY_DAYS, RecoveryCode, RestorePhase, RestoreState};
 use br_contracts::privacy_guard::{extract_guarded_values, restore_weakened_keys};
 use br_contracts::{AuditEntry, DataPaths, Settings, atomic_file};
@@ -164,7 +165,7 @@ fn numbers(v: &str) -> [u64; 3] {
 }
 
 fn check_version(r: &ArchiveReader) -> Result<(), BackupError> {
-    if r.index.schema > SCHEMA || numbers(&r.index.app_version) > numbers(env!("CARGO_PKG_VERSION")) {
+    if r.index.schema > SCHEMA || !(1..=INDEX_VERSION).contains(&r.index.index_version) || numbers(&r.index.app_version) > numbers(env!("CARGO_PKG_VERSION")) {
         return Err(BackupError::Newer);
     }
     Ok(())
@@ -630,7 +631,7 @@ pub fn apply_at_start(home: &Path, prepare: Option<&dyn Fn(&KeyVault)>) -> io::R
             undo(home, &mut s)
         }
         RestorePhase::Restored => {
-            if let Err(e) = expire(home) {
+            if let Err(e) = expire(home, false) {
                 Log::warn_err("restore: the earlier history could not be deleted", &e.to_string());
             }
             Ok(())
@@ -802,7 +803,10 @@ fn tighten_earlier(home: &Path, present: &Settings, passphrase: Option<&str>, pr
             return Err(BackupError::WrongPassphrase);
         }
     }
-    let store = EncryptedStore::open_with_vault(&aside, keys.clone(), None).map_err(|e| broken(e.to_string()))?;
+    let store = EncryptedStore::open_with_vault(&aside, keys.clone(), None).map_err(|e| match e {
+        StoreError::NewerIndex { history: Some(_), .. } => BackupError::Newer,
+        e => broken(e.to_string()),
+    })?;
     let write = || -> Result<(), BackupError> {
         store.stats().map_err(|e| broken(e.to_string()))?;
         if let Some(why) = settings.replace(tightened(earlier, present))? {
@@ -890,6 +894,8 @@ fn opens(home: &Path, captures: i64, prepare: Option<&dyn Fn(&KeyVault)>) -> boo
     };
     match res {
         Ok(n) => n >= captures.min(1),
+        // PRIVACY: a history of a newer version is whole; only this app cannot use it, so it is never put away for another one.
+        Err(BackupError::Newer) => true,
         Err(e) => {
             Log::error_err("restore: open failed", &e.to_string());
             false
@@ -897,7 +903,8 @@ fn opens(home: &Path, captures: i64, prepare: Option<&dyn Fn(&KeyVault)>) -> boo
     }
 }
 
-pub fn expire(home: &Path) -> io::Result<()> {
+// PRIVACY: the days count only while the history in place is open; one that this app cannot open leaves the earlier one as the only way back.
+pub fn expire(home: &Path, open: bool) -> io::Result<()> {
     let kept = EARLIER_HISTORY_DAYS * 24 * 60 * 60 * 1000;
     match read_state(home)? {
         Some(s) if s.phase == RestorePhase::Restored && s.closed => {
@@ -906,7 +913,7 @@ pub fn expire(home: &Path) -> io::Result<()> {
             }
             Ok(())
         }
-        Some(s) if s.phase == RestorePhase::Restored && s.restored_ms.is_none_or(|t| Utc::now().timestamp_millis() - t >= kept) => {
+        Some(s) if open && s.phase == RestorePhase::Restored && s.restored_ms.is_none_or(|t| Utc::now().timestamp_millis() - t >= kept) => {
             Log::info("restore: the earlier history is deleted, the time to go back is over");
             close(home)
         }

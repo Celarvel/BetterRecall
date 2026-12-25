@@ -187,6 +187,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 embedding_model: None,
                 nsfw_head: None,
                 lanes: None,
+                index_version: None,
             }),
         ),
         ("TranscriptSegment", ser(&segment())),

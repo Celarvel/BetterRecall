@@ -889,7 +889,7 @@ fn show_menu(inner: &WindowInner) {
                 on_battery: false,
                 has_battery: false,
                 bypass: None,
-                panic: "Panic: lock and clear memory".to_string(),
+                panic: "Panic: lock and pause".to_string(),
             })
     };
     // SAFETY: CreatePopupMenu takes no arguments and returns an owned HMENU destroyed below.

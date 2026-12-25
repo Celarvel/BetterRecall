@@ -15,6 +15,7 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use br_contracts::embedding_models::is_own_model;
 use br_contracts::{DataPaths, PipeNames, WorkerHello, WorkerRequest, WorkerResponse};
 use br_core::{CancelSource, CancelToken, PipeStream, win32 as core_win32};
 use windows::Win32::Foundation::{HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree};
@@ -902,7 +903,8 @@ impl WorkerSupervisor {
             let mut g = self.inner.hello.lock().unwrap_or_else(|e| e.into_inner());
             let Some(ref h) = *g else { return };
             let device = r.device.as_deref().unwrap_or(&h.device);
-            if h.model == model && h.revision == revision && h.device == device {
+            let same_model = h.model == model && h.revision == revision && h.index_version == r.index_version;
+            if same_model && h.device == device {
                 return;
             }
             let mut updated = h.clone();
@@ -911,6 +913,7 @@ impl WorkerSupervisor {
             }
             updated.model = model.to_string();
             updated.revision = revision.to_string();
+            updated.index_version = r.index_version;
             updated.device = device.to_string();
             if let Some(dim) = r.dim {
                 updated.dim = dim;
@@ -921,7 +924,12 @@ impl WorkerSupervisor {
             );
             if !h.revision.is_empty() && (h.model != updated.model || h.revision != updated.revision)
             {
-                AgentLog::warn(&format!("{line}; stored rows will be embedded again"));
+                let again = if is_own_model(&h.model) && is_own_model(&updated.model) && h.index_version == updated.index_version {
+                    ""
+                } else {
+                    "; stored rows will be embedded again"
+                };
+                AgentLog::warn(&format!("{line}{again}"));
             } else {
                 AgentLog::info(&line);
             }

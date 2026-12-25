@@ -8,6 +8,7 @@ pub mod chats;
 pub mod encrypted_store;
 pub mod export_journal;
 pub mod ids;
+pub mod index_version;
 pub mod pause_spans;
 pub(crate) mod set_aside;
 pub(crate) mod schema_guard;
@@ -62,6 +63,10 @@ pub enum StoreError {
     NoSpace(i64),
     #[error("Not everything is deleted yet. BetterRecall deletes the rest as soon as it can.")]
     PurgePending,
+    #[error("The history was made by a newer version of BetterRecall (its index version is {}, this app knows {app}).", .history.map_or("unreadable".to_string(), |v| v.to_string()))]
+    NewerIndex { history: Option<i32>, app: i32 },
+    #[error("the search model has index version {model}, the history {history}, this app {app}")]
+    IndexModel { model: i32, history: i32, app: i32 },
     #[error("{0}")]
     KeyLost(String),
     #[error("{0}")]

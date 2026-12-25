@@ -13,14 +13,16 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use br_contracts::backup::{BackupMade, RecoveryCode, RestorePhase};
 use br_contracts::privacy_guard::{apply_guarded_key, extract_guarded_values, guarded_keys, weakened_keys};
-use br_contracts::{DataPaths, PurgeScope, SearchMode, Settings};
+use br_contracts::embedding_models::{INDEX_VERSION, MODEL_ID_BETTERRECALL_1_0};
+use br_contracts::{DataPaths, EmbeddingInfo, PurgeScope, SearchMode, Settings};
 use br_core::backup::container::{ArchiveReader, MasterKey, Secret};
 use br_core::backup::restore::{self, Request};
 use br_core::backup::service::{BackupEvent, BackupService};
 use br_core::backup::state::BackupState;
 use br_core::backup::{BackupError, Job, Made, Step, create};
+use br_core::store::index_version::{INDEX_VERSION_KEY, META_REINDEX_ACTIVE, REINDEX_EMBED_ONLY};
 use br_core::crypto::{BlobCipher, DpapiProvider, KeyVault, TpmProvider};
-use br_core::{EncryptedStore, GuardCheckOutcome, SettingsGuard, SettingsStore};
+use br_core::{EncryptedStore, GuardCheckOutcome, SettingsGuard, SettingsStore, StoreError};
 use chrono::{Duration, Utc};
 use common::{TempHome, find, screen, test_tmp_root};
 
@@ -161,6 +163,12 @@ fn stage(home: &Path, file: &Path, password: &str, pc: u8) -> Result<(), BackupE
         &mut |_, _| {},
     )
     .map(drop)
+}
+
+fn make_newer(home: &Path, pc: u8) {
+    let s = open(home, pc);
+    s.set_meta(INDEX_VERSION_KEY, Some(&(INDEX_VERSION + 1).to_string())).unwrap();
+    s.close();
 }
 
 fn ask_undo(home: &Path) -> Result<(), BackupError> {
@@ -487,6 +495,7 @@ fn a_foreign_name_in_an_archive_is_refused() {
             created_ms: 1,
             automatic: false,
             schema: 2,
+            index_version: 1,
             captures: 0,
             oldest_ms: None,
             newest_ms: None,
@@ -1803,4 +1812,118 @@ fn the_next_backup_removes_an_unfinished_one_first() {
     fs::write(&left, "unfinished").unwrap();
     let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap().path;
     assert_eq!(folder.files(), [made.file_name().unwrap().to_string_lossy().into_owned()]);
+}
+
+#[test]
+fn a_backup_with_a_higher_index_version_is_refused_and_a_lower_one_is_indexed_again() {
+    let _why = br_testwhy::why!("D-53 e: a backup carries the index version; higher than the app is refused before anything changes, lower or equal is restored and a newer app indexes it again");
+    let a = history(1, "alpha.exe", 3);
+    let info = EmbeddingInfo { model_id: MODEL_ID_BETTERRECALL_1_0.to_string(), revision: "rev-1.2".to_string(), dim: 4, text_revision: None, text_only: false };
+    a.store.ensure_own_space(&info, 1).unwrap();
+    let day = |n| Utc::now() + Duration::days(n);
+    for m in a.store.timeline(day(-60), day(1), 100).unwrap() {
+        a.store.set_embedding(&m.id, &[1.0, 2.0, 3.0, 4.0], &info).unwrap();
+    }
+    let folder = Folder::new("index");
+    let lower = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap();
+    a.store.set_meta(INDEX_VERSION_KEY, Some(&(INDEX_VERSION + 1).to_string())).unwrap();
+    let later = Folder::new("index-higher");
+    let higher = a.back_up(&later.0, &mut |_, _, _| {}).unwrap();
+
+    let here = history(2, "beta.exe", 2);
+    let home = here.home.path().to_path_buf();
+    let present = SettingsStore::read_only(&home);
+    assert!(matches!(restore::read_info(&home, &higher.path, PASSWORD, &present, &|| false), Err(BackupError::Newer)));
+    assert!(matches!(stage(&home, &higher.path, PASSWORD, 2), Err(BackupError::Newer)));
+    assert!(!home.join("restore").exists() && restore::state(&home).is_none());
+    assert_eq!(2, here.store.stats().unwrap().rows);
+
+    here.store.close();
+    restore::read_info(&home, &lower.path, PASSWORD, &present, &|| false).unwrap();
+    stage(&home, &lower.path, PASSWORD, 2).unwrap();
+    restore::apply_at_start(&home, Some(&on_pc(2))).unwrap();
+    assert_eq!(RestorePhase::Restored, restore::state(&home).unwrap().phase);
+    let key = vault(&home, 2).derive("betterrecall-sqlite").unwrap().to_vec();
+    let newer_app = EncryptedStore::open_as_index_version(&home, move || key.clone(), 2).unwrap();
+    assert_eq!((1, 0), (newer_app.index_version().unwrap(), newer_app.count_stale_vectors().unwrap()));
+    newer_app.ensure_own_space(&EmbeddingInfo { revision: "rev-2.0".to_string(), ..info }, 2).unwrap();
+    assert_eq!((3, 3), (newer_app.count_stale_vectors().unwrap(), newer_app.stats().unwrap().rows));
+    assert_eq!(Some(REINDEX_EMBED_ONLY.to_string()), newer_app.get_meta(META_REINDEX_ACTIVE).unwrap());
+}
+
+#[test]
+fn a_history_of_a_newer_version_in_place_is_not_put_away_at_the_start() {
+    let _why = br_testwhy::why!("D-53 e: the start after a restore took a history with a higher index version for a broken one and put the earlier one in its place; it stays, the app only does not use it");
+    let a = history(1, "alpha.exe", 3);
+    let folder = Folder::new("index-start");
+    let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap();
+    let here = history(2, "beta.exe", 2);
+    let home = here.home.path().to_path_buf();
+    here.store.close();
+    stage(&home, &made.path, PASSWORD, 2).unwrap();
+    let new = home.join("restore").join("new");
+    let staged = open(&new, 2);
+    staged.set_meta(INDEX_VERSION_KEY, Some(&(INDEX_VERSION + 1).to_string())).unwrap();
+    staged.close();
+    drop(staged);
+    restore::apply_at_start(&home, Some(&on_pc(2))).unwrap();
+    assert_eq!(RestorePhase::Restored, restore::state(&home).unwrap().phase);
+    assert!(matches!(
+        EncryptedStore::open_with_vault(&home, vault(&home, 2), None),
+        Err(StoreError::NewerIndex { history: Some(_), .. })
+    ));
+}
+
+#[test]
+fn the_earlier_history_stays_while_the_one_in_place_does_not_open() {
+    let _why = br_testwhy::why!("review of U2, 5: the earlier history was deleted after its days although the restored one was refused as newer, so nothing usable was left; the days only end it while a history is open");
+    let made = history(1, "alpha.exe", 3);
+    let folder = Folder::new("kept");
+    let made = made.back_up(&folder.0, &mut |_, _, _| {}).unwrap();
+    let here = history(2, "beta.exe", 2);
+    let home = here.home.path().to_path_buf();
+    here.store.close();
+    stage(&home, &made.path, PASSWORD, 2).unwrap();
+    restore::apply_at_start(&home, Some(&on_pc(2))).unwrap();
+    let file = home.join("restore").join("restore.json");
+    let mut state: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert!(state["restoredMs"].is_i64(), "{state}");
+    state["restoredMs"] = 1.into();
+    fs::write(&file, state.to_string()).unwrap();
+    make_newer(&home, 2);
+
+    restore::apply_at_start(&home, Some(&on_pc(2))).unwrap();
+    let service = |store: Option<Arc<EncryptedStore>>| {
+        BackupService::new(&home, vault(&home, 2), Arc::new(SettingsStore::load(&home)), Arc::new(move || store.clone()))
+    };
+    service(None).delete_expired_restore();
+    assert!(restore::state(&home).unwrap().earlier_kept);
+    let old = home.join("restore").join("earlier");
+    let earlier = open(&old, 2);
+    assert_eq!(2, earlier.stats().unwrap().rows);
+    earlier.close();
+
+    let key = vault(&home, 2).derive("betterrecall-sqlite").unwrap().to_vec();
+    let newer_app = Arc::new(EncryptedStore::open_as_index_version(&home, move || key.clone(), INDEX_VERSION + 1).unwrap());
+    service(Some(newer_app.clone())).delete_expired_restore();
+    assert!(!old.exists(), "with an open history the days count");
+    newer_app.close();
+}
+
+#[test]
+fn going_back_to_a_newer_history_names_the_update() {
+    let _why = br_testwhy::why!("review of U2, 6: Go back to an earlier history with a higher index version said that it is damaged; it is whole and only needs an update");
+    let made = history(1, "alpha.exe", 3);
+    let folder = Folder::new("back-newer");
+    let made = made.back_up(&folder.0, &mut |_, _, _| {}).unwrap();
+    let here = history(2, "beta.exe", 2);
+    let home = here.home.path().to_path_buf();
+    here.store.close();
+    stage(&home, &made.path, PASSWORD, 2).unwrap();
+    restore::apply_at_start(&home, Some(&on_pc(2))).unwrap();
+    let old = home.join("restore").join("earlier");
+    make_newer(&old, 2);
+    assert!(matches!(ask_undo(&home), Err(BackupError::Newer)));
+    assert_eq!(RestorePhase::Restored, restore::state(&home).unwrap().phase);
+    assert!(old.exists());
 }

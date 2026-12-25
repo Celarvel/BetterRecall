@@ -231,6 +231,7 @@ mod tests {
             out.push(AgentHost::panic_result_text("Locked", 5, deleted, kept));
         }
         out.push(AgentHost::month_set_aside_text("2026-12"));
+        out.push(AgentHost::images_lost_text("2026-12", 3));
         for why in ["disk", "floor", "limit"] {
             out.push(StorageDecision { pause: true, notify: true, deleted: 0, why }.note(&Default::default()));
         }

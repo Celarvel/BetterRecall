@@ -68,16 +68,20 @@ def build(revision: str, tree: list[dict]) -> dict:
     present = {e["path"].split("/", 1)[0] for e in tree if e["type"] == "file"}
     for comp in catalog_order(present):
         files = []
+        index_version = None
         has_ir = any(e["type"] == "file" and e["path"].startswith(comp + "/") and e["path"].endswith(".xml") for e in tree)
         for e in sorted((e for e in tree if e["type"] == "file" and e["path"].startswith(comp + "/")), key=lambda e: e["path"]):
             rel = e["path"].split("/", 1)[1]
             if "lfs" in e:
                 size, sha = e["lfs"]["size"], e["lfs"]["oid"]
+                index_version = e.get("indexVersion", index_version)
             else:
                 data = get(base + e["path"])
                 if len(data) != e["size"]:
                     raise SystemExit(f"{e['path']}: size {len(data)} != tree {e['size']}")
                 size, sha = len(data), hashlib.sha256(data).hexdigest()
+                if rel == "manifest.json":
+                    index_version = json.loads(data).get("indexVersion")
             entry = {"path": rel, "size": size, "sha256": sha}
             backend = backend_of(comp, rel, has_ir)
             if backend:
@@ -85,7 +89,10 @@ def build(revision: str, tree: list[dict]) -> dict:
             files.append(entry)
         if not any(f["path"] == "manifest.json" for f in files):
             raise SystemExit(f"{comp}: no manifest.json at {revision}")
-        components.append({"id": comp, "sets": sets_of(comp), "bytes": sum(f["size"] for f in files), "files": files})
+        component = {"id": comp, "sets": sets_of(comp), "bytes": sum(f["size"] for f in files)}
+        if index_version is not None:
+            component["indexVersion"] = index_version
+        components.append(component | {"files": files})
     return {"repo": REPO, "revision": revision, "baseUrl": base, "components": components}
 
 
@@ -113,6 +120,11 @@ def _self_test() -> None:
     current = json.loads(shipped)
     tree = [{"type": "file", "path": f"{c['id']}/{f['path']}", "lfs": {"size": f["size"], "oid": f["sha256"]}}
             for c in current["components"] for f in c["files"]]
+    versions = {c["id"]: c["indexVersion"] for c in current["components"] if "indexVersion" in c}
+    for e in tree:
+        comp, rel = e["path"].split("/", 1)
+        if rel == "manifest.json" and comp in versions:
+            e["indexVersion"] = versions[comp]
     tree += [{"type": "file", "path": p, "lfs": {"size": 1, "oid": "0"}} for p in EXCLUDE]
     # F5: the shipped catalog was edited by hand, so a rerun of the generator would have undone the edits
     made = build(current["revision"], tree)

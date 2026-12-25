@@ -17,7 +17,7 @@ use br_core::bypass::Bypass;
 use br_contracts::{
     AgentStatus, AudioState, BenchReport, BenchResult, CaptureDrops, CaptureMeta, DataPaths,
     Hotkey, HotkeySettings, InstallLayout, ModelsList, ModelsProgress, OsIntegrityState, PerfMode,
-    PipeNames, PrivacySettings, PurgeNotice, PurgeScope, QueueState, ReplayClip,
+    PAUSE_HISTORY_NEWER, PipeNames, PrivacySettings, PurgeNotice, PurgeScope, QueueState, ReplayClip,
     ReplayTextStatus, Settings, StorageSettings, StoreStats, UpdateOffer, UpdateProgress, UpdateStatus,
 };
 use br_contracts::notifications::{Notification, NotifyDecision};
@@ -1470,7 +1470,7 @@ impl AgentHost {
                         on_battery: false,
                         has_battery: false,
                         bypass: None,
-                        panic: "Panic: lock and clear memory".to_string(),
+                        panic: "Panic: lock and pause".to_string(),
                     }
                 }
             }));
@@ -1933,7 +1933,7 @@ impl AgentHost {
                     let me = self.clone();
                     self.run_act(move || {
                         me.panic_lock();
-                        me.panic_notify("BetterRecall is locked. Memory cleared.");
+                        me.panic_notify("BetterRecall is locked and capture is paused.");
                     });
                 }
                 key => self.on_hotkey(key),
@@ -2409,6 +2409,19 @@ impl AgentHost {
                     self.raise_status(true);
                     return;
                 }
+                // PRIVACY: nothing is tried again and nothing is touched; the history waits for a newer app or for "Delete everything".
+                Err(e @ StoreError::NewerIndex { history, .. }) => {
+                    AgentLog::error_err("store open failed", &e.to_string());
+                    *self
+                        .key_lost_detail
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = history.is_none().then(|| br_contracts::HISTORY_UNREADABLE.to_string());
+                    self.pause.set(PAUSE_HISTORY_NEWER, None);
+                    self.pause.clear("keylocked");
+                    self.pause.clear("storeerror");
+                    self.raise_status(true);
+                    return;
+                }
                 Err(e) => {
                     AgentLog::error_err("store open failed", &e.to_string());
                     *self
@@ -2445,6 +2458,7 @@ impl AgentHost {
         self.pause.clear("keylocked");
         self.pause.clear("storeerror");
         self.pause.clear("keylost");
+        self.pause.clear(PAUSE_HISTORY_NEWER);
         *self
             .key_lost_detail
             .lock()
@@ -3035,8 +3049,8 @@ impl AgentHost {
         AgentLog::info(&format!("replay {id}: {n} frames queued for search"));
     }
 
-    pub const EMBEDDING_PAUSE_REASONS: [&'static str; 6] =
-        ["consent", "keylocked", "keylost", "storeerror", "panic", "bench"];
+    pub const EMBEDDING_PAUSE_REASONS: [&'static str; 7] =
+        ["consent", "keylocked", "keylost", "storeerror", PAUSE_HISTORY_NEWER, "panic", "bench"];
 
     pub fn embedding_paused(pause: &PauseController) -> bool {
         Self::EMBEDDING_PAUSE_REASONS.iter().any(|r| pause.has(r))
@@ -3772,7 +3786,7 @@ impl AgentHost {
             PressAction::Ignore => me.panic_lock(),
             PressAction::LockOnly => {
                 me.panic_lock();
-                me.panic_notify("BetterRecall is locked. Memory cleared.");
+                me.panic_notify("BetterRecall is locked and capture is paused.");
             }
             PressAction::LockAndArm => {
                 me.panic_lock();
@@ -3820,7 +3834,7 @@ impl AgentHost {
         if minutes > 0 && self.panic_armed() {
             format!("Panic: delete the last {minutes} min")
         } else {
-            "Panic: lock and clear memory".to_string()
+            "Panic: lock and pause".to_string()
         }
     }
 
@@ -4003,6 +4017,13 @@ impl AgentHost {
         for month in self.store().map(|st| st.take_months_set_aside()).unwrap_or_default() {
             self.notify_privacy("Some images cannot be shown", &Self::month_set_aside_text(&month));
         }
+        for (month, images) in self.store().map(|st| st.take_images_lost()).unwrap_or_default() {
+            self.notify_privacy("Some images cannot be shown", &Self::images_lost_text(&month, images));
+        }
+    }
+
+    pub fn images_lost_text(month: &str, images: usize) -> String {
+        format!("Images from {month} that are damaged and cannot be recovered: {images}. You can still search the text of these captures.")
     }
 
     pub fn month_set_aside_text(month: &str) -> String {
@@ -4922,6 +4943,7 @@ impl AgentHost {
         Self::sync_key_lock_pause(&self.pause, store_open, self.core.keys().needs_passphrase());
         if (self.pause.has("keylost")
             || self.pause.has("storeerror")
+            || self.pause.has(PAUSE_HISTORY_NEWER)
             || self.pause.has("keylocked"))
             && store_open
             && let Some(mut done) =
@@ -5198,6 +5220,10 @@ impl AgentHost {
             "keylocked" => "Locked: enter passphrase".to_string(),
             "keylost" => "Data key missing: purge all in Danger zone to start over".to_string(),
             "storeerror" => "Paused: storage could not be opened, retrying".to_string(),
+            PAUSE_HISTORY_NEWER if self.key_lost_detail.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(br_contracts::HISTORY_UNREADABLE) => {
+                "Paused: the history is damaged. Restore a backup".to_string()
+            }
+            PAUSE_HISTORY_NEWER => "Paused: the history was made by a newer version. Update BetterRecall".to_string(),
             "lock" => "Paused: session locked".to_string(),
             "panic" => "Paused after panic: unlock to resume".to_string(),
             "fullscreen" => "Paused: fullscreen".to_string(),
@@ -5779,7 +5805,11 @@ impl AgentHost {
         } else if ocr_off_warning(&s) {
             list.push("ocr-off".to_string());
         }
-        match self.scheduler().map(|sc| sc.last_decision()).as_deref() {
+        let scheduler = self.scheduler();
+        if scheduler.as_ref().is_some_and(|sc| sc.search_model_unfit()) {
+            list.push(br_contracts::SEARCH_MODEL_UNFIT.to_string());
+        }
+        match scheduler.map(|sc| sc.last_decision()).as_deref() {
             Some("model-missing") => list.push(br_contracts::SEARCH_MODEL_MISSING.to_string()),
             Some(br_contracts::FILTER_MODEL_MISSING) => list.push(br_contracts::FILTER_MODEL_MISSING.to_string()),
             _ => {}
@@ -8464,7 +8494,7 @@ impl AgentControl for AgentHost {
             warnings,
             user_paused: self.pause.paused_by_request(),
             unlock_needs: None,
-            pause_detail: if self.pause.has("keylost") || self.pause.has("storeerror") {
+            pause_detail: if self.pause.has("keylost") || self.pause.has("storeerror") || self.pause.has(PAUSE_HISTORY_NEWER) {
                 self.key_lost_detail
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -10042,6 +10072,79 @@ mod gate_lock_tests {
     use super::*;
 
     #[test]
+    fn a_history_of_a_newer_version_stops_capture_until_everything_is_deleted() {
+        let _why = br_testwhy::why!("D-53 e: an app with a lower index version than its history has to stop capture and indexing with its own state, keep lock and panic working, and start again after Delete everything");
+        let home = std::env::var_os("BR_TEST_TMP")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("history-newer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let settings = r#"{"security":{"keyProtection":"dpapi","requireUnlock":false},"capture":{"consented":true}}"#;
+        std::fs::write(br_contracts::DataPaths::settings_file(&home), settings).unwrap();
+        let options = || br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() };
+        let first = CoreHost::create_with_hello_probe(options(), false);
+        first.open_store(&CancelToken::none()).unwrap();
+        first.store().unwrap().set_meta(br_core::store::index_version::INDEX_VERSION_KEY, Some(&(br_contracts::embedding_models::INDEX_VERSION + 1).to_string())).unwrap();
+        first.shutdown();
+        drop(first);
+        let db = br_contracts::DataPaths::store_db(&home);
+        let before = std::fs::read(&db).unwrap();
+
+        let core = CoreHost::create_with_hello_probe(options(), false);
+        let host = AgentHost::new(core.clone(), AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false });
+        host.open_store_loop();
+        let st = host.get_status();
+        assert_eq!((true, false, Some(PAUSE_HISTORY_NEWER)), (st.paused, st.capturing, st.pause_reason.as_deref()));
+        assert!(AgentHost::embedding_paused(&host.pause) && host.pause.keyframes_paused() && host.store().is_none());
+        assert!(host.status_line().contains("newer version"));
+        AgentControl::resume(&*host, "user");
+        assert!(host.pause.has(PAUSE_HISTORY_NEWER), "Resume does not end it");
+        AgentControl::lock(&*host);
+        host.panic_lock();
+        host.status_tick();
+        assert_eq!(before, std::fs::read(&db).unwrap());
+        assert!(host.pause.has(PAUSE_HISTORY_NEWER) && host.store().is_none());
+
+        core.purge_all(&CancelToken::none());
+        host.status_tick();
+        assert!(!host.pause.has(PAUSE_HISTORY_NEWER) && host.store().is_some());
+        host.shutdown();
+        core.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_history_whose_version_cannot_be_read_names_the_damage() {
+        let _why = br_testwhy::why!("review of U2, 2: a history with neither a number nor a label that can be read told people to update, which never helps; it says that it is damaged and names a backup");
+        let home = std::env::var_os("BR_TEST_TMP")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("history-damaged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let settings = r#"{"security":{"keyProtection":"dpapi","requireUnlock":false},"capture":{"consented":true}}"#;
+        std::fs::write(br_contracts::DataPaths::settings_file(&home), settings).unwrap();
+        let options = || br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() };
+        let first = CoreHost::create_with_hello_probe(options(), false);
+        first.open_store(&CancelToken::none()).unwrap();
+        let space = format!("{}\nindex-x\n768", br_contracts::embedding_models::MODEL_ID_BETTERRECALL_1_0);
+        first.store().unwrap().set_meta("space", Some(&space)).unwrap();
+        first.shutdown();
+        drop(first);
+
+        let core = CoreHost::create_with_hello_probe(options(), false);
+        let host = AgentHost::new(core.clone(), AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false });
+        host.open_store_loop();
+        let st = host.get_status();
+        assert_eq!((Some(PAUSE_HISTORY_NEWER), Some(br_contracts::HISTORY_UNREADABLE)), (st.pause_reason.as_deref(), st.pause_detail.as_deref()));
+        assert!(host.status_line().contains("Restore a backup"));
+        host.shutdown();
+        core.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
     fn rules_are_held_as_soon_as_betterrecall_locks() {
         let _why = br_testwhy::why!("s21 D17: Recall Gate learned of a lock or panic on the next status tick, so rules could still start for up to a second after it; lock and panic tell it at once");
         let home = std::env::var_os("BR_TEST_TMP")
@@ -10632,7 +10735,7 @@ mod tray_text_tests {
             AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false },
         );
         let owed = || host.owed_purges.lock().unwrap().len();
-        assert_eq!("Panic: lock and clear memory", host.tray_panic_text());
+        assert_eq!("Panic: lock and pause", host.tray_panic_text());
         AgentControl::panic(&*host);
         assert!(host.gate.is_user_locked() && host.pause.has("panic"));
         assert_eq!(0, owed(), "nothing is deleted yet");

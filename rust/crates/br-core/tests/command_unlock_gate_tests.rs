@@ -17,6 +17,7 @@ use br_core::{AgentError, CancelToken, CommandProcessor, KeyVault, PasswordCheck
 use chrono::{Duration as ChronoDuration, Utc};
 use serde_json::{Value, json};
 
+use common::a3::VerbFixture;
 use common::ports::{PortFixture, PortFixtureOpts};
 use common::{screen, vec_info, vec_seeded};
 
@@ -1377,5 +1378,33 @@ fn a_key_that_does_not_exist_yet_asks_for_a_new_passphrase() {
         let s = f.settings.clone();
         let next = KeyVault::new(f.home.path(), move || s.current(), None, false);
         assert!(next.needs_passphrase() && !next.would_set_passphrase(), "{method}: next start");
+    }
+}
+
+#[test]
+fn a_newer_history_says_so_to_programs_and_allows_only_update_and_delete_everything() {
+    let _why = br_testwhy::why!("D-53 e: programs, the CLI and AI apps got 'Store is not open.' for a history of a newer version; they are told to update, and lock, panic, status and Delete everything still work");
+    let f = VerbFixture::new();
+    f.store_open.store(false, Ordering::Release);
+    let (mut ui, mut out) = (VerbFixture::ui(), VerbFixture::pub_sess());
+    let line = |s: &str| s.to_string();
+    let (_, _, e) = f.call(&mut out, "search invoice");
+    assert_eq!(Some(line(CommandProcessor::ERR_NOT_OPEN)), e);
+
+    f.agent.status.lock().unwrap().pause_reason = Some(br_contracts::PAUSE_HISTORY_NEWER.to_string());
+    let (_, _, e) = f.call(&mut out, "search invoice");
+    assert_eq!(Some(line(CommandProcessor::ERR_HISTORY_NEWER)), e);
+    f.agent.status.lock().unwrap().pause_detail = Some(br_contracts::HISTORY_UNREADABLE.to_string());
+    let (_, _, e) = f.call(&mut out, "search invoice");
+    assert_eq!(Some(line(CommandProcessor::ERR_HISTORY_UNREADABLE)), e);
+    f.agent.status.lock().unwrap().pause_detail = None;
+    let (_, _, e) = f.call(&mut ui, "search invoice");
+    assert_eq!(Some(line(CommandProcessor::ERR_NOT_OPEN)), e, "the window has its own banner");
+    let (_, _, e) = f.call(&mut ui, "purge last 60");
+    assert!(e.is_some(), "a part cannot be deleted");
+    f.agent.unlock_result.store(true, Ordering::Release);
+    for verb in ["status", "unlock", "purge all", "lock"] {
+        let (ok, _, e) = f.call(&mut ui, verb);
+        assert!(ok, "{verb}: {e:?}");
     }
 }

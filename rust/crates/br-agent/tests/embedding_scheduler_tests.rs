@@ -637,6 +637,7 @@ fn hello_from_1_1_manifest_keeps_same_space() {
         embedding_model: None,
         nsfw_head: None,
         lanes: None,
+        index_version: None,
     };
     let info_11 = EmbeddingInfo {
         model_id: hello.model,

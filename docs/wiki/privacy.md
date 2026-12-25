@@ -5,7 +5,7 @@ order: 210
 summary: Pause, excluded apps, private browser windows and the panic key.
 settings: privacy
 keys: privacy.denyProcesses, privacy.denyPathPrefixes, privacy.denyTitlePatterns, privacy.browserBadgeDetection, privacy.honorDisplayAffinity, privacy.pauseOnLock, privacy.panicPurgeMinutes, privacy.recordSite, privacy.searchHistory, privacy.searchHistoryMax
-related: redaction, explicit-images, delete, capture, troubleshooting
+related: redaction, explicit-images, delete, shortcuts, capture, troubleshooting
 ---
 These settings decide what is left out. Pausing is still the surest way: pause BetterRecall before you do something that must not be saved.
 
@@ -40,7 +40,9 @@ Tor Browser and Mullvad Browser are always private, so they are never captured. 
 
 ## Panic
 
-The panic key locks your history at once. **Panic purge (minutes)** sets how many minutes a second press within 10 seconds deletes. In the tray menu you have 30 seconds. With 0 nothing is deleted.
+The [panic key](shortcuts.md#the-panic-key) locks your history and pauses capture at once. Your saved history is not deleted.
+
+**Panic purge (minutes)** sets how many minutes a second press within 10 seconds deletes. In the tray menu you have 30 seconds. With 0, the default, the second press deletes nothing.
 
 ## Websites and searches
 

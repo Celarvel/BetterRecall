@@ -460,6 +460,9 @@ pub struct IndexQueueStatus {
 
 pub const SEARCH_MODEL_MISSING: &str = "search-model-missing";
 pub const FILTER_MODEL_MISSING: &str = "filter-model-missing";
+pub const SEARCH_MODEL_UNFIT: &str = "search-model-unfit";
+pub const PAUSE_HISTORY_NEWER: &str = "historynewer";
+pub const HISTORY_UNREADABLE: &str = "index-unreadable";
 
 pub const INDEX_QUEUE_LONG_SECS: i64 = 600;
 pub const INDEX_QUEUE_CLEAR_SECS: i64 = 300;
@@ -1254,6 +1257,8 @@ pub struct WorkerHello {
     pub nsfw_head: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lanes: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_version: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1594,6 +1599,8 @@ pub struct WorkerResponse {
     pub nsfw_scores: Option<NsfwScores>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallbacks: Option<WorkerFallbacks>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_version: Option<i32>,
 }
 
 impl WorkerResponse {
@@ -1615,6 +1622,7 @@ impl WorkerResponse {
             cpu_threads: None,
             nsfw_scores: None,
             fallbacks: None,
+            index_version: None,
         }
     }
 
@@ -1636,6 +1644,7 @@ impl WorkerResponse {
             cpu_threads: None,
             nsfw_scores: None,
             fallbacks: None,
+            index_version: None,
         }
     }
 }

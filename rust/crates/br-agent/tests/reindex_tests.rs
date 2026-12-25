@@ -13,13 +13,16 @@ use std::time::Duration;
 use br_agent::capture::keyframe_pipeline::KeyframeReader;
 use br_agent::capture::{ImageCodec, ImageCodecDecoder};
 use br_agent::scheduling::{
-    Governance, GovernanceDecision, GovernanceInputs, META_REINDEX_ACTIVE, PictureWrite, RateTracker,
+    EmbeddingScheduler, EmbeddingStore, Governance, GovernanceDecision, GovernanceInputs, META_REINDEX_ACTIVE, PictureWrite, RateTracker,
     ReindexRunner, ReindexStore, UserNotificationState, map_gate_state, reindex_allowed,
 };
 use br_agent::seams::ImageDecoder;
-use br_agent::worker::WorkerError;
+use br_agent::worker::{WorkerClient, WorkerError, WorkerSupervisor};
+use br_contracts::embedding_models::MODEL_ID_BETTERRECALL_1_0;
 use br_contracts::{OcrLine, OcrResult, Settings, ThumbData, WorkerHello};
 use br_core::{CancelToken, RedactedPicture, StaleOcrRow};
+
+use common::{FakeWorker, default_hello, resp_ok};
 
 #[test]
 fn rate_tracker_requires_30s_window_and_computes_ewma_eta() {
@@ -292,6 +295,7 @@ fn sample_hello(ocr_model: Option<&str>, image_embedding: Option<bool>) -> Worke
         embedding_model: None,
         nsfw_head: None,
         lanes: None,
+        index_version: None,
     }
 }
 
@@ -1225,4 +1229,205 @@ fn a_recogniser_that_finds_no_text_at_all_writes_no_screen_off_g5_3() {
     });
     u.steps(20);
     assert_eq!(1, u.offered(MODEL_A));
+}
+
+struct IndexRig {
+    dir: common::TempDir,
+    app: i32,
+    model: Arc<Mutex<(String, i32)>>,
+}
+
+struct IndexRun {
+    store: Arc<br_core::EncryptedStore>,
+    sup: Arc<WorkerSupervisor>,
+    sched: Arc<EmbeddingScheduler>,
+    runner: Arc<ReindexRunner>,
+}
+
+impl IndexRig {
+    fn start(&self, paused: bool) -> IndexRun {
+        let store = Arc::new(br_core::EncryptedStore::open_as_index_version(self.dir.path(), || vec![0x42u8; 32], self.app).unwrap());
+        let launcher = FakeWorker::new();
+        let model = self.model.clone();
+        launcher.set_handler(move |req, _| {
+            let (revision, version) = model.lock().unwrap().clone();
+            let mut r = resp_ok(req.id);
+            if req.op == "hello" {
+                let mut h = default_hello(&revision, 4, "CPU");
+                h.model = MODEL_ID_BETTERRECALL_1_0.to_string();
+                h.index_version = Some(version);
+                r.hello = Some(h);
+                return Some((r, Vec::new()));
+            }
+            if !req.op.starts_with("embed") {
+                return None;
+            }
+            r.dim = Some(4);
+            r.ms = Some(1.0);
+            r.model = Some(MODEL_ID_BETTERRECALL_1_0.to_string());
+            r.revision = Some(revision);
+            r.index_version = Some(version);
+            r.device = Some("CPU".to_string());
+            Some((r, br_contracts::BinaryFrame::floats_to_bytes(&[version as f32, 1.0, 0.0, 0.0])))
+        });
+        let sup = WorkerSupervisor::new(launcher, self.dir.path().to_path_buf(), || 120);
+        let (for_sched, for_runner) = (store.clone(), store.clone());
+        let sched = EmbeddingScheduler::new(
+            Arc::new(move || Some(for_sched.clone() as Arc<dyn EmbeddingStore>)),
+            Arc::new(Settings::default),
+            Arc::new(WorkerClient::new(sup.clone())),
+            Arc::new(idle_inputs),
+            Arc::new(move || paused),
+            Some(Arc::new(|| 4)),
+        );
+        let runner = ReindexRunner::new(
+            Arc::new(move || Some(for_runner.clone() as Arc<dyn ReindexStore>)),
+            Arc::new(Settings::default),
+            None,
+            Arc::new(FakeDecoder),
+            Arc::new(idle_inputs),
+            Arc::new(|| false),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let weak = Arc::downgrade(&runner);
+        sched.set_on_space_ensured(Arc::new(move || {
+            if let Some(r) = weak.upgrade() {
+                r.on_space_changed();
+            }
+        }));
+        IndexRun { store, sup, sched, runner }
+    }
+}
+
+impl IndexRun {
+    fn add(&self, n: u8) {
+        for i in 0..n {
+            let mut c = common::new_screen_capture(vec![1, 2, i]);
+            c.ts = chrono::Utc::now() - chrono::Duration::minutes(i64::from(i) + 1);
+            c.title = format!("title{i}");
+            self.store.add_screen_capture(&c).unwrap();
+        }
+    }
+
+    fn end(self) {
+        self.runner.shutdown();
+        self.sched.stop();
+        self.sup.dispose();
+        self.store.close();
+    }
+}
+
+#[test]
+fn a_raised_index_version_indexes_again_by_itself_and_goes_on_after_a_crash() {
+    let _why = br_testwhy::why!("D-52: an update of our search model offered a re-index at every release; with the same index version nothing starts, with a higher one the runner starts by itself, survives a stop and leaves no old vector");
+    let ct = CancelToken::none();
+    let mut rig = IndexRig { dir: common::TempDir::new("index-raise"), app: 1, model: Arc::new(Mutex::new(("rev-1.1".to_string(), 1))) };
+    let run = rig.start(false);
+    run.add(12);
+    for _ in 0..4 {
+        run.sched.step(&ct);
+    }
+    assert_eq!((12, 0), (run.store.stats().unwrap().vectors, run.store.count_stale_vectors().unwrap()));
+    run.end();
+
+    rig.app = 2;
+    *rig.model.lock().unwrap() = ("rev-1.2".to_string(), 1);
+    let run = rig.start(false);
+    run.sched.step(&ct);
+    run.runner.step(&ct);
+    run.sched.step(&ct);
+    run.runner.step(&ct);
+    assert!(run.runner.status().is_none(), "the same number: nothing runs and nothing is offered");
+    assert_eq!(0, run.sched.processed());
+    run.end();
+
+    *rig.model.lock().unwrap() = ("rev-2.0".to_string(), 2);
+    let run = rig.start(false);
+    run.runner.step(&ct);
+    let _ = WorkerClient::new(run.sup.clone()).prewarm(&ct);
+    run.sched.step(&ct);
+    assert_eq!(2, run.store.index_version().unwrap());
+    run.runner.step(&ct);
+    let s = run.runner.status().expect("runs without a click");
+    assert_eq!((true, Some("embed"), 12), (s.active, s.phase.as_deref(), s.total));
+    run.runner.step(&ct);
+    run.sched.step(&ct);
+    let left = run.store.count_stale_vectors().unwrap();
+    assert!(left > 0 && left < 12, "stopped in the middle: {left}");
+    run.end();
+
+    let run = rig.start(false);
+    for _ in 0..8 {
+        run.runner.step(&ct);
+        run.sched.step(&ct);
+    }
+    assert_eq!((12, 0), (run.store.stats().unwrap().vectors, run.store.count_stale_vectors().unwrap()));
+    assert_eq!(12, run.store.stats().unwrap().rows);
+    assert!(run.runner.status().is_none());
+    assert_eq!(None, run.store.get_meta(META_REINDEX_ACTIVE).unwrap());
+    run.end();
+}
+
+#[test]
+fn a_search_model_with_the_wrong_index_version_is_not_used() {
+    let _why = br_testwhy::why!("D-52: a changed manifest with a higher number, or an older model next to a newer index, must not write one vector; new screens wait until the right model is there");
+    let ct = CancelToken::none();
+    let mut rig = IndexRig { dir: common::TempDir::new("index-wrong"), app: 1, model: Arc::new(Mutex::new(("rev-1.1".to_string(), 1))) };
+    let run = rig.start(false);
+    run.add(2);
+    run.sched.step(&ct);
+    run.end();
+    for (app, history, wrong) in [(1, 1, 2), (2, 2, 1)] {
+        rig.app = app;
+        if history == 2 {
+            *rig.model.lock().unwrap() = ("rev-2.0".to_string(), 2);
+            let run = rig.start(true);
+            let _ = WorkerClient::new(run.sup.clone()).prewarm(&ct);
+            run.sched.step(&ct);
+            assert_eq!(2, run.store.index_version().unwrap(), "also while indexing is paused");
+            run.end();
+        }
+        *rig.model.lock().unwrap() = ("rev-x".to_string(), wrong);
+        let run = rig.start(false);
+        let (id, before) = (run.store.space(), run.store.stats().unwrap());
+        run.add(1);
+        run.sched.step(&ct);
+        run.sched.step(&ct);
+        assert_eq!("space-refused", run.sched.last_decision());
+        assert!(run.sched.search_model_unfit());
+        assert_eq!((id, history), (run.store.space(), run.store.index_version().unwrap()));
+        assert_eq!((0, before.vectors, before.rows), (run.sched.processed(), run.store.stats().unwrap().vectors, run.store.stats().unwrap().rows));
+        assert_eq!(1, run.store.pending_new_count().unwrap(), "the new screen waits");
+        *rig.model.lock().unwrap() = ("rev-ok".to_string(), history);
+        run.end();
+        let run = rig.start(false);
+        run.sched.step(&ct);
+        run.sched.step(&ct);
+        assert_eq!(0, run.store.pending_new_count().unwrap());
+        assert!(!run.sched.search_model_unfit());
+        run.end();
+    }
+}
+
+#[test]
+fn after_delete_everything_the_right_model_ends_the_refusal_of_a_newer_one() {
+    let _why = br_testwhy::why!("review of U2, 1: after Delete everything a version 2 model still in the models folder was refused by the empty history, so every new screen stayed hidden and nothing said why; it is told, and the right model indexes the waiting screens without a restart");
+    let ct = CancelToken::none();
+    let rig = IndexRig { dir: common::TempDir::new("index-unfit"), app: 1, model: Arc::new(Mutex::new(("rev-2.0".to_string(), 2))) };
+    let run = rig.start(false);
+    run.add(3);
+    run.sched.step(&ct);
+    run.sched.step(&ct);
+    assert!(run.sched.search_model_unfit());
+    assert_eq!((0, 3), (run.store.stats().unwrap().vectors, run.store.pending_new_count().unwrap()));
+
+    *rig.model.lock().unwrap() = ("rev-1.2".to_string(), 1);
+    drop(run.sup.hold_stopped());
+    let _ = WorkerClient::new(run.sup.clone()).prewarm(&ct);
+    run.sched.step(&ct);
+    run.sched.step(&ct);
+    assert!(!run.sched.search_model_unfit());
+    assert_eq!((3, 0), (run.store.stats().unwrap().vectors, run.store.pending_new_count().unwrap()));
+    run.end();
 }

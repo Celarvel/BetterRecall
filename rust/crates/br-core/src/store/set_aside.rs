@@ -3,7 +3,7 @@
 
 //! Damaged keyframe month files: the proof that a file is damaged, moving it aside, and its later removal.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -30,6 +30,9 @@ const LEFT_KEY: &str = "set_aside_left";
 const DAMAGED: &str = ".damaged-";
 const UNREADABLE: &str = ".unreadable-";
 const BACK_BATCH: i64 = 32;
+const REST_KEY: &str = "set_aside_rest";
+const GIVE_UP_AFTER_MS: i64 = 24 * 3_600_000;
+const GIVE_UP_RUNS: u32 = 3;
 const GIB: i64 = 1 << 30;
 const NEVER_READ: &str = "(c.kind=0 AND ((coalesce(c.ocr_rev, '')='' AND coalesce(c.text, '')='') OR c.ocr_rev='unread' OR c.ocr_rev LIKE 'unread/%'))";
 
@@ -114,8 +117,13 @@ struct SetAside {
 struct Pass {
     after: Option<i64>,
     copied: usize,
-    unsure: usize,
+    seen: usize,
+    unclear: Vec<i64>,
+    unreadable: Vec<i64>,
 }
+
+// PRIVACY: the captures whose image is only in the file set aside, once everything else in it is back: when that was first seen, in how many runs, the share of the file they stand for, and their row numbers.
+type Rest = (i64, u32, i64, Vec<i64>);
 
 struct BackRow {
     rid: i64,
@@ -143,6 +151,10 @@ fn image_in(c: &Connection, rid: i64) -> Result<Option<Image>, StoreError> {
         height: stmt.get_i32(2)?,
         data: stmt.get_blob(3)?,
     }))
+}
+
+fn name_of(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 pub(crate) fn is_unreadable(path: &Path) -> bool {
@@ -294,7 +306,8 @@ impl EncryptedStore {
     pub(crate) fn bring_months_back(&self, cancel: Option<&AtomicBool>, s: &Settings) -> Result<(), StoreError> {
         let mut failed = None;
         for f in self.maintenance_slice(cancel, |st| self.readable_again(st))? {
-            if !self.has_room_for(&f, &s.storage) {
+            let only_rest = self.maintenance_slice(cancel, |st| Ok(Self::rests(st.w()?)?.contains_key(&name_of(&f.path))))?;
+            if !only_rest && !self.has_room_for(&f, &s.storage) {
                 Log::info(&format!("keyframes of {} can be read again; they come back when there is room for them", f.month));
                 continue;
             }
@@ -319,8 +332,42 @@ impl EncryptedStore {
 
     // PRIVACY: a file that a purge wanted to delete never comes back.
     fn is_owed(c: &Connection, path: &Path) -> Result<bool, StoreError> {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        Ok(Self::names_left(c)?.contains(&name))
+        Ok(Self::names_left(c)?.contains(&name_of(path)))
+    }
+
+    fn rests(c: &Connection) -> Result<HashMap<String, Rest>, StoreError> {
+        Ok(c.query_scalar_string("SELECT v FROM meta WHERE k=$k", &[("$k", Value::Text(REST_KEY))])?
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default())
+    }
+
+    fn keep_rests(c: &Connection, rests: &HashMap<String, Rest>) -> Result<(), StoreError> {
+        c.execute(
+            "INSERT INTO meta(k, v) VALUES($k, $v) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+            &[("$k", Value::Text(REST_KEY)), ("$v", Value::Text(&serde_json::to_string(rests)?))],
+        )?;
+        Ok(())
+    }
+
+    // PRIVACY: true once the same images could not be read in several runs over a day. A file that is locked or on a drive that fails gives an error of its own and never gets here. An image whose capture is unclear keeps the file.
+    fn note_rest(&self, st: &WriteState, f: &SetAside, pass: &Pass) -> Result<bool, StoreError> {
+        let mut rests = Self::rests(st.w()?)?;
+        rests.retain(|n, _| self.kf_dir.join(n).exists());
+        let now = Utc::now().timestamp_millis();
+        let rids: Vec<i64> = pass.unreadable.iter().chain(&pass.unclear).copied().collect();
+        let size = Self::file_size(&f.path) + Self::file_size(&wal_path(&f.path));
+        let share = size / pass.seen.max(1) as i64 * rids.len() as i64;
+        let (first, runs) = match rests.get(&name_of(&f.path)) {
+            Some((first, runs, _, before)) if *first <= now && rids.iter().all(|r| before.contains(r)) => (*first, runs + 1),
+            _ => (now, 1),
+        };
+        rests.insert(name_of(&f.path), (first, runs, share, rids));
+        Self::keep_rests(st.w()?, &rests)?;
+        Ok(pass.unclear.is_empty() && runs >= GIVE_UP_RUNS && now - first >= GIVE_UP_AFTER_MS)
+    }
+
+    pub fn take_images_lost(&self) -> Vec<(String, usize)> {
+        std::mem::take(&mut *self.images_lost.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     fn readable_again(&self, st: &WriteState) -> Result<Vec<SetAside>, StoreError> {
@@ -352,15 +399,28 @@ impl EncryptedStore {
                 continue;
             }
             return self.maintenance_slice(cancel, |st| {
-                if pass.unsure > 0 {
+                let rest = pass.unreadable.len() + pass.unclear.len();
+                if rest > 0 && !self.note_rest(st, f, &pass)? {
                     if self.aside_told.lock().unwrap_or_else(|e| e.into_inner()).insert(f.path.clone()) {
-                        Log::warn(&format!("{total} images of {} are back, {} are left in the file set aside", f.month, pass.unsure));
+                        Log::warn(&format!("{total} images of {} are back, {} are left in the file set aside", f.month, rest));
                     }
                     return Ok(());
                 }
                 if let Some(c) = self.kf_conn(st, &f.month, false)?
                     && c.query_scalar_i64("PRAGMA wal_checkpoint(TRUNCATE)", &[])? != Some(0)
                 {
+                    return Ok(());
+                }
+                if rest > 0 {
+                    for chunk in pass.unreadable.chunks(500) {
+                        st.w()?.execute(
+                            &format!("UPDATE captures SET has_keyframe=0 WHERE kf_month=$m AND rid IN ({})", in_list(chunk)),
+                            &[("$m", Value::Text(&f.month))],
+                        )?;
+                    }
+                    remove_trio(&f.path)?;
+                    Log::error(&format!("{rest} images of {} are damaged and lost, everything else in the file set aside is back; the file is deleted", f.month));
+                    self.images_lost.lock().unwrap_or_else(|e| e.into_inner()).push((f.month.clone(), rest));
                     return Ok(());
                 }
                 remove_trio(&f.path)?;
@@ -405,6 +465,7 @@ impl EncryptedStore {
             return Ok(false);
         };
         pass.after = Some(last.rid);
+        pass.seen += rows.len();
         let there: HashSet<i64> = {
             let to = self
                 .kf_conn(st, &f.month, true)?
@@ -427,7 +488,7 @@ impl EncryptedStore {
             match image_in(&conn, r.rid) {
                 Ok(None) => from = Some(conn),
                 Ok(Some(_)) if !r.older => {
-                    pass.unsure += 1;
+                    pass.unclear.push(r.rid);
                     from = Some(conn);
                 }
                 Ok(Some(i)) => {
@@ -435,7 +496,7 @@ impl EncryptedStore {
                     from = Some(conn);
                 }
                 // PRIVACY: a page that cannot be read stops only its own images; the connection stays broken after it, so the next image gets a new one, and the file stays.
-                Err(e) if e.is_corrupt() || e.is_not_a_db() => pass.unsure += 1,
+                Err(e) if e.is_corrupt() || e.is_not_a_db() => pass.unreadable.push(r.rid),
                 Err(e) => return Err(e),
             }
         }
@@ -485,10 +546,16 @@ impl EncryptedStore {
     // PRIVACY: the condition for rows whose image is not in a file that can still come back. A missing image of any other row says nothing.
     pub(crate) fn not_aside_sql(&self, c: &Connection, table: &str) -> Result<String, StoreError> {
         let mut parts = Vec::new();
+        let mut rests = None;
         for f in self.files_set_aside() {
             if is_unreadable(&f.path) && f.path.exists() && !Self::is_owed(c, &f.path)? {
+                if rests.is_none() {
+                    rests = Some(Self::rests(c)?);
+                }
+                let only = rests.as_ref().and_then(|r| r.get(&name_of(&f.path)));
+                let only = only.map(|(.., rids)| format!(" AND {table}rid IN ({})", in_list(rids))).unwrap_or_default();
                 parts.push(format!(
-                    "({table}kf_month='{}' AND {table}rid<={} AND {table}ts<={})",
+                    "({table}kf_month='{}' AND {table}rid<={} AND {table}ts<={}{only})",
                     f.month, f.last, f.at_ms
                 ));
             }
@@ -500,10 +567,16 @@ impl EncryptedStore {
         })
     }
 
-    pub(crate) fn set_aside_bytes(&self) -> i64 {
-        self.files_set_aside()
+    // PRIVACY: images that are back count in the month file. Counted here too, they would push the oldest captures over the size limit.
+    pub(crate) fn set_aside_bytes(&self, c: &Connection) -> i64 {
+        let files = self.files_set_aside();
+        let rests = if files.is_empty() { HashMap::new() } else { Self::rests(c).unwrap_or_default() };
+        files
             .iter()
-            .map(|f| Self::file_size(&f.path) + Self::file_size(&wal_path(&f.path)))
+            .map(|f| match rests.get(&name_of(&f.path)) {
+                Some((_, _, share, _)) => *share,
+                None => Self::file_size(&f.path) + Self::file_size(&wal_path(&f.path)),
+            })
             .sum()
     }
 

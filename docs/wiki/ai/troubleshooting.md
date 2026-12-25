@@ -1,6 +1,6 @@
 ---
 about: nothing saved, no results, black replay, logs
-full: c33da3638d52
+full: a6986b80b214
 ---
 ## Nothing is saved
 Home and status bar name the reason:
@@ -9,6 +9,15 @@ Home and status bar name the reason:
 - Text recognition not installed while something should be hidden: Models page.
 - Drive almost full or storage limit reached.
 - Full-screen app in front and `capture.pauseOnFullscreen` on.
+
+## "This history was made by a newer version of BetterRecall"
+Older version over newer history. Saves nothing, changes nothing. Update (About), or "Delete everything" (Danger zone, asks first).
+
+## "The version of this history can't be read"
+History damaged; update does not help. Saves nothing, changes nothing. "Restore a backup" or "Delete everything".
+
+## "The installed search model does not fit"
+Model belongs to another BetterRecall version. New screens saved, shown in Timeline and Search only once the right model is there. "Open Models", download search model; waiting screens then read by itself.
 
 ## Search does not find it
 - Capture still waiting to be read; on battery until plugged in.

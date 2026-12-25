@@ -1,6 +1,6 @@
 ---
 about: exclusions, private windows, panic, site names
-full: d834acbaf6de
+full: 0bacfe42b9df
 ---
 Settings > Privacy & Security > Privacy. Surest way: pause before sensitive work.
 

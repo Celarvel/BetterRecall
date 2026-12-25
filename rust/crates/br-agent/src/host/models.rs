@@ -212,6 +212,18 @@ fn state_str(state: ComponentState) -> &'static str {
 
 pub const NOT_NEEDED: &str = "not-needed";
 
+fn left_to_fetch(models_dir: &Path, comp: &Component, selection: &br_fetch::Selection) -> u64 {
+    let by_length = remaining_bytes_with(models_dir, comp, selection, false);
+    if by_length > 0 || !models_dir.join(&comp.id).join("manifest.json").is_file() {
+        return by_length;
+    }
+    let outdated = br_fetch::outdated_files(models_dir, comp);
+    if !outdated.contains(&"manifest.json") {
+        return 0;
+    }
+    comp.files.iter().filter(|f| outdated.contains(&f.path.as_str())).map(|f| f.size).sum()
+}
+
 pub fn set_bytes(
     models_dir: &Path,
     catalog: &Catalog,
@@ -231,7 +243,7 @@ pub fn set_bytes(
             if everything && selection.wants_component(&c.id) && absent(&c.id) {
                 c.bytes
             } else {
-                remaining_bytes_with(models_dir, c, selection, false)
+                left_to_fetch(models_dir, c, selection)
             }
         })
         .fold(0u64, u64::saturating_add)
@@ -262,7 +274,7 @@ pub fn list_models(
                 description: desc.to_string(),
                 sets: c.sets.clone(),
                 bytes: if state == ComponentState::Partial {
-                    remaining_bytes(models_dir, c, false)
+                    left_to_fetch(models_dir, c, &selection)
                 } else {
                     c.bytes
                 },
