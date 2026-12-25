@@ -10,7 +10,7 @@ use br_core::ai::rule_assist::{PLACEHOLDER_MARK, redact_for_mcp, with_marks};
 use toml_edit::{DocumentMut, Item, Table};
 
 use super::expr::Template;
-use super::model::{ActionDef, RuleDef, RuleSet, StepDef, TriggerKind};
+use super::model::{ActionDef, MessageFrom, RuleDef, RuleSet, StepDef, TriggerKind};
 use crate::host::gate_host::{item_canon, rule_text};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -54,7 +54,7 @@ fn controls<'a>(set: &'a RuleSet, steps: &'a [StepDef], seen: &mut HashSet<&'a s
                 }
             }
             ActionDef::Http { .. } | ActionDef::Emit { public: true, .. } => true,
-            ActionDef::Emit { message, .. } => started_by(set, literal(message)).any(|r| seen.insert(&r.name) && controls(set, &r.steps, seen)),
+            ActionDef::Emit { message, .. } => started_by(set, message).any(|r| seen.insert(&r.name) && controls(set, &r.steps, seen)),
             ActionDef::Call { rule, .. } => set.rules.iter().any(|r| r.name == *rule && seen.insert(&r.name) && controls(set, &r.steps, seen)),
             ActionDef::ForEach { body, .. } => controls(set, body, seen),
             ActionDef::Parallel { branches, .. } => branches.iter().any(|b| controls(set, b, seen)),
@@ -64,7 +64,7 @@ fn controls<'a>(set: &'a RuleSet, steps: &'a [StepDef], seen: &mut HashSet<&'a s
     })
 }
 
-fn started_by<'a>(set: &'a RuleSet, message: Option<&str>) -> impl Iterator<Item = &'a RuleDef> {
+fn started_by<'a>(set: &'a RuleSet, message: &Template) -> impl Iterator<Item = &'a RuleDef> {
     let (payloads, waits) = hears(set, message);
     set.rules.iter().filter(move |r| payloads.contains(&Name::Payload(r.name.clone())) || waits.iter().any(|(name, _)| *name == r.name))
 }
@@ -137,10 +137,6 @@ fn hidden_steps(set: &RuleSet, rule: &RuleDef) -> HashSet<usize> {
     }
 }
 
-fn literal(t: &Template) -> Option<&str> {
-    (!t.has_expr()).then(|| t.raw())
-}
-
 fn walk<'a>(step: &'a StepDef, f: &mut dyn FnMut(&'a StepDef)) {
     f(step);
     step.on_error.iter().for_each(|s| walk(s, f));
@@ -166,11 +162,13 @@ fn fills(rule: &str, step: &StepDef) -> Vec<Name> {
     out
 }
 
-fn hears(set: &RuleSet, message: Option<&str>) -> (Vec<Name>, Vec<StepAt>) {
-    let same = |name: &str| message.is_none_or(|m| m == name);
+// PRIVACY: a message of a rule reaches waiting steps and the triggers for messages of rules, never a trigger that hears only other programs or MCP.
+fn hears(set: &RuleSet, message: &Template) -> (Vec<Name>, Vec<StepAt>) {
+    let start = message.literal_prefix();
+    let same = |name: &str| if message.has_expr() { name.starts_with(start) } else { name == start };
     let (mut payloads, mut waits) = (Vec::new(), Vec::new());
     for r in &set.rules {
-        if matches!(&r.trigger.kind, TriggerKind::Message { name, .. } if same(name)) {
+        if matches!(&r.trigger.kind, TriggerKind::Message { name, from: MessageFrom::Rules | MessageFrom::Any } if same(name)) {
             payloads.push(Name::Payload(r.name.clone()));
         }
         for (i, step) in r.steps.iter().enumerate() {
@@ -215,7 +213,7 @@ fn tainted(set: &RuleSet, hidden: &dyn Fn(&RuleDef) -> HashSet<usize>) -> HashSe
                 let mut sent = Vec::new();
                 walk(step, &mut |s| match &s.action {
                     ActionDef::Call { rule, .. } => calls.push(rule.as_str()),
-                    ActionDef::Emit { message, .. } => sent.push(literal(message)),
+                    ActionDef::Emit { message, .. } => sent.push(message),
                     _ => {}
                 });
                 if !hot.contains(&at) {
@@ -245,7 +243,7 @@ fn feeds(set: &RuleSet, rule: &str, step: &StepDef) -> Vec<Name> {
     walk(step, &mut |s| match &s.action {
         ActionDef::Call { rule, .. } => out.push(Name::Payload(rule.clone())),
         ActionDef::Emit { message, .. } => {
-            let (payloads, waits) = hears(set, literal(message));
+            let (payloads, waits) = hears(set, message);
             out.extend(payloads);
             let waiting = |(rule, i): &StepAt| set.rules.iter().find(|r| r.name == *rule).map(|r| fills(rule, &r.steps[*i]));
             out.extend(waits.iter().filter_map(waiting).flatten());

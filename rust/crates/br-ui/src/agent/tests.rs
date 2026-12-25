@@ -615,6 +615,19 @@ fn an_export_to_a_full_drive_says_so() {
 }
 
 #[test]
+fn a_settings_save_on_a_full_drive_says_so() {
+    let _why = br_testwhy::why!("0.8.0 round 5: a setting that could not be saved showed 'settings.json could not be written' in English and did not name the full drive; both causes have their own translated text");
+    let shown = |code: i32| {
+        let e = std::io::Error::from_raw_os_error(code);
+        crate::mock::friendly_server_error(Some(br_core::SettingsStore::write_error(&e)))
+    };
+    for code in [112, 39] {
+        assert!(shown(code).contains("the drive is full"), "{code}: {}", shown(code));
+    }
+    assert!(!shown(5).contains("full") && !shown(5).contains("settings.json"), "{}", shown(5));
+}
+
+#[test]
 fn an_agent_out_of_reach_does_not_say_there_is_no_recovery_code_n2() {
     let _why = br_testwhy::why!("N2: with the agent out of reach the locked page read the code status as none and kept it, so the way in with a recovery code stayed away; no answer is unknown, only the agent says there is no code");
     let (tx, _rx) = async_channel::unbounded();
@@ -654,4 +667,31 @@ fn the_bypass_line_is_what_the_agent_reads() {
     let request: br_contracts::bypass::BypassRequest = serde_json::from_str(line.strip_prefix("bypass ").unwrap()).unwrap();
     assert_eq!(Some(br_contracts::bypass::BypassFeature::ALL.to_vec()), br_contracts::bypass::parse_bypass_features(&request.features));
     assert_eq!((0, true), (request.minutes, request.long_confirmed));
+}
+
+#[test]
+fn saving_a_replay_does_not_hold_up_other_requests_r5_8() {
+    let _why = br_testwhy::why!("r5 8 (0.8.0): saving a replay used the window's shared connection, so every other request waited up to 2 s for it; it has a connection of its own");
+    let server = FakeLineServer::new(|line| {
+        if line == "replay save" {
+            std::thread::sleep(Duration::from_millis(1500));
+            return Some(Envelope::error("Replay is not running."));
+        }
+        ok(r#"{"items":[]}"#)
+    });
+    let (tx, _rx) = async_channel::unbounded();
+    let agent = PipeAgent::with_pipe(server.name.clone(), PipeTrust::OwnProcess, std::path::PathBuf::new(), tx);
+    agent.replays().unwrap();
+    let saving = agent.clone();
+    let save = std::thread::spawn(move || saving.save_replay().is_err());
+    while !server.received().iter().any(|l| l == "replay save") {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let started = std::time::Instant::now();
+    agent.replays().unwrap();
+    let waited = started.elapsed();
+    assert!(save.join().unwrap());
+    agent.shutdown();
+    println!("waited {} ms", waited.as_millis());
+    assert!(waited < Duration::from_millis(1000), "waited {waited:?}");
 }

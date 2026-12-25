@@ -122,7 +122,7 @@ pub fn close_running_report(ctx: &Ctx) -> Result<Closed, InstallError> {
 
     let ui_pids: Vec<u32> = pick_ui_processes(&snapshot_processes(), &ctx.install_dir, my_session)
         .into_iter()
-        .filter(|&pid| pid != my_pid)
+        .filter(|&pid| pid != my_pid && !br_contracts::process_args::is_side_window(pid))
         .collect();
     let ui_visible = ui_pids.iter().any(|&pid| has_visible_window(pid));
     // SAFETY: OpenProcess takes plain integer flags and a pid, returning an owned handle wrapped in OwnedHandle.

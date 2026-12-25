@@ -302,7 +302,14 @@ impl ReplayLibrary {
         {
             AgentLog::warn_err("replay partial delete", &e.to_string());
         }
-        res
+        res.map_err(|e| {
+            let m = e.to_string();
+            if m.contains("(os error 112)") || m.contains("(os error 39)") {
+                AgentError::InvalidOperation(br_core::CommandProcessor::ERR_REPLAY_DRIVE_FULL.to_string())
+            } else {
+                e
+            }
+        })
     }
 
     pub fn target_for(&self, id: &str) -> (PathBuf, bool) {

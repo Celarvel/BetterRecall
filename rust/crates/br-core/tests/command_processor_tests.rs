@@ -753,6 +753,43 @@ fn check_connection_needs_proof_that_a_model_runs_here_h2() {
 }
 
 #[test]
+fn an_ollama_model_without_its_tag_is_confirmed_r5_4() {
+    let _why = br_testwhy::why!("r5 4 (0.8.0): an Ollama model typed without its tag showed 'Not confirmed', because Ollama lists it with :latest; the short name counts as that model, on Ollama only");
+    use br_contracts::AiDefaults;
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    let ollama = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let is_ollama = ollama.clone();
+    std::thread::spawn(move || {
+        for c in listener.incoming() {
+            let Ok(mut c) = c else { return };
+            let mut buf = [0u8; 4096];
+            let n = c.read(&mut buf).unwrap_or(0);
+            let body = match String::from_utf8_lossy(&buf[..n]).split(' ').nth(1).unwrap_or("") {
+                "/v1/models" => r#"{"data":[{"id":"here:latest"},{"id":"away:latest"},{"id":"small:3b"}]}"#,
+                "/api/version" if is_ollama.load(Ordering::Acquire) => r#"{"version":"0.12.3"}"#,
+                "/api/tags" => r#"{"models":[{"name":"here:latest"},{"name":"away:latest","remote_host":"https://ollama.com:443"},{"name":"small:3b"}]}"#,
+                _ => "",
+            };
+            let status = if body.is_empty() { "404 Not Found" } else { "200 OK" };
+            let _ = write!(c, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    let f = CmdFixture::new();
+    let mut ui_s = CmdFixture::ui_sess();
+    let mut confirmed = |model: &str| {
+        f.set(json!({"ai": {"enabled": true, "provider": "local", "model": model, "endpoint": format!("http://127.0.0.1:{port}/v1")}}));
+        assert!(f.call(&mut ui_s, "ai probe").0);
+        !AiDefaults::unchecked(&f.settings.current().ai)
+    };
+    let got = ["here", "here:latest", "away", "small", "her", "small:3b"].map(&mut confirmed);
+    assert_eq!([true, true, false, false, false, true], got);
+    ollama.store(false, Ordering::Release);
+    assert!(!confirmed("here"), "another server may mean another model");
+}
+
+#[test]
 fn describe_preview_send_redactor_and_fake_http_server() {
     let _why = br_testwhy::why!("documented: describe requires ai.enabled, runs describe redactor on preview, and sends exact redacted image via one-use token (agents.md 2.2, 3.4)");
     let srv = FakeHttpServer::start();

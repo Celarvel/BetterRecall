@@ -45,7 +45,7 @@ const SIDE_SCHEMA: &str = "
       bin BLOB NOT NULL);
     CREATE INDEX IF NOT EXISTS ix_vecidx_space ON vecidx(space);
     CREATE INDEX IF NOT EXISTS ix_captures_ocr ON captures(ocr_rev) WHERE kind IN (0, 2) AND state = 1 AND has_keyframe = 1;
-    CREATE INDEX IF NOT EXISTS ix_captures_facets ON captures(ts, app_lc, app, site) WHERE state = 1;
+    CREATE INDEX IF NOT EXISTS ix_captures_facets ON captures(ts, app_lc, app, site, kind) WHERE state = 1;
     CREATE INDEX IF NOT EXISTS ix_captures_fg_app ON captures(fg_app) WHERE kind = 1 AND fg_app <> '';
     CREATE TRIGGER IF NOT EXISTS vectors_side_added AFTER INSERT ON vectors BEGIN
       INSERT INTO vecspaces(model_id, revision) SELECT new.model_id, new.revision

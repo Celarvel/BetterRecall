@@ -161,6 +161,7 @@ struct WindowInner {
     session_events_on: AtomicBool,
     session_fail_logged: AtomicBool,
     icon_added: AtomicBool,
+    taking_back: AtomicBool,
     tray_tried_ms: AtomicI64,
     tray_fail_logged: AtomicBool,
     tray_icon: AtomicIsize,
@@ -220,6 +221,7 @@ impl MessageWindow {
             session_events_on: AtomicBool::new(false),
             session_fail_logged: AtomicBool::new(false),
             icon_added: AtomicBool::new(false),
+            taking_back: AtomicBool::new(false),
             tray_tried_ms: AtomicI64::new(0),
             tray_fail_logged: AtomicBool::new(false),
             tray_icon: AtomicIsize::new(0),
@@ -531,14 +533,11 @@ impl MessageWindow {
     }
 
     pub fn can_notify(&self) -> bool {
-        self.inner.hwnd.load(Ordering::Acquire) != 0 && self.inner.icon_added.load(Ordering::Acquire)
+        self.inner.hwnd.load(Ordering::Acquire) != 0
+            && (self.inner.icon_added.load(Ordering::Acquire) || self.inner.taking_back.load(Ordering::Acquire))
     }
 
     pub fn notify_raw(&self, title: &str, text: &str) {
-        self.set_notification(title, text);
-    }
-
-    fn set_notification(&self, title: &str, text: &str) {
         if !self.inner.icon_added.load(Ordering::Acquire) {
             return;
         }
@@ -553,8 +552,22 @@ impl MessageWindow {
         }
     }
 
+    // LOCK: runs on the window's thread and holds it for the wait; other threads ask can_notify meanwhile, which counts the icon as present, and their notification is shown by this thread after the wait. Windows 10 and 11 show the balloon as a toast, which an empty text does not take away; only removing the icon does.
     pub fn take_back_notification(&self) {
-        self.set_notification("", "");
+        self.inner.taking_back.store(true, Ordering::Release);
+        if !self.inner.icon_added.swap(false, Ordering::AcqRel) {
+            self.inner.taking_back.store(false, Ordering::Release);
+            return;
+        }
+        let d = new_notify_data(&self.inner);
+        // SAFETY: d is an initialized NOTIFYICONDATAW identifying this window's tray icon.
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &d);
+        }
+        std::thread::sleep(ICON_GONE_FOR);
+        let tip = self.inner.tip.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        show_tray_inner(&self.inner, &tip);
+        self.inner.taking_back.store(false, Ordering::Release);
     }
 
     pub fn dispose(&self) {
@@ -703,6 +716,7 @@ fn tray_icon(inner: &WindowInner) -> HICON {
 }
 
 const TRAY_RETRY_MS: i64 = 10_000;
+const ICON_GONE_FOR: std::time::Duration = std::time::Duration::from_millis(200);
 
 fn tray_retry_due(tried_ms: i64, now_ms: i64) -> bool {
     tried_ms != 0 && now_ms - tried_ms >= TRAY_RETRY_MS

@@ -76,6 +76,7 @@ impl SettingsStore {
         "settings.json could not be read. Reset the settings or fix the file first.";
 
     pub const ERR_WRITE: &'static str = "settings.json could not be written.";
+    pub const ERR_WRITE_FULL: &'static str = "settings.json could not be written: the drive is full.";
 
     pub const ERR_BYPASS_KEY: &'static str =
         "Bypass permissions can only be turned on in the BetterRecall window.";
@@ -320,6 +321,11 @@ impl SettingsStore {
         if kept { Ok(()) } else { Err(Self::ERR_WRITE.to_string()) }
     }
 
+    // PRIVACY: true while an end is known only to this run; after a restart the stored bypass could be on again.
+    pub fn bypass_end_unsaved(&self) -> bool {
+        self.bypass.ends_only_in_memory()
+    }
+
     fn home(&self) -> &Path {
         self.path.parent().unwrap_or(Path::new(""))
     }
@@ -370,7 +376,7 @@ impl SettingsStore {
             }
             if let Err(e) = self.write_file(&next, &self.lost_limits()) {
                 Log::warn_err("settings.json could not be written", &format!("{:?}", e.kind()));
-                return Err(Self::ERR_WRITE.to_string());
+                return Err(Self::write_error(&e).to_string());
             }
             self.gate.lock().expect("settings gate").current = next.clone();
             (next, self.commit_seq.fetch_add(1, Ordering::SeqCst))
@@ -420,7 +426,7 @@ impl SettingsStore {
             let lost = self.lost_limits().into_iter().filter(|k| limit_in(partial, k).is_none()).collect();
             if let Err(e) = self.write_file(&parsed, &lost) {
                 Log::warn_err("settings.json could not be written", &format!("{:?}", e.kind()));
-                return Some(Self::ERR_WRITE.to_string());
+                return Some(Self::write_error(&e).to_string());
             }
             {
                 let mut st = self.gate.lock().expect("settings gate");
@@ -459,7 +465,7 @@ impl SettingsStore {
                 ));
             }
             self.write_file(&snapshot, &self.lost_limits())
-                .map_err(|e| io::Error::new(e.kind(), Self::ERR_WRITE))?;
+                .map_err(|e| io::Error::new(e.kind(), Self::write_error(&e)))?;
             {
                 let mut st = self.gate.lock().expect("settings gate");
                 st.load_error = None;
@@ -802,6 +808,10 @@ impl SettingsStore {
             self.notify_cv.notify_all();
             return;
         }
+    }
+
+    pub fn write_error(e: &io::Error) -> &'static str {
+        if e.kind() == io::ErrorKind::StorageFull { Self::ERR_WRITE_FULL } else { Self::ERR_WRITE }
     }
 
     fn write_file(&self, s: &Settings, lost: &Vec<&'static str>) -> io::Result<()> {

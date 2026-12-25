@@ -5,6 +5,7 @@
 //! Day picker toolbar, 24-hour activity histogram + slider + "Whole day" toggle,
 //! CaptureTileTemplate grid, right-hand `DetailPane` with responsive breakpoints
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -121,6 +122,12 @@ fn waiting_may_be_from(period_end: DateTime<Utc>, now: DateTime<Utc>, wait_secs:
     wait_secs.is_none_or(|wait| (now - period_end).num_seconds() < wait.max(WAITING_REACH_SECS))
 }
 
+fn month_day_starts(year: i32, month: u32) -> Vec<DateTime<Utc>> {
+    let first = NaiveDate::from_ymd_opt(year, month, 1).unwrap_or_default();
+    let days = first.num_days_in_month();
+    first.iter_days().take(usize::from(days) + 1).map(|d| local_day_utc_bounds(d).0).collect()
+}
+
 pub(crate) fn local_day_utc_bounds(day: NaiveDate) -> (DateTime<Utc>, DateTime<Utc>) {
     let resolve = |t: chrono::NaiveDateTime| {
         Local
@@ -146,6 +153,8 @@ pub struct TimelineView {
     cal_open: bool,
     cal_year: i32,
     cal_month: u32,
+    cal_counts: HashMap<(i32, u32), Rc<Vec<i64>>>,
+    cal_seq: u64,
     all_items: Vec<CaptureItem>,
     item_keys: Vec<ItemKey>,
     loaded_bounds: Option<(DateTime<Utc>, DateTime<Utc>)>,
@@ -221,6 +230,8 @@ impl TimelineView {
             cal_open: false,
             cal_year: today.year(),
             cal_month: today.month(),
+            cal_counts: HashMap::new(),
+            cal_seq: 0,
             all_items: Vec::new(),
             item_keys: Vec::new(),
             loaded_bounds: None,
@@ -380,6 +391,7 @@ impl TimelineView {
         self.close_dialog();
         self.describe_seq = self.describe_seq.wrapping_add(1);
         clear_timeline_popups(&mut self.cal_open, &mut self.filter_open, &mut self.card_menu);
+        self.drop_day_counts();
         self.day_seq = self.day_seq.wrapping_add(1);
         self.detail_seq = self.detail_seq.wrapping_add(1);
         self.busy = false;
@@ -410,6 +422,8 @@ impl TimelineView {
     // PRIVACY: evict purged captures and cached thumbnails from memory as soon as the agent reports a removal.
     pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
         self.detail.forget_removed(ev);
+        self.drop_day_counts();
+        self.load_day_counts_soon(cx);
         if matches!(&self.dialog, Some(TimelineDialog::DescribeConfirm { preview, .. }) if crate::agent::removal_may_hold(ev, &preview.capture_id))
         {
             self.close_dialog();
@@ -493,6 +507,60 @@ impl TimelineView {
         self.pauses.clear();
         self.load_day(cx);
         cx.notify();
+    }
+
+    pub fn toggle_calendar(&mut self, cx: &mut Context<Self>) {
+        self.cal_open = !self.cal_open;
+        self.cal_year = self.day.year();
+        self.cal_month = self.day.month();
+        self.drop_day_counts();
+        self.load_day_counts(cx);
+    }
+
+    fn drop_day_counts(&mut self) {
+        self.cal_counts.clear();
+        self.cal_seq = self.cal_seq.wrapping_add(1);
+    }
+
+    fn load_day_counts_soon(&mut self, cx: &mut Context<Self>) {
+        if !self.cal_open {
+            return;
+        }
+        let seq = self.cal_seq;
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+            let _ = weak.update(cx, |this, cx| {
+                if seq == this.cal_seq {
+                    this.load_day_counts(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn load_day_counts(&mut self, cx: &mut Context<Self>) {
+        let month = (self.cal_year, self.cal_month);
+        if !self.cal_open || self.locked || self.agent.status().locked || self.cal_counts.contains_key(&month) {
+            return;
+        }
+        let starts = month_day_starts(month.0, month.1);
+        let (seq, agent) = (self.cal_seq, self.agent.clone());
+        cx.spawn(async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.timeline_days(&starts) }).await;
+            let _ = weak.update(cx, |this, cx| {
+                if seq != this.cal_seq || this.locked {
+                    return;
+                }
+                match res {
+                    Ok(counts) => {
+                        this.cal_counts.insert(month, Rc::new(counts));
+                        cx.notify();
+                    }
+                    Err(e) => br_core::Log::warn(&format!("timeline calendar: no counts | {}", e.message)),
+                }
+            });
+        })
+        .detach();
     }
 
     fn load_day(&mut self, cx: &mut Context<Self>) {
@@ -1711,7 +1779,7 @@ impl Render for TimelineView {
         let today = self.agent.now().with_timezone(&Local).date_naive();
 
         let ai_enabled = self.agent.settings().ai.enabled;
-        let models_missing = self.agent.models_list().search_models_missing();
+        let models_missing = crate::mock::types::search_models_missing(&self.agent.models_list(), &self.agent.status());
         let index_queue_text = {
             let st = self.agent.status();
             let offline = matches!(
@@ -1753,10 +1821,10 @@ impl Render for TimelineView {
                 .pb(px(24.0))
                 .track_focus(&self.focus_handle)
                 .child(
-                    title(tr("Timeline"))
+                    crate::wiki::titled(title(tr("Timeline"))
                         .text_color(t.text_primary)
                         .min_h(px(38.0))
-                        .mb(px(12.0)),
+                        .mb(px(12.0)), "timeline", cx),
                 )
                 .child(
                     v_flex()
@@ -1810,9 +1878,7 @@ impl Render for TimelineView {
                         )
                         .open(self.cal_open)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.cal_open = !this.cal_open;
-                            this.cal_year = this.day.year();
-                            this.cal_month = this.day.month();
+                            this.toggle_calendar(cx);
                             this.card_menu = None;
                             this.filter_open = None;
                             cx.notify();
@@ -2045,10 +2111,10 @@ impl Render for TimelineView {
             .pl(px(24.0))
             .gap(px(8.0))
             .child(
-                title(tr("Timeline"))
+                crate::wiki::titled(title(tr("Timeline"))
                     .text_color(t.text_primary)
                     .min_h(px(38.0))
-                    .mb(px(12.0)),
+                    .mb(px(12.0)), "timeline", cx),
             )
             .child(toolbar)
             .child(self.render_filter_row(window, cx))
@@ -2192,15 +2258,18 @@ impl Render for TimelineView {
                 cm,
                 self.day,
                 today,
+                Some(self.cal_counts.get(&(cy, cm)).cloned().unwrap_or_default()),
                 &t,
                 cx.listener(move |this, _, _, cx| {
                     this.cal_year = prev_ym.0;
                     this.cal_month = prev_ym.1;
+                    this.load_day_counts(cx);
                     cx.notify();
                 }),
                 cx.listener(move |this, _, _, cx| {
                     this.cal_year = next_ym.0;
                     this.cal_month = next_ym.1;
+                    this.load_day_counts(cx);
                     cx.notify();
                 }),
                 {

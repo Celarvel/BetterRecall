@@ -25,7 +25,16 @@ pub enum PasswordCheck {
     NotSet,
 }
 
-type ClockFn = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+pub(crate) type ClockFn = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+
+// PRIVACY: the time of a wait comes from the running time of Windows, so a clock set forward does not end it.
+pub fn steady_clock(
+    wall: impl Fn() -> DateTime<Utc>,
+    uptime_ms: impl Fn() -> i64 + Send + Sync + 'static,
+) -> ClockFn {
+    let (start, from) = (wall(), uptime_ms());
+    Arc::new(move || start + Duration::milliseconds(uptime_ms() - from))
+}
 
 pub struct UnlockPassword {
     file: PathBuf,
@@ -58,7 +67,7 @@ impl UnlockPassword {
     const FILE_LENGTH: usize = 4 + 12 + 16 + 32 + 4 + 8;
 
     pub fn new(home: &Path) -> Self {
-        Self::with_options(home, Arc::new(Utc::now), 65_536, 3, 4)
+        Self::with_options(home, steady_clock(Utc::now, win32::tick_count64), 65_536, 3, 4)
     }
 
     pub fn with_options(

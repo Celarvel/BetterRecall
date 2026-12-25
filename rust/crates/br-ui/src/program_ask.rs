@@ -27,7 +27,7 @@ use crate::views::bypass::kinds_text;
 use crate::views::detail_pane::breakable;
 use crate::views::presence::{PresenceCall, PresencePrompt};
 
-pub const FLAG: &str = "--program-ask";
+pub const FLAG: &str = br_contracts::InstallLayout::UI_ASK_FLAG;
 
 const WIDTH: f32 = 480.0;
 const HEIGHT: f32 = 380.0;
@@ -178,28 +178,28 @@ impl Render for AskView {
             .gap(px(12.0));
         let slot = || if self.stacked { div().w_full() } else { div().flex_1().min_w_0() };
         let mut buttons = if self.stacked { v_flex() } else { h_flex() }.w_full().gap(px(8.0));
+        let (question, mut details);
         match &self.ask {
             Ok(ask) => {
+                let asked = trf("It asked to: {0}.", &[&kinds_text(&ask.kinds, &ask.what)]);
+                let block_note = if ask.rule {
+                    tr("Block turns the rule off. You can turn it on again in Recall Gate.")
+                } else {
+                    tr("Block refuses it from now on without asking. You can unblock it in Settings > Privacy & Security > IPC and MCP.")
+                };
+                let allow_note = if ask.can_allow {
+                    tr("Allowing needs Windows Hello or your password. It covers only what this program asked for.")
+                } else {
+                    tr("Allowing needs Windows Hello or an unlock password. This PC has neither.")
+                };
+                question = heading(ask).to_string();
+                details = vec![ask.display.clone(), asked.to_string(), block_note.to_string(), allow_note.to_string()];
                 text = text
                     .child(subtitle(heading(ask)).text_color(t.text_primary))
                     .when(!ask.display.is_empty(), |d| d.child(caption(breakable(&ask.display)).text_color(t.text_secondary)))
-                    .child(body(trf("It asked to: {0}.", &[&kinds_text(&ask.kinds, &ask.what)])).text_color(t.text_primary))
-                    .child(
-                        caption(if ask.rule {
-                            tr("Block turns the rule off. You can turn it on again in Recall Gate.")
-                        } else {
-                            tr("Block refuses it from now on without asking. You can unblock it in Settings > Privacy & Security > IPC and MCP.")
-                        })
-                        .text_color(t.text_secondary),
-                    )
-                    .child(
-                        caption(if ask.can_allow {
-                            tr("Allowing needs Windows Hello or your password. It covers only what this program asked for.")
-                        } else {
-                            tr("Allowing needs Windows Hello or an unlock password. This PC has neither.")
-                        })
-                        .text_color(t.text_secondary),
-                    );
+                    .child(body(asked).text_color(t.text_primary))
+                    .child(caption(block_note).text_color(t.text_secondary))
+                    .child(caption(allow_note).text_color(t.text_secondary));
                 let can_allow = ask.can_allow;
                 buttons = buttons
                     .child(
@@ -220,9 +220,12 @@ impl Render for AskView {
                     );
             }
             Err(why) => {
+                let note = tr("Nothing changed. BetterRecall asks again when the program asks again.");
+                question = why.to_string();
+                details = vec![note.to_string()];
                 text = text
                     .child(subtitle(why.clone()).text_color(t.text_primary))
-                    .child(body(tr("Nothing changed. BetterRecall asks again when the program asks again.")).text_color(t.text_primary));
+                    .child(body(note).text_color(t.text_primary));
             }
         }
         buttons = buttons.child(
@@ -234,6 +237,7 @@ impl Render for AskView {
                     .on_click(|_, _, cx| answer(CLOSE, cx)),
             ),
         );
+        details.extend(self.error.iter().map(|e| e.to_string()));
         let text = text.when_some(self.error.clone(), |d, e| d.child(dialog_error(e, &t)));
         v_flex()
             .id("program-ask-root")
@@ -249,7 +253,7 @@ impl Render for AskView {
             })
             .child(FluentTitleBar::new("BetterRecall"))
             .child(motion::rise_in(
-                v_flex().id("program-ask-body").flex_1().min_h_0().w_full().child(text).child(
+                prompt_guard::spoken(v_flex().id("program-ask-body"), question, &details).flex_1().min_h_0().w_full().child(text).child(
                     h_flex()
                         .w_full()
                         .bg(t.solid_bg_base)

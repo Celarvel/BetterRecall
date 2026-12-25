@@ -1,5 +1,6 @@
 //! Embeds the UI's Win32 resources into the exe: the application icon (`assets\icons\app.ico`) as
 //! resource 1 and version information. Leaves the mock agent out of signed release builds (BR_TRUST_ROOT set).
+//! Lists the wiki pages of `docs\wiki` for `src\wiki.rs`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -15,6 +16,7 @@ fn main() {
     if std::env::var("BR_TRUST_ROOT").map_or(true, |v| v.trim().is_empty()) {
         println!("cargo:rustc-cfg=mock_agent");
     }
+    list_wiki_pages(&crate_dir.join("..\\..\\..\\docs\\wiki"));
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return;
     }
@@ -36,6 +38,38 @@ fn main() {
         .unwrap_or_else(|e| panic!("running {}: {e}", rc.display()));
     assert!(status.success(), "rc.exe failed on {}", rc_path.display());
     println!("cargo:rustc-link-arg-bins={}", res_path.display());
+}
+
+fn list_wiki_pages(dir: &Path) {
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("reading {}: {e}", dir.display()))
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "md") && p.file_stem().is_some_and(|s| s != "README"))
+        .collect();
+    files.sort();
+    let mut code = String::from("&[\n");
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        let head = |key: &str| {
+            text.lines().skip(1).take_while(|l| *l != "---").find_map(|l| l.strip_prefix(key).map(|v| v.trim().to_string()))
+        };
+        if head("draft:").as_deref() == Some("true") {
+            continue;
+        }
+        let body = match head("source:") {
+            Some(source) => {
+                let path = dir.join(source);
+                println!("cargo:rerun-if-changed={}", path.display());
+                format!("Some(include_str!({:?}))", path.display().to_string())
+            }
+            None => "None".to_string(),
+        };
+        let id = file.file_stem().unwrap().to_string_lossy();
+        code.push_str(&format!("({id:?}, include_str!({:?}), {body}),\n", file.display().to_string()));
+    }
+    code.push(']');
+    std::fs::write(PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("wiki_pages.rs"), code).unwrap();
 }
 
 fn rc_string(p: &Path) -> String {

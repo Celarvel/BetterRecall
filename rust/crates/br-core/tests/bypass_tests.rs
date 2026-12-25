@@ -359,6 +359,22 @@ fn an_end_without_the_data_key_waits_for_it() {
 }
 
 #[test]
+fn an_end_that_is_saved_nowhere_is_known_until_it_is_r5_5() {
+    let _why = br_testwhy::why!("0.8.0 r5 5: a panic end that could not be written anywhere was only logged; it is known until it is saved, so the panic notification says it");
+    let f = signed_and_on(&["mcp"]);
+    let waiting = br_contracts::DataPaths::bypass_ended_file(f.home.path());
+    std::fs::create_dir(&waiting).unwrap();
+    assert!(!f.settings.bypass_end_unsaved());
+    let _ = f.settings.end_bypass(&BypassFeature::ALL, None);
+    assert!(f.settings.bypass_end_unsaved());
+    std::fs::remove_dir(&waiting).unwrap();
+    let _ = Bypass::tick(&f.settings, None);
+    assert!(!f.settings.bypass_end_unsaved(), "it waits in the file");
+    let _ = Bypass::tick(&f.settings, Some(&f.store));
+    assert!(!f.settings.bypass_end_unsaved());
+}
+
+#[test]
 fn an_unsigned_value_is_never_used_while_settings_json_is_held_open() {
     let _why = br_testwhy::why!("0.8.0 bypass review 1: an edited settings.json that could not be cleaned was still read from memory, so an unsigned bypass started; only checked terms are started");
     let f = PortFixture::new();

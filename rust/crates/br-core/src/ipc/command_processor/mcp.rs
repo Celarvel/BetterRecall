@@ -380,7 +380,12 @@ impl CommandProcessor {
                 if refused {
                     return Reply::err(Self::ERR_RESUME_LOCKED);
                 }
-                Ok(json!({ "paused": false }))
+                let st = self.d.agent.get_status();
+                let mut reply = json!({ "paused": st.paused });
+                if st.user_paused {
+                    reply["note"] = Value::from(Self::NOTE_PAUSE_STAYS);
+                }
+                Ok(reply)
             }
             "pause_capture" => {
                 self.d.agent.pause(
@@ -495,6 +500,7 @@ impl CommandProcessor {
         }
     }
 
+    pub const NOTE_PAUSE_STAYS: &'static str = "This ended only the pause that an AI app set. The user or another program also paused capture, and that pause stays on.";
     pub const ERR_GATE_RULE_NAME: &'static str = "Give the rule name: text without line breaks, up to 128 bytes.";
     pub const ERR_GATE_PRESENCE: &'static str = "This change adds or changes powerful steps (PowerShell, program, write file, HTTP, pipe, webhook, Home Assistant), pause, resume, replay save, gpu or a public emit, a call or emit that starts a rule with such steps, running while locked, outside = true, or mcp = true. Only the user can save it, in the Recall Gate Editor on this PC.";
 

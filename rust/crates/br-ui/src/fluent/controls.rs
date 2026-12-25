@@ -2473,7 +2473,7 @@ fn scrolled_by_key(key: &str, top: f32, view: f32, max: f32) -> Option<f32> {
     Some(to.clamp(0.0, max.max(0.0)))
 }
 
-fn scroll_dialog(scroll: &gpui::ScrollHandle, key: &str) -> bool {
+pub fn scroll_dialog(scroll: &gpui::ScrollHandle, key: &str) -> bool {
     let at = scroll.offset();
     let view = f32::from(scroll.bounds().size.height);
     let Some(top) = scrolled_by_key(key, -f32::from(at.y), view, f32::from(scroll.max_offset().y)) else {
@@ -2604,11 +2604,12 @@ fn ensure_dialog_trap(id_prefix: &'static str, use_default_btn: bool, window: &m
     if TOP_TRAP.with(|t| t.borrow_mut().insert(win, (trap, initial))).is_some() {
         return;
     }
+    let drawn_with = window.focused(cx);
     window.defer(cx, move |window, cx| {
         let Some((trap, initial)) = TOP_TRAP.with(|t| t.borrow_mut().remove(&win)) else {
             return;
         };
-        if !trap.contains_focused(window, cx) {
+        if !trap.contains_focused(window, cx) && window.focused(cx) == drawn_with {
             if let Some(scroll) = DIALOG_SCROLLS.with(|m| m.borrow().get(id_prefix).cloned()) {
                 scroll.set_offset(gpui::Point::default());
             }
@@ -2726,6 +2727,101 @@ pub fn modal_smoke_layer(t: &FluentTheme) -> impl IntoElement {
     )
     .absolute()
     .inset_0()
+}
+
+fn window_shift(area: Bounds<Pixels>, window: gpui::Size<Pixels>, vertical: bool) -> Point<Pixels> {
+    let mid = area.center();
+    let x = window.width / 2.0 - mid.x;
+    if !vertical {
+        return point(x, px(0.0));
+    }
+    let margin = area.size.height * 0.025;
+    let above = (area.top() - px(super::title_bar::FLUENT_TITLE_BAR_HEIGHT)).max(px(0.0));
+    point(x, (window.height / 2.0 - mid.y).max(-above - margin).min(margin))
+}
+
+pub struct WindowCentered {
+    child: AnyElement,
+    vertical: bool,
+}
+
+pub fn window_centered(child: impl IntoElement, vertical: bool) -> WindowCentered {
+    WindowCentered { child: child.into_any_element(), vertical }
+}
+
+pub fn dialog_place(card: impl IntoElement) -> WindowCentered {
+    window_centered(div().size_full().flex().items_center().justify_center().child(card), true)
+}
+
+impl IntoElement for WindowCentered {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl gpui::Element for WindowCentered {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let mut shift = window_shift(bounds, window.viewport_size(), self.vertical);
+        if !self.vertical {
+            let room = bounds.left() - window.content_mask().bounds.left() - px(8.0);
+            shift.x = shift.x.max(-room.max(px(0.0)));
+        }
+        let child = &mut self.child;
+        let mut place = |window: &mut Window| {
+            window.with_element_offset(shift, |window| {
+                child.prepaint(window, cx);
+            });
+        };
+        if self.vertical { window.with_window_content_mask(place) } else { place(window) }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if self.vertical {
+            window.with_window_content_mask(|window| self.child.paint(window, cx));
+        } else {
+            self.child.paint(window, cx);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3034,7 +3130,11 @@ fn render_content_dialog_with(
     });
 
     let close_btn = (!close_label_empty).then_some(close_btn);
+    let title_text: SharedString = title_text.into();
     let card = v_flex()
+        .id((id_prefix, 10usize))
+        .role(gpui::Role::Dialog)
+        .aria_label(title_text.clone())
         .rounded(px(8.0))
         .border_1()
         .border_color(t.surface_stroke_default)
@@ -3123,9 +3223,6 @@ fn render_content_dialog_with(
         .absolute()
         .inset_0()
         .bg(t.smoke_fill_default)
-        .flex()
-        .items_center()
-        .justify_center()
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
@@ -3138,7 +3235,7 @@ fn render_content_dialog_with(
         .when(size == DialogSize::Wide, |d| d.occlude());
     if let Some((f, dy)) = exit {
         return backdrop
-            .child(card.top(px(dy)))
+            .child(dialog_place(card.top(px(dy))))
             .opacity(f)
             .child(
                 canvas(|_, _, _| {}, |_, _, window, _| window.request_animation_frame())
@@ -3203,13 +3300,13 @@ fn render_content_dialog_with(
         }
         backdrop = dialog_focus_trap_with(backdrop, id_prefix, handle_keys);
     }
-    let backdrop = backdrop.child(motion::rise_in(
+    let backdrop = backdrop.child(dialog_place(motion::rise_in(
         card,
         (id_prefix, 8usize),
         motion::DIALOG_ENTER_DY,
         motion::NORMAL,
         0.0,
-    ));
+    )));
     motion::fade_in(backdrop, (id_prefix, 9usize), motion::NORMAL).into_any_element()
 }
 
@@ -3756,6 +3853,7 @@ pub fn render_calendar_popup(
     view_month: u32,
     selected: NaiveDate,
     today: NaiveDate,
+    counts: Option<Rc<Vec<i64>>>,
     t: &FluentTheme,
     on_prev_month: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_next_month: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -3768,6 +3866,7 @@ pub fn render_calendar_popup(
         view_month,
         selected,
         today,
+        counts,
         on_prev_month: Rc::new(on_prev_month),
         on_next_month: Rc::new(on_next_month),
         on_select: Rc::new(on_select),
@@ -3784,6 +3883,7 @@ struct CalendarPopup {
     view_month: u32,
     selected: NaiveDate,
     today: NaiveDate,
+    counts: Option<Rc<Vec<i64>>>,
     on_prev_month: ClickHandler,
     on_next_month: ClickHandler,
     on_select: DayHandler,
@@ -3861,6 +3961,7 @@ impl RenderOnce for CalendarPopup {
                 view.1,
                 self.selected,
                 today,
+                self.counts.as_ref().map(|c| c.as_slice()),
                 &t,
                 (&focus, ring),
                 move |ev, window, cx| prev(ev, window, cx),
@@ -3898,6 +3999,14 @@ impl RenderOnce for CalendarPopup {
     }
 }
 
+fn day_ring_opacity(count: i64, month: &[i64], floor: f32) -> Option<f32> {
+    let days = month.iter().copied().filter(|n| *n > 0);
+    let (min, max) = (days.clone().min()?, days.max()?);
+    (count > 0).then(|| {
+        if max == min { 1.0 } else { floor + (1.0 - floor) * (count - min) as f32 / (max - min) as f32 }
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn calendar_popup_div(
     id: &'static str,
@@ -3905,6 +4014,7 @@ fn calendar_popup_div(
     view_month: u32,
     selected: NaiveDate,
     today: NaiveDate,
+    counts: Option<&[i64]>,
     t: &FluentTheme,
     (focus, ring): (&FocusHandle, Option<NaiveDate>),
     on_prev_month: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -3926,6 +4036,7 @@ fn calendar_popup_div(
     let active_bg = t.subtle_fill_tertiary;
     let accent_bg = t.accent_fill_default;
     let accent_fg = t.text_on_accent_primary;
+    let ring_floor = if t.is_high_contrast() { 0.5 } else { 0.2 };
 
     let mut rows: Vec<AnyElement> = Vec::with_capacity(6);
     for week in 0..6i64 {
@@ -3936,12 +4047,17 @@ fn calendar_popup_div(
             let is_today = day == today;
             let is_selected = day == selected;
             let is_future = day > today;
+            let is_filled = if counts.is_some() { is_selected } else { is_today };
+            let count = counts.filter(|_| in_month).and_then(|c| c.get(day.day0() as usize).copied()).unwrap_or(0);
+            let day_ring = counts.and_then(|c| day_ring_opacity(count, c, ring_floor)).filter(|_| !is_filled);
             let cb = on_select.clone();
 
-            let text_col = if is_today {
+            let text_col = if is_filled {
                 accent_fg
             } else if is_future {
                 t.text_disabled
+            } else if is_today && counts.is_some() {
+                t.accent_text_primary
             } else if in_month {
                 t.text_primary
             } else {
@@ -3951,7 +4067,15 @@ fn calendar_popup_div(
             let mut cell = div()
                 .id((id, (week * 7 + dow) as usize))
                 .role(Role::GridCell)
-                .aria_label(crate::i18n::long_date(day))
+                .aria_label(if count > 0 {
+                    format!(
+                        "{}, {}",
+                        crate::i18n::long_date(day),
+                        crate::i18n::trn(count, "{0} capture this day", "{0} captures this day")
+                    )
+                } else {
+                    crate::i18n::long_date(day)
+                })
                 .aria_selected(is_selected)
                 .aria_disabled(is_future)
                 .when(ring == Some(day), |d| d.shadow(focus_visual_shadows(t)))
@@ -3961,19 +4085,28 @@ fn calendar_popup_div(
                 .flex()
                 .items_center()
                 .justify_center()
-                .border_1()
-                .border_color(if is_selected && !is_today {
+                .when_else(day_ring.is_some(), |d| d.border_2(), |d| d.border_1())
+                .border_color(if let Some(a) = day_ring {
+                    gpui::Hsla { alpha: accent_bg.alpha * a, ..accent_bg }
+                } else if is_selected && !is_filled {
                     accent_bg
                 } else {
                     t.subtle_fill_transparent
                 })
-                .bg(if is_today { accent_bg } else { motion::clear_of(hover_bg) })
-                .child(body(day.day().to_string()).text_color(text_col));
+                .bg(if is_filled { accent_bg } else { motion::clear_of(hover_bg) })
+                .child(
+                    if is_today && counts.is_some() {
+                        body_strong(day.day().to_string())
+                    } else {
+                        body(day.day().to_string())
+                    }
+                    .text_color(text_col),
+                );
 
             if !is_future {
                 cell = cell
                     .cursor_pointer()
-                    .when(!is_today, |d| {
+                    .when(!is_filled, |d| {
                         d.transitions(motion::brushes).hover(move |s| s.bg(hover_bg))
                             .active(move |s| s.bg(active_bg))
                     })
@@ -4854,6 +4987,34 @@ mod tests {
         m.forget(editor);
         assert!(m.closing.is_empty(), "a closed window leaves no closing dialog behind");
         assert!(!m.frame(editor).dialog);
+    }
+
+    #[test]
+    fn day_rings_run_from_the_fullest_to_the_emptiest_day() {
+        let _why = br_testwhy::why!("0.8.0 calendar rings: 1.0 for the day with the most captures of the month, 0.2 for the fewest, no ring without captures");
+        let month = [0, 5, 105, 55];
+        let ring = |n| super::day_ring_opacity(n, &month, 0.2);
+        assert_eq!(ring(0), None);
+        assert_eq!(ring(105), Some(1.0));
+        assert_eq!(ring(5), Some(0.2));
+        assert!((ring(55).unwrap() - 0.6).abs() < 0.001);
+        assert_eq!(super::day_ring_opacity(3, &[3, 0], 0.2), Some(1.0));
+    }
+
+    #[test]
+    fn dialogs_sit_in_the_middle_of_the_window_and_below_the_title_bar() {
+        let _why = br_testwhy::why!("0.8.0 centred prompts: dialogs were centred on the page right of the navigation pane; the middle of the window counts, and a tall dialog must not cover the caption buttons");
+        use gpui::{point, px};
+        let at = |x: f32, y: f32, w: f32, h: f32| gpui::bounds(point(px(x), px(y)), gpui::size(px(w), px(h)));
+        let win = gpui::size(px(1200.0), px(800.0));
+        assert_eq!(super::window_shift(at(320.0, 48.0, 880.0, 724.0), win, true), point(px(-160.0), px(-10.0)));
+        assert_eq!(super::window_shift(at(320.0, 48.0, 880.0, 724.0), win, false), point(px(-160.0), px(0.0)));
+        assert_eq!(super::window_shift(at(0.0, 0.0, 1200.0, 800.0), win, true), point(px(0.0), px(0.0)));
+        let low = gpui::size(px(500.0), px(480.0));
+        for (top, height) in [(48.0, 432.0), (48.0, 400.0), (148.0, 300.0)] {
+            let shift = super::window_shift(at(48.0, top, 452.0, height), low, true);
+            assert!(top + height * 0.025 + f32::from(shift.y) >= 47.9, "{top} {height}");
+        }
     }
 
     #[test]

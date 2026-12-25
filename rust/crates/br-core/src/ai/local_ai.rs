@@ -38,6 +38,12 @@ pub struct LocalProbe {
     pub models: Vec<LocalModel>,
 }
 
+impl LocalProbe {
+    pub fn listed(&self, model: &str) -> Option<&LocalModel> {
+        AiDefaults::listed_model(&self.server, self.models.iter().map(|m| m.id.as_str()), model).map(|i| &self.models[i])
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProbeError {
     NotLoopback,

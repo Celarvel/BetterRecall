@@ -556,6 +556,7 @@ impl MockAgent {
             }
         });
         settings.ui.donate_shown = settings.ui.onboarded.clone();
+        settings.ui.whats_new_seen = env!("CARGO_PKG_VERSION").to_string();
         settings.ai.enabled = !settings.ui.onboarded.is_empty();
         if options.gate_callers {
             settings.gate.enabled = true;
@@ -1477,6 +1478,7 @@ impl AgentApi for MockAgent {
             "ui.motion" => s.ui.motion = value,
             "ui.onboarded" => s.ui.onboarded = value,
             "ui.donateShown" => s.ui.donate_shown = value,
+            "ui.whatsNewSeen" => s.ui.whats_new_seen = value,
             "ui.settingsCollapsed" => s.ui.settings_collapsed = value,
             "ui.noticesHidden" => s.ui.notices_hidden = value,
             "ui.noticesSnoozed" => s.ui.notices_snoozed = value,
@@ -1936,6 +1938,22 @@ impl AgentApi for MockAgent {
             return Ok(None);
         };
         Ok(Some(mock_capture_info(&r.meta)))
+    }
+
+    fn timeline_days(&self, starts: &[DateTime<Utc>]) -> Result<Vec<i64>, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        let shown = || st.rows.iter().filter(|r| r.meta.kind != CaptureKind::Replay).map(|r| r.meta.ts);
+        let first = shown().min().unwrap_or(now);
+        Ok(starts
+            .windows(2)
+            .enumerate()
+            .map(|(i, d)| match shown().filter(|ts| *ts >= d[0] && *ts < d[1]).count() as i64 {
+                0 if d[1] <= first => (i as i64 * 37) % 90,
+                n => n,
+            })
+            .collect())
     }
 
     fn timeline(

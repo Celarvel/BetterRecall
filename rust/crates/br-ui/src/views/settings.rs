@@ -496,15 +496,8 @@ fn new_secret_hints(passphrase: bool) -> [&'static str; 2] {
 }
 
 fn drops_on_leave(d: Option<&SettingsDialog>, passphrase_waits: bool) -> bool {
-    passphrase_waits
-        || matches!(
-            d,
-            Some(
-                SettingsDialog::PresencePrompt { .. }
-                    | SettingsDialog::PassphrasePrompt { .. }
-                    | SettingsDialog::PassphraseRescue { .. }
-            )
-        )
+    // PRIVACY: the recovery code is shown once and is already in force, so only the user closes it.
+    passphrase_waits || d.is_some_and(|d| !matches!(d, SettingsDialog::RecoveryShow { .. }))
 }
 
 fn dialog_drops_on_lock(d: &SettingsDialog) -> bool {
@@ -996,6 +989,10 @@ impl SettingsShellView {
         self.group_extras.push((group, view));
     }
 
+    pub fn remember_page(&mut self, next: &'static str) {
+        self.back.push(self.route, SettingsRoute::Sub(next));
+    }
+
     pub fn show_page_group(
         &mut self,
         group: &'static str,
@@ -1211,19 +1208,19 @@ impl SettingsShellView {
     pub fn on_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.visit.close();
         self.stop_status_retry();
-        if drops_on_leave(self.dialog.as_ref(), self.new_passphrase.is_some()) {
-            self.cancel_dialog(window, cx);
-        }
         self.cancel_page_presence(window, cx);
         self.clear_unsaved_keys(window, cx);
 
     }
 
-    // PRIVACY: a change that waits for a check on one settings page must not be applied from another page.
+    // PRIVACY: a change that waits for a check on one settings page must not be applied from another page, and its dialogs stay with it.
     fn cancel_page_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if drops_on_leave(self.dialog.as_ref(), self.new_passphrase.is_some()) {
+            self.cancel_dialog(window, cx);
+        }
         self.cancel_outside_presence(window, cx);
         cx.defer_in(window, |this, window, cx| {
-            this.models_view.update(cx, |v, cx| v.cancel_presence(window, cx));
+            this.models_view.update(cx, |v, cx| v.drop_prompts(window, cx));
             this.os_integrity_view.update(cx, |v, cx| v.drop_prompts(window, cx));
         });
     }
@@ -3785,7 +3782,7 @@ impl SettingsShellView {
     }
 
     fn model_leaves_pc(&self, model: &str) -> bool {
-        let listed = self.local_probe.as_ref().and_then(|p| p.models.iter().find(|m| m.id == model));
+        let listed = self.local_probe.as_ref().and_then(|p| p.listed(model));
         listed.map_or_else(
             || {
                 let mut ai = self.editor.working.ai.clone();
@@ -3818,7 +3815,7 @@ impl SettingsShellView {
             self.editor.set_raw_text("ai.endpoint", p.endpoint.clone());
             self.local_sync_pending = true;
         }
-        if let Some(m) = p.models.iter().find(|m| m.id == self.editor.working.ai.model.trim()) {
+        if let Some(m) = p.listed(&self.editor.working.ai.model) {
             self.editor.set_bool("ai.localVision", m.vision);
         }
         self.local_error = None;
@@ -3831,7 +3828,7 @@ impl SettingsShellView {
         let cur = self.editor.working.ai.model.trim().to_string();
         let mut labels: Vec<SharedString> = p.models.iter().map(|m| local_model_label(m).into()).collect();
         let mut vals: Vec<String> = p.models.iter().map(|m| m.id.clone()).collect();
-        let idx = if let Some(pos) = vals.iter().position(|v| *v == cur) {
+        let idx = if let Some(pos) = p.listed(&cur).and_then(|m| vals.iter().position(|v| *v == m.id)) {
             pos
         } else if !cur.is_empty() {
             labels.insert(0, trf("{0} (not on server)", &[&cur]).into());
@@ -3970,7 +3967,7 @@ impl SettingsShellView {
         let picked = self
             .local_probe
             .as_ref()
-            .and_then(|p| p.models.iter().find(|m| m.id == cur_model))
+            .and_then(|p| p.listed(&cur_model))
             .cloned();
         let has_models = self.local_probe.as_ref().is_some_and(|p| !p.models.is_empty());
         let is_open = self.open_dropdown == Some(LOCAL_MODEL_KEY);
@@ -4535,7 +4532,7 @@ impl SettingsShellView {
                             .py(px(10.0))
                             .rounded(px(4.0))
                             .bg(t.control_fill_secondary)
-                            .child(body(token.clone()).text_color(t.text_primary)),
+                            .child(body(crate::views::detail_pane::breakable(token)).text_color(t.text_primary)),
                     )
                     .child(
                         FluentButton::new("settings-local-api-copy")
@@ -6341,7 +6338,19 @@ impl Render for SettingsShellView {
                     .flex_shrink_0()
                     .pt(px(PAGE_PAD_TOP))
                     .px(px(PAGE_PAD_X))
-                    .child(self.render_breadcrumb(cx)),
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_start()
+                            .gap(px(12.0))
+                            .child(div().flex_1().min_w_0().child(self.render_breadcrumb(cx)))
+                            .children(crate::wiki::learn_more(
+                                "settings-learn-more",
+                                self.route.sub().and_then(crate::wiki::page_of_settings).filter(|_| self.active_group != "help"),
+                                cx,
+                            )),
+                    ),
             )
             .child(
                 div()
@@ -6757,7 +6766,7 @@ mod u29_tests {
 }
 
 fn local_model_mark(p: &crate::mock::LocalAiProbe, model: &str) -> String {
-    if p.models.iter().any(|m| m.id == model && m.runs_here && !m.leaves_pc) {
+    if p.listed(model).is_some_and(|m| m.runs_here && !m.leaves_pc) {
         br_contracts::AiDefaults::checked_mark(model, &p.endpoint)
     } else {
         br_contracts::AiDefaults::unconfirmed_mark(model, &p.endpoint)
@@ -7392,6 +7401,22 @@ mod s19_lock_tests {
         assert!(drops_on_leave(Some(&SettingsDialog::PresencePrompt { error: None }), false));
         assert!(!drops_on_leave(None, false));
         assert!(!drops_on_leave(Some(&SettingsDialog::RecoveryShow { code: "x".into() }), false));
+    }
+
+    #[test]
+    fn leaving_a_settings_page_closes_its_dialogs_r5_8() {
+        let _why = br_testwhy::why!("0.8.0 r5 8: 'Turn on Recall Gate?' and 'Your API token' stayed open when the page changed; every settings dialog but the one with a new recovery code closes with its page");
+        for d in [
+            SettingsDialog::ConfirmGateEnable,
+            SettingsDialog::ConfirmLocalApiEnable,
+            SettingsDialog::LocalApiTokenShow { token: "x".into() },
+            SettingsDialog::LocalApiTokenReplace,
+            SettingsDialog::PasswordSet { is_change: true, error: None },
+            SettingsDialog::PasswordRemove { error: None },
+            SettingsDialog::RecoveryReplace,
+        ] {
+            assert!(drops_on_leave(Some(&d), false), "{d:?}");
+        }
     }
 
     #[test]

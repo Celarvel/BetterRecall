@@ -2976,6 +2976,34 @@ impl EncryptedStore {
         Ok(list)
     }
 
+    pub fn timeline_counts(&self, starts: &[DateTime<Utc>]) -> Result<Vec<i64>, StoreError> {
+        const BUCKET_MS: i64 = 15 * 60 * 1000;
+        let starts: Vec<i64> = starts.iter().map(DateTime::timestamp_millis).collect();
+        let mut counts = vec![0i64; starts.len().saturating_sub(1)];
+        let (Some(&from), Some(&to)) = (starts.first(), starts.last()) else {
+            return Ok(counts);
+        };
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        let mut stmt = r.prepare(
+            "SELECT MIN(ts), COUNT(*) FROM captures INDEXED BY ix_captures_facets
+             WHERE state = 1 AND ts >= $from AND ts < $to AND kind <> 2 GROUP BY ts / $bucket",
+        )?;
+        stmt.bind_all(&[
+            ("$from", Value::Int64(from)),
+            ("$to", Value::Int64(to)),
+            ("$bucket", Value::Int64(BUCKET_MS)),
+        ])?;
+        while stmt.step()? {
+            let ts = stmt.get_i64(0)?;
+            let day = starts.partition_point(|s| *s <= ts).saturating_sub(1);
+            if let Some(n) = counts.get_mut(day) {
+                *n += stmt.get_i64(1)?;
+            }
+        }
+        Ok(counts)
+    }
+
     pub fn latest(
         &self,
         limit: i32,
