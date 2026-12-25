@@ -5,7 +5,7 @@ order: 810
 summary: Common problems, logs, and how to report a problem.
 settings: log
 keys: log.level
-related: redaction, performance, recovery, models
+related: redaction, performance, recovery, models, backup
 ---
 ## Nothing is saved
 
