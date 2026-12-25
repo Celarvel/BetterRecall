@@ -1245,7 +1245,7 @@ fn reads_run_beside_a_call_that_waits_and_changes_keep_their_order_e7() {
     let (now, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let order = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let (now_in, most_in, order_in) = (now.clone(), most.clone(), order.clone());
-    let mut lines = vec![(Duration::ZERO, tool_line(1, "pause_capture")), (Duration::ZERO, tool_line(2, "get_images")), (Duration::ZERO, tool_line(3, "resume_capture"))];
+    let mut lines = vec![(Duration::ZERO, tool_line(1, "get_images")), (Duration::ZERO, tool_line(2, "capture_app_now")), (Duration::ZERO, tool_line(3, "get_images"))];
     lines.extend((10..18).map(|id| (Duration::ZERO, tool_line(id, "search_history"))));
     lines.push((Duration::ZERO, "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"ping\"}\n".to_string()));
     let ids = run_beside(lines, move |key, _, _| {
@@ -1267,14 +1267,32 @@ fn reads_run_beside_a_call_that_waits_and_changes_keep_their_order_e7() {
 }
 
 #[test]
+fn a_read_does_not_overtake_a_change_sent_before_it() {
+    let _why = br_testwhy::why!("review of ebe3d856: a search sent after lock or pause_capture could run before it and still read the history; a read waits for every change sent before it that decides what may be read, reads sent earlier go on");
+    let ran = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let ran_in = ran.clone();
+    let lines = [(1, "search_history"), (2, "get_images"), (3, "lock"), (4, "search_history"), (5, "recall_status")];
+    let ids = run_beside(lines.map(|(id, name)| (Duration::ZERO, tool_line(id, name))).to_vec(), move |key, _, _| {
+        ran_in.lock().unwrap().push(format!("+{key}"));
+        thread::sleep(Duration::from_millis(if key == "n:1" { 500 } else { 150 }));
+        ran_in.lock().unwrap().push(format!("-{key}"));
+    });
+    assert_eq!(5, ids.len());
+    let ran = ran.lock().unwrap();
+    let at = |what: &str| ran.iter().position(|r| r == what).unwrap();
+    assert!(at("+n:4") > at("-n:3") && at("+n:5") > at("-n:3"), "{ran:?}");
+    assert!(at("+n:3") > at("-n:2") && at("+n:3") < at("-n:1"), "{ran:?}");
+}
+
+#[test]
 fn a_cancel_stops_only_the_named_call_e7() {
     let _why = br_testwhy::why!("E7: with calls side by side a cancel must reach the call it names, running or waiting, and no other");
     let ran = Arc::new(std::sync::Mutex::new(Vec::<(String, bool)>::new()));
     let ran_in = ran.clone();
     let cancel = |id: i64| format!("{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{{\"requestId\":{id}}}}}\n");
     let lines = vec![
-        (Duration::ZERO, tool_line(1, "pause_capture")),
-        (Duration::ZERO, tool_line(2, "lock")),
+        (Duration::ZERO, tool_line(1, "get_images")),
+        (Duration::ZERO, tool_line(2, "get_images")),
         (Duration::ZERO, tool_line(3, "search_history")),
         (Duration::from_millis(200), cancel(2)),
         (Duration::ZERO, cancel(3)),
