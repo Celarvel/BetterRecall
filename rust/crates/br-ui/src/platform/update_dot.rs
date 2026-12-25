@@ -3,37 +3,43 @@
 
 //! The "update available" dot on the taskbar buttons of BetterRecall's windows: drawn on the window icon, or as Windows' overlay when the app is pinned, because Windows then shows the shortcut's icon.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use br_core::icon_dot::{self, OwnedIcon};
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
-use windows::Win32::UI::Shell::{IShellLinkW, ITaskbarList3, SLGP_RAWPATH, ShellLink, TaskbarList};
+use windows::Win32::UI::Shell::{
+    DefSubclassProc, IShellLinkW, ITaskbarList3, RemoveWindowSubclass, SLGP_RAWPATH, SetWindowSubclass, ShellLink,
+    TaskbarList,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyIcon, EnumThreadWindows, FindWindowW, GWL_EXSTYLE, GetWindowLongPtrW, HICON, ICON_BIG, ICON_SMALL,
-    IMAGE_ICON, IsWindow, IsWindowVisible, LR_DEFAULTCOLOR, LoadImageW, SM_CXICON, SM_CXSMICON, SYSTEM_METRICS_INDEX,
-    SendMessageW, WM_SETICON, WS_EX_TOOLWINDOW,
+    DestroyIcon, EVENT_OBJECT_SHOW, EnumThreadWindows, GWL_EXSTYLE, GetWindowLongPtrW, HICON, ICON_BIG, ICON_SMALL,
+    IMAGE_ICON, IsWindow, IsWindowVisible, LR_DEFAULTCOLOR, LoadImageW, OBJID_WINDOW, RegisterWindowMessageW, SM_CXICON,
+    SM_CXSMICON, SYSTEM_METRICS_INDEX, SendMessageW, WINEVENT_OUTOFCONTEXT, WM_DPICHANGED, WM_NCDESTROY, WM_SETICON,
+    WS_EX_TOOLWINDOW,
 };
 use windows::core::{HSTRING, Interface, PCWSTR, w};
 
 const APP_ICON: usize = 1;
 const PINNED_DIR: &str = r"%APPDATA%\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar";
-const OVERLAY_SETS: u8 = 2;
+const SUBCLASS_ID: usize = 0x4252_5544;
+
+pub const PIN_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Shown {
     dpi: u32,
     pinned: bool,
-    sets: u8,
 }
 
 struct Icons {
@@ -47,40 +53,128 @@ struct Dots {
     windows: HashMap<isize, Shown>,
     icons: HashMap<u32, Icons>,
     taskbar: Option<ITaskbarList3>,
-    taskbar_window: isize,
     pinned: Option<(Option<SystemTime>, bool)>,
 }
 
 thread_local! {
     static DOTS: RefCell<Dots> = RefCell::default();
+    static CHANGED: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+    static WAKE: RefCell<Option<async_channel::Sender<()>>> = const { RefCell::new(None) };
+    static SHOW_HOOK: Cell<Option<HWINEVENTHOOK>> = const { Cell::new(None) };
 }
 
 pub fn apply(on: bool, text: &str) {
-    DOTS.with_borrow_mut(|d| if on { d.show(text) } else { d.clear() });
+    let changed = CHANGED.take();
+    DOTS.with_borrow_mut(|d| if on { d.show(text, &changed) } else { d.clear() });
+}
+
+// LOCK: only on the UI thread. The callbacks below never touch DOTS, because the calls made while it is borrowed can bring them in.
+pub fn watch() -> async_channel::Receiver<()> {
+    let (tx, rx) = async_channel::bounded(1);
+    WAKE.set(Some(tx));
+    // SAFETY: an out-of-context hook on this thread and process; the callback is a static function and the hook is taken back in unwatch.
+    let hook = unsafe {
+        SetWinEventHook(
+            EVENT_OBJECT_SHOW,
+            EVENT_OBJECT_SHOW,
+            None,
+            Some(on_window_shown),
+            GetCurrentProcessId(),
+            GetCurrentThreadId(),
+            WINEVENT_OUTOFCONTEXT,
+        )
+    };
+    unhook(SHOW_HOOK.replace((!hook.is_invalid()).then_some(hook)));
+    rx
+}
+
+pub fn unwatch() {
+    WAKE.set(None);
+    unhook(SHOW_HOOK.take());
+}
+
+pub fn wake() {
+    WAKE.with_borrow(|w| {
+        if let Some(tx) = w {
+            let _ = tx.try_send(());
+        }
+    });
+}
+
+fn unhook(hook: Option<HWINEVENTHOOK>) {
+    if let Some(h) = hook {
+        // SAFETY: the hook was set on this thread and is taken back once.
+        unsafe {
+            let _ = UnhookWinEvent(h);
+        }
+    }
+}
+
+fn window_changed(hwnd: HWND) {
+    CHANGED.with_borrow_mut(|c| {
+        if !c.contains(&(hwnd.0 as isize)) {
+            c.push(hwnd.0 as isize);
+        }
+    });
+    wake();
+}
+
+unsafe extern "system" fn on_window_shown(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    object: i32,
+    _child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if object == OBJID_WINDOW.0 && button_windows().contains(&(hwnd.0 as isize)) {
+        window_changed(hwnd);
+    }
+}
+
+fn button_created() -> u32 {
+    thread_local! {
+        static MSG: Cell<u32> = const { Cell::new(0) };
+    }
+    if MSG.get() == 0 {
+        // SAFETY: the name is a NUL-terminated literal.
+        MSG.set(unsafe { RegisterWindowMessageW(w!("TaskbarButtonCreated")) });
+    }
+    MSG.get()
+}
+
+unsafe extern "system" fn on_window_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, id: usize, _data: usize) -> LRESULT {
+    if msg == WM_DPICHANGED || (msg != 0 && msg == button_created()) {
+        window_changed(hwnd);
+    }
+    // SAFETY: Windows calls this on the window's own thread with the values of the message; the subclass ends with the window.
+    unsafe {
+        if msg == WM_NCDESTROY {
+            let _ = RemoveWindowSubclass(hwnd, Some(on_window_message), id);
+        }
+        DefSubclassProc(hwnd, msg, wp, lp)
+    }
 }
 
 impl Dots {
-    fn show(&mut self, text: &str) {
-        // SAFETY: the class name is a NUL-terminated literal; the handle is only compared.
-        let bar = unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) }.map_or(0, |h| h.0 as isize);
-        if bar != self.taskbar_window {
-            self.taskbar_window = bar;
+    fn show(&mut self, text: &str, changed: &[isize]) {
+        if !changed.is_empty() {
             self.taskbar = None;
-            self.windows.retain(|_, s| !s.pinned);
         }
         let pinned = self.is_pinned();
         let now = button_windows();
-        self.windows.retain(|h, _| now.contains(h));
+        self.windows.retain(|h, _| now.contains(h) && !changed.contains(h));
         for h in now {
             let hwnd = HWND(h as *mut c_void);
             // SAFETY: hwnd is a live window of this thread.
             let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
-            let old = self.windows.get(&h).copied().filter(|s| s.dpi == dpi && s.pinned == pinned);
-            let sets = old.map_or(0, |s| s.sets);
-            if sets >= if pinned { OVERLAY_SETS } else { 1 } {
+            let new = Shown { dpi, pinned };
+            let old = self.windows.get(&h).copied();
+            if old == Some(new) {
                 continue;
             }
-            if self.windows.get(&h).is_some_and(|s| s.pinned != pinned) {
+            if old.is_some_and(|s| s.pinned != pinned) {
                 self.take_off(hwnd);
             }
             let icons = self.icons.entry(dpi).or_insert_with(|| Icons {
@@ -95,7 +189,11 @@ impl Dots {
                 set_window_icon(hwnd, ICON_BIG, icons.big.as_ref().map(OwnedIcon::handle));
                 set_window_icon(hwnd, ICON_SMALL, icons.small.as_ref().map(OwnedIcon::handle));
             }
-            self.windows.insert(h, Shown { dpi, pinned, sets: sets + 1 });
+            // SAFETY: hwnd is a live window of this thread; setting the same subclass again changes nothing.
+            unsafe {
+                let _ = SetWindowSubclass(hwnd, Some(on_window_message), SUBCLASS_ID, 0);
+            }
+            self.windows.insert(h, new);
         }
     }
 
@@ -116,6 +214,10 @@ impl Dots {
         // SAFETY: IsWindow takes any handle value.
         if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
             return;
+        }
+        // SAFETY: hwnd is a live window of this thread.
+        unsafe {
+            let _ = RemoveWindowSubclass(hwnd, Some(on_window_message), SUBCLASS_ID);
         }
         set_window_icon(hwnd, ICON_BIG, None);
         set_window_icon(hwnd, ICON_SMALL, None);
@@ -260,5 +362,32 @@ mod tests {
         assert!(!has_shortcut_to(&dir, &other));
         assert!(!has_shortcut_to(&dir.join("missing"), &own));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_dot_is_checked_when_windows_says_that_a_button_or_the_scale_changed() {
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WM_NULL, WS_POPUP};
+        let _why = br_testwhy::why!("U3 review 12: while an update was offered the window looked for changes every 3 seconds; now a new taskbar button (also after Explorer restarted), another scale and a new status wake it, and nothing else does");
+        let changes = watch();
+        let woken = || changes.try_recv().is_ok();
+        // SAFETY: a hidden window of a system class on this thread, destroyed below; every message is sent on its own thread.
+        unsafe {
+            let hwnd = CreateWindowExW(Default::default(), w!("STATIC"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, None, None).unwrap();
+            assert!(SetWindowSubclass(hwnd, Some(on_window_message), SUBCLASS_ID, 0).as_bool());
+            SendMessageW(hwnd, WM_NULL, None, None);
+            assert!(!woken());
+            for msg in [button_created(), WM_DPICHANGED] {
+                SendMessageW(hwnd, msg, None, None);
+                assert!(woken(), "message {msg:#x}");
+                assert_eq!(CHANGED.take(), [hwnd.0 as isize]);
+            }
+            DestroyWindow(hwnd).unwrap();
+        }
+        wake();
+        wake();
+        assert!(woken() && !woken(), "several changes are one look");
+        unwatch();
+        wake();
+        assert!(!woken());
     }
 }

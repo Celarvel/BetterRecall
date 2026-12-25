@@ -710,16 +710,20 @@ fn main() {
         });
 }
 
-const UPDATE_DOT_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
-
 fn follow_update_offer(agent: &Arc<dyn AgentApi>, cx: &gpui::AsyncApp) {
     thread_local! {
         static FOLLOWS: Cell<bool> = const { Cell::new(false) };
     }
-    if agent.status().update_offer.is_none() || FOLLOWS.replace(true) {
+    if FOLLOWS.get() {
+        platform::update_dot::wake();
         return;
     }
+    if agent.status().update_offer.is_none() {
+        return;
+    }
+    FOLLOWS.set(true);
     let agent = agent.clone();
+    let changed = platform::update_dot::watch();
     cx.spawn(async move |cx| {
         loop {
             let is_offered = agent.status().update_offer.is_some();
@@ -727,8 +731,15 @@ fn follow_update_offer(agent: &Arc<dyn AgentApi>, cx: &gpui::AsyncApp) {
             if !is_offered {
                 break;
             }
-            cx.background_executor().timer(UPDATE_DOT_EVERY).await;
+            let mut change = std::pin::pin!(changed.recv());
+            let mut pin_check = std::pin::pin!(cx.background_executor().timer(platform::update_dot::PIN_CHECK_EVERY));
+            std::future::poll_fn(|cx| {
+                let is_due = change.as_mut().poll(cx).is_ready() || pin_check.as_mut().poll(cx).is_ready();
+                if is_due { std::task::Poll::Ready(()) } else { std::task::Poll::Pending }
+            })
+            .await;
         }
+        platform::update_dot::unwatch();
         FOLLOWS.set(false);
     })
     .detach();
