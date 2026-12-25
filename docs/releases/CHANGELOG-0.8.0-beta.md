@@ -364,6 +364,7 @@ Decisions of the user (D-24 to D-34), and a check of features that contradict ea
 - `c26babc8`: A request keeps its own answer behind the unlock password (F4 gate).
 - `a9633728`: The image filter never deletes restored screens that were visible, and the panic key, lock and pause work until the old agent has ended and from the start of the new one (review after the gate).
 - `430ce92f`: A panic key pressed during startup only locks and pauses. It never counts as the first press for the delete.
+- `95ba130e`: The minutes of a panic delete during quitting are noted before the delete starts. If the process ends in the middle, the next start finishes it.
 
 ## Tests and texts
 
@@ -385,9 +386,9 @@ Decisions of the user (D-24 to D-34), and a check of features that contradict ea
 
 ## Checked
 
-- Full run at `afc9d97b` (final code, with backup): 3398 passed, 0 failed, 25 ignored; clippy clean; conformance 45 passed, 0 failed.
+- Full run at `b2d34f59` (final code): 3405 passed, 0 failed, 25 ignored (one that failed under load passed alone); clippy clean; conformance 45 passed, 0 failed.
 - Optiplex, `afc9d97b`: a backup made on another PC restored with the TPM of the Optiplex, 60 screens, replay and rules; going back on the first try, stricter settings kept. `084b8409`: update from 0.7.1, Filter 1.1 fetched once, all three ways to uninstall.
-- Code: `afc9d97b`; later commits change docs only.
+- Code: `b2d34f59`; later commits change docs only.
 - Full run at `d559608c`: 3305 passed, 0 failed, 23 ignored; clippy clean; conformance 45 passed, 0 failed.
 - Full run at `de1475fb` (code `99d99c30`): 3303 passed, 0 failed, 23 ignored; clippy clean; conformance 45 passed, 0 failed.
 - Full run at `1760db32`: 3295 passed, 5 failed, 23 ignored; clippy clean. The 5 are conformance tests that read from outside and now need an approval; adapted in `daf7a9eb`, conformance 45 passed, 0 failed.
