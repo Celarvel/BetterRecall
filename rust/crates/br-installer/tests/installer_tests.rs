@@ -4432,7 +4432,7 @@ fn keeping_models_elsewhere_leaves_no_state_files_of_the_app_in_the_data_folder(
         fs::write(models.join("ocr").join("model.onnx"), b"weights").unwrap();
         let exe = env.build_installer("setup", b"MZ-STUB", "0.4.3-dev", &[(InstallLayout::AGENT_EXE, b"agent")]);
         install(&env.ctx, &exe, &InstallOpts::default()).expect("install");
-        let settings = serde_json::json!({ "inference": { "modelsDir": models } });
+        let settings = serde_json::json!({ "inference": { "modelDir": models } });
         fs::write(DataPaths::settings_file(&home), settings.to_string()).unwrap();
         let old = home.join("models");
         fs::create_dir_all(&old).unwrap();
