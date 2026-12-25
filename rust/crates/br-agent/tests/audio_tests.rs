@@ -15,7 +15,7 @@ use std::time::Duration;
 use br_agent::audio::{
     AudioGuardTimeline, AudioLossWindow, AudioReplayEncoder, AudioStore, AudioStoreError, AudioTimeline, CaptureStream, LoopbackHub,
     Pcm, PcmHandler, SpeechSegment, SpeechSegmenter, TimelineStep, TranscribeBackend, Transcriber,
-    TranscriptSource, WasapiCapture,
+    TranscriptSource, WasapiCapture, wave_format_pcm16,
 };
 use br_agent::capture::{CaptureService, OutputCapture};
 use br_agent::guardrails::{
@@ -2944,4 +2944,32 @@ fn a_transcript_survives_a_locked_store_and_a_clear_still_drops_it() {
         cts.cancel();
         handle.join().unwrap();
     }
+}
+
+#[test]
+fn loopback_capture_loses_no_sound() {
+    let _why = br_testwhy::why!("D-87: replay sound stuttered, with a hole every 40 ms, because Windows keeps only about 30 ms of loopback sound and the capture looked every 40 ms; Windows now wakes the capture for every packet");
+    let times: Arc<Mutex<Vec<(i64, usize)>>> = Arc::default();
+    let sink = times.clone();
+    let started = WasapiCapture::start(
+        "loopback",
+        wave_format_pcm16(48_000, 2),
+        Arc::new(move |_, frames, qpc, _| sink.lock().unwrap().push((qpc, frames))),
+    );
+    let Ok(capture) = started else {
+        eprintln!("skipped: no sound device");
+        return;
+    };
+    thread::sleep(Duration::from_secs(3));
+    capture.stop();
+    let times = times.lock().unwrap();
+    if times.len() < 50 {
+        eprintln!("skipped: Windows delivers no sound here");
+        return;
+    }
+    let holes = times
+        .windows(2)
+        .filter(|w| w[1].0 - w[0].0 - w[0].1 as i64 * 10_000_000 / 48_000 > AudioTimeline::JITTER_100NS)
+        .count();
+    assert!(holes * 20 <= times.len(), "{holes} holes in {} packets", times.len());
 }
