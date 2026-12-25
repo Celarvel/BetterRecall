@@ -526,6 +526,7 @@ impl CommandProcessor {
     pub const ERR_RESUME_LOCKED: &'static str = "Still paused after the panic key. Unlock BetterRecall to resume.";
     pub const ERR_NOT_FOUND: &'static str = "Not found.";
     pub const ERR_INTERNAL: &'static str = "Internal error.";
+    pub const ERR_REPLAY_DRIVE_FULL: &'static str = "The drive is full, so the replay was not saved. Free up some space, then try again.";
     pub const ERR_DRIVE_FULL: &'static str = "Export failed: the drive is full.";
     pub const ERR_RATE: &'static str = "Rate limit exceeded.";
     pub const ERR_TOKEN: &'static str = "Invalid or expired token.";
@@ -5342,6 +5343,10 @@ impl CommandProcessor {
             }
             Err(AgentError::InvalidOperation(ref m)) if m == Self::ERR_NOT_IN_LITE => {
                 Reply::err(Self::ERR_NOT_IN_LITE)
+            }
+            Err(AgentError::InvalidOperation(ref m)) if m == Self::ERR_REPLAY_DRIVE_FULL => {
+                Log::warn("replay not saved: the drive is full");
+                Reply::err(Self::ERR_REPLAY_DRIVE_FULL)
             }
             Err(AgentError::NotFound) => Reply::err(Self::ERR_NOT_FOUND),
             Err(e) => {
