@@ -2775,6 +2775,7 @@ impl AgentApi for MockAgent {
             no_password: true,
             password_was_asked: true,
             recovery: br_contracts::backup::RecoveryCode::Gone,
+            stricter_filter: true,
         })
     }
 

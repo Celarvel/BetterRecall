@@ -522,6 +522,8 @@ pub struct AgentHost {
     weak_self: Mutex<Weak<Self>>,
     quit_requested_at: AtomicI64,
     loop_ended: AtomicBool,
+    early_keys: Mutex<Option<crate::host::early_keys::EarlyKeys>>,
+    last_acts: Mutex<Vec<JoinHandle<()>>>,
     exit_hook: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     last_perf_state: Mutex<PerfSnapshot>,
     power_hold: Mutex<(bool, Option<(bool, Instant)>)>,
@@ -1026,6 +1028,8 @@ impl AgentHost {
             weak_self: Mutex::new(Weak::new()),
             quit_requested_at: AtomicI64::new(0),
             loop_ended: AtomicBool::new(false),
+            early_keys: Mutex::new(None),
+            last_acts: Mutex::new(Vec::new()),
             exit_hook: Mutex::new(None),
             last_perf_state: Mutex::new((
                 initial_perf_mode,
@@ -1446,7 +1450,10 @@ impl AgentHost {
         }
 
         window.show_tray("BetterRecall");
+        let early = self.early_keys.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let pressed = early.map(|k| k.stop()).unwrap_or_default();
         self.register_hotkeys();
+        self.take_early_keys(&pressed);
 
         self.gate_init();
         {
@@ -1863,13 +1870,75 @@ impl AgentHost {
         }
 
         AgentLog::info("agent running");
-        window.run();
+        window.pump();
         self.loop_ended.store(true, Ordering::Release);
         AgentLog::info("message loop ended");
-        if let Some(w) = self.window.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            w.dispose();
-        }
         Ok(())
+    }
+
+    pub fn set_early_keys(&self, keys: Option<crate::host::early_keys::EarlyKeys>) {
+        *self.early_keys.lock().unwrap_or_else(|e| e.into_inner()) = keys;
+    }
+
+    #[doc(hidden)]
+    pub fn take_early_keys(self: &Arc<Self>, pressed: &[&str]) {
+        for name in pressed {
+            match *name {
+                "pause" => self.pause(None, "user"),
+                key => self.on_hotkey(key),
+            }
+        }
+    }
+
+    // PRIVACY: the panic, lock and pause keys and the tray work until the last moment of this process: the loop of the window runs on while everything else stops, and what they set is on disk before the process ends.
+    pub fn wind_down(self: &Arc<Self>, work: impl Fn() + Send + Sync + 'static) {
+        let Some(window) = self.window.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
+            work();
+            self.finish_last_acts();
+            return;
+        };
+        self.loop_ended.store(true, Ordering::Release);
+        window.keep_keys_only();
+        let (work, over) = (Arc::new(work), Arc::new(AtomicBool::new(false)));
+        let end = LoopEnd { over: over.clone(), window: window.clone() };
+        let (work_bg, me) = (work.clone(), self.clone());
+        let spawned = thread::Builder::new().name("BetterRecall.WindDown".to_string()).spawn(move || {
+            let _end = end;
+            work_bg();
+            me.finish_last_acts();
+        });
+        if let Err(e) = spawned {
+            AgentLog::warn_err("wind down", &e.to_string());
+            work();
+            self.finish_last_acts();
+        } else {
+            while !over.load(Ordering::Acquire) {
+                window.pump();
+            }
+        }
+        self.window.lock().unwrap_or_else(|e| e.into_inner()).take();
+        window.dispose();
+        self.finish_last_acts();
+    }
+
+    fn quitting(&self) -> bool {
+        self.quit_requested_at.load(Ordering::Acquire) != 0 || self.loop_ended.load(Ordering::Acquire)
+    }
+
+    fn finish_last_acts(&self) {
+        let acts: Vec<_> = self.last_acts.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
+        if !acts.is_empty() {
+            run_bounded("last keys", Duration::from_secs(5), move || {
+                for a in acts {
+                    let _ = a.join();
+                }
+            });
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn set_window_for_test(&self, window: Arc<MessageWindow>) {
+        *self.window.lock().unwrap_or_else(|e| e.into_inner()) = Some(window);
     }
 
     fn spawn_periodic_timers(self: &Arc<Self>) {
@@ -3479,8 +3548,30 @@ impl AgentHost {
         self.on_hotkey(name);
     }
 
+    // PRIVACY: while the agent stops, the state is set and written first, because the rest may wait for parts that are ending.
+    fn hold_while_quitting(&self, name: &str) {
+        match name {
+            "panic" => {
+                self.pause.set("panic", None);
+                self.gate.lock_by_user();
+            }
+            "lock" => self.gate.lock_by_user(),
+            _ => return,
+        }
+        self.save_holds();
+    }
+
     fn on_hotkey(self: &Arc<Self>, name: &str) {
         AgentLog::info(&format!("hotkey {name}"));
+        if self.quitting() {
+            match name {
+                "panic" => {}
+                "lock" => return self.hold_while_quitting(name),
+                "pause" if self.pause.paused_by_request() => return self.set_pause_while_quitting(false, None),
+                "pause" => return self.set_pause_while_quitting(true, None),
+                _ => return,
+            }
+        }
         match name {
             "search" => {
                 let w = self.worker.clone();
@@ -3531,8 +3622,24 @@ impl AgentHost {
     }
 
     fn panic_off_loop(self: &Arc<Self>, again: String, tray: bool) {
+        if self.quitting() {
+            self.hold_while_quitting("panic");
+        }
         let act = self.panic_press(again, tray);
-        let _ = thread::Builder::new().name("BetterRecall.Panic".to_string()).spawn(act);
+        if let Ok(t) = thread::Builder::new().name("BetterRecall.Panic".to_string()).spawn(act) {
+            let mut acts = self.last_acts.lock().unwrap_or_else(|e| e.into_inner());
+            acts.retain(|a| !a.is_finished());
+            acts.push(t);
+        }
+    }
+
+    fn set_pause_while_quitting(&self, on: bool, minutes: Option<i64>) {
+        if on {
+            self.pause.set("user", minutes.map(|m| Utc::now() + ChronoDuration::minutes(m)));
+        } else {
+            Self::clear_for_resume(&self.pause, "user");
+        }
+        self.save_holds();
     }
 
     // PRIVACY: hotkey, tray and Danger zone share these presses: the first locks at once, only a second one within the window deletes.
@@ -3831,6 +3938,17 @@ impl AgentHost {
     }
 
     fn on_tray_command(self: &Arc<Self>, cmd: TrayCommand) {
+        if self.quitting() {
+            match cmd {
+                TrayCommand::Pause15 => self.set_pause_while_quitting(true, Some(15)),
+                TrayCommand::Pause60 => self.set_pause_while_quitting(true, Some(60)),
+                TrayCommand::PauseUntilResume => self.set_pause_while_quitting(true, None),
+                TrayCommand::Resume => self.set_pause_while_quitting(false, None),
+                TrayCommand::Panic => self.panic_off_loop("Choose Panic".to_string(), true),
+                _ => {}
+            }
+            return;
+        }
         match cmd {
             TrayCommand::Search => self.on_hotkey("search"),
             TrayCommand::Pause15 => self.pause(Some(Duration::from_secs(15 * 60)), "user"),
@@ -7390,9 +7508,6 @@ impl AgentHost {
         }
         *self.probe.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.thumbs.clear_cache();
-        if let Some(w) = self.window.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            w.dispose();
-        }
         *self
             .settings_guard
             .lock()
@@ -7813,6 +7928,7 @@ impl AgentControl for AgentHost {
 
     fn restart(&self) {
         self.restart_asked.store(true, Ordering::Release);
+        self.take_balloon_back();
         self.request_quit_with_source("restart for a restore");
     }
 
@@ -8719,6 +8835,18 @@ fn hotkeys_equal(a: &HotkeySettings, b: &HotkeySettings) -> bool {
         && a.timeline == b.timeline
         && a.home == b.home
         && a.lock == b.lock
+}
+
+struct LoopEnd {
+    over: Arc<AtomicBool>,
+    window: Arc<MessageWindow>,
+}
+
+impl Drop for LoopEnd {
+    fn drop(&mut self) {
+        self.over.store(true, Ordering::Release);
+        self.window.quit();
+    }
 }
 
 pub(crate) fn run_bounded(name: &'static str, limit: Duration, f: impl FnOnce() + Send + 'static) {

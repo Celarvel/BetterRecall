@@ -2592,3 +2592,65 @@ fn an_unknown_lock_state_or_a_late_burst_of_checks_is_no_unlock() {
     assert!(!paused());
     agent.shutdown();
 }
+
+#[test]
+fn panic_and_pause_count_until_the_agent_is_gone() {
+    let _why = br_testwhy::why!("PRIVACY: gate B of 0.8.0: the window ended before the rest of the agent, so a panic key 0.6 s after Restore was lost and the next start was neither locked nor paused; the loop now runs until the end");
+    use br_agent::host::MessageWindow;
+    for (name, locked, reason) in [("panic", true, "panic"), ("lock", true, ""), ("pause", false, "user")] {
+        let dir = TempDir::new("last-keys");
+        let (core, agent) = dpapi_host(dir.path());
+        let win = MessageWindow::new().unwrap();
+        agent.set_window_for_test(win.clone());
+        agent.request_quit_with_source("test");
+        let (a, c, w) = (agent.clone(), core.clone(), win.clone());
+        agent.wind_down(move || {
+            a.shutdown();
+            c.shutdown();
+            a.request_quit_with_source("again");
+            std::thread::sleep(Duration::from_millis(50));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let a = a.clone();
+            w.invoke(move || {
+                a.on_hotkey_for_test(name);
+                let _ = tx.send(());
+            });
+            rx.recv_timeout(Duration::from_secs(5)).expect("the loop must still run after everything else stopped");
+        });
+        assert_eq!(0, win.handle(), "the window goes last");
+        drop((agent, core));
+        let (core, next) = dpapi_host(dir.path());
+        assert_eq!(locked, user_locked(&dir), "{name}");
+        assert_eq!(!reason.is_empty(), next.pause_controller().has(reason), "{name}");
+        next.shutdown();
+        core.shutdown();
+    }
+}
+
+#[test]
+fn a_panic_key_during_the_start_locks_the_agent() {
+    let _why = br_testwhy::why!("PRIVACY: gate B of 0.8.0: no key worked while a new agent put a restored history in place; a small listener takes panic, lock and pause until the window is there, and no key deletes or resumes");
+    use br_agent::host::early_keys::EarlyKeys;
+    let dir = TempDir::new("last-keys");
+    fs::write(
+        DataPaths::settings_file(dir.path()),
+        r#"{"security":{"keyProtection":"dpapi"},"hotkeys":{"panic":"Ctrl+Alt+Shift+F22","lock":"Ctrl+Alt+Shift+F23","pause":"Ctrl+Alt+Shift+F24"}}"#,
+    )
+    .unwrap();
+    let keys = EarlyKeys::start(dir.path()).unwrap();
+    for n in [2, 0, 0, 2] {
+        keys.press_for_test(n);
+    }
+    assert_eq!(vec!["pause", "panic"], keys.stop());
+    let (core, agent) = dpapi_host(dir.path());
+    let held = || (user_locked(&dir), agent.pause_controller().has("panic"), agent.pause_controller().has("user"));
+    assert_eq!((true, true, true), held(), "written before the host reads the file");
+    agent.take_early_keys(&["pause"]);
+    assert_eq!((true, true, true), held(), "a pause key at the start never ends a pause");
+    agent.shutdown();
+    core.shutdown();
+}
+
+fn user_locked(dir: &TempDir) -> bool {
+    fs::read_to_string(DataPaths::holds_file(dir.path())).is_ok_and(|s| s.replace(' ', "").contains("\"locked\":true"))
+}

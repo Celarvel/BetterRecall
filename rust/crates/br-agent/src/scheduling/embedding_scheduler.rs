@@ -740,7 +740,7 @@ impl EmbeddingScheduler {
     }
 
     fn needs_check(job: &PendingJob, s: &Settings) -> bool {
-        s.privacy.nsfw_filter && job.kind != CaptureKind::Audio
+        s.privacy.nsfw_filter && job.kind != CaptureKind::Audio && !job.kept
     }
 
     // PRIVACY: a capture whose AI step failed becomes visible only after the sensitive-image check alone passed it, or with the filter off; without a check it stays hidden and is tried again later.
@@ -1300,7 +1300,7 @@ impl EmbeddingScheduler {
                 let _ = store.fail_embedding(&job.id, "no image");
                 return Ok(());
             };
-            let nsfw = s.privacy.nsfw_filter.then_some(s.privacy.nsfw_threshold);
+            let nsfw = Self::needs_check(job, s).then_some(s.privacy.nsfw_threshold);
             let r = if commonly_decodable(mime) {
                 self.inner
                     .worker

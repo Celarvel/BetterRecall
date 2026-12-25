@@ -102,7 +102,15 @@ pub fn earlier_kept(home: &Path) -> bool {
     old_dir(home).join("store.db").exists()
 }
 
+fn room_for_a_restore(home: &Path) -> Result<(), BackupError> {
+    if earlier_kept(home) && read_state(home)?.is_none_or(|s| !s.closed) {
+        return Err(BackupError::Refused("Go back to the earlier history or delete it first."));
+    }
+    Ok(())
+}
+
 pub fn read_info(home: &Path, path: &Path, password: &str, present: &Settings, stop: &dyn Fn() -> bool) -> Result<BackupInfo, BackupError> {
+    room_for_a_restore(home)?;
     let file = at_target(|| File::open(path))?;
     let bytes = file.metadata()?.len();
     let mut r = ArchiveReader::open(file, &Secret::Password(password), stop)?;
@@ -111,6 +119,8 @@ pub fn read_info(home: &Path, path: &Path, password: &str, present: &Settings, s
     let (theirs, their_code) = small_parts(&mut r)?;
     let (no_password, password_was_asked) = password_gone(home, had_password, &theirs, present);
     let passphrase_off = passphrase_off(&theirs, present);
+    let filter = |s: &Settings| (s.privacy.nsfw_filter, s.privacy.nsfw_level.clone(), s.privacy.nsfw_threshold.to_bits());
+    let theirs_filter = filter(&theirs);
     let (settings, _) = for_this_pc(theirs, present);
     Ok(BackupInfo {
         created_ms: r.index.created_ms,
@@ -124,6 +134,7 @@ pub fn read_info(home: &Path, path: &Path, password: &str, present: &Settings, s
         passphrase_off,
         no_password,
         password_was_asked,
+        stricter_filter: settings.privacy.nsfw_filter && filter(&settings) != theirs_filter,
         recovery: recovery_change(fs::read(small_file(home, RECOVERY_FILE)).ok().as_deref(), their_code.as_ref().map(|c| c.as_slice())),
     })
 }
@@ -179,10 +190,7 @@ pub fn build(
         Some(RestorePhase::Swapping | RestorePhase::Undo | RestorePhase::Undoing) => {
             return Err(BackupError::Refused("Restart BetterRecall first."));
         }
-        _ if earlier_kept(req.home) && read_state(req.home)?.is_none_or(|s| !s.closed) => {
-            return Err(BackupError::Refused("Go back to the earlier history or delete it first."));
-        }
-        _ => {}
+        _ => room_for_a_restore(req.home)?,
     }
     remove_tree(&dir(req.home))?;
     let res = build_inner(req, stop, progress);
@@ -281,6 +289,7 @@ fn build_inner(
         return Err(BackupError::Internal(format!("restored settings: {why}")));
     }
     store.forget_outside_state()?;
+    store.keep_visible_screens()?;
     let rules = switch_rules_off(&new, req.rules_off, &keys, &store)?;
     SettingsGuard::write(&new, &keys, Some(&store), &settings.current()).map_err(BackupError::Internal)?;
     if let Err(e) = store.append_audit(&AuditEntry {

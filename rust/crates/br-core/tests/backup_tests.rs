@@ -1675,3 +1675,100 @@ fn make_a_backup_for_another_pc() {
         assert_eq!(s.get_keyframe(&found[0].id).unwrap().unwrap().bytes, fs::read(&pictures[i]).unwrap());
     }
 }
+
+#[test]
+fn a_restored_screen_is_not_judged_again_by_the_filter_of_this_pc() {
+    let _why = br_testwhy::why!("PRIVACY: gate B of 0.8.0: restored screens got a new vector and the filter of this PC deleted some of them without a word; the restore marks what was visible, and what was not checked yet stays unmarked");
+    let a = history(1, "alpha.exe", 4);
+    let mut c = screen(Utc::now(), "alpha.exe", "waiting", true);
+    let waiting = a.store.add_screen_capture(&c).unwrap();
+    c.title = "aside".into();
+    let aside = a.store.add_screen_capture(&c).unwrap();
+    a.store.set_aside_unchecked(&aside, "test").unwrap();
+    a.store.set_meta("kept_upto", Some("999999")).unwrap();
+    let folder = Folder::new("kept");
+    let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap().path;
+
+    let mut here = Settings::default();
+    let info = |here: &Settings| restore::read_info(a.home.path(), &made, PASSWORD, here, &|| false).unwrap();
+    assert!(!info(&here).stricter_filter);
+    here.privacy.nsfw_threshold /= 2.0;
+    assert!(info(&here).stricter_filter, "the user is told before the restore");
+
+    let b = history(2, "own.exe", 2);
+    let home = b.home.path();
+    stage(home, &made, PASSWORD, 2).unwrap();
+    b.store.close();
+    restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+    let kept = |s: &EncryptedStore| -> Vec<(String, bool)> {
+        s.set_embedding_lease_timeout(std::time::Duration::ZERO);
+        s.take_pending_embeddings(50).unwrap().into_iter().map(|j| (j.id, j.kept)).collect()
+    };
+    let check = |s: &EncryptedStore| {
+        let new = s.add_screen_capture(&screen(Utc::now(), "own.exe", "new", true)).unwrap();
+        s.requeue_set_aside(None, 10).unwrap();
+        s.queue_vectorless_screens().unwrap();
+        let jobs = kept(s);
+        assert_eq!(jobs.iter().filter(|j| j.1).count(), 4, "{jobs:?}");
+        for id in [&waiting, &aside, &new] {
+            assert!(jobs.iter().any(|j| &j.0 == id && !j.1), "{id} must still be checked: {jobs:?}");
+        }
+        s.settle_without_vector(&new).unwrap();
+        s.queue_vectorless_screens().unwrap();
+        assert!(kept(s).iter().any(|j| j.0 == new && !j.1), "a screen of this PC is not covered by the mark");
+    };
+    let s = open(home, 2);
+    check(&s);
+    for (model, revision) in [("one", "r1"), ("other", "r2")] {
+        s.ensure_embedding_space(&br_contracts::EmbeddingInfo {
+            model_id: model.into(),
+            revision: revision.into(),
+            dim: 8,
+            text_revision: None,
+            text_only: false,
+        })
+        .unwrap();
+    }
+    s.close();
+    let s = open(home, 2);
+    assert_eq!(kept(&s).iter().filter(|j| j.1).count(), 4, "the mark stays with a change of the model and a restart");
+    s.close();
+    drop(s);
+    ask_undo(home).unwrap();
+    restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+    let s = open(home, 2);
+    assert_eq!((s.stats().unwrap().rows, s.get_meta("kept_upto").unwrap()), (2, None), "the earlier history comes back as it was");
+}
+
+#[test]
+fn a_file_in_use_brings_the_earlier_history_back_and_only_a_stuck_way_back_asks() {
+    let _why = br_testwhy::why!("gate B of 0.8.0, E3: with store.db in use no question came up after a restore; that is right, the history from before comes back by itself, and only a way back that is stuck too is an error that asks");
+    let a = history(1, "alpha.exe", 5);
+    let folder = Folder::new("inuse");
+    let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap().path;
+    let b = history(2, "own.exe", 2);
+    let home = b.home.path();
+    let hold = || fs::OpenOptions::new().read(true).share_mode(0).open(home.join("store.db")).unwrap();
+    stage(home, &made, PASSWORD, 2).unwrap();
+    b.store.close();
+    let held = hold();
+    restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+    drop(held);
+    assert_eq!(restore::state(home).unwrap().phase, RestorePhase::Failed);
+    let s = open(home, 2);
+    assert_eq!(s.stats().unwrap().rows, 2);
+    s.close();
+    drop(s);
+
+    stage(home, &made, PASSWORD, 2).unwrap();
+    restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+    let here = Settings::default();
+    let second = restore::read_info(home, &made, "wrong password", &here, &|| false);
+    assert!(matches!(second, Err(BackupError::Refused(t)) if t.starts_with("Go back")), "said before the password counts");
+    ask_undo(home).unwrap();
+    let held = hold();
+    assert!(restore::apply_at_start(home, Some(&on_pc(2))).is_err());
+    drop(held);
+    restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+    assert_eq!(open(home, 2).stats().unwrap().rows, 2);
+}

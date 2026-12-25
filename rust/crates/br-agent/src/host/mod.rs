@@ -9,6 +9,7 @@ pub mod capture_load_run;
 pub mod dev_self_test;
 pub mod diag_log;
 pub mod diagnostics;
+pub mod early_keys;
 pub mod fallbacks;
 pub mod gate_signals;
 pub mod gate;

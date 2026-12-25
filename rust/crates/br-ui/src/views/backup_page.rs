@@ -491,7 +491,10 @@ impl BackupView {
             self.call(vec![BackupCall::Folder(text)], window, cx);
             return;
         }
-        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case(BACKUP_EXTENSION)) {
+        if self.state.restore.as_ref().is_some_and(|r| r.earlier_kept && !r.closed) {
+            self.banner = Some((InfoBarSeverity::Error, tr("Go back to the earlier history or delete it first.").to_string()));
+            cx.notify();
+        } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case(BACKUP_EXTENSION)) {
             self.open(Ask::OpenBackup(text), window, cx);
         } else {
             self.banner = Some((InfoBarSeverity::Error, tr("This is not a BetterRecall backup. Choose a file that ends in .brarchive.").to_string()));
@@ -598,6 +601,9 @@ impl BackupView {
                 }
                 if i.passphrase_off {
                     say(tr("BetterRecall will no longer ask for a passphrase at start. Turn it on again in Security after the restore."));
+                }
+                if i.stricter_filter {
+                    say(tr("The NSFW filter on this PC is stricter than in the backup. Screens from the backup stay anyway. New screens follow the setting on this PC."));
                 }
                 let day = 24 * 60 * 60 * 1000i64;
                 if i.oldest_ms.is_some_and(|o| chrono::Utc::now().timestamp_millis() - o > i64::from(i.retention_days) * day) {
