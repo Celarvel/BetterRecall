@@ -438,6 +438,7 @@ impl MainShell {
             |this, _, ev: &OnboardingEvent, window, cx| match ev {
                 OnboardingEvent::Done(page, param) => {
                     this.show_intro_wizard = false;
+                    this.whats_new_checked = true;
                     this.navigate(*page, param.clone(), window, cx);
                     window.focus(&this.focus_handle, cx);
                     this.maybe_show_donate(true, window, cx);
@@ -453,6 +454,7 @@ impl MainShell {
                 }
                 OnboardingEvent::NeedsUnlock => {
                     this.show_intro_wizard = false;
+                    this.whats_new_checked = true;
                     this.finish_after_unlock = true;
                     this.show_unlock_overlay(window, cx);
                 }
@@ -1231,7 +1233,7 @@ impl MainShell {
     }
 
     pub fn maybe_show_whats_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.whats_new_checked || self.show_intro_wizard {
+        if self.whats_new_checked || self.show_intro_wizard || self.active_page == Page::Consent {
             return;
         }
         let s = self.agent.settings();
