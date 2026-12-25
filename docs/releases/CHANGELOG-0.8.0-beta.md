@@ -472,7 +472,7 @@ Decisions of the user D-51 to D-79. Each part had a review, and the faults it fo
 
 ## Checked
 
-- Full run at `67898e02`: 3564 passed, 0 failed, 27 ignored.
+- Full run at `5a5c6ff9`: 3576 passed, 0 failed, 27 ignored, conformance included.
 - Full run at `e696a6b4` (before search by meaning, the feedback page and emergency updates): 3495 passed, 0 failed, 26 ignored; clippy clean; conformance 45 passed, 0 failed.
 - Full run at `62e64165`: 3410 passed, 0 failed, 25 ignored, before the last changes in the window, whose tests passed at `eeab29ff` (483); clippy clean; conformance 45 passed, 0 failed.
 - Optiplex, `afc9d97b`: a backup made on another PC restored with the TPM of the Optiplex, 60 screens, replay and rules; going back on the first try, stricter settings kept. `084b8409`: update from 0.7.1, Filter 1.1 fetched once, all three ways to uninstall.
