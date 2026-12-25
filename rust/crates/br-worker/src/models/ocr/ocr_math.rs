@@ -49,6 +49,10 @@ impl OcrMath {
     pub const REC_BUCKETS: [i32; 7] = [256, 512, 768, 1024, 1536, 2048, 3200];
     pub const REC_BUCKETS_ACCEL: [i32; 3] = [512, 1280, 3200];
 
+    pub fn rec_batch_accel(width: i32, integrated: bool) -> usize {
+        if integrated && width > Self::REC_BUCKETS_ACCEL[1] { 1 } else { super::paddle_ocr::PaddleOcr::BATCH }
+    }
+
     pub fn det_size(w: i32, h: i32, max_side: i32) -> (i32, i32) {
         let s = (max_side as f64 / w.max(h) as f64).min(1.0);
         let dw = ((w as f64 * s / 32.0).round() as i32 * 32).max(32);

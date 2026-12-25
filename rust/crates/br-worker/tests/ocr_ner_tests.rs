@@ -1125,8 +1125,15 @@ fn long_lines_are_read_in_overlapping_parts_without_lost_or_double_characters() 
             assert!(l.cuts[i] < centre && centre < l.cuts[i + 1], "shift {shift}: character {i} lies in its cuts");
         }
     }
-    let fixed = OcrMath::REC_BUCKETS_ACCEL.map(|b| vec![PaddleOcr::BATCH as i64, 3, 48, i64::from(b)]);
+    let fixed = OcrMath::REC_BUCKETS_ACCEL.map(|b| vec![OcrMath::rec_batch_accel(b, true) as i64, 3, 48, i64::from(b)]);
     assert!(shapes.lock().unwrap().iter().all(|s| fixed.contains(s)), "no new tensor shape on a GPU or NPU");
+}
+
+#[test]
+fn the_widest_lines_are_read_one_by_one_on_integrated_graphics() {
+    let _why = br_testwhy::why!("R6 worker memory: eight lines of 3200 px at once took 1.3 GB on Intel graphics after a long page and kept it; one line at a time takes 0.25 GB, reads the same text and is not slower");
+    assert_eq!([8, 8, 1], OcrMath::REC_BUCKETS_ACCEL.map(|b| OcrMath::rec_batch_accel(b, true)));
+    assert_eq!([8, 8, 8], OcrMath::REC_BUCKETS_ACCEL.map(|b| OcrMath::rec_batch_accel(b, false)));
 }
 
 #[test]
