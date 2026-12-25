@@ -515,14 +515,13 @@ pub fn switch_staged(
         let selection = Selection::load(models_dir);
         let mut kept = Vec::new();
         for comp in std::mem::take(&mut plan.components) {
-            if !wanted(&comp.id) {
+            if wanted(&comp.id) && has_unchanged_files(models_dir, catalog, &selection, &comp)? {
+                kept.push(comp);
                 continue;
             }
-            if has_unchanged_files(models_dir, catalog, &selection, &comp)? {
-                kept.push(comp);
-            } else {
-                let id = Path::new(&comp.id);
-                put_back(&dir.join(OLD_DIR).join(id), &models_dir.join(id), &dir.join(id), Instant::now())?;
+            let (now, id) = (models_dir.join(&comp.id), Path::new(&comp.id));
+            if now.exists() {
+                put_back(&dir.join(OLD_DIR).join(id), &now, &dir.join(id), Instant::now())?;
             }
         }
         plan.components = kept;

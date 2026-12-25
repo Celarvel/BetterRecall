@@ -2103,6 +2103,27 @@ fn staged_switch_leaves_out_models_that_are_no_longer_wanted_or_whole() {
 }
 
 #[test]
+fn staged_switch_that_was_cut_puts_the_old_files_of_an_unwanted_model_back() {
+    let _why = br_testwhy::why!("U1 re-check E: a switch cut half way and then not wanted any more was skipped without putting its old files back, so the model stayed half new; a removed model does not come back");
+    for removed in [false, true] {
+        let mut f = StagedFixture::new(&format!("staged-cut-unwanted-{removed}"));
+        f.stage("0.7.2").unwrap();
+        let (now, new, old) = (f.models.join("m/weights.bin"), f.staged().join("m/weights.bin"), f.staged().join(".old/m/weights.bin"));
+        fs::create_dir_all(old.parent().unwrap()).unwrap();
+        fs::rename(&now, &old).unwrap();
+        fs::rename(&new, &now).unwrap();
+        if removed {
+            fs::remove_dir_all(f.models.join("m")).unwrap();
+        }
+        f.catalog.components[0].sets = vec!["full".to_string()];
+        assert_eq!(br_fetch::Leftover::Switched(vec![]), f.settle("0.7.2").unwrap());
+        assert_eq!(!removed, f.model_is(false));
+        assert_eq!(!removed, f.models.join("m").exists());
+        assert!(!f.staged().exists());
+    }
+}
+
+#[test]
 fn staged_switch_with_a_model_file_in_use_keeps_the_old_model_and_works_later() {
     use std::os::windows::fs::OpenOptionsExt;
     let _why = br_testwhy::why!("U1 (D-52) verified 2026-12-25: a model file that another program holds open rolls the switch back; the next start switches");
