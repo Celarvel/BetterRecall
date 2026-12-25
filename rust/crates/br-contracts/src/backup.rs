@@ -86,6 +86,10 @@ pub struct RestoreState {
     #[serde(default)]
     pub closed: bool,
     #[serde(default)]
+    pub earlier_passphrase: bool,
+    #[serde(default)]
+    pub unread: bool,
+    #[serde(default)]
     pub why: Option<String>,
     #[serde(default)]
     pub before: String,

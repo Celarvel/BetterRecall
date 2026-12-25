@@ -1193,6 +1193,7 @@ pub fn pause_reason_text(reason: Option<&str>) -> &'static str {
         "denylist" => tr("private window"),
         "fullscreen" => tr("full-screen app"),
         "bench" => tr("testing this PC"),
+        "restore" => tr("until you close the message about the restore"),
         "ipc" => tr("by a script"),
         "mcp" => tr("by an AI app"),
         "keylocked" => tr("waiting for passphrase"),

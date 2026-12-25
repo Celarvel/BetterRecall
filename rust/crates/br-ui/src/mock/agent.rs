@@ -2712,7 +2712,15 @@ impl AgentApi for MockAgent {
                     r.rules_off = false;
                 }
             }
-            C::Undo | C::Forget => st.backup.restore = None,
+            C::Seen => {
+                if let Some(r) = &mut st.backup.restore {
+                    r.unread = false;
+                }
+            }
+            C::Undo(p) if st.backup.restore.as_ref().is_some_and(|r| r.earlier_passphrase) && p != "password" => {
+                return Err(AgentError::server("The passphrase of the earlier history is wrong."));
+            }
+            C::Undo(_) | C::Forget => st.backup.restore = None,
         }
         Ok(st.backup.clone())
     }
@@ -4002,6 +4010,8 @@ fn mock_backup(state: &str) -> br_contracts::backup::BackupStatus {
         no_password: true,
         password_was_asked: true,
         closed: false,
+        earlier_passphrase: true,
+        unread: false,
         why: why.map(str::to_string),
         before: String::new(),
     };

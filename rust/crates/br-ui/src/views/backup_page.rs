@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use br_contracts::backup::{
     BACKUP_DAYS, BACKUP_EXTENSION, BackupInfo, BackupPhase, BackupStatus, EARLIER_HISTORY_DAYS, RestorePhase, RestoreState,
@@ -67,7 +67,7 @@ enum Ask {
     RemovePassword,
     OpenBackup(String),
     Restore(String, Box<BackupInfo>),
-    GoBack,
+    GoBack(bool),
     DeleteEarlier,
 }
 
@@ -77,7 +77,7 @@ impl Ask {
     }
 
     fn one_password(&self) -> bool {
-        matches!(self, Self::CheckPassword | Self::OpenBackup(_))
+        matches!(self, Self::CheckPassword | Self::OpenBackup(_) | Self::GoBack(true))
     }
 }
 
@@ -97,6 +97,7 @@ pub struct BackupView {
     made: bool,
     copied: bool,
     opened_with: String,
+    found: Arc<Mutex<Option<(String, String, BackupInfo)>>>,
     banner: Option<(InfoBarSeverity, String)>,
 }
 
@@ -151,6 +152,7 @@ impl BackupView {
             made: false,
             copied: false,
             opened_with: String::new(),
+            found: Arc::default(),
             banner: None,
         }
     }
@@ -337,7 +339,7 @@ impl BackupView {
             Ask::RemovePassword => vec![BackupCall::RemovePassword],
             Ask::OpenBackup(path) => return self.read(path, password, window, cx),
             Ask::Restore(path, _) => vec![BackupCall::Restore { path, password: std::mem::take(&mut self.opened_with) }],
-            Ask::GoBack => vec![BackupCall::Undo, BackupCall::Restart],
+            Ask::GoBack(_) => return self.go_back(password, window, cx),
             Ask::DeleteEarlier => vec![BackupCall::Forget],
         };
         self.close(window, cx);
@@ -372,6 +374,34 @@ impl BackupView {
         .detach();
     }
 
+    fn go_back(&mut self, passphrase: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.ask_error = None;
+        cx.notify();
+        PresencePrompt::call_with_presence(
+            |v: &mut Self| &mut v.presence,
+            self.agent.clone(),
+            Arc::new(move |a: &dyn AgentApi| {
+                a.backup(&BackupCall::Undo(passphrase.clone()))?;
+                a.backup(&BackupCall::Restart).map(drop)
+            }),
+            |this, res, window, cx| {
+                if res.is_ok() || !matches!(this.ask, Some(Ask::GoBack(_))) {
+                    this.close(window, cx);
+                    return this.called(res, window, cx);
+                }
+                this.busy = false;
+                this.ask_error = res.err().map(|e| agent_text(&e));
+                cx.notify();
+            },
+            window,
+            cx,
+        );
+    }
+
     fn read(&mut self, path: String, password: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy || password.is_empty() {
             return;
@@ -379,28 +409,33 @@ impl BackupView {
         self.busy = true;
         self.ask_error = None;
         cx.notify();
-        let agent = self.agent.clone();
-        let (p, w) = (path.clone(), password.clone());
-        cx.spawn_in(window, async move |weak, cx| {
-            let res = cx.background_spawn(async move { agent.backup_read(&p, &w) }).await;
-            let _ = weak.update_in(cx, |this, window, cx| {
+        let found = self.found.clone();
+        PresencePrompt::call_with_presence(
+            |v: &mut Self| &mut v.presence,
+            self.agent.clone(),
+            Arc::new(move |a: &dyn AgentApi| {
+                let info = a.backup_read(&path, &password)?;
+                *found.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.clone(), password.clone(), info));
+                Ok::<(), AgentError>(())
+            }),
+            |this, res, window, cx| {
                 this.busy = false;
-                if !matches!(this.ask, Some(Ask::OpenBackup(_))) {
-                    cx.notify();
-                    return;
-                }
-                match res {
-                    Ok(info) => {
-                        this.empty_inputs(window, cx);
-                        this.opened_with = password;
-                        this.ask = Some(Ask::Restore(path, Box::new(info)));
+                let found = this.found.lock().unwrap_or_else(|e| e.into_inner()).take();
+                if matches!(this.ask, Some(Ask::OpenBackup(_))) {
+                    match (res, found) {
+                        (Ok(()), Some((path, password, info))) => {
+                            this.empty_inputs(window, cx);
+                            this.opened_with = password;
+                            this.ask = Some(Ask::Restore(path, Box::new(info)));
+                        }
+                        (res, _) => this.ask_error = res.err().map(|e| agent_text(&e)),
                     }
-                    Err(e) => this.ask_error = Some(agent_text(&e.message)),
                 }
                 cx.notify();
-            });
-        })
-        .detach();
+            },
+            window,
+            cx,
+        );
     }
 
     fn pick(&mut self, file: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -449,6 +484,7 @@ impl BackupView {
 
     fn password_boxes(&self, ask: &Ask, t: &FluentTheme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let twice = ask.new_password();
+        let name = if matches!(ask, Ask::GoBack(_)) { "Passphrase" } else { "Password" };
         let empty = self.first.read(cx).value().is_empty();
         let label = |text: &'static str| caption(tr(text)).text_color(t.text_primary);
         let boxed = |id: &'static str, name: &'static str, input: &Entity<InputState>| {
@@ -456,12 +492,12 @@ impl BackupView {
         };
         v_flex()
             .gap(px(8.0))
-            .child(label("Password"))
+            .child(label(name))
             .child(
                 h_flex()
                     .w_full()
                     .gap(px(4.0))
-                    .child(boxed("backup-pw-1", "Password", &self.first))
+                    .child(boxed("backup-pw-1", name, &self.first))
                     .when(twice, |d| {
                         d.child(
                             FluentButton::new("backup-pw-make")
@@ -544,8 +580,11 @@ impl BackupView {
                 say(tr("BetterRecall restarts by itself when the backup is ready. Leave the settings as they are until then."));
                 (tr("Restore this backup?"), tr("Restore"), true)
             }
-            Ask::GoBack => {
+            Ask::GoBack(passphrase) => {
                 say(tr("The history from before the restore comes back. Screens saved since the restore are deleted. BetterRecall restarts."));
+                if *passphrase {
+                    say(tr("That history has its own passphrase, the one from before the restore. Enter it here."));
+                }
                 (tr("Go back to the earlier history?"), tr("Go back"), true)
             }
             Ask::DeleteEarlier => {
@@ -646,10 +685,10 @@ impl BackupView {
                 if r.earlier_kept {
                     let until = r.restored_ms.unwrap_or_default() + EARLIER_HISTORY_DAYS * 24 * 60 * 60 * 1000;
                     lines.push(trf("The earlier history is kept until {0}.", &[&when(until)]));
-                    buttons.push(self.ask_button("backup-go-back", tr("Go back"), true, Ask::GoBack, cx));
+                    buttons.push(self.ask_button("backup-go-back", tr("Go back"), true, Ask::GoBack(r.earlier_passphrase), cx));
                     buttons.push(self.ask_button("backup-drop-earlier", tr("Delete the earlier history"), true, Ask::DeleteEarlier, cx));
                 } else {
-                    buttons.push(button("backup-restored-ok", tr("OK"), vec![BackupCall::PasswordNoted, BackupCall::RulesNoted, BackupCall::Forget], cx));
+                    buttons.push(button("backup-restored-ok", tr("OK"), vec![BackupCall::Seen, BackupCall::PasswordNoted, BackupCall::RulesNoted, BackupCall::Forget], cx));
                 }
                 (trf("Restored: backup of {0}, {1} screens", &[&when(r.backup_ms), &r.captures]), buttons)
             }
@@ -658,7 +697,7 @@ impl BackupView {
                     Some(w) => agent_text(w),
                     None => tr("The restored history did not open, so your history is as it was before.").to_string(),
                 });
-                (tr("The backup was not restored").to_string(), vec![button("backup-failed-ok", tr("OK"), vec![BackupCall::Forget], cx)])
+                (tr("The backup was not restored").to_string(), vec![button("backup-failed-ok", tr("OK"), vec![BackupCall::Seen, BackupCall::Forget], cx)])
             }
         };
         Some(self.row(&title, lines, buttons, t))

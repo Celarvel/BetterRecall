@@ -185,6 +185,7 @@ pub fn balloon_text(f: &ActiveFallback) -> (&'static str, String) {
         "integration-home-assistant" => "Calls to Home Assistant keep failing, so Recall Gate rules cannot control it.".to_string(),
         "backup-failed" => return ("The automatic backup was not made", "Settings > Backup shows why. BetterRecall tries again in an hour.".to_string()),
         "no-unlock-password" => return ("This PC has no unlock password", "The one from the backup was not taken over. Set one in Settings > Security.".to_string()),
+        "restore-unread" => return ("Check your history", br_core::backup::restore::UNREADABLE.to_string()),
         "restored-rules" => return ("A backup was restored", "Restored rules are off until you review them in Recall Gate.".to_string()),
         "local-ai" => "Your local AI server keeps failing, so AI Ask and AI Rule Assist cannot get answers.".to_string(),
         "integration-home-assistant-link" => "BetterRecall cannot connect to Home Assistant, so Home Assistant triggers do not fire.".to_string(),

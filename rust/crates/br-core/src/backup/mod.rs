@@ -46,6 +46,10 @@ pub enum BackupError {
     Foreign,
     #[error("The password is wrong.")]
     WrongPassword,
+    #[error("Enter the passphrase of the earlier history.")]
+    PassphraseMissing,
+    #[error("The passphrase of the earlier history is wrong.")]
+    WrongPassphrase,
     #[error("This backup asks for more than BetterRecall allows.")]
     AsksTooMuch,
     #[error("There is not enough free memory. Close other programs and try again.")]

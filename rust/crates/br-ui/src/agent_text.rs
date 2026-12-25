@@ -10,6 +10,9 @@ use crate::i18n::trf;
 const AGENT_TEXTS: &[&str] = &[
     "The automatic backup was stopped several times. It is tried again every hour.",
     "The restored history did not open, so your history is as it was before.",
+    "BetterRecall could not read its notes about a restore, so it started with the history that is complete. Nothing is recorded until you close this message.",
+    "Enter the passphrase of the earlier history.",
+    "The passphrase of the earlier history is wrong.",
     "The earlier history could not be brought back, so the restored history stays.",
     "The earlier history cannot be opened, so the restored history stays.",
     "The earlier history is not protected by a passphrase. Turn the passphrase off first, then go back.",

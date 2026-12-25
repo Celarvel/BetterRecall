@@ -374,10 +374,11 @@ pub enum BackupCall {
     Now(String),
     Cancel,
     Restore { path: String, password: String },
-    Undo,
+    Undo(String),
     Forget,
     PasswordNoted,
     RulesNoted,
+    Seen,
     Restart,
 }
 
@@ -394,10 +395,12 @@ impl BackupCall {
             Self::Now(p) => with("now", serde_json::json!({ "password": p })),
             Self::Cancel => "backup cancel".to_string(),
             Self::Restore { path, password } => with("restore", serde_json::json!({ "path": path, "password": password })),
-            Self::Undo => "backup undo".to_string(),
+            Self::Undo(p) if p.is_empty() => "backup undo".to_string(),
+            Self::Undo(p) => with("undo", serde_json::json!({ "passphrase": p })),
             Self::Forget => "backup forget".to_string(),
             Self::PasswordNoted => "backup password-noted".to_string(),
             Self::RulesNoted => "backup rules-noted".to_string(),
+            Self::Seen => "backup seen".to_string(),
             Self::Restart => "backup restart".to_string(),
         }
     }

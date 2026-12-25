@@ -20,7 +20,7 @@ const KEY: &str = "backup";
 
 impl CommandProcessor {
     pub const USAGE_BACKUP: &'static str =
-        "Usage: backup [password|check-password|password-remove|folder|every|now|cancel|read|restore|undo|forget|password-noted|rules-noted|restart]";
+        "Usage: backup [password|check-password|password-remove|folder|every|now|cancel|read|restore|undo|forget|password-noted|rules-noted|seen|restart]";
 
     pub fn set_backup(&self, b: Arc<BackupService>) {
         let _ = self.backup.set(b);
@@ -119,13 +119,17 @@ impl CommandProcessor {
                 if let Some(e) = self.restore_error() {
                     return Reply::err(&e);
                 }
-                b.undo_restore()
+                b.undo_restore(text("passphrase").as_deref().map(String::as_str))
             }
-            "password-noted" | "rules-noted" => {
+            "password-noted" | "rules-noted" | "seen" => {
                 if let Some(e) = locked {
                     return Reply::err(e);
                 }
-                if sub == "rules-noted" { b.rules_noted() } else { b.password_noted() }
+                match sub.as_str() {
+                    "rules-noted" => b.rules_noted(),
+                    "seen" => b.restore_seen(),
+                    _ => b.password_noted(),
+                }
             }
             "forget" => {
                 if let Some(e) = locked {

@@ -102,6 +102,7 @@ fn version_triple(v: &str) -> Option<(u32, u32, u32)> {
 pub static SHOW_UI_AT_START: AtomicBool = AtomicBool::new(false);
 const BACKUP_FALLBACK: &str = "backup-failed";
 const RESTORED_RULES: &str = "restored-rules";
+const RESTORE_UNREAD: &str = "restore-unread";
 const NO_PASSWORD: &str = "no-unlock-password";
 
 pub fn ui_due_at_start(
@@ -3331,7 +3332,16 @@ impl AgentHost {
     // PRIVACY: said as long as every rule of the backup is still off, so nobody relies on a rule that does not run.
     fn note_restored(&self) {
         let home = self.core.home();
-        let state = br_core::backup::restore::state(home)
+        let state = br_core::backup::restore::state(home);
+        // PRIVACY: the notes about a restore were unreadable. Whether this is the right history is for the user to see first.
+        if state.as_ref().is_some_and(|s| s.unread) {
+            self.pause.set("restore", None);
+            super::fallbacks::set(RESTORE_UNREAD, "notes about a restore unreadable", None, 1);
+        } else {
+            self.pause.clear("restore");
+            super::fallbacks::clear(RESTORE_UNREAD);
+        }
+        let state = state
             .filter(|s| !matches!(s.phase, br_contracts::backup::RestorePhase::Ready | br_contracts::backup::RestorePhase::Failed));
         match state.as_ref().filter(|s| s.no_password && !DataPaths::unlock_password_file(home).exists()) {
             Some(s) => super::fallbacks::set(NO_PASSWORD, if s.password_was_asked { "asked" } else { "" }, None, 1),
@@ -4815,6 +4825,7 @@ impl AgentHost {
             "panic" => "Paused after panic: unlock to resume".to_string(),
             "fullscreen" => "Paused: fullscreen".to_string(),
             "bench" => "Paused: testing this PC".to_string(),
+            "restore" => "Paused: read the message about the restore first".to_string(),
             "storage" if self.at_storage_floor() => "Paused: drive nearly full".to_string(),
             "storage" => "Paused: storage limit".to_string(),
             "mcp" => {

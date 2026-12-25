@@ -549,6 +549,7 @@ impl CoreHost {
 
         // PRIVACY: a backup or restore that runs on would write the deleted history again.
         self.backup.stop(Duration::from_secs(3));
+        let _aside = self.backup.hold_aside();
         let _gate = self.store_gate.lock().unwrap_or_else(|e| e.into_inner());
         self.purging_all.store(true, Ordering::Release);
         struct PurgingAll<'a>(&'a AtomicBool);

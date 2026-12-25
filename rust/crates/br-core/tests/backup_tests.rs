@@ -163,7 +163,7 @@ fn stage(home: &Path, file: &Path, password: &str, pc: u8) -> Result<(), BackupE
 }
 
 fn ask_undo(home: &Path) -> Result<(), BackupError> {
-    restore::ask_undo(home, &SettingsStore::read_only(home), Some(&on_pc(2)))
+    restore::ask_undo(home, &SettingsStore::read_only(home), None, Some(&on_pc(2)))
 }
 
 fn open(home: &Path, pc: u8) -> EncryptedStore {
@@ -1140,9 +1140,9 @@ fn a_restore_that_cannot_finish_can_be_given_up() {
     let held = home.join("restore").join("dropped");
     fs::write(&held, b"a file where the folder must be").unwrap();
     assert!(restore::apply_at_start(home, Some(&on_pc(3))).is_err());
-    assert!(restore::give_up(home).is_err(), "as long as the cause is there");
+    assert!(restore::give_up(home, Some(&on_pc(2))).is_err(), "as long as the cause is there");
     fs::remove_file(&held).unwrap();
-    restore::give_up(home).unwrap();
+    restore::give_up(home, Some(&on_pc(2))).unwrap();
     let s = restore::state(home).unwrap();
     assert!(s.phase == RestorePhase::Failed && s.why.is_some());
     assert_eq!(open(home, 2).stats().unwrap().rows, 2);
@@ -1302,7 +1302,7 @@ fn a_swap_in_either_direction_never_makes_a_protection_weaker() {
                     2
                 }
                 "no before the way back" => {
-                    restore::give_up(home).unwrap();
+                    restore::give_up(home, Some(&on_pc(2))).unwrap();
                     assert!(restore::state(home).unwrap().why.is_some());
                     3
                 }
@@ -1311,7 +1311,7 @@ fn a_swap_in_either_direction_never_makes_a_protection_weaker() {
                     fs::write(&held, b"a file where the folder must be").unwrap();
                     assert!(restore::apply_at_start(home, Some(&on_pc(2))).is_err());
                     fs::remove_file(&held).unwrap();
-                    restore::give_up(home).unwrap();
+                    restore::give_up(home, Some(&on_pc(2))).unwrap();
                     2
                 }
             };
@@ -1364,4 +1364,177 @@ fn an_earlier_history_that_is_deleted_or_broken_is_never_gone_back_to() {
     restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
     let s = restore::state(home).unwrap();
     assert!(s.phase == RestorePhase::Restored && s.earlier_kept && s.why.is_some(), "changed after it was asked for");
+}
+
+#[test]
+fn a_delete_during_a_slow_way_back_never_loses_both_histories() {
+    let _why = br_testwhy::why!("review D1: a delete or the 30 days during a slow opening of the earlier history was overwritten by the way back, and the next start put a history without its key in place of the restored one");
+    let a = history(1, "alpha.exe", 3);
+    let folder = Folder::new("both");
+    let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap().path;
+    let restored = || {
+        let b = history(2, "own.exe", 2);
+        stage(b.home.path(), &made, PASSWORD, 2).unwrap();
+        b.store.close();
+        restore::apply_at_start(b.home.path(), Some(&on_pc(2))).unwrap();
+        b.home
+    };
+    let service = |home: &Path| {
+        let settings = Arc::new(SettingsStore::load(home));
+        BackupService::new(home, vault(home, 2), settings, Arc::new(|| None))
+    };
+
+    let b = restored();
+    let home = b.path();
+    let deletes = |k: &KeyVault| {
+        on_pc(2)(k);
+        let _ = restore::close(home);
+    };
+    assert!(restore::ask_undo(home, &SettingsStore::read_only(home), None, Some(&deletes)).is_err(), "deleted after the first look");
+    assert!(restore::state(home).is_none_or(|s| s.phase == RestorePhase::Restored));
+    restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+    assert_eq!(open(home, 2).stats().unwrap().rows, 3);
+
+    let b = restored();
+    let home = b.path();
+    let s = service(home);
+    let (opening, wait) = std::sync::mpsc::channel();
+    let going = {
+        let s = s.clone();
+        std::thread::spawn(move || {
+            let slow = |k: &KeyVault| {
+                on_pc(2)(k);
+                opening.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(400));
+            };
+            s.undo_restore_with(None, Some(&slow))
+        })
+    };
+    wait.recv().unwrap();
+    let at = std::time::Instant::now();
+    s.delete_expired_restore();
+    assert!(at.elapsed() < std::time::Duration::from_millis(200), "the timer does not wait");
+    s.forget_restore().unwrap();
+    assert!(going.join().unwrap().is_ok(), "the delete came after it, not in between");
+    assert!(!home.join("restore").exists());
+    restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+    assert_eq!(open(home, 2).stats().unwrap().rows, 3, "the way back ends with the earlier history");
+}
+
+#[test]
+fn the_settings_of_the_running_app_and_of_the_next_start_are_the_same() {
+    let _why = br_testwhy::why!("review of C1: the hash is made from the settings in memory and compared with the file at the next start; a difference would end every way back with 'changed at the last moment'");
+    let a = history(1, "alpha.exe", 3);
+    let folder = Folder::new("hash");
+    let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap().path;
+    for s in [Settings::default(), protected(true), protected(false)] {
+        let b = history(2, "own.exe", 2);
+        let home = b.home.path();
+        stage(home, &made, PASSWORD, 2).unwrap();
+        b.store.close();
+        restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+
+        let keys = vault(home, 2);
+        let store = EncryptedStore::open_with_vault(home, keys.clone(), None).unwrap();
+        let settings = Arc::new(SettingsStore::load(home));
+        SettingsGuard::check_and_reconcile(home, &keys, &settings, Some(&store));
+        let mut next = s.clone();
+        next.ui.theme = "dark".to_string();
+        next.privacy.nsfw_threshold = 0.1 + 0.2;
+        assert_eq!(settings.replace(next).unwrap(), None);
+        SettingsGuard::write(home, &keys, Some(&store), &settings.current()).unwrap();
+        let service = BackupService::new(home, keys, settings, Arc::new(|| None));
+        service.undo_restore_with(None, Some(&on_pc(2))).unwrap();
+        store.close();
+        restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+        assert!(restore::state(home).is_none(), "gone back, not stopped");
+        assert_eq!(open(home, 2).stats().unwrap().rows, 2);
+    }
+}
+
+#[test]
+fn an_earlier_history_with_a_passphrase_is_opened_before_the_way_back() {
+    let _why = br_testwhy::why!("review of C3: an earlier history with a passphrase went back without being opened, checked or signed");
+    let a = history(1, "alpha.exe", 3);
+    let folder = Folder::new("phrase");
+    let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap().path;
+    let b = history(2, "own.exe", 2);
+    let home = b.home.path();
+    let mut own = Settings::default();
+    own.security.key_protection = KeyVault::MODE_PASSPHRASE.to_string();
+    put_settings(home, &own);
+    b.keys.rewrap_to_passphrase("made-up phrase of before").unwrap();
+    stage(home, &made, PASSWORD, 2).unwrap();
+    b.store.close();
+    restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+    assert!(restore::state(home).unwrap().earlier_passphrase);
+    let mut now = SettingsStore::read_only(home);
+    now.security.unlock_method = "password".to_string();
+    now.security.require_unlock = true;
+    put_settings(home, &now);
+
+    let aside = home.join("restore").join("earlier").join("settings.json");
+    let before = fs::read(&aside).unwrap();
+    let ask = |p: Option<&str>| restore::ask_undo(home, &now, p, Some(&on_pc(2)));
+    assert!(matches!(ask(None), Err(BackupError::PassphraseMissing)));
+    assert!(matches!(ask(Some("something else")), Err(BackupError::WrongPassphrase)));
+    assert_eq!(restore::state(home).unwrap().phase, RestorePhase::Restored);
+    assert_eq!(fs::read(&aside).unwrap(), before, "nothing is changed");
+    ask(Some("made-up phrase of before")).unwrap();
+    restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+    let s = SettingsStore::read_only(home);
+    assert_eq!((s.security.unlock_method.as_str(), s.security.key_protection.as_str()), ("password", "passphrase"));
+    let settings = SettingsStore::read_only(home);
+    let keys = Arc::new(KeyVault::new(home, move || settings.clone(), None, false));
+    on_pc(2)(&keys);
+    assert!(!keys.try_load_silent().unwrap() && keys.try_unlock_with_passphrase("made-up phrase of before").unwrap());
+    let store = EncryptedStore::open_with_vault(home, keys.clone(), None).unwrap();
+    assert_eq!(store.stats().unwrap().rows, 2);
+    let outcome = SettingsGuard::check_and_reconcile(home, &keys, &SettingsStore::load(home), Some(&store));
+    assert!(matches!(outcome, GuardCheckOutcome::Unchanged), "{outcome:?}");
+}
+
+#[test]
+fn an_unreadable_restore_state_always_has_a_way_out() {
+    let _why = br_testwhy::why!("review of C2: with a damaged restore.json the message box came back at every start, and No could not end it");
+    let a = history(1, "alpha.exe", 3);
+    let folder = Folder::new("unread");
+    let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap().path;
+    let parts = ["keys", "settings.json", "gate", "replay-folders.json", "cache/bench.json", "replays", "keyframes", "store.db-shm", "store.db-wal", "store.db"];
+    for moves in 0..=2 * parts.len() {
+        let b = history(2, "own.exe", 2);
+        let home = b.home.path();
+        stage(home, &made, PASSWORD, 2).unwrap();
+        b.store.close();
+        let (new, old) = (home.join("restore").join("new"), home.join("restore").join("earlier"));
+        fs::create_dir_all(old.join("cache")).unwrap();
+        for i in 0..moves {
+            let p = parts[i % parts.len()];
+            let (from, to) = if i < parts.len() { (home.join(p), old.join(p)) } else { (new.join(p), home.join(p)) };
+            if from.exists() {
+                fs::rename(from, to).unwrap();
+            } else if i < parts.len() {
+                fs::write(old.join(format!("none-{}", p.replace('/', "-"))), b"").unwrap();
+            }
+        }
+        fs::write(home.join("restore").join("restore.json"), b"{ damaged").unwrap();
+        assert!(restore::apply_at_start(home, Some(&on_pc(2))).is_err(), "{moves}");
+        restore::give_up(home, Some(&on_pc(2))).unwrap();
+        let done = moves == 2 * parts.len();
+        let s = restore::state(home).unwrap();
+        assert!(s.unread && s.why.is_some() && s.earlier_kept == done, "{moves}");
+        for _ in 0..2 {
+            restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+            assert!(restore::state(home).unwrap().unread, "until it was seen");
+            assert_eq!(open(home, 2).stats().unwrap().rows, if done { 3 } else { 2 }, "{moves}");
+        }
+        assert!(fs::read_dir(home.join("restore")).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("unreadable-")));
+        restore::seen(home).unwrap();
+        assert!(!restore::state(home).unwrap().unread);
+        if done {
+            ask_undo(home).unwrap();
+            restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+            assert_eq!(open(home, 2).stats().unwrap().rows, 2, "the way back still works");
+        }
+    }
 }

@@ -291,7 +291,7 @@ pub fn run_with_args(args: &[String]) -> i32 {
         AgentLog::error_err("restore: not finished", &e.to_string());
         finished = match ask_about_restore() {
             Some(true) => br_core::backup::restore::apply_at_start(&home, None),
-            Some(false) => br_core::backup::restore::give_up(&home),
+            Some(false) => br_core::backup::restore::give_up(&home, None),
             None => {
                 AgentLog::flush();
                 cleanup_pid_file(&pid_file, &pid_str);
@@ -487,7 +487,7 @@ fn ask_about_restore() -> Option<bool> {
     let answer = unsafe {
         MessageBoxW(
             None,
-            w!("BetterRecall could not finish the restore, because a file is in use or cannot be reached. Your history is not lost. BetterRecall is not running now, and nothing is recorded.\n\nYes: try again. Close other programs first.\nNo: go back to the history from before the restore.\nCancel: decide at the next start."),
+            w!("BetterRecall could not finish the restore, because a file is in use, damaged or cannot be reached. Your history is not lost. BetterRecall is not running now, and nothing is recorded.\n\nYes: try again. Close other programs first.\nNo: do not try again. BetterRecall starts with the history that is complete.\nCancel: decide at the next start."),
             w!("BetterRecall"),
             MB_YESNOCANCEL | MB_ICONWARNING | MB_SETFOREGROUND,
         )

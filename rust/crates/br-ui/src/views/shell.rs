@@ -2424,7 +2424,7 @@ impl Render for MainShell {
                     }
                     let opens = match w.code.as_str() {
                         "fallback:no-unlock-password" => Some((tr("Set a password"), "security")),
-                        "fallback:backup-failed" => Some((tr("Open Backup"), "backup")),
+                        "fallback:backup-failed" | "fallback:restore-unread" => Some((tr("Open Backup"), "backup")),
                         "fallback:restored-rules" => Some((tr("Open Recall Gate"), "gate")),
                         _ => None,
                     };
@@ -2439,6 +2439,7 @@ impl Render for MainShell {
                     let noted = match w.code.as_str() {
                         "fallback:no-unlock-password" => Some(crate::mock::BackupCall::PasswordNoted),
                         "fallback:restored-rules" => Some(crate::mock::BackupCall::RulesNoted),
+                        "fallback:restore-unread" => Some(crate::mock::BackupCall::Seen),
                         _ => None,
                     };
                     if let Some(call) = noted {
@@ -3454,6 +3455,7 @@ pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningB
                 "backup-failed" => tr("The automatic backup was not made. Settings > Backup shows why. This goes away by itself when a backup works again.").to_string(),
                 "no-unlock-password" if f.fallback == "asked" => tr("This PC has no unlock password. The one from the backup was not taken over. The backup asked for a password to unlock BetterRecall; this PC does not.").to_string(),
                 "no-unlock-password" => tr("This PC has no unlock password. The one from the backup was not taken over.").to_string(),
+                "restore-unread" => tr("BetterRecall could not read its notes about a restore, so it started with the history that is complete. Nothing is recorded until you close this message.").to_string(),
                 "restored-rules" => tr("A backup was restored. Restored rules are off until you review them in Recall Gate.").to_string(),
                 "local-ai" => tr("Your local AI server keeps failing, so AI Ask and AI Rule Assist cannot get answers. Check that the server is running and the model is loaded. This goes away by itself when a request works again.").to_string(),
                 "integration-home-assistant-link" => tr("BetterRecall cannot connect to Home Assistant, so Home Assistant triggers do not fire. It keeps trying, and this goes away by itself once it connects.").to_string(),
@@ -3480,6 +3482,7 @@ pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningB
                 c if c.starts_with("isolation-") => tr("A protection could not be turned on"),
                 "backup-failed" => tr("The automatic backup was not made"),
                 "restored-rules" => tr("A backup was restored"),
+                "restore-unread" => tr("Check your history"),
                 "no-unlock-password" => tr("No unlock password"),
                 _ => tr("Running on a fallback"),
             }

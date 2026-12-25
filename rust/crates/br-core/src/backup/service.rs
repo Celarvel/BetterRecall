@@ -62,6 +62,7 @@ pub struct BackupService {
     store: StoreFn,
     work: Mutex<Work>,
     state_gate: Mutex<()>,
+    aside: Mutex<()>,
     cancel: AtomicBool,
     io: Arc<TargetIo>,
     network: AtomicBool,
@@ -90,6 +91,7 @@ impl BackupService {
             store,
             work: Mutex::new(Work { running: None, last_automatic: None, restore_failed: None, wrong: (0, 0), ended_by: None }),
             state_gate: Mutex::new(()),
+            aside: Mutex::new(()),
             cancel: AtomicBool::new(false),
             io: Arc::default(),
             network: AtomicBool::new(false),
@@ -523,30 +525,53 @@ impl BackupService {
         })
     }
 
-    pub fn undo_restore(&self) -> Result<(), BackupError> {
-        restore::ask_undo(&self.home, &self.settings.current(), None)
+    // LOCK: held by everything that deletes the earlier history, goes back to it or changes the state of a restore, and by Delete everything, which takes it before the store gate. The listener is called without it.
+    pub fn hold_aside(&self) -> MutexGuard<'_, ()> {
+        locked(&self.aside)
+    }
+
+    pub fn undo_restore(&self, passphrase: Option<&str>) -> Result<(), BackupError> {
+        self.undo_restore_with(passphrase, None)
+    }
+
+    pub fn undo_restore_with(&self, passphrase: Option<&str>, prepare: Option<&dyn Fn(&KeyVault)>) -> Result<(), BackupError> {
+        let _g = self.hold_aside();
+        restore::ask_undo(&self.home, &self.settings.current(), passphrase, prepare)
     }
 
     pub fn forget_restore(&self) -> Result<(), BackupError> {
         if locked(&self.work).running.as_ref().is_some_and(|r| r.phase == BackupPhase::Restoring) {
             return Err(BackupError::Refused("A backup or restore is running."));
         }
+        let _g = self.hold_aside();
         Ok(restore::close(&self.home)?)
     }
 
     pub fn password_noted(&self) -> Result<(), BackupError> {
-        restore::password_noted(&self.home)?;
-        self.tell(BackupEvent::Noted);
-        Ok(())
+        self.noted(restore::password_noted)
     }
 
     pub fn rules_noted(&self) -> Result<(), BackupError> {
-        restore::rules_noted(&self.home)?;
+        self.noted(restore::rules_noted)
+    }
+
+    pub fn restore_seen(&self) -> Result<(), BackupError> {
+        self.noted(restore::seen)
+    }
+
+    fn noted(&self, change: fn(&Path) -> std::io::Result<()>) -> Result<(), BackupError> {
+        {
+            let _g = self.hold_aside();
+            change(&self.home)?;
+        }
         self.tell(BackupEvent::Noted);
         Ok(())
     }
 
     pub fn delete_expired_restore(&self) {
+        let Ok(_g) = self.aside.try_lock() else {
+            return;
+        };
         if let Err(e) = restore::expire(&self.home) {
             Log::warn_err("restore: the earlier history could not be deleted", &e.to_string());
         }
