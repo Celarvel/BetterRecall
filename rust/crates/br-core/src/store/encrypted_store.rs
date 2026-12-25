@@ -4274,6 +4274,10 @@ impl EncryptedStore {
             keep_first(&mut failed, self.drop_finished_set_aside(st));
             Ok(())
         })?;
+        match self.bring_months_back(cancel, &settings.storage) {
+            Err(e) if stops_maintenance(&e) => return Err(e),
+            r => keep_first(&mut failed, r),
+        }
 
         // PRIVACY: orphans_swept is set before the first month, so an image delete that fails during the sweep asks for another one. While sweep_open is set, a stop does not count as clean; see take_keyframes_clean.
         let need_orphans = self.maintenance_slice(cancel, |st| {
@@ -4397,7 +4401,7 @@ impl EncryptedStore {
         failed.map_or(Ok(()), Err)
     }
 
-    fn maintenance_slice<T>(
+    pub(crate) fn maintenance_slice<T>(
         &self,
         cancel: Option<&AtomicBool>,
         step: impl FnOnce(&mut WriteState) -> Result<T, StoreError>,
@@ -4774,7 +4778,7 @@ fn keep_first<T, E: Into<StoreError>>(first: &mut Option<StoreError>, res: Resul
     }
 }
 
-fn stops_maintenance(e: &StoreError) -> bool {
+pub(crate) fn stops_maintenance(e: &StoreError) -> bool {
     matches!(e, StoreError::Cancelled | StoreError::Disposed)
 }
 

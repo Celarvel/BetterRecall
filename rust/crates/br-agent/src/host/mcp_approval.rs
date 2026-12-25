@@ -913,7 +913,7 @@ type TaskDialogIndirectFn = unsafe extern "system" fn(
     *mut windows::core::BOOL,
 ) -> HRESULT;
 
-fn task_dialog_indirect() -> Option<TaskDialogIndirectFn> {
+pub(crate) fn task_dialog_indirect() -> Option<TaskDialogIndirectFn> {
     // SAFETY: comctl32.dll stays loaded for the process lifetime and TaskDialogIndirect matches TaskDialogIndirectFn's stdcall ABI.
     unsafe {
         let module = LoadLibraryW(windows::core::w!("comctl32.dll")).ok()?;
