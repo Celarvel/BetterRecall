@@ -38,7 +38,7 @@ use windows::Win32::System::Threading::{
 use windows::core::{PCWSTR, PWSTR};
 
 use crate::host::metered::Metered;
-use crate::host::update_models::{ask_setup, same_folder};
+use crate::host::update_models::{ask_setup, is_pinned_repo, same_folder};
 use crate::util::AgentLog;
 
 pub const PROD_FEED_URL: &str =
@@ -534,6 +534,9 @@ impl UpdateManager {
             return Ok(None);
         };
         plan.validate().map_err(|e| e.to_string())?;
+        if hooks.is_none() && !is_pinned_repo(&plan.repo) {
+            return Err(format!("the model plan names another model repository ({})", plan.repo));
+        }
         if plan.version != rel.version {
             return Err(format!("the model plan is for version {}", plan.version));
         }
@@ -2644,7 +2647,7 @@ fn sanitize_fetch_error(err: &FetchError) -> String {
     }
 }
 
-fn to_wide_nul(s: &str) -> Vec<u16> {
+pub(crate) fn to_wide_nul(s: &str) -> Vec<u16> {
     std::ffi::OsStr::new(s)
         .encode_wide()
         .chain(Some(0))
@@ -2683,13 +2686,27 @@ fn spawn_with_flags(
     dir_w: &[u16],
     flags: PROCESS_CREATION_FLAGS,
 ) -> io::Result<HANDLE> {
+    let pi = create_process(app_w, cmd_str, dir_w, flags)?;
+    // SAFETY: pi.hThread is an owned thread handle closed once here; the caller owns pi.hProcess.
+    unsafe {
+        let _ = CloseHandle(pi.hThread);
+    }
+    Ok(pi.hProcess)
+}
+
+pub(crate) fn create_process(
+    app_w: &[u16],
+    cmd_str: &str,
+    dir_w: &[u16],
+    flags: PROCESS_CREATION_FLAGS,
+) -> io::Result<PROCESS_INFORMATION> {
     let mut cmd_w = to_wide_nul(cmd_str);
     let si = STARTUPINFOW {
         cb: std::mem::size_of::<STARTUPINFOW>() as u32,
         ..Default::default()
     };
     let mut pi = PROCESS_INFORMATION::default();
-    // SAFETY: app_w, dir_w, and mutable cmd_w are NUL-terminated UTF-16 buffers alive for CreateProcessW; si.cb is set, pi.hThread is closed, and owned pi.hProcess is returned.
+    // SAFETY: app_w, dir_w, and mutable cmd_w are NUL-terminated UTF-16 buffers alive for CreateProcessW; si.cb is set, no handle is inherited, and the caller owns both handles in pi.
     unsafe {
         CreateProcessW(
             PCWSTR(app_w.as_ptr()),
@@ -2704,7 +2721,6 @@ fn spawn_with_flags(
             &mut pi,
         )
         .map_err(|e| io::Error::from_raw_os_error(win32_code_from_hresult(e.code().0)))?;
-        let _ = CloseHandle(pi.hThread);
-        Ok(pi.hProcess)
     }
+    Ok(pi)
 }
