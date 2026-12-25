@@ -48,6 +48,9 @@ pub(crate) struct DirectXDevices {
 /// Adapter changes allowed while one window opens; more than any PC has adapters.
 pub(crate) const MAX_ADAPTER_CHANGES: usize = 16;
 
+/// Answer of a window that could not use the new device after a loss.
+pub(crate) const DEVICE_LOST_FAILED: isize = 1;
+
 /// Time the system needs to recover from a lost device.
 pub(crate) const DEVICE_LOST_WAIT: std::time::Duration = std::time::Duration::from_millis(350);
 

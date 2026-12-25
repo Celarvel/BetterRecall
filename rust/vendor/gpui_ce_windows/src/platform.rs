@@ -386,10 +386,8 @@ impl WindowsPlatform {
 
     /// Connects in the initial windowing mode, before the app finishes launching.
     ///
-    /// # Panics
-    ///
-    /// Panics if DirectX can't be initialized, since the app can't start. Starts headless if this
-    /// process can't show windows, for example when started over SSH.
+    /// Starts headless if DirectX can't be initialized, or if this process can't show windows, for
+    /// example when started over SSH.
     fn connect_initially(&self) {
         let request = self
             .initial_windowing
@@ -403,8 +401,17 @@ impl WindowsPlatform {
             log::info!("starting headless: {error:#}");
             return;
         }
-        self.attach_gpu()
-            .unwrap_or_else(|error| panic!("failed to initialize DirectX: {error:#}"));
+        // A driver restart takes a few seconds. Without devices, opening a window returns an error
+        // that the app can show.
+        for attempt in 1..=GPU_ATTACH_TRIES {
+            let Err(error) = self.attach_gpu() else {
+                return;
+            };
+            log::error!(target: GPU_LOG, "no DirectX device (try {attempt}): {error:#}");
+            if attempt < GPU_ATTACH_TRIES {
+                std::thread::sleep(GPU_RETRY_WAIT);
+            }
+        }
     }
 
     /// Creates the DirectX devices that windows draw with, and starts vsync.
@@ -496,7 +503,13 @@ impl WindowsPlatform {
                             &all_windows,
                             &text_system,
                         ) {
-                            panic!("Device lost: {err}");
+                            log::error!(
+                                target: GPU_LOG,
+                                "the graphics device is not back yet: {err:#}"
+                            );
+                            invalidate_devices.store(true, Ordering::Release);
+                            std::thread::sleep(GPU_RETRY_WAIT);
+                            continue;
                         }
                     }
                     let Some(all_windows) = all_windows.upgrade() else {
@@ -1701,6 +1714,11 @@ fn should_auto_hide_scrollbars() -> Result<bool> {
     Ok(ui_settings.AutoHideScrollBars()?)
 }
 
+/// The module whose lines the app keeps in its log.
+const GPU_LOG: &str = "gpui_ce_windows::directx_devices";
+const GPU_ATTACH_TRIES: usize = 6;
+const GPU_RETRY_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
 fn check_device_lost(device: &ID3D11Device) -> bool {
     let device_state = unsafe { device.GetDeviceRemovedReason() };
     match device_state {
@@ -1793,15 +1811,20 @@ fn handle_gpu_device_lost(
         text_system.handle_gpu_lost(&directx_devices)?;
     }
     if let Some(all_windows) = all_windows.upgrade() {
+        let mut failed = 0;
         for window in all_windows.read().iter() {
-            unsafe {
+            let answer = unsafe {
                 SendMessageW(
                     window.as_raw(),
                     WM_GPUI_GPU_DEVICE_LOST,
                     Some(WPARAM(validation_number)),
                     Some(lparam),
-                );
-            }
+                )
+            };
+            failed += usize::from(answer.0 == DEVICE_LOST_FAILED);
+        }
+        if failed > 0 {
+            return Err(anyhow!("{failed} windows could not use the new device"));
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
         for window in all_windows.read().iter() {
