@@ -2138,6 +2138,39 @@ fn staged_switch_with_a_model_file_in_use_keeps_the_old_model_and_works_later() 
 }
 
 #[test]
+fn staged_files_that_a_changed_plan_still_needs_are_kept() {
+    let _why = br_testwhy::why!("U1 re-check D: when one file of the plan changed, everything already loaded was deleted and loaded again; only the changed file is");
+    let mut f = StagedFixture::new("staged-changed");
+    f.stage("0.7.2").unwrap();
+    f.catalog.components[0].files[0] = catalog_file("weights-2.bin", STAGED_FILES[0].2);
+    fs::write(f.models.join("m/weights-2.bin"), STAGED_FILES[0].2).unwrap();
+    f.stage("0.7.3").unwrap();
+    assert_eq!(2, f.server.requests().len(), "the manifest is not loaded again");
+    let left: Vec<_> = fs::read_dir(f.staged().join("m")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(vec!["manifest.json"], left);
+}
+
+#[test]
+fn unfinished_staging_of_an_update_nobody_installs_goes_after_two_weeks() {
+    let _why = br_testwhy::why!("U1 re-check C: the files of a cancelled update stayed as long as the update was offered; an unfinished staging folder goes after 14 days, a finished one waits for its update");
+    let f = StagedFixture::new("staged-age");
+    let age = |days: u64| {
+        let plan = fs::OpenOptions::new().write(true).open(f.staged().join("plan.json")).unwrap();
+        plan.set_modified(std::time::SystemTime::now() - Duration::from_secs(days * 86_400)).unwrap();
+    };
+    let settle = || br_fetch::settle_staged(&f.models, &f.catalog, ModelSet::Lite, "0.7.1", &|v| v == "0.7.2").unwrap();
+    f.stage("0.7.2").unwrap();
+    age(30);
+    assert_eq!(br_fetch::Leftover::Kept, settle());
+    br_fetch::stage_later(&f.models, &f.plan("0.7.2"), &f.lock()).unwrap();
+    age(13);
+    assert_eq!(br_fetch::Leftover::Kept, settle());
+    age(15);
+    assert_eq!(br_fetch::Leftover::Dropped, settle());
+    assert!(f.model_is(false) && !f.staged().exists());
+}
+
+#[test]
 fn staging_from_a_silent_server_ends_soon_after_the_limit_or_a_cancel() {
     let _why = br_testwhy::why!("U1 re-check B: a server that takes the connection and never answers held Cancel and the time limit up for 60 s; staging waits 10 s for an answer");
     let f = StagedFixture::new("staged-silent");

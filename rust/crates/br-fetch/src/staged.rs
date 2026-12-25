@@ -35,6 +35,7 @@ const DONE_DIR: &str = ".done";
 const MANIFEST: &str = "manifest.json";
 pub const STAGE_TIME_LIMIT: Duration = Duration::from_secs(30 * 60);
 const STAGE_ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+const KEEP_UNFINISHED_FOR: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 const SWITCH_RETRY_FOR: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -286,14 +287,22 @@ fn claim_dir(models_dir: &Path, plan: &ModelPlan, lock: &ModelsDirLock) -> Resul
     if is_link(&dir) {
         unlink(&dir)?;
     }
-    if read_plan(&dir).is_some_and(|old| old.components == plan.components) {
+    let old = read_plan(&dir);
+    if old.is_some() {
         put_back_all(models_dir, &dir)?;
     } else {
         discard_staged(models_dir, lock)?;
     }
-    fs::create_dir_all(&dir).map_err(|e| FetchError::io(format!("creating {}", dir.display()), e))?;
-    gone(fs::remove_file(dir.join(READY_FILE)))
-        .map_err(|e| FetchError::io(format!("preparing {}", dir.display()), e))?;
+    let prepare = |e| FetchError::io(format!("preparing {}", dir.display()), e);
+    fs::create_dir_all(&dir).map_err(prepare)?;
+    gone(fs::remove_file(dir.join(READY_FILE))).map_err(prepare)?;
+    let is_planned = |id: &str, f: &CatalogFile| {
+        plan.files().any(|(i, n)| i == id && n.path == f.path && n.size == f.size && n.sha256 == f.sha256)
+    };
+    for (id, f) in old.iter().flat_map(ModelPlan::files).filter(|(id, f)| !is_planned(id, f)) {
+        let path = dir.join(id).join(&f.path);
+        gone(fs::remove_file(part_path(&path))).and_then(|()| gone(fs::remove_file(&path))).map_err(prepare)?;
+    }
     let raw = serde_json::to_vec(plan).map_err(|e| FetchError::Catalog(e.to_string()))?;
     write_synced(&dir.join(PLAN_FILE), &raw)?;
     Ok(dir)
@@ -572,7 +581,10 @@ pub fn settle_staged(
                 Ok(Leftover::Unfinished(plan))
             };
         }
-        if is_for_offered_update(&plan.version) {
+        let is_old = fs::metadata(dir.join(PLAN_FILE))
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > KEEP_UNFINISHED_FOR));
+        if is_for_offered_update(&plan.version) && (is_ready(&dir) || !is_old) {
             return Ok(Leftover::Kept);
         }
     }
