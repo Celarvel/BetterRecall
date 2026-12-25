@@ -3837,10 +3837,22 @@ impl AgentHost {
         let (Some(from), Some(to)) = (scope.from, scope.to) else {
             return (0, format!("{done}."));
         };
+        let range = (from.timestamp_millis(), to.timestamp_millis());
+        let owed = || self.owed_purges.lock().unwrap_or_else(|e| e.into_inner());
+        // PRIVACY: the process can end before a long delete is through, so while quitting it is owed first; deleting the same minutes again does no harm.
+        let quitting = self.quitting();
+        if quitting {
+            owed().push(range);
+            self.save_holds();
+        }
         let res = match self.store() {
             Some(st) => st.purge(&scope),
             None => Err(StoreError::NotOpen),
         };
+        if quitting && res.is_ok() {
+            owed().retain(|r| *r != range);
+            self.save_holds();
+        }
         if let Err(ref e) = res {
             AgentLog::warn_err("panic purge failed, tried again until it works", &e.to_string());
             // PRIVACY: a purge that failed or found the store closed tells nobody, so the rule variables in memory go now; the retry clears the saved ones.
@@ -3854,12 +3866,11 @@ impl AgentHost {
                     scope: None,
                 });
             }
-            self.owed_purges
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push((from.timestamp_millis(), to.timestamp_millis()));
+            if !quitting {
+                owed().push(range);
+            }
             if matches!(e, StoreError::ImagesLeft { .. }) {
-                self.note_owed_images((from.timestamp_millis(), to.timestamp_millis()));
+                self.note_owed_images(range);
             }
             self.save_holds();
         }
