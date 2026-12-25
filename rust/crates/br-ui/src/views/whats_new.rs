@@ -51,7 +51,7 @@ pub fn due(seen: &str, onboarded: &str, current: &str) -> bool {
         return false;
     };
     if seen.is_empty() {
-        return parse_version(onboarded).is_none_or(|v| v < now);
+        return !onboarded.is_empty() && parse_version(onboarded).is_none_or(|v| v < now);
     }
     parse_version(seen).is_none_or(|v| v < now || (v == now && seen != current))
 }
@@ -388,6 +388,7 @@ mod tests {
     fn opens_once_after_an_update_and_not_on_a_first_install() {
         let _why = br_testwhy::why!("0.8.0 What's new window: it opens once for each newer version, also when the version before did not know the setting; a first install has just finished the walkthrough of this version, so nothing opens");
         assert!(!due("", "0.8.0-beta", "0.8.0-beta"), "first install");
+        assert!(!due("", "", "0.8.0-beta"), "the guide of a first install is not finished");
         assert!(due("", "0.4.6", "0.8.0-beta"), "update from a version without the setting");
         assert!(due("0.8.0-beta", "0.8.0-beta", "0.8.1-beta"));
         assert!(!due("0.8.1-beta", "0.8.0-beta", "0.8.1-beta"), "shown");
