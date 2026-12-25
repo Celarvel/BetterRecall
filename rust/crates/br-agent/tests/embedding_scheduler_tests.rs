@@ -2423,8 +2423,11 @@ fn a_store_error_about_the_capture_itself_still_settles_it() {
     sup.dispose();
 }
 
+static MODEL_SIGNALS: Mutex<()> = Mutex::new(());
+
 #[test]
 fn a_filtered_capture_is_dropped_once_the_store_accepts_it() {
+    let _one = MODEL_SIGNALS.lock().unwrap_or_else(|e| e.into_inner());
     let _why = br_testwhy::why!("PRIVACY: fix070-embed: a store error while dropping a filtered capture was ignored and counted as dropped; the job stays, the filter sees it again and it goes");
     let rs = RealStore::new("flaky-nsfw");
     unkept(&rs, 0xEE, "filteredcase", 60);
@@ -2753,6 +2756,7 @@ fn one_crash_on_an_old_capture_sends_the_other_old_ones_to_the_check() {
 
 #[test]
 fn a_screen_kept_by_a_restore_gets_its_vector_and_is_never_dropped() {
+    let _one = MODEL_SIGNALS.lock().unwrap_or_else(|e| e.into_inner());
     let _why = br_testwhy::why!("PRIVACY: gate B of 0.8.0: the filter deleted restored screens that the user already had when their vectors were made again; they are embedded without it, screens that wait for their check still go");
     for edition in ["full", "lite"] {
         let mut settings = Settings::default();
@@ -2767,6 +2771,7 @@ fn a_screen_kept_by_a_restore_gets_its_vector_and_is_never_dropped() {
         let old = add("restoredcase");
         rs.store.settle_without_vector(&old).unwrap();
         rs.store.set_meta("kept_upto", Some("2")).unwrap();
+        rs.store.set_meta("kept_newest", Some("9999999999999")).unwrap();
         add("waitingcase");
         rs.store.queue_vectorless_screens().unwrap();
         rs.store.set_embedding_lease_timeout(Duration::ZERO);

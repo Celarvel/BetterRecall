@@ -2654,3 +2654,20 @@ fn a_panic_key_during_the_start_locks_the_agent() {
 fn user_locked(dir: &TempDir) -> bool {
     fs::read_to_string(DataPaths::holds_file(dir.path())).is_ok_and(|s| s.replace(' ', "").contains("\"locked\":true"))
 }
+
+#[test]
+fn a_panic_key_taken_over_from_the_start_never_arms_the_delete() {
+    let _why = br_testwhy::why!("PRIVACY: G1, review of a9633728: a panic key pressed during the start counted as a first press at the takeover, so the next press within 10 s deleted the last minutes; it only locks now, and the next press is a first one");
+    let dir = TempDir::new("early-panic");
+    fs::write(DataPaths::settings_file(dir.path()), r#"{"security":{"keyProtection":"dpapi"},"privacy":{"panicPurgeMinutes":5}}"#).unwrap();
+    let (core, agent) = dpapi_host(dir.path());
+    agent.take_early_keys(&["panic", "panic"]);
+    assert!(user_locked(&dir) && agent.pause_controller().has("panic"));
+    assert!(!agent.panic_armed_for_test(), "the old press arms nothing");
+    agent.on_hotkey_for_test("panic");
+    assert!(agent.panic_armed_for_test(), "the next press is a first press: it locks and asks, and deletes nothing");
+    agent.on_hotkey_for_test("panic");
+    assert!(!agent.panic_armed_for_test(), "two presses after the takeover still delete");
+    agent.shutdown();
+    core.shutdown();
+}
