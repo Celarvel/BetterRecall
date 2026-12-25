@@ -8268,7 +8268,7 @@ impl AgentControl for AgentHost {
                 return;
             }
             if target.eq_ignore_ascii_case("needed") {
-                for id in &needed_ids {
+                for id in needed_ids.iter().filter(|id| !crate::host::models::put_off(&needed_list, id)) {
                     let files: Vec<String> = needed_list
                         .components
                         .get(id)
@@ -8285,7 +8285,9 @@ impl AgentControl for AgentHost {
             } else if catalog.component(target).is_some() {
                 sel.include(&catalog, target, None);
             }
-            if !target.eq_ignore_ascii_case("needed") {
+            if !target.eq_ignore_ascii_case("needed")
+                || needed_ids.iter().any(|id| crate::host::models::put_off(&needed_list, id))
+            {
                 self.keep_measured_files(sel, &models_dir, &catalog, &live_settings);
             }
         })

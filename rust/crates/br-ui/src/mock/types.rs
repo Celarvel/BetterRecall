@@ -954,9 +954,18 @@ pub struct NeededModel {
     pub id: String,
     pub title: String,
     pub bytes: i64,
+    pub later: bool,
 }
 
 impl ModelsList {
+    pub fn needed_reason(&self) -> &'static str {
+        if self.needed.iter().all(|n| n.later) {
+            "{0}. You chose to install them later."
+        } else {
+            "{0}. Left out because this PC did not use them; BetterRecall needs them now."
+        }
+    }
+
     pub fn needed_text(&self) -> Option<String> {
         if self.needed.is_empty() {
             return None;

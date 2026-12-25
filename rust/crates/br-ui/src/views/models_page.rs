@@ -1862,10 +1862,7 @@ impl Render for ModelsView {
                                             "models-needed-bar",
                                             InfoBarSeverity::Informational,
                                             tr(crate::views::home::NEEDED_MODELS_TITLE),
-                                            trf(
-                                                "{0}. Left out because this PC did not use them; BetterRecall needs them now.",
-                                                &[&text],
-                                            ),
+                                            trf(self.list.needed_reason(), &[&text]),
                                         )
                                         .closable(false)
                                         .action(
