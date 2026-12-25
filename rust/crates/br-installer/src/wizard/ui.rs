@@ -250,6 +250,7 @@ impl RemainingCheck {
 struct FluentApp {
     hwnd: HWND,
     ctx: Ctx,
+    models_outside: std::cell::OnceCell<Option<PathBuf>>,
     exe: PathBuf,
     allow_downgrade: bool,
     licence_text: String,
@@ -2223,7 +2224,7 @@ impl FluentApp {
 
         if self.model.show_delete_warning() {
             y += self.px(14.0);
-            let elsewhere = crate::install::models_outside(&self.ctx.home);
+            let elsewhere = self.models_outside.get_or_init(|| crate::install::models_outside(&self.ctx.home));
             let warn = &strings::uninstall_warning(self.model.keep_models, elsewhere.as_deref());
             let inner_w = (w - self.px(28.0)).max(1.0);
             let wh = measure_height(dc, f_body, warn, inner_w.round() as i32) as f32;
@@ -3108,6 +3109,7 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
     let mut app = Box::new(FluentApp {
         hwnd: HWND::default(),
         ctx,
+        models_outside: std::cell::OnceCell::new(),
         exe,
         allow_downgrade: args.allow_downgrade,
         licence_text,
@@ -3589,6 +3591,7 @@ mod tests {
         FluentApp {
             hwnd: HWND::default(),
             ctx: Ctx::for_test(&root, r"Software\BetterRecallTests\j6-scene"),
+            models_outside: std::cell::OnceCell::new(),
             exe: PathBuf::new(),
             allow_downgrade: false,
             licence_text: String::new(),
