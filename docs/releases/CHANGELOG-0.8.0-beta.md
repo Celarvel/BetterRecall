@@ -418,6 +418,7 @@ Decisions of the user D-51 to D-79. Each part had a review, and the faults it fo
 - `6f8b6355` `ed98fdbe` `3bf7af7f` (D-72 to D-76): User guide and About are at the top level of the settings, Benchmark is in Inference & Performance. Logs, diagnostics and "Report a problem" are on the guide page "Diagnostics & feedback", with warnings about private data, a link to GitHub issues and the address br-feedback@celarvel.com. The settings search ends with a card to the guide.
 - (D-81, D-83) With the app in English, the searches in Settings and in the guide start at 3 letters. Shorter whole words such as "AI" and "PC" still find names and keywords, and text with accents or non-Latin letters is searched at once. After 5 seconds with a shorter text, a gray hint appears behind it. Other languages search from the first character.
 - (D-84 to D-86) Both searches show the 10 best word matches. If there are more, "Show all" with the number opens the full list after a complete word; after an incomplete one, a gray line asks to describe more. Names with the whole word come before names that only contain its letters. In languages written with Latin, Cyrillic or Korean letters, the list follows text that an input method is still composing.
+- (D-87) A pause of the sound over 2 s was one sound sample of several seconds in the saved replay (36 s of 120 s in the replay that showed it), so programs that ignore sample durations played the sound too early. The pause is now filled with silent frames. The lost sound itself is fixed in 0.7.0 `37b7f05b`.
 
 ### Setup
 

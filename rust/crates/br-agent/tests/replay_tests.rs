@@ -3043,3 +3043,53 @@ fn turning_replay_off_gives_the_memory_floor_back_s21() {
     assert!(until(|| floor() < high - (64 << 20), Duration::from_secs(5)));
     eng.stop();
 }
+
+#[test]
+fn a_pause_in_the_sound_is_written_as_silence() {
+    let _why = br_testwhy::why!("D-87: a pause over 2 s was one sound sample of several seconds (36 s of a 120 s replay), so programs that ignore sample durations played the sound too early; the pause is now filled with silent frames");
+    let ring = PacketRing::new(1 << 20, Duration::ZERO, false).unwrap();
+    let frame = 1024 * SEC / 48_000;
+    let resume = 10 * frame + 4 * SEC;
+    for i in 0..20i64 {
+        let at = if i < 10 { i * frame } else { resume + (i - 10) * frame };
+        ring.write(&[0x21, 0x10, i as u8], 1000 * SEC + at, true, 0);
+    }
+    let sound = ring.snapshot(0);
+    let mut data = Vec::new();
+    Fmp4Writer::write(
+        &mut data,
+        &[MuxTrack {
+            kind: TrackKind::Audio,
+            codec: "mp4a".to_string(),
+            video_codec: None,
+            width: 0,
+            height: 0,
+            sample_rate: 48_000,
+            channels: 2,
+            config: vec![0x11, 0x90],
+            default_duration_100ns: frame,
+            samples: &sound,
+            formats: None,
+            fps: 0,
+        }],
+    )
+    .unwrap();
+
+    let word = |at: usize| u32::from_be_bytes(data[at..at + 4].try_into().unwrap());
+    let boxes = Mp4Box::parse(&data, 0, data.len());
+    let mut samples = Vec::new();
+    for (k, moof) in boxes.iter().enumerate().filter(|(_, b)| b.ty == "moof") {
+        let trun = moof.child("traf").child("trun");
+        let count = word(trun.offset + 12) as usize;
+        let entries: Vec<(u32, u32)> = (0..count)
+            .map(|i| trun.offset + 20 + i * 12)
+            .map(|at| (word(at), word(at + 4)))
+            .collect();
+        let bytes: u32 = entries.iter().map(|e| e.1).sum();
+        assert_eq!(boxes[k + 1].size, 8 + bytes as usize);
+        samples.extend(entries);
+    }
+    let total: i64 = samples.iter().map(|s| s.0 as i64).sum();
+    assert!(samples.iter().all(|s| s.0 < 2048), "a sample is longer than two frames");
+    assert!((total - (4 * 48_000 + 20 * 1024)).abs() <= 2, "{total}");
+}
