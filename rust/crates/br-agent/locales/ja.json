@@ -43,6 +43,7 @@
  "BetterRecall privacy changed": "BetterRecall のプライバシーが変更されました",
  "BetterRecall privacy record changed": "BetterRecall のプライバシー記録が変更されました",
  "BetterRecall privacy restored": "BetterRecall のプライバシーを復元しました",
+ "BetterRecall starts as soon as its previous process has ended. Until then nothing is recorded. If this takes long, restart the PC.": "以前のプロセスが終了すると BetterRecall が起動します。それまでは何も記録されません。時間がかかる場合は PC を再起動してください。",
  "BetterRecall stopped asking for 10 minutes": "BetterRecall は 10 分間確認を停止します",
  "BetterRecall tries again within the hour and at the next start.": "BetterRecall は 1 時間以内と次回起動時に再試行します。",
  "BetterRecall {0} ({1} MB) is downloading on a metered connection, because the key that signed the installed version has been withdrawn.": "インストール済みバージョンの署名キーが失効したため、BetterRecall {0} ({1} MB) を従量制課金接続でダウンロードしています。",
