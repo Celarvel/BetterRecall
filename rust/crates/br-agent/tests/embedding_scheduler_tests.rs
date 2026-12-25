@@ -44,6 +44,8 @@ fn gov_in(
     }
 }
 
+static MODEL_SIGNALS: Mutex<()> = Mutex::new(());
+
 #[test]
 fn defers_on_battery_fullscreen_and_load() {
     let _why = br_testwhy::why!("documented: Governance::decide defers embedding on battery, fullscreen/presentation, CPU > 70%, and GPU > 60% while honoring pauseOnBattery and pauseOnFullscreen (agents.md 3.2)");
@@ -202,10 +204,11 @@ fn keyframes_pause_in_fullscreen_only_when_enabled() {
 #[test]
 fn embeds_drops_nsfw_and_text_under_governance() {
     let _why = br_testwhy::why!("PRIVACY: EmbeddingScheduler defers under high CPU without starting the worker, then embeds allowed screen/audio captures and drops NSFW screens under governance (agents.md 3.2)");
+    let _one = MODEL_SIGNALS.lock().unwrap_or_else(|e| e.into_inner());
     let store = FakeStore::new();
     let settings = Settings::default();
-    store.add_screen(new_screen_capture(vec![1, 2, 3]));
-    store.add_screen(new_screen_capture(vec![0xEE, 2, 3]));
+    store.add_fresh_screen(new_screen_capture(vec![1, 2, 3]));
+    store.add_fresh_screen(new_screen_capture(vec![0xEE, 2, 3]));
     store.add_audio(new_audio_capture("hello world"));
     let launcher = FakeWorker::new();
     let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
@@ -261,10 +264,11 @@ fn embeds_drops_nsfw_and_text_under_governance() {
 #[test]
 fn every_finished_job_is_reported_after_the_store_knows_its_result() {
     let _why = br_testwhy::why!("B4 review G1: Recall Gate rules that use screen text wait for the image check; the scheduler tells when a job is done, after the capture was stored as visible or dropped, or those rules never run");
+    let _one = MODEL_SIGNALS.lock().unwrap_or_else(|e| e.into_inner());
     let store = FakeStore::new();
     let settings = Settings::default();
-    let kept = store.add_screen(new_screen_capture(vec![1, 2, 3]));
-    let bad = store.add_screen(new_screen_capture(vec![0xEE, 2, 3]));
+    let kept = store.add_fresh_screen(new_screen_capture(vec![1, 2, 3]));
+    let bad = store.add_fresh_screen(new_screen_capture(vec![0xEE, 2, 3]));
     let sup = WorkerSupervisor::new(FakeWorker::new(), PathBuf::from("x"), || 120);
     let st_cb = store.clone();
     let sched = EmbeddingScheduler::new(
@@ -384,7 +388,7 @@ fn image_path_sends_threshold_only() {
         let mut settings = Settings::default();
         settings.privacy.nsfw_filter = filter;
         settings.privacy.nsfw_threshold = 0.75;
-        store.add_screen(new_screen_capture(vec![1, 2]));
+        store.add_fresh_screen(new_screen_capture(vec![1, 2]));
         let launcher = FakeWorker::new();
         let seen = Arc::new(Mutex::new(None::<WorkerRequest>));
         let s_cb = seen.clone();
@@ -415,13 +419,14 @@ fn image_path_sends_threshold_only() {
 #[test]
 fn lite_screen_checked_by_filter_before_text_embed() {
     let _why = br_testwhy::why!("PRIVACY / X1f (98b7146): Lite screens must run nsfw_check before embed_text and drop explicit captures without embedding their OCR text (agents.md 3.2)");
+    let _one = MODEL_SIGNALS.lock().unwrap_or_else(|e| e.into_inner());
     let store = FakeStore::new();
     let mut settings = Settings::default();
     settings.inference.edition = "lite".to_string();
     let settings = br_contracts::edition::effective_settings(&settings, 26100);
     let mut bad = new_screen_capture(vec![0xEE, 2, 3]);
     bad.text = Some("invoice 42".to_string());
-    let bad = store.add_screen(bad);
+    let bad = store.add_fresh_screen(bad);
     let launcher = FakeWorker::new();
     let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
     let st_cb = store.clone();
@@ -454,7 +459,7 @@ fn lite_check_model_missing_keeps_job() {
     let settings = br_contracts::edition::effective_settings(&settings, 26100);
     let mut cap = new_screen_capture(vec![1, 2, 3]);
     cap.text = Some("invoice 42".to_string());
-    let cap = store.add_screen(cap);
+    let cap = store.add_fresh_screen(cap);
     let launcher = FakeWorker::new();
     launcher.set_handler(|req, _| {
         if req.op == "nsfw_check" {
@@ -1388,7 +1393,7 @@ fn signal_still_wakes_empty_scheduler_once() {
 fn embedding_scheduler_behind_urgent_query_does_not_take_crash_strike() {
     let _why = br_testwhy::why!("77a1eb7: a worker pipe crash triggered by an urgent query ahead of the scheduler must not charge a crash strike to the queued embedding job (agents.md 5)");
     let store = FakeStore::new();
-    let capture_id = store.add_screen(new_screen_capture(vec![1, 2, 3]));
+    let capture_id = store.add_fresh_screen(new_screen_capture(vec![1, 2, 3]));
     let running = Arc::new(AtomicUsize::new(0));
     let gate = Arc::new((Mutex::new(false), Condvar::new()));
     let r_cb = running.clone();
@@ -1760,7 +1765,7 @@ fn screens_are_embedded_by_their_text_when_the_worker_has_no_image_models() {
     let settings = Settings::default();
     let mut with_text = new_screen_capture(vec![1, 2, 3]);
     with_text.text = Some("invoice 42".to_string());
-    let with_text = store.add_screen(with_text);
+    let with_text = store.add_fresh_screen(with_text);
     let launcher = FakeWorker::new();
     launcher.set_handler(|req, _| {
         if req.op != "hello" {
@@ -2040,7 +2045,7 @@ fn near_duplicates_skip_the_image_model_while_the_queue_is_behind() {
         let mut c = new_screen_capture(vec![1, 2, 3]);
         c.change = Some(3.0);
         c.text = Some(format!("same page {i}"));
-        ids.push(store.add_screen(c));
+        ids.push(store.add_fresh_screen(c));
     }
     let launcher = FakeWorker::new();
     let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
@@ -2443,6 +2448,7 @@ fn a_store_error_about_the_capture_itself_still_settles_it() {
 #[test]
 fn a_filtered_capture_is_dropped_once_the_store_accepts_it() {
     let _why = br_testwhy::why!("PRIVACY: fix070-embed: a store error while dropping a filtered capture was ignored and counted as dropped; the job stays, the filter sees it again and it goes");
+    let _one = MODEL_SIGNALS.lock().unwrap_or_else(|e| e.into_inner());
     let rs = RealStore::new("flaky-nsfw");
     unkept(&rs, 0xEE, "filteredcase", 60);
     rs.store.set_embedding_lease_timeout(Duration::ZERO);
@@ -2573,6 +2579,7 @@ fn step_until(sched: &EmbeddingScheduler, done: impl Fn() -> bool) {
 #[test]
 fn a_capture_that_crashes_the_image_model_stays_searchable_by_its_text() {
     let _why = br_testwhy::why!("sweep21 F1: a capture given up after crashes or errors vanished from timeline and search for good; once the sensitive-image check alone passes it, it is settled without a vector");
+    let _one = MODEL_SIGNALS.lock().unwrap_or_else(|e| e.into_inner());
     let rs = RealStore::new("giveup-visible");
     let mut c = new_screen_capture(vec![1, 2, 3]);
     c.title = "crashcase".to_string();
@@ -2616,6 +2623,7 @@ fn with_the_filter_off_a_given_up_capture_is_settled_without_a_check() {
 #[test]
 fn an_unchecked_capture_stays_hidden_and_comes_back_once_the_worker_works() {
     let _why = br_testwhy::why!("PRIVACY: sweep21 F1: a capture whose sensitive-image check never finished must stay hidden, keep its image, cost no endless crashes, and come back after the worker works again");
+    let _one = MODEL_SIGNALS.lock().unwrap_or_else(|e| e.into_inner());
     let rs = RealStore::new("giveup-hidden");
     unkept(&rs, 1, "hiddencase", 60);
     unkept(&rs, 0xEE, "filteredcase", 90);
@@ -2669,6 +2677,7 @@ fn an_unchecked_capture_stays_hidden_and_comes_back_once_the_worker_works() {
 #[test]
 fn captures_given_up_by_an_older_version_come_back_through_the_filter() {
     let _why = br_testwhy::why!("PRIVACY: sweep21 F1: captures an older version gave up (state 2) come back after the update, each through the sensitive-image check, and without new-capture signals");
+    let _one = MODEL_SIGNALS.lock().unwrap_or_else(|e| e.into_inner());
     let rs = RealStore::new("giveup-old");
     for i in 0..9u8 {
         let mut c = new_screen_capture(vec![if i == 4 { 0xEE } else { 1 }, 2, i]);
@@ -2766,4 +2775,60 @@ fn one_crash_on_an_old_capture_sends_the_other_old_ones_to_the_check() {
     assert_eq!(1, found(&rs, "stormcase30"));
     sched.stop();
     sup.dispose();
+}
+
+#[test]
+fn a_visible_screen_is_never_deleted_by_the_filter_d48() {
+    let _why = br_testwhy::why!("PRIVACY: D-48: a visible screen that needed a vector again (Lite to Full, another model, none at start) went through the filter and was deleted without a word; it is embedded without it now, and a waiting screen is still checked");
+    let _one = MODEL_SIGNALS.lock().unwrap_or_else(|e| e.into_inner());
+    for case in ["lite to full", "other model", "no vector at start", "text only"] {
+        let mut settings = Settings::default();
+        settings.inference.edition = if case == "text only" { "lite" } else { "full" }.to_string();
+        let rs = RealStore::new(&format!("d48-{}", case.replace(' ', "-")));
+        let add = |title: &str| {
+            let mut c = new_screen_capture(vec![0xEE, 2, 3]);
+            c.title = title.to_string();
+            c.text = Some(format!("{title} text"));
+            rs.store.add_screen_capture(&c).unwrap()
+        };
+        let space = |model: &str, text_only: bool| EmbeddingInfo {
+            model_id: model.to_string(),
+            revision: "old".to_string(),
+            dim: 4,
+            text_revision: text_only.then(|| "old".to_string()),
+            text_only,
+        };
+        let old = add("visiblecase");
+        match case {
+            "lite to full" => rs.store.set_embedding(&old, &[1.0, 0.0, 0.0, 0.0], &space("lite-model", true)).unwrap(),
+            "other model" => rs.store.set_embedding(&old, &[1.0, 0.0, 0.0, 0.0], &space("old-model", false)).unwrap(),
+            _ => rs.store.settle_without_vector(&old).unwrap(),
+        }
+        add("waitingcase");
+        rs.store.set_embedding_lease_timeout(Duration::ZERO);
+        if case == "lite to full" || case == "other model" {
+            rs.store
+                .ensure_embedding_space(&EmbeddingInfo {
+                    model_id: "fake-model".to_string(),
+                    revision: "r1".to_string(),
+                    dim: 4,
+                    text_revision: None,
+                    text_only: false,
+                })
+                .unwrap();
+            rs.store.queue_stale_vectors().unwrap();
+        } else {
+            rs.store.queue_vectorless_screens().unwrap();
+        }
+        assert_eq!(2, rs.pending(), "{case}: both have work");
+        let (sched, sup) = flaky_sched(rs.store.clone(), settings);
+        for _ in 0..4 {
+            sched.step(&CancelToken::none());
+            assert_eq!(1, found(&rs, "visiblecase"), "{case}: visible all the time");
+            assert_eq!(0, found(&rs, "waitingcase"), "{case}: hidden all the time");
+        }
+        assert_eq!((1, 0), (sched.dropped(), rs.pending()), "{case}: only the waiting one is dropped");
+        sched.stop();
+        sup.dispose();
+    }
 }
