@@ -332,27 +332,27 @@ fn recognise_with(
     order.extend(long);
     let (head, tail) = order.split_at(whole_end);
 
+    let piece_width = |p: &Piece| OcrMath::rec_width(p.w, crops[p.crop].height, height, PaddleOcr::MAX_WIDTH);
+    let mut batches: Vec<(&[Piece], i32, usize)> = Vec::new();
     for chunk in head.chunks(PaddleOcr::BATCH).chain(tail.chunks(PaddleOcr::BATCH)) {
-        let widths: Vec<i32> = chunk
-            .iter()
-            .map(|p| OcrMath::rec_width(p.w, crops[p.crop].height, height, PaddleOcr::MAX_WIDTH))
-            .collect();
         let is_part = |p: &Piece| split.contains_key(&p.crop);
         let max_w = if chunk.last().is_some_and(is_part) && !is_part(&chunk[0]) {
             PaddleOcr::MAX_WIDTH
         } else {
-            *widths.iter().max().unwrap_or(&8)
+            chunk.iter().map(piece_width).max().unwrap_or(8)
         };
-        let width = if fixed_shapes {
-            OcrMath::rec_bucket_in(max_w, &OcrMath::REC_BUCKETS_ACCEL)
+        if fixed_shapes {
+            let width = OcrMath::rec_bucket_in(max_w, &OcrMath::REC_BUCKETS_ACCEL);
+            let rows = OcrMath::rec_batch_accel(width, device.integrated == Some(true));
+            batches.extend(chunk.chunks(rows).map(|c| (c, width, rows)));
         } else {
-            PaddleOcr::MAX_WIDTH.min(((max_w + PaddleOcr::WIDTH_STEP - 1) / PaddleOcr::WIDTH_STEP) * PaddleOcr::WIDTH_STEP)
-        };
-        let n = if fixed_shapes {
-            PaddleOcr::BATCH
-        } else {
-            chunk.len()
-        };
+            let step = PaddleOcr::WIDTH_STEP;
+            batches.push((chunk, PaddleOcr::MAX_WIDTH.min((max_w + step - 1) / step * step), chunk.len()));
+        }
+    }
+
+    for (chunk, width, n) in batches {
+        let widths: Vec<i32> = chunk.iter().map(piece_width).collect();
         let resized = crate::ZeroOnDrop::new(
             chunk
                 .iter()

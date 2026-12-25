@@ -87,6 +87,7 @@ const HK_LOCK: i32 = 7;
 const TEXT_INDEX_STEP: Duration = Duration::from_secs(10);
 
 const EDITION_SET_TARGET: &str = crate::host::metered::EDITION;
+const HEAD_UPDATE_TARGET: &str = "embeddinggemma-2:head";
 
 static STARTED_BY_SETUP: AtomicBool = AtomicBool::new(false);
 
@@ -3437,6 +3438,9 @@ impl AgentHost {
         if old.update.auto != s.update.auto {
             self.sync_auto_updater();
         }
+        if br_contracts::nsfw::filter_model_wanted(&old) != br_contracts::nsfw::filter_model_wanted(&s) {
+            self.sync_filter_selection(true);
+        }
         self.record_settings_needs(&s);
     }
 
@@ -6450,10 +6454,14 @@ impl AgentHost {
     }
 
     fn models_download_to_end(&self, target: &str) -> Result<(), AgentError> {
+        self.models_download_part_to_end(target, target)
+    }
+
+    fn models_download_part_to_end(&self, target: &str, part: &str) -> Result<(), AgentError> {
         let mut last = None;
         let (res, stop) = self.run_agent_download(target, |note, ct| {
             self.models_download(
-                target,
+                part,
                 &mut |p| {
                     note(&p);
                     last = Some(p);
@@ -6574,6 +6582,7 @@ impl AgentHost {
                 .collect();
         let mut targets: Vec<&'static str> = Vec::new();
         if catalog.component(br_contracts::nsfw::FILTER_COMPONENT).is_some()
+            && self.filter_wanted_now(&eff)
             && !self.models_later(br_contracts::Edition::parse(&live.inference.edition))
             && states.get(br_contracts::nsfw::FILTER_COMPONENT)
                 != Some(&br_fetch::ComponentState::Complete)
@@ -6581,24 +6590,10 @@ impl AgentHost {
             targets.push(br_contracts::nsfw::FILTER_COMPONENT);
         }
         if states.get("embeddinggemma-2") == Some(&br_fetch::ComponentState::Partial)
-            && let Some(comp) = catalog.component("embeddinggemma-2")
+            && br_contracts::Edition::parse(&live.inference.edition) != br_contracts::Edition::Lite
+            && crate::host::models::head_update(&models_dir, &catalog).is_some()
         {
-            let sel = br_fetch::Selection::load(&models_dir);
-            let comp_dir = models_dir.join("embeddinggemma-2");
-            let wanted: Vec<&str> = comp
-                .files
-                .iter()
-                .filter(|f| sel.wants_file("embeddinggemma-2", f))
-                .map(|f| f.path.as_str())
-                .filter(|p| !comp_dir.join(p).is_file())
-                .collect();
-            let only_head_or_manifest = !wanted.is_empty()
-                && wanted
-                    .iter()
-                    .all(|p| *p == "manifest.json" || p.starts_with("nsfw_head."));
-            if only_head_or_manifest {
-                targets.push("embeddinggemma-2");
-            }
+            targets.push("embeddinggemma-2");
         }
         if targets.is_empty() {
             return true;
@@ -6613,7 +6608,8 @@ impl AgentHost {
         ));
         let mut all_ok = true;
         for id in targets {
-            match self.models_download_to_end(id) {
+            let part = if id == br_contracts::embedding_models::COMPONENT_FULL { HEAD_UPDATE_TARGET } else { id };
+            match self.models_download_part_to_end(id, part) {
                 Ok(()) => AgentLog::info(&format!("models: {id} fetched")),
                 Err(ref e) if stopped_metered(e) => return self.fetch_nsfw_models(),
                 Err(ref e) if stopped_by_user(e) => return true,
@@ -6636,6 +6632,7 @@ impl AgentHost {
 
     fn run_nsfw_model_fetch(&self) {
         let ct = self.cts.token();
+        self.sync_filter_selection(false);
         if ct.is_cancelled() || !self.nsfw_fetch_wanted() || self.fetch_nsfw_models() {
             return;
         }
@@ -6949,6 +6946,78 @@ impl AgentHost {
             out.add(id, &files);
         }
         Some(out)
+    }
+
+    fn filter_wanted_now(&self, s: &Settings) -> bool {
+        let filter = br_contracts::nsfw::FILTER_COMPONENT;
+        let asked_for = || {
+            let needed = br_contracts::ModelFileList::load(&DataPaths::models_needed(&self.opt.home));
+            needed.components.contains_key(filter) && !crate::host::models::put_off(&needed, filter)
+        };
+        br_contracts::nsfw::filter_model_wanted(s) || (s.privacy.nsfw_filter && asked_for())
+    }
+
+    fn sync_filter_selection(&self, level_changed: bool) {
+        let Ok((catalog, _)) = self.effective_catalog() else {
+            return;
+        };
+        let s = self.core.settings().effective();
+        let models_dir = DataPaths::models_dir(&self.opt.home, &s);
+        if !models_dir.is_dir() || self.models_downloading.load(Ordering::Acquire) {
+            return;
+        }
+        let filter = br_contracts::nsfw::FILTER_COMPONENT;
+        if level_changed
+            && !br_contracts::nsfw::filter_model_wanted(&s)
+            && let Err(e) = br_contracts::ModelFileList::update(&DataPaths::models_needed(&self.opt.home), |l| {
+                l.components.remove(filter).is_some()
+            })
+        {
+            AgentLog::warn(&format!("models-needed.json: {e}"));
+        }
+        let wanted = self.filter_wanted_now(&s);
+        if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
+            sel.set_wanted_if_absent(&models_dir, &catalog, filter, wanted);
+        }) {
+            AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
+        }
+    }
+
+    fn raise_filter_level(
+        &self,
+        level: &str,
+        before: &Settings,
+        models_dir: &std::path::Path,
+        catalog: &br_fetch::Catalog,
+    ) {
+        let filter = br_contracts::nsfw::FILTER_COMPONENT;
+        if !models_dir.join(filter).join("manifest.json").is_file() {
+            return;
+        }
+        let _ = br_fetch::Selection::update(models_dir, |sel| {
+            sel.set_wanted_if_absent(models_dir, catalog, filter, true);
+        });
+        let now = self.core.settings().current();
+        let same = now.privacy.nsfw_filter == before.privacy.nsfw_filter
+            && now.privacy.nsfw_level == before.privacy.nsfw_level;
+        // PRIVACY: Only a stronger check is set here; a weaker one needs the user's confirmation.
+        let stronger = !now.privacy.nsfw_filter
+            || br_contracts::nsfw::level_rank(level) > br_contracts::nsfw::level_rank(&now.privacy.nsfw_level);
+        if !same || !stronger {
+            AgentLog::info("models: the filter level changed during the download and stays as it is");
+            return;
+        }
+        let partial = serde_json::json!({"privacy": {"nsfwFilter": true, "nsfwLevel": level}});
+        match self.core.settings().try_update(&partial) {
+            None => AgentLog::info(&format!("models: explicit-image filter level is now {level}")),
+            Some(e) => AgentLog::warn(&format!("models: the filter level could not be saved: {e}")),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn sync_filter_selection_for_test(&self) {
+        self.sync_filter_selection(true);
+        self.record_settings_needs(&self.core.settings().effective());
     }
 
     fn record_settings_needs(&self, s: &Settings) {
@@ -8485,6 +8554,8 @@ impl AgentControl for AgentHost {
             s.inference.edition = edition.as_str().to_string();
             let mut sel = selection.clone();
             self.keep_measured_files(&mut sel, &models_dir, &catalog, &s);
+            let filter = br_contracts::nsfw::FILTER_COMPONENT;
+            sel.set_wanted_if_absent(&models_dir, &catalog, filter, br_contracts::nsfw::filter_model_wanted(&s));
             sets.iter()
                 .map(|set| crate::host::models::set_bytes(&models_dir, &catalog, *set, &sel))
                 .collect()
@@ -8536,6 +8607,7 @@ impl AgentControl for AgentHost {
                 br_core::CommandProcessor::ERR_UPDATE_APPLYING_FOR_MODELS.to_string(),
             ));
         }
+        let (target, level_after) = br_contracts::nsfw::level_after_download(target);
         let (catalog, is_test) = self.effective_catalog()?;
         let _ocr_gate = if !target.eq_ignore_ascii_case("needed")
             && !self.models_downloading.load(Ordering::Acquire)
@@ -8552,7 +8624,12 @@ impl AgentControl for AgentHost {
         let edition = br_contracts::Edition::parse(&live_settings.inference.edition);
         let lite_edition = edition == br_contracts::Edition::Lite;
         let automatic = target == EDITION_SET_TARGET;
-        let target = if automatic { edition.as_str() } else { target };
+        let head_only = target == HEAD_UPDATE_TARGET;
+        let target = match target {
+            EDITION_SET_TARGET => edition.as_str(),
+            HEAD_UPDATE_TARGET => br_contracts::embedding_models::COMPONENT_FULL,
+            other => other,
+        };
         let not_lite = |id: &str| {
             catalog
                 .component(id)
@@ -8619,7 +8696,20 @@ impl AgentControl for AgentHost {
             worker: Some(&self.supervisor),
         };
         let variants = target.eq_ignore_ascii_case("variants");
-        let mut components = if variants {
+        let head = if head_only { crate::host::models::head_update(&models_dir, &catalog) } else { None };
+        if head_only && head.is_none() {
+            emit(ModelsProgress {
+                phase: "done".to_string(),
+                done_bytes: 0,
+                total_bytes: 0,
+                file: None,
+                error: None,
+            });
+            return Ok(());
+        }
+        let mut components = if let Some(part) = &head {
+            vec![part]
+        } else if variants {
             crate::host::models::variant_components(&models_dir, &catalog, lite_edition)
         } else {
             crate::host::models::resolve_download(&ctx, target)?
@@ -8634,6 +8724,11 @@ impl AgentControl for AgentHost {
             for c in &components {
                 sel.removed_components.remove(&c.id);
             }
+            if head_only {
+                return;
+            }
+            let filter = br_contracts::nsfw::FILTER_COMPONENT;
+            sel.set_wanted_if_absent(&models_dir, &catalog, filter, self.filter_wanted_now(&live_settings));
             if variants {
                 for c in &components {
                     sel.include(&catalog, &c.id, None);
@@ -8701,6 +8796,14 @@ impl AgentControl for AgentHost {
             self.updater.metered().models_changed();
             self.settle_models_later(&models_dir, &catalog);
             self.tell_setup_model_mode(&models_dir, &catalog, lite_edition, target);
+        }
+        if res.is_ok()
+            && held_done.is_some()
+            && let Some(level) = level_after
+        {
+            self.raise_filter_level(level, &live_settings, &models_dir, &catalog);
+        } else if level_after.is_some() {
+            self.sync_filter_selection(false);
         }
         if res.is_ok() {
             if ["lite", "full"].iter().any(|t| target.eq_ignore_ascii_case(t)) {

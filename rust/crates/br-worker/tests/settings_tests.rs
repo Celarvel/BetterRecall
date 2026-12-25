@@ -54,7 +54,7 @@ fn worker_settings_fall_back_on_bad_and_out_of_range_values() {
     assert_eq!("auto", w.nsfw_device);
     assert_eq!("auto", w.nsfw_gpu_adapter);
     assert!(w.nsfw_filter);
-    assert_eq!("strongest", w.nsfw_level);
+    assert_eq!("fast", w.nsfw_level);
     assert_eq!("auto", w.nsfw_precision);
     assert_eq!("auto", w.gpu_adapter);
 

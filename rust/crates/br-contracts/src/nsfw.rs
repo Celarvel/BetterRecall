@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Constants and helpers for the 0.4.6 explicit-content filter (CNN + Embedding 1.1 head).
+//! Constants and helpers for the 0.4.6 explicit-content filter (CNN + search-model head).
 
 use crate::embedding_models::precision_file;
 
 pub const NSFW_LEVELS: [&str; 3] = ["fast", "balanced", "strongest"];
+
+pub const LEVEL_NEW_INSTALL: &str = "fast";
+pub const LEVEL_BEFORE_080: &str = "strongest";
 
 pub const NSFW_PRECISIONS: [&str; 4] = ["auto", "fp32", "fp16", "int8"];
 
@@ -16,8 +19,9 @@ pub const FILTER_COMPONENT: &str = "nsfw-filter";
 
 pub fn level_rank(level: &str) -> u8 {
     match level {
-        "strongest" => 2,
-        "fast" | "balanced" => 1,
+        "strongest" => 3,
+        "balanced" => 2,
+        "fast" => 1,
         _ => 0,
     }
 }
@@ -35,6 +39,26 @@ pub fn effective_level(level: &str, head_available: bool) -> &'static str {
 
 pub fn runs_filter(effective: &str) -> bool {
     matches!(effective, "balanced" | "strongest")
+}
+
+pub fn head_possible(s: &crate::Settings) -> bool {
+    crate::Edition::parse(&s.inference.edition) != crate::Edition::Lite
+        && matches!(s.inference.embedding_model.trim(), "" | "auto" | "betterrecall")
+}
+
+pub fn filter_model_wanted(s: &crate::Settings) -> bool {
+    s.privacy.nsfw_filter && runs_filter(effective_level(&s.privacy.nsfw_level, head_possible(s)))
+}
+
+pub fn download_then_level(level: &str) -> String {
+    format!("{FILTER_COMPONENT}@{level}")
+}
+
+pub fn level_after_download(target: &str) -> (&str, Option<&str>) {
+    match target.split_once('@') {
+        Some((FILTER_COMPONENT, level)) if NSFW_LEVELS.contains(&level) => (FILTER_COMPONENT, Some(level)),
+        _ => (target, None),
+    }
 }
 
 pub fn filter_needed_after_load(pre_level: &str, level: &str) -> bool {
