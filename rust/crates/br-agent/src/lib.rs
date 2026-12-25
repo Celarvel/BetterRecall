@@ -101,19 +101,43 @@ fn start_next(install_dir: &Path, autostart: bool) {
 }
 
 // PRIVACY: a restore swaps the files of the store, which the old process may still hold when it had to be ended.
-fn wait_for_old_agent(pid: u32, tell_after_ms: u32, tell: impl FnOnce()) {
-    // SAFETY: OpenProcess takes plain values; the handle is owned here and closed once below.
+struct OldAgent {
+    pid: u32,
+    handle: HANDLE,
+}
+
+impl OldAgent {
+    // LOCK: opened before anything else is waited for. From then on Windows does not give the number to another process; one that got it before that has another program or is younger than this process.
+    fn find(pid: u32, exe: &str) -> Option<Self> {
+        // SAFETY: OpenProcess takes plain values; the handle is owned by the result.
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }.ok()?;
+        let old = Self { pid, handle };
+        let (path, started) = crate::native::get_process_image_path_and_creation(pid)?;
+        let own = crate::native::get_process_creation_time(std::process::id())?;
+        let same = Path::new(&path).file_name().is_some_and(|n| n.eq_ignore_ascii_case(exe));
+        (same && started.is_some_and(|s| s <= own)).then_some(old)
+    }
+}
+
+impl Drop for OldAgent {
+    fn drop(&mut self) {
+        // SAFETY: the handle is owned by self and closed once here.
+        unsafe {
+            let _ = CloseHandle(self.handle);
+        }
+    }
+}
+
+fn wait_for_old_agent(old: &OldAgent, tell_after_ms: u32, tell: impl FnOnce()) {
+    let (h, pid) = (old.handle, old.pid);
+    // SAFETY: old keeps the handle open during the waits.
     unsafe {
-        let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else {
-            return;
-        };
         if WaitForSingleObject(h, tell_after_ms) == WAIT_TIMEOUT {
             AgentLog::warn(&format!("the previous agent (pid {pid}) has not ended yet; the store stays closed until it has"));
             tell();
             let _ = WaitForSingleObject(h, INFINITE);
             AgentLog::info("the previous agent has ended");
         }
-        let _ = CloseHandle(h);
     }
 }
 
@@ -239,7 +263,7 @@ pub fn run_with_args(args: &[String]) -> i32 {
     let mut dev_bench: Option<String> = None;
     let mut allow_default_home = false;
     let mut from_setup = false;
-    let mut after: Option<u32> = None;
+    let mut after: Option<OldAgent> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -277,7 +301,7 @@ pub fn run_with_args(args: &[String]) -> i32 {
             }
             AFTER_FLAG if i + 1 < args.len() => {
                 i += 1;
-                after = args[i].parse().ok();
+                after = args[i].parse().ok().and_then(|pid| OldAgent::find(pid, InstallLayout::AGENT_EXE));
             }
             "--dev-export" if i + 1 < args.len() => {
                 i += 1;
@@ -362,8 +386,8 @@ pub fn run_with_args(args: &[String]) -> i32 {
     AgentLog::info(&format!("agent start, pid {pid_str}"));
     keep_process_mta_alive();
 
-    if let Some(pid) = after {
-        wait_for_old_agent(pid, OLD_AGENT_WAIT_MS, || tell_about_the_old_agent(&home));
+    if let Some(old) = after {
+        wait_for_old_agent(&old, OLD_AGENT_WAIT_MS, || tell_about_the_old_agent(&home));
     }
 
     let mut finished = br_core::backup::restore::apply_at_start(&home, None);
@@ -656,8 +680,12 @@ mod tests {
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .unwrap();
+        assert!(OldAgent::find(old.id(), InstallLayout::AGENT_EXE).is_none(), "re-check of 5650f887: a reused process number of another program would be waited for without an end");
+        assert!(OldAgent::find(old.id(), "ping.exe").is_none(), "younger than this process");
+        // SAFETY: OpenProcess takes plain values; the handle is owned by OldAgent.
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, old.id()) }.unwrap();
         let mut told = 0;
-        wait_for_old_agent(old.id(), 50, || told += 1);
+        wait_for_old_agent(&OldAgent { pid: old.id(), handle }, 50, || told += 1);
         assert!(old.try_wait().unwrap().is_some());
         assert_eq!(1, told);
     }

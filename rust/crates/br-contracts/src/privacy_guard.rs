@@ -167,7 +167,7 @@ pub fn guarded_key_label(key: &str) -> Option<&'static str> {
         "privacy.pauseOnLock" => "Pause when the PC is locked",
         "privacy.browserBadgeDetection" => "Detect private browser windows",
         "privacy.nsfwFilter" => "Filter explicit images",
-        "privacy.nsfwLevel" => "Filter strength",
+        "privacy.nsfwLevel" => "Filter explicit images",
         "privacy.nsfwPrecision" => "Image filter precision",
         "privacy.redactPasswords" => "Hide passwords",
         "privacy.redactCards" => "Hide card numbers",
@@ -902,7 +902,8 @@ mod tests {
         assert_eq!(weakened_keys(&strongest, &fast), vec!["privacy.nsfwLevel"]);
         assert_eq!(weakened_keys(&strongest, &balanced), vec!["privacy.nsfwLevel"]);
         assert!(weakened_keys(&fast, &balanced).is_empty());
-        assert!(weakened_keys(&balanced, &fast).is_empty());
+        assert_eq!(weakened_keys(&balanced, &fast), vec!["privacy.nsfwLevel"]);
+        assert!(weakened_keys(&fast, &balanced).is_empty());
         assert!(weakened_keys(&balanced, &strongest).is_empty());
 
         let auto_p = s();

@@ -108,7 +108,7 @@ impl SettingsStore {
                             &why,
                         );
                         let _ = fs::copy(&path, bad_path(&path));
-                        settings = Settings::default();
+                        settings = Self::defaults_for_unreadable();
                         load_error = Some("settings.json is not valid JSON.".to_string());
                     }
                 },
@@ -118,13 +118,17 @@ impl SettingsStore {
                         &format!("{:?}", e.kind()),
                     );
                     let _ = fs::copy(&path, bad_path(&path));
-                    settings = Settings::default();
+                    settings = Self::defaults_for_unreadable();
                     load_error = Some("settings.json could not be read.".to_string());
                     load_retry = e.kind() != io::ErrorKind::InvalidData;
                 }
             }
         } else {
             write = true;
+            // PRIVACY: With a signed baseline this is no new install, its settings.json is gone. The filter starts at the level from before 0.8.0, never below what was signed.
+            if DataPaths::settings_guard_file(home).exists() {
+                settings = Self::defaults_for_unreadable();
+            }
         }
 
         let store = Self {
@@ -749,6 +753,28 @@ impl SettingsStore {
         true
     }
 
+    // PRIVACY: Before 0.8.0 the filter level was strongest by default. A file without a readable level comes from such an install, so it keeps that level.
+    pub fn keep_nsfw_level_080(obj: &mut Map<String, Value>) -> bool {
+        if !matches!(obj.get("privacy"), Some(Value::Object(_))) {
+            obj.insert("privacy".to_string(), Value::Object(Map::new()));
+        }
+        let Some(Value::Object(privacy)) = obj.get_mut("privacy") else {
+            return false;
+        };
+        let level = privacy.get("nsfwLevel").and_then(Value::as_str);
+        if level.is_some_and(|l| br_contracts::nsfw::NSFW_LEVELS.contains(&l)) {
+            return false;
+        }
+        privacy.insert("nsfwLevel".to_string(), Value::from(br_contracts::nsfw::LEVEL_BEFORE_080));
+        true
+    }
+
+    fn defaults_for_unreadable() -> Settings {
+        let mut s = Settings::default();
+        s.privacy.nsfw_level = br_contracts::nsfw::LEVEL_BEFORE_080.to_string();
+        s
+    }
+
     pub fn gate_auto_enabled() -> bool {
         GATE_AUTO_ENABLED.swap(false, Ordering::SeqCst)
     }
@@ -1041,10 +1067,11 @@ fn load_lenient(obj: &mut Map<String, Value>) -> (Settings, bool) {
     changed |= SettingsStore::migrate_ocr_original_050(obj);
     changed |= SettingsStore::migrate_ipc_work_while_locked_060(obj);
     changed |= SettingsStore::migrate_bypass_080(obj);
+    changed |= SettingsStore::keep_nsfw_level_080(obj);
     let Value::Object(schema) =
-        serde_json::to_value(Settings::default()).expect("default settings serialize")
+        serde_json::to_value(SettingsStore::defaults_for_unreadable()).expect("default settings serialize")
     else {
-        return (Settings::default(), true);
+        return (SettingsStore::defaults_for_unreadable(), true);
     };
     let mut whole = schema.clone();
     let mut whole_changed = false;
@@ -1109,7 +1136,7 @@ fn load_lenient(obj: &mut Map<String, Value>) -> (Settings, bool) {
         }
     }
 
-    let mut result = try_deserialize_obj(&merged).unwrap_or_default();
+    let mut result = try_deserialize_obj(&merged).unwrap_or_else(SettingsStore::defaults_for_unreadable);
     for _ in 0..64 {
         let Some(bad) = SettingsStore::validate(&result) else {
             break;
@@ -1127,12 +1154,12 @@ fn load_lenient(obj: &mut Map<String, Value>) -> (Settings, bool) {
                 merged_sec.insert(key.to_string(), default_val.clone());
             }
         }
-        result = try_deserialize_obj(&merged).unwrap_or_default();
+        result = try_deserialize_obj(&merged).unwrap_or_else(SettingsStore::defaults_for_unreadable);
         changed = true;
     }
     if SettingsStore::validate(&result).is_some() {
         Log::warn("settings: could not repair settings.json, defaults used");
-        return (Settings::default(), true);
+        return (SettingsStore::defaults_for_unreadable(), true);
     }
     (result, changed)
 }
