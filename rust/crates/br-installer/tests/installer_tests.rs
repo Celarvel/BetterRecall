@@ -5391,6 +5391,29 @@ fn u1_upgrade_loads_new_models_before_it_closes_the_app() {
 }
 
 #[test]
+fn u1_upgrade_frees_the_models_folder_before_it_starts_the_new_agent() {
+    let _why = br_testwhy::why!("U1 review 9: Setup still held the models folder lock when it started the new agent, so the agent put its model work off; the lock is free by then");
+    use br_installer::{TestHookEvent, TestHookGuard};
+    for offline in [false, true] {
+        let env = TestEnv::new(&format!("u1-lock-{offline}"));
+        u1_old_install(&env);
+        let v2 = env.build_installer("v2", b"MZ-STUB-V2", "0.4.0", &[(InstallLayout::AGENT_EXE, b"agent-v2")]);
+        let (_server, mut catalog) = start_tiny_model_server();
+        if offline {
+            catalog = catalog.with_base_url_for_test(format!("http://127.0.0.1:{}/", closed_loopback_port()));
+        }
+        let mut ctx = env.ctx.clone();
+        ctx.start_after = true;
+        let guard = TestHookGuard::install(true);
+        let opts = InstallOpts { model_mode: ModelMode::Minimal, catalog: Some(catalog), ..Default::default() };
+        install(&ctx, &v2, &opts).expect("upgrade");
+        let events = guard.events();
+        assert!(events.contains(&TestHookEvent::StageModels) && events.contains(&TestHookEvent::StartAgent), "{events:?}");
+        assert!(!events.contains(&TestHookEvent::ModelsLockedAtStart), "{events:?}");
+    }
+}
+
+#[test]
 fn u1_upgrade_without_internet_keeps_the_old_model_and_leaves_the_rest_to_the_app() {
     let _why = br_testwhy::why!("U1 (user, 2026-12-25) verified: Setup carried over on a USB stick upgrades offline without a long wait or an error; the old model stays and the new one is planned for later");
     let env = TestEnv::new("u1-offline");

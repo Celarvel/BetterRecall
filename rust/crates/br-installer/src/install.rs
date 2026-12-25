@@ -168,6 +168,7 @@ pub enum TestHookEvent {
     StartUi,
     DownloadModels,
     StageModels,
+    ModelsLockedAtStart,
     DeleteTpmKey,
 }
 
@@ -627,6 +628,7 @@ where
         .as_ref()
         .filter(|_| read_install_marker(&ctx.install_dir).is_some())
         .map(|(cat, set)| (cat, *set));
+    let ahead_result;
     let mut ahead = match upgrade_catalog {
         Some((cat, set)) => stage_models(ctx, cat, set, edition, &version, progress)?,
         None => Ahead::No,
@@ -695,8 +697,21 @@ where
         write_model_selection(&ctx.home, edition == Edition::Lite, sel_cat);
         switch_models(ctx, &ahead, sel_cat, edition, &version);
 
+        // LOCK: `ahead` holds the models folder lock, and the new agent needs it as soon as it starts.
+        ahead_result = match ahead {
+            Ahead::No => None,
+            Ahead::Ready(guard) => {
+                drop(guard);
+                Some(ModelsResult::Complete)
+            }
+            Ahead::Later(guard, result) => {
+                drop(guard);
+                Some(result)
+            }
+        };
+
         restart_on_exit.armed = false;
-        if ctx.start_after && (model_plan.is_none() || !matches!(ahead, Ahead::No)) {
+        if ctx.start_after && (model_plan.is_none() || ahead_result.is_some()) {
             start_agent(ctx)?;
             if closed.ui_visible {
                 start_ui(ctx);
@@ -705,10 +720,8 @@ where
         closed.ui_visible
     };
 
-    let models = if let Ahead::Later(_, result) = &ahead {
-        result.clone()
-    } else if matches!(ahead, Ahead::Ready(_)) {
-        ModelsResult::Complete
+    let models = if let Some(result) = ahead_result {
+        result
     } else if let Some((ref cat, set)) = model_plan {
         progress.step(Step::DownloadingModels);
         let early = std::cell::Cell::new(None::<bool>);
@@ -1589,6 +1602,9 @@ fn start_agent(ctx: &Ctx) -> Result<(), InstallError> {
     let agent = ctx.install_dir.join(InstallLayout::AGENT_EXE);
     log_line(&ctx.home, &format!("starting {}", agent.display()));
     if is_start_agent_stubbed() {
+        if matches!(br_fetch::ModelsDirLock::try_acquire(&resolve_models_dir(&ctx.home)), Ok(None)) {
+            record_hook(TestHookEvent::ModelsLockedAtStart);
+        }
         return Ok(());
     }
     Command::new(&agent)

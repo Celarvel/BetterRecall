@@ -3268,6 +3268,10 @@ impl AgentHost {
         }
         if old.inference.model_dir != s.inference.model_dir {
             self.refresh_ocr_installed();
+            let (me, old_dir) = (self.clone(), DataPaths::models_dir(&self.opt.home, &old));
+            let _ = thread::Builder::new()
+                .name("BetterRecall.OldModels".to_string())
+                .spawn(move || me.leave_models_dir(&old_dir));
         }
         if old.update.auto != s.update.auto {
             self.sync_auto_updater();
@@ -5970,6 +5974,7 @@ impl AgentHost {
 
     #[doc(hidden)]
     pub fn finish_update_models(&self, mut plan: br_fetch::ModelPlan) {
+        plan.install_bytes = 0;
         let ct = self.cts.token();
         let mut failures = 0;
         loop {
@@ -6009,6 +6014,21 @@ impl AgentHost {
                     return;
                 }
             }
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn leave_models_dir(&self, old_dir: &std::path::Path) {
+        let is_current = || DataPaths::models_dir(&self.opt.home, &self.core.settings().current()) == old_dir;
+        if std::fs::symlink_metadata(old_dir.join(br_fetch::STAGED_DIR)).is_err() {
+            return;
+        }
+        let ct = self.cts.token();
+        let dropped = br_fetch::ModelsDirLock::acquire(old_dir, None, &|| ct.is_cancelled() || is_current())
+            .and_then(|lock| if is_current() { Ok(()) } else { br_fetch::discard_staged(old_dir, &lock) });
+        match dropped {
+            Ok(()) | Err(br_fetch::FetchError::Cancelled) => {}
+            Err(e) => AgentLog::warn(&format!("models: the old folder's staging folder was not removed: {e}")),
         }
     }
 

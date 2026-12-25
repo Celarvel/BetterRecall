@@ -3438,6 +3438,56 @@ fn u1_cancel_or_failure_while_models_load_keeps_the_old_model() {
 }
 
 #[test]
+fn u1_new_version_needs_no_room_for_an_app_it_already_has() {
+    let _why = br_testwhy::why!("U1 review 6: the new version still counted the size of its own Setup when it loaded the rest of the models, so a nearly full drive kept the old models");
+    let dir = TempDir::new("u1-room");
+    let u = U1::new(&dir);
+    let mut plan = u.plan("0.8.0");
+    plan.install_bytes = u64::MAX / 2;
+    let lock = br_fetch::ModelsDirLock::try_acquire(&u.models).unwrap().unwrap();
+    br_fetch::stage_later(&u.models, &plan, &lock).unwrap();
+    drop(lock);
+    let host = u.host(&dir, "0.8.0");
+    host.settle_update_models();
+    let (plan, _) = br_fetch::staged_plan(&u.models).unwrap();
+    let me = host.clone();
+    let done = thread::spawn(move || me.finish_update_models(plan));
+    let loaded = until(|| u.model_is(true), Duration::from_secs(20));
+    host.shutdown();
+    done.join().unwrap();
+    assert!(loaded);
+}
+
+#[test]
+fn u1_another_models_folder_leaves_no_staged_models_in_the_old_one() {
+    let _why = br_testwhy::why!("U1 review 10: after the models folder was changed while an update waited, the loaded files stayed in the old folder for good");
+    let dir = TempDir::new("u1-moved");
+    let u = U1::new(&dir);
+    let (home, install_dir) = (dir.path().join("home"), dir.path().join("install"));
+    fs::create_dir_all(&install_dir).unwrap();
+    let core = br_core::CoreHost::create_with_hello_probe(
+        br_contracts::CoreHostOptions { home: home.clone(), install_dir: install_dir.clone() },
+        false,
+    );
+    let host = br_agent::host::AgentHost::new(
+        core.clone(),
+        br_agent::host::AgentOptions { install_dir, home, autostart: false },
+    );
+    let lock = br_fetch::ModelsDirLock::try_acquire(&u.models).unwrap().unwrap();
+    br_fetch::stage_later(&u.models, &u.plan("0.8.0"), &lock).unwrap();
+    drop(lock);
+    host.leave_models_dir(&u.models);
+    assert!(br_fetch::staged_plan(&u.models).is_some(), "still the folder in use");
+    let other = dir.path().join("other models");
+    fs::create_dir_all(&other).unwrap();
+    assert!(core.settings().try_update(&serde_json::json!({"inference": {"modelDir": other}})).is_none());
+    host.leave_models_dir(&u.models);
+    assert!(!u.models.join(br_fetch::STAGED_DIR).exists());
+    assert!(u.model_is(false));
+    host.shutdown();
+}
+
+#[test]
 fn u1_model_notice_names_both_sizes_and_follows_the_notification_rules() {
     let _why = br_testwhy::why!("U1 (D-52/D-53) verified 2026-12-25: the notice names app and model size; full screen holds it, a muted one lets the download go on");
     let dir = TempDir::new("u1-notice");
