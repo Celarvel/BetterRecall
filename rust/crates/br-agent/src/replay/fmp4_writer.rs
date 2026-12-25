@@ -367,6 +367,9 @@ fn write_plan_runs<W: Write + ?Sized>(
     Ok(())
 }
 
+const AAC_FRAME: u32 = 1024;
+const QUIET_AAC: [u8; 9] = [0x21, 0x00, 0x49, 0x90, 0x02, 0x19, 0x00, 0x23, 0x80];
+
 fn write_fragment<W: Write + ?Sized>(
     output: &mut W,
     p: &TrackPlan<'_>,
@@ -413,12 +416,15 @@ fn write_fragment<W: Write + ?Sized>(
     moof.full_box(b"tfdt", 1, 0, |b| b.u64(p.times[from].max(0) as u64));
     const TRUN_FLAGS: u32 = 0x000001 | 0x000100 | 0x000200 | 0x000400;
     let trun_start = moof.begin_full(b"trun", 0, TRUN_FLAGS);
-    moof.u32(n as u32);
+    let quiet: Vec<u32> = (from..to)
+        .map(|i| if p.track.kind == TrackKind::Audio { p.durations[i] / AAC_FRAME - p.durations[i].min(AAC_FRAME) / AAC_FRAME } else { 0 })
+        .collect();
+    moof.u32(n as u32 + quiet.iter().sum::<u32>());
     let data_offset_pos = moof.position();
     moof.u32(0);
     for (i, &sz) in sizes.iter().enumerate() {
         let pkt = pk[p.indices[from + i]];
-        moof.u32(p.durations[from + i]);
+        moof.u32(if quiet[i] > 0 { AAC_FRAME } else { p.durations[from + i] });
         moof.u32(sz as u32);
         let flags = if p.track.kind == TrackKind::Audio || pkt.key {
             0x0200_0000u32
@@ -426,6 +432,12 @@ fn write_fragment<W: Write + ?Sized>(
             0x0101_0000u32
         };
         moof.u32(flags);
+        for k in 1..=quiet[i] {
+            let rest = if k == quiet[i] { p.durations[from + i] % AAC_FRAME } else { 0 };
+            moof.u32(AAC_FRAME + rest);
+            moof.u32(QUIET_AAC.len() as u32);
+            moof.u32(flags);
+        }
     }
     moof.end(trun_start);
     moof.end(traf_start);
@@ -437,18 +449,23 @@ fn write_fragment<W: Write + ?Sized>(
         .write_all(&moof_bytes)
         .map_err(|e| format!("write moof: {e}"))?;
 
-    let mdat_size: u32 = 8 + sizes.iter().sum::<usize>() as u32;
+    let mdat_size: u32 = 8 + sizes.iter().sum::<usize>() as u32 + quiet.iter().sum::<u32>() * QUIET_AAC.len() as u32;
     let mut hdr = [0u8; 8];
     hdr[..4].copy_from_slice(&mdat_size.to_be_bytes());
     hdr[4..8].copy_from_slice(b"mdat");
     output
         .write_all(&hdr)
         .map_err(|e| format!("write mdat hdr: {e}"))?;
-    for &(o, l) in &spans {
+    for (i, &(o, l)) in spans.iter().enumerate() {
         let len = transform(frag_codec, &frag_data.bytes()[o..o + l], scratch)?;
         output
             .write_all(&scratch[..len])
             .map_err(|e| format!("write mdat data: {e}"))?;
+        for _ in 0..quiet[i] {
+            output
+                .write_all(&QUIET_AAC)
+                .map_err(|e| format!("write mdat data: {e}"))?;
+        }
     }
     if let Some(last) = frag.last() {
         p.track.samples.fragment_done(last);
