@@ -1247,11 +1247,19 @@ pub fn drops_without_text(st: &AgentStatus) -> bool {
 pub fn is_drive_nearly_full(st: &AgentStatus) -> bool {
     st.paused
         && st.pause_reason.as_deref() == Some("storage")
-        && st.pause_detail.as_deref() == Some(br_contracts::StorageSettings::FLOOR_PAUSE_DETAIL)
+        && matches!(
+            st.pause_detail.as_deref(),
+            Some(br_contracts::StorageSettings::FLOOR_PAUSE_DETAIL | br_contracts::StorageSettings::FLOOR_OVERWRITE_DETAIL)
+        )
 }
 
 pub fn storage_bar_texts(st: &AgentStatus) -> (&'static str, &'static str) {
-    if is_drive_nearly_full(st) {
+    if is_drive_nearly_full(st) && st.pause_detail.as_deref() == Some(br_contracts::StorageSettings::FLOOR_OVERWRITE_DETAIL) {
+        (
+            tr("Capture is paused: drive nearly full"),
+            tr("Overwrite oldest is on, but deleting old captures does not free enough space. Free up space on the data drive."),
+        )
+    } else if is_drive_nearly_full(st) {
         (
             tr("Capture is paused: drive nearly full"),
             tr("The free space check is off, but the data drive is nearly full. Capture resumes when 200 MB are free."),
@@ -1682,6 +1690,9 @@ mod tests {
         let (title, text) = storage_bar_texts(&st);
         assert_eq!("Capture is paused: drive nearly full", title);
         assert!(text.contains(&format!("{} MB", br_contracts::StorageSettings::FLOOR_RESUME_MB)));
+        st.pause_detail = Some("drive-nearly-full-overwrite".to_string());
+        assert_eq!("Paused: drive nearly full", status_state_parts(&st, Utc::now())[0]);
+        assert!(!storage_bar_texts(&st).1.contains("turn on"), "it is on already");
         let setting = crate::views::settings_schema::ALL_SETTINGS.iter().find(|s| s.key == "storage.minFreeGb").unwrap();
         assert!(setting.description.unwrap().contains(&format!("below {} MB", br_contracts::StorageSettings::FLOOR_MB)));
     }

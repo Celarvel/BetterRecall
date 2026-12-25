@@ -3293,9 +3293,11 @@ impl AgentHost {
         }
     }
 
-    fn at_storage_floor(&self) -> bool {
-        self.pause.has("storage")
-            && self.storage.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|g| g.at_floor())
+    fn storage_floor_detail(&self) -> Option<&'static str> {
+        if !self.pause.has("storage") {
+            return None;
+        }
+        self.storage.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|g| g.floor_detail())
     }
 
     fn storage_check(&self) {
@@ -4752,7 +4754,7 @@ impl AgentHost {
             "panic" => "Paused after panic: unlock to resume".to_string(),
             "fullscreen" => "Paused: fullscreen".to_string(),
             "bench" => "Paused: testing this PC".to_string(),
-            "storage" if self.at_storage_floor() => "Paused: drive nearly full".to_string(),
+            "storage" if self.storage_floor_detail().is_some() => "Paused: drive nearly full".to_string(),
             "storage" => "Paused: storage limit".to_string(),
             "mcp" => {
                 let by = self
@@ -7326,10 +7328,8 @@ impl AgentControl for AgentHost {
                     "Paused by {}",
                     self.mcp_paused_by.lock().unwrap_or_else(|e| e.into_inner())
                 ))
-            } else if self.at_storage_floor() {
-                Some(br_contracts::StorageSettings::FLOOR_PAUSE_DETAIL.to_string())
             } else {
-                None
+                self.storage_floor_detail().map(str::to_string)
             },
             wrong_account: self.pause.has("keylost") && self.core.keys().wrong_account(),
             developer_mode_used: {
@@ -9484,12 +9484,14 @@ mod tray_text_tests {
         let heard = Arc::new(Mutex::new(Vec::new()));
         let told = heard.clone();
         let _listener = host.on_status_changed(Arc::new(move |s: &AgentStatus| told.lock().unwrap().push(s.pause_detail.clone())));
-        for (min_free_gb, detail, line) in [
-            (0, Some("drive-nearly-full"), "Paused: drive nearly full"),
-            (1, None, "Paused: storage limit"),
+        for (min_free_gb, overwrite, detail, line) in [
+            (0, true, Some("drive-nearly-full"), "Paused: drive nearly full"),
+            (1, true, Some("drive-nearly-full-overwrite"), "Paused: drive nearly full"),
+            (1, false, None, "Paused: storage limit"),
         ] {
             let mut s = Settings::default();
             s.storage.min_free_gb = min_free_gb;
+            s.storage.overwrite = overwrite;
             let guard = Arc::new(StorageGuard::new(|| Some(Arc::new(NoStore) as Arc<dyn StorageStore>), move || s.clone(), || Some(0)));
             assert!(guard.check().pause);
             *host.storage.lock().unwrap() = Some(guard);

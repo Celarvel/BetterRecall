@@ -1445,6 +1445,7 @@
  "Outside access": "Accès externe",
  "Over the memory budget": "Au-dessus du budget mémoire",
  "Overwrite oldest": "Écraser plus anciennes",
+ "Overwrite oldest is on, but deleting old captures does not free enough space. Free up space on the data drive.": "Écraser plus anciennes est activé, mais la suppression des anciennes captures ne libère pas assez d'espace. Libérez de l'espace sur le disque de données.",
  "P95 ms": "P95 ms",
  "PC sound": "Son du PC",
  "PID": "PID",

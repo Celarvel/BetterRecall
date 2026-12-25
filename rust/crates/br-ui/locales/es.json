@@ -1445,6 +1445,7 @@
  "Outside access": "Acceso externo",
  "Over the memory budget": "Por encima del presupuesto de memoria",
  "Overwrite oldest": "Sobrescribir antiguas",
+ "Overwrite oldest is on, but deleting old captures does not free enough space. Free up space on the data drive.": "Sobrescribir antiguas está activado, pero eliminar capturas antiguas no libera espacio suficiente. Libera espacio en la unidad de datos.",
  "P95 ms": "P95 ms",
  "PC sound": "Sonido del PC",
  "PID": "PID",

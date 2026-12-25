@@ -672,6 +672,7 @@ impl StorageSettings {
     pub const FLOOR_MB: i64 = 100;
     pub const FLOOR_RESUME_MB: i64 = 200;
     pub const FLOOR_PAUSE_DETAIL: &'static str = "drive-nearly-full";
+    pub const FLOOR_OVERWRITE_DETAIL: &'static str = "drive-nearly-full-overwrite";
 }
 
 impl Default for StorageSettings {

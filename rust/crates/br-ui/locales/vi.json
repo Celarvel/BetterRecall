@@ -1445,6 +1445,7 @@
  "Outside access": "Truy cập từ bên ngoài",
  "Over the memory budget": "Vượt ngân sách bộ nhớ",
  "Overwrite oldest": "Ghi đè bản cũ nhất",
+ "Overwrite oldest is on, but deleting old captures does not free enough space. Free up space on the data drive.": "Ghi đè bản cũ nhất đang bật, nhưng xóa bản ghi cũ không giải phóng đủ dung lượng. Hãy giải phóng dung lượng ổ dữ liệu.",
  "P95 ms": "P95 ms",
  "PC sound": "Âm thanh PC",
  "PID": "PID",

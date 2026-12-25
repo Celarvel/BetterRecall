@@ -1447,6 +1447,7 @@
  "Outside access": "Внешний доступ",
  "Over the memory budget": "Превышен бюджет памяти",
  "Overwrite oldest": "Перезаписывать старые",
+ "Overwrite oldest is on, but deleting old captures does not free enough space. Free up space on the data drive.": "«Перезаписывать старые» включено, но удаление старых снимков не освобождает достаточно места. Освободите место на диске с данными.",
  "P95 ms": "P95 ms",
  "PC sound": "Звук ПК",
  "PID": "PID",

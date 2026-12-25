@@ -1445,6 +1445,7 @@
 "Outside access",
 "Over the memory budget",
 "Overwrite oldest",
+"Overwrite oldest is on, but deleting old captures does not free enough space. Free up space on the data drive.",
 "P95 ms",
 "PC sound",
 "PID",

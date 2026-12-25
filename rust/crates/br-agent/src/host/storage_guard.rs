@@ -69,6 +69,7 @@ pub struct StorageGuard {
     limit: AtomicBool,
     floor: AtomicBool,
     check_off: AtomicBool,
+    overwrite: AtomicBool,
 }
 
 impl StorageGuard {
@@ -88,6 +89,7 @@ impl StorageGuard {
             limit: AtomicBool::new(false),
             floor: AtomicBool::new(false),
             check_off: AtomicBool::new(false),
+            overwrite: AtomicBool::new(false),
         }
     }
 
@@ -97,6 +99,14 @@ impl StorageGuard {
 
     pub fn at_floor(&self) -> bool {
         self.floor.load(Ordering::Acquire) && self.check_off.load(Ordering::Acquire)
+    }
+
+    pub fn floor_detail(&self) -> Option<&'static str> {
+        if self.at_floor() {
+            return Some(StorageSettings::FLOOR_PAUSE_DETAIL);
+        }
+        (self.floor.load(Ordering::Acquire) && self.overwrite.load(Ordering::Acquire))
+            .then_some(StorageSettings::FLOOR_OVERWRITE_DETAIL)
     }
 
     pub fn below_floor(disk: Option<i64>, was_below: bool) -> bool {
@@ -174,6 +184,7 @@ impl StorageGuard {
         self.limit.store(low || over, Ordering::Release);
         self.floor.store(floor, Ordering::Release);
         self.check_off.store(check_off, Ordering::Release);
+        self.overwrite.store(s.overwrite, Ordering::Release);
         StorageDecision {
             pause,
             notify,

@@ -1445,6 +1445,7 @@
  "Outside access": "外部アクセス",
  "Over the memory budget": "メモリ予算を超えています",
  "Overwrite oldest": "古いデータから上書き",
+ "Overwrite oldest is on, but deleting old captures does not free enough space. Free up space on the data drive.": "「古いデータから上書き」はオンですが、古いキャプチャを削除しても十分な空き容量を確保できません。データ ドライブの空き容量を増やしてください。",
  "P95 ms": "P95 ms",
  "PC sound": "PC 音声",
  "PID": "PID",

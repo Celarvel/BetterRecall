@@ -1445,6 +1445,7 @@
  "Outside access": "외부 액세스",
  "Over the memory budget": "메모리 예산 초과",
  "Overwrite oldest": "오래된 항목 덮어쓰기",
+ "Overwrite oldest is on, but deleting old captures does not free enough space. Free up space on the data drive.": "오래된 항목 덮어쓰기가 켜져 있지만 오래된 캡처를 삭제해도 공간이 충분히 확보되지 않습니다. 데이터 드라이브 공간을 비우세요.",
  "P95 ms": "P95 ms",
  "PC sound": "PC 사운드",
  "PID": "PID",

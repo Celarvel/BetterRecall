@@ -1445,6 +1445,7 @@
  "Outside access": "外部访问",
  "Over the memory budget": "超出内存预算",
  "Overwrite oldest": "覆盖最早记录",
+ "Overwrite oldest is on, but deleting old captures does not free enough space. Free up space on the data drive.": "“覆盖最早记录”已开启，但删除旧的捕获内容无法腾出足够空间。请清理数据盘空间。",
  "P95 ms": "P95 ms",
  "PC sound": "电脑声音",
  "PID": "PID",
