@@ -3149,5 +3149,9 @@
  "BetterRecall {0} repairs a critical problem and is installed by itself. Reason: {1}": "O BetterRecall {0} corrige um problema crítico e é instalado sozinho. Motivo: {1}",
  "BetterRecall {0} repairs a critical problem but is not installed yet. BetterRecall tries again. {1}": "O BetterRecall {0} corrige um problema crítico, mas ainda não foi instalado. O BetterRecall vai tentar de novo. {1}",
  "Urgent update": "Atualização urgente",
- "BetterRecall is installing an urgent update. Try again in a minute.": "O BetterRecall está instalando uma atualização urgente. Tente de novo em um minuto."
+ "BetterRecall is installing an urgent update. Try again in a minute.": "O BetterRecall está instalando uma atualização urgente. Tente de novo em um minuto.",
+ "BetterRecall won't look for updates, so it can't tell you about security fixes, even critical ones.": "O BetterRecall não vai procurar atualizações, por isso não pode avisar você sobre correções de segurança, nem mesmo as críticas.",
+ "Every version is listed on this page:": "Todas as versões estão nesta página:",
+ "Copy address": "Copiar endereço",
+ "With a GitHub account, you can get an email for each new version: on that page, select Watch > Custom > Releases.": "Com uma conta do GitHub, você pode receber um e-mail a cada nova versão: nessa página, selecione Watch > Custom > Releases."
 }

@@ -3149,5 +3149,9 @@
  "BetterRecall {0} repairs a critical problem and is installed by itself. Reason: {1}": "BetterRecall {0} sửa một lỗi nghiêm trọng và tự được cài đặt. Lý do: {1}",
  "BetterRecall {0} repairs a critical problem but is not installed yet. BetterRecall tries again. {1}": "BetterRecall {0} sửa một lỗi nghiêm trọng nhưng chưa được cài. BetterRecall sẽ thử lại. {1}",
  "Urgent update": "Bản cập nhật khẩn cấp",
- "BetterRecall is installing an urgent update. Try again in a minute.": "BetterRecall đang cài bản cập nhật khẩn cấp. Hãy thử lại sau một phút."
+ "BetterRecall is installing an urgent update. Try again in a minute.": "BetterRecall đang cài bản cập nhật khẩn cấp. Hãy thử lại sau một phút.",
+ "BetterRecall won't look for updates, so it can't tell you about security fixes, even critical ones.": "BetterRecall sẽ không tìm bản cập nhật, nên không thể báo cho bạn về các bản sửa lỗi bảo mật, kể cả lỗi nghiêm trọng.",
+ "Every version is listed on this page:": "Mọi phiên bản đều có trên trang này:",
+ "Copy address": "Sao chép địa chỉ",
+ "With a GitHub account, you can get an email for each new version: on that page, select Watch > Custom > Releases.": "Với tài khoản GitHub, bạn có thể nhận email cho mỗi phiên bản mới: trên trang đó, chọn Watch > Custom > Releases."
 }

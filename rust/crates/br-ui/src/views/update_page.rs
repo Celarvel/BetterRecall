@@ -14,6 +14,7 @@ use gpui::{
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
+use gpui_component::text::TextView;
 use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{
@@ -25,6 +26,7 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, AgentError, UpdateStatus, format_date_time_g};
+use crate::views::gate_editor::docs_text_style;
 use crate::views::presence::PresencePrompt;
 use crate::views::settings_schema::{format_decimal_size, transfer_text};
 use crate::views::templates::TransferRate;
@@ -362,6 +364,48 @@ impl UpdateView {
         cx.notify();
     }
 
+    fn render_auto_off_note(t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let line = |text: &'static str| caption(text).w_full().min_w_0().text_color(t.text_secondary);
+        v_flex()
+            .id("update-auto-off-note")
+            .w_full()
+            .min_w_0()
+            .gap(px(6.0))
+            .child(
+                body(tr("BetterRecall won't look for updates, so it can't tell you about security fixes, even critical ones."))
+                    .w_full()
+                    .min_w_0()
+                    .text_color(t.text_primary),
+            )
+            .child(line(tr("Every version is listed on this page:")))
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div().min_w_0().text_color(t.text_primary).child(
+                            TextView::markdown("update-releases-address", format!("`{}`", crate::links::RELEASES))
+                                .style(docs_text_style(t))
+                                .selectable(true),
+                        ),
+                    )
+                    .child(
+                        FluentButton::new("update-releases-copy")
+                            .label(tr("Copy address"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let copied = crate::platform::clipboard::copy_text_excluded(crate::links::RELEASES);
+                                this.result_banner = Some(crate::views::capture_actions::copy_result(copied));
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(line(tr("With a GitHub account, you can get an email for each new version: on that page, select Watch > Custom > Releases.")))
+            .into_any_element()
+    }
+
     fn toggle_auto(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
         PresencePrompt::set_bool_with_presence(
             |v: &mut Self| &mut v.presence,
@@ -662,12 +706,13 @@ impl Render for UpdateView {
                 );
 
         let weak_auto = cx.entity().downgrade();
+        let is_auto = self.presence.switches().shown(AUTO_KEY, st.auto);
         let auto_body = v_flex()
             .w_full()
             .min_w_0()
             .gap(px(6.0))
             .child(
-                FluentToggleSwitch::new("update-auto-toggle", self.presence.switches().shown(AUTO_KEY, st.auto))
+                FluentToggleSwitch::new("update-auto-toggle", is_auto)
                     .header(tr("Install updates automatically"))
                     .on_off_content(tr("On"), tr("Off"))
                     .disabled(!st.can_install || in_progress || st.state == "applying")
@@ -684,7 +729,8 @@ impl Render for UpdateView {
                 .w_full()
                 .min_w_0()
                 .text_color(t.text_secondary),
-            );
+            )
+            .when(!is_auto, |d| d.child(Self::render_auto_off_note(&t, cx)));
 
         if self.embedded {
             return v_flex()

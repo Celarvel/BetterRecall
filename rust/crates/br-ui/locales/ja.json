@@ -3149,5 +3149,9 @@
  "BetterRecall {0} repairs a critical problem and is installed by itself. Reason: {1}": "BetterRecall {0} は重大な問題を修正する更新で、自動的にインストールされます。理由: {1}",
  "BetterRecall {0} repairs a critical problem but is not installed yet. BetterRecall tries again. {1}": "BetterRecall {0} は重大な問題を修正しますが、まだインストールされていません。BetterRecall が再試行します。{1}",
  "Urgent update": "緊急の更新",
- "BetterRecall is installing an urgent update. Try again in a minute.": "緊急の更新をインストールしています。1 分後にもう一度お試しください。"
+ "BetterRecall is installing an urgent update. Try again in a minute.": "緊急の更新をインストールしています。1 分後にもう一度お試しください。",
+ "BetterRecall won't look for updates, so it can't tell you about security fixes, even critical ones.": "BetterRecall は更新プログラムを確認しないため、重大なものも含めてセキュリティ修正をお知らせできません。",
+ "Every version is listed on this page:": "すべてのバージョンはこのページにあります:",
+ "Copy address": "アドレスをコピー",
+ "With a GitHub account, you can get an email for each new version: on that page, select Watch > Custom > Releases.": "GitHub アカウントがあれば、新しいバージョンごとにメールを受け取れます。そのページで Watch > Custom > Releases を選択してください。"
 }

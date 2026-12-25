@@ -3149,5 +3149,9 @@
  "BetterRecall {0} repairs a critical problem and is installed by itself. Reason: {1}": "BetterRecall {0} 修复了一个严重问题，会自动安装。原因：{1}",
  "BetterRecall {0} repairs a critical problem but is not installed yet. BetterRecall tries again. {1}": "BetterRecall {0} 修复了一个严重问题，但尚未安装。BetterRecall 会重试。{1}",
  "Urgent update": "紧急更新",
- "BetterRecall is installing an urgent update. Try again in a minute.": "BetterRecall 正在安装紧急更新。请在一分钟后重试。"
+ "BetterRecall is installing an urgent update. Try again in a minute.": "BetterRecall 正在安装紧急更新。请在一分钟后重试。",
+ "BetterRecall won't look for updates, so it can't tell you about security fixes, even critical ones.": "BetterRecall 不会查找更新，因此无法告知你安全修复，即使是严重问题的修复。",
+ "Every version is listed on this page:": "所有版本都列在此页面上：",
+ "Copy address": "复制地址",
+ "With a GitHub account, you can get an email for each new version: on that page, select Watch > Custom > Releases.": "如果有 GitHub 帐户，可以在每个新版本发布时收到电子邮件：在该页面上选择 Watch > Custom > Releases。"
 }
