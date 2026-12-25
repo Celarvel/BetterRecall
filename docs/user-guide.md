@@ -1,6 +1,6 @@
 # BetterRecall user guide
 
-The user guide is now a set of pages: [all pages](wiki/README.md). BetterRecall has the same pages built in, under Settings > Diagnostic & Feedback > Help.
+The user guide is now a set of pages: [all pages](wiki/README.md). They describe the newest version. BetterRecall 0.8.0 and later has the same pages built in, under Settings > Diagnostic & Feedback > Help.
 
 Often needed:
 

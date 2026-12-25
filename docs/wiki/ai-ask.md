@@ -4,7 +4,7 @@ group: Every day
 order: 140
 summary: Ask questions about your captures, with your own AI provider.
 pages: chat
-related: ai-features, search, audit-log
+related: ai-features, bypass, search, audit-log
 ---
 AI Ask answers questions about what you saw or heard. It works only after you turn on AI Features and set up a provider. See [AI Features](ai-features.md).
 

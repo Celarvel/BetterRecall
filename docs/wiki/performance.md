@@ -5,7 +5,7 @@ order: 510
 summary: How much of the PC BetterRecall may use.
 settings: performance, inference, governance
 keys: performance.mode, performance.batteryMode, performance.custom, inference.device, inference.gpuAdapter, inference.laptopMode, inference.amdExperimental, inference.modelDir, inference.imageTokens, inference.cpuThreads, inference.idleExitS, governance.ecoQos, governance.deferCpuPercent, governance.deferGpuPercent, governance.gpuYield, governance.pauseOnBattery
-related: benchmark, models, troubleshooting
+related: benchmark, models, editions, troubleshooting
 ---
 ## Performance mode
 
@@ -18,7 +18,7 @@ If you change a value that belongs to the mode, your value wins, and the page of
 - **Device**: Automatic uses the NPU when there is one, then the processor. A graphics card is used only when you choose it.
 - **Graphics card**: which card to use when Device is "GPU".
 - **Laptop without a graphics card**: decides when the built-in graphics may be used.
-- **AMD NPU and GPU (Experimental)**: needs Windows 11 24H2. It has not been tested on AMD hardware.
+- **AMD NPU and GPU (Experimental)**: needs Windows 11 24H2. It has not been tested on AMD hardware. Windows may download AMD packages from Microsoft for it.
 - **Model folder**: another place for the models. Empty means the normal data folder.
 - **Image detail**: how closely the search model looks at a picture. Less is faster.
 - **CPU threads for background AI**: Auto is right for most PCs.

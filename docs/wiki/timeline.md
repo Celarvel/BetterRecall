@@ -4,7 +4,7 @@ group: Every day
 order: 130
 summary: Go through a day hour by hour.
 pages: timeline
-related: search, delete, capture, replays
+related: search, ai-features, delete, capture, replays
 ---
 Timeline shows the captures of one day. Pick a day, then an hour. A gap where capture was paused is marked.
 

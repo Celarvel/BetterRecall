@@ -40,7 +40,7 @@ Tor Browser and Mullvad Browser are always private, so they are never captured. 
 
 ## Panic
 
-The panic key locks your history at once. **Panic purge (minutes)** sets how many minutes a second press within 10 seconds deletes. With 0 nothing is deleted.
+The panic key locks your history at once. **Panic purge (minutes)** sets how many minutes a second press within 10 seconds deletes. In the tray menu you have 30 seconds. With 0 nothing is deleted.
 
 ## Websites and searches
 

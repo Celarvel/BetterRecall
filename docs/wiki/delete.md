@@ -4,7 +4,7 @@ group: Privacy and security
 order: 310
 summary: Delete a capture, a time, an app or everything, and take captures with you.
 pages: danger
-related: storage, privacy, uninstall, replays
+related: shortcuts, storage, privacy, uninstall, replays
 ---
 You can delete one capture from its menu in Search or Timeline. The Danger zone page does the rest. What you delete can't be brought back.
 
@@ -23,7 +23,7 @@ Copies you made yourself are not found by BetterRecall: exported files, saved pi
 
 ## Panic
 
-The Panic button does the same as the [panic key](shortcuts.md#the-panic-key).
+The Panic button does the same as the [panic key](shortcuts.md#the-panic-key). In the tray menu you have 30 seconds for the second click, not 10.
 
 ## Export
 

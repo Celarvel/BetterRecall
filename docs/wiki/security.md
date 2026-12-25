@@ -25,7 +25,7 @@ Set a password if Windows Hello is not set up. Until then, anyone who uses your 
 - **Relock while open after**: time without mouse or keyboard while a BetterRecall window is open. The default is 30 minutes.
 - **Relock after closing or minimizing**: the default is at once.
 - **Lock when the PC is locked**: on by default.
-- **MCP and command line stay unlocked for (minutes)**: how long AI apps and scripts can read after an unlock. This matters only when "Keep scripts, MCP and Recall Gate working while BetterRecall locks itself" is off.
+- **MCP and command line stay unlocked for (minutes)**: how long AI apps and scripts can read after an unlock. This holds when "Keep scripts, MCP and Recall Gate working while BetterRecall locks itself" is off. With that switch on, its end only stops running requests and ends "Allow for 15 minutes".
 
 That switch is on by default. So when BetterRecall locks itself, programs that you allowed can go on reading. The Lock button and the panic key always stop them. See [Scripts and other programs](programs.md).
 

@@ -6,7 +6,7 @@ summary: The keys that work in every app, and how to change them.
 pages: shortcuts
 settings: shortcuts
 keys: hotkeys.search, hotkeys.timeline, hotkeys.home, hotkeys.pause, hotkeys.replay, hotkeys.lock, hotkeys.panic
-related: search, security, delete
+related: search, privacy, security, delete
 ---
 These shortcuts work in any app while BetterRecall runs.
 
@@ -26,4 +26,4 @@ Select the shortcut on the page and press the new keys. A shortcut needs Ctrl, A
 
 ## The panic key
 
-The first press locks your history, pauses capture and clears memory. A second press within 10 seconds also deletes the last minutes, but only if you set **Panic purge (minutes)** in the [privacy settings](privacy.md). That can't be undone. Capture stays paused until you unlock.
+The first press locks your history, pauses capture and clears memory. A second press within 10 seconds also deletes the last minutes, but only if you set **Panic purge (minutes)** in the [privacy settings](privacy.md). In the tray menu you have 30 seconds for the second click. That can't be undone. Capture stays paused until you unlock.

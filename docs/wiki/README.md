@@ -20,6 +20,7 @@ The same pages are built into BetterRecall: Settings > Diagnostic & Feedback > H
 - [Keyboard shortcuts](shortcuts.md): The keys that work in every app, and how to change them.
 - [Appearance and language](appearance.md): Language, theme, animations and how BetterRecall starts.
 - [Notifications](notifications.md): Choose which Windows notifications BetterRecall may send.
+- [What's new](whats-new.md): Read what changed in each version.
 
 ## Privacy and security
 

@@ -148,7 +148,9 @@ def check(pages, bad):
             to = ids.get(file.removesuffix(".md")) if file else p
             if to is None:
                 bad.append(f"{p['id']}.md: the link {link} leads to no page")
-            elif part and part not in map(anchor, to["headings"]):
+            elif to is not p and to["id"] not in p["related"]:
+                bad.append(f"{p['id']}.md: add {to['id']} to 'related:': links in the text need the mouse, 'See also' works with the keyboard")
+            if to and part and part not in map(anchor, to["headings"]):
                 bad.append(f"{p['id']}.md: the link {link} leads to no heading")
         bad += [f"{p['id']}.md: related page {r!r} does not exist" for r in p["related"] if r not in {q["id"] for q in pages}]
     path = os.path.join(WIKI, "README.md")

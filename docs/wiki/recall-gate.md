@@ -27,8 +27,10 @@ Rules that use text on the screen or speech start only after BetterRecall has re
 ## Limits for rules
 
 - **Block system changes**: on by default. Rules can't change the registry, Windows settings or BetterRecall settings, and programs run with low rights.
-- **Folders rules can write to** and **Folders rules can watch**: rules can use only these folders.
-- **Websites rules can call**: other addresses are refused. Addresses on this PC always work. Everything else also needs **HTTP to other hosts** in [Integrations](integrations.md).
+- **Folders rules can write to** and **Folders rules can watch**: the folders for the steps that write a file and the triggers that watch one.
+- **Websites rules can call**: the addresses for the steps that call a web address. Other addresses are refused. Addresses on this PC always work. Everything else also needs **HTTP to other hosts** in [Integrations](integrations.md).
+
+These lists hold only for those steps. A rule that runs PowerShell or a program is not bound by them: that program can reach any website. With "Block system changes" off it can also write to any folder of yours.
 
 ## Screenshots
 

@@ -11,7 +11,7 @@ related: privacy, security, benchmark, install
 
 BetterRecall shows a page that says what is captured, where it is stored and what is never captured. Nothing is captured until you select "I agree, start capturing". **Consent given** in the settings for screen capture only shows that you agreed. You can't change it there.
 
-Until you have agreed and finished the first pages, BetterRecall does not go online for updates or models.
+Updates and automatic model downloads wait until you have agreed and finished the first pages, or until BetterRecall has been in use for a day after you agreed. Setup itself downloads the models you choose there.
 
 ## The guide
 

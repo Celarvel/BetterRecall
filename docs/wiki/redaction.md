@@ -5,7 +5,7 @@ order: 220
 summary: What is blacked out before a screen is saved, and where this can fail.
 settings: redaction
 keys: privacy.requireTextRecognition, privacy.redactPasswords, privacy.redactCards, privacy.redactIds, privacy.redactBirthDates, privacy.redactEmails, privacy.redactPhones, privacy.redactNames, privacy.redactAddresses
-related: privacy, text-recognition, replays, delete
+related: privacy, capture, text-recognition, replays, delete
 ---
 BetterRecall reads the screen on this PC and blacks out private text in the picture and in the stored text. This also covers window titles and what is said.
 
@@ -22,7 +22,7 @@ Off from the start:
 
 - **Hide email addresses**: search then no longer finds them.
 - **Hide phone numbers**
-- **Hide people's names** and **Hide street addresses**: found by a model on this PC. It can miss names and hide ordinary words. Not part of Lite. If the model is missing or does not load, names and addresses stay readable, and a banner says so.
+- **Hide people's names** and **Hide street addresses**: found by a model on this PC. It can miss names and hide ordinary words. Not part of Lite. If the model is missing or does not load, names and addresses stay readable, and a banner says so. "Open Models" leads to the download. "Ignore" hides the banner but changes nothing else: names and addresses stay readable.
 
 ## It is not perfect
 
