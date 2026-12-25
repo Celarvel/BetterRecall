@@ -13,7 +13,7 @@ On its own, BetterRecall connects to two places:
 
 Your captures are not sent there. Updates and automatic model downloads wait until you have agreed and finished the first pages, or until BetterRecall has been in use for a day after you agreed. Setup itself downloads the models you choose there. If you turn on "AMD NPU and GPU (Experimental)", Windows may also download AMD packages from Microsoft.
 
-On a metered connection, automatic downloads wait. The exception is an update that replaces a withdrawn signing key.
+On a metered connection, automatic downloads wait. There are two exceptions: an [urgent update](updates.md#urgent-updates), and an update that replaces a withdrawn signing key.
 
 ## The no-network guarantee
 
