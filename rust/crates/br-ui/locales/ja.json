@@ -1363,6 +1363,7 @@
  "OS Integrity check": "OS 整合性チェック",
  "OS Integrity found a sign of a backdoor on this PC. Open OS Integrity to see what was found and what you can do, or ignore it if you made this change yourself.": "OS 整合性がこの PC でバックドアの兆候を検出しました。OS 整合性を開いて検出内容と対処法を確認するか、ご自身で行った変更であれば無視してください。",
  "Off": "オフ",
+ "Off until BetterRecall restarts: a Recall Gate rule started a program or script that may still be running": "BetterRecall の再起動までオフ: Recall Gate のルールが開始したプログラムやスクリプトがまだ実行中の可能性があります",
  "Off while Developer Mode is on (saved: On)": "開発者モード中はオフ (保存値: オン)",
  "Off: AI assistants (MCP) are allowed": "オフ: AI アシスタント (MCP) が許可されています",
  "Off: Allow scripts (IPC) is off, so other programs cannot reach BetterRecall.": "オフ: [スクリプトを許可 (IPC)] がオフのため、他のプログラムは BetterRecall に接続できません。",

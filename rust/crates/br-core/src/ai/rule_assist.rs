@@ -5,7 +5,9 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
+use fancy_regex::Regex;
 use serde::Serialize;
 
 use crate::ai::chat_share::TextRedactor;
@@ -172,6 +174,43 @@ fn url_spans(text: &str) -> Vec<(usize, usize)> {
     out
 }
 
+const LOGIN_VALUE: &str = r#"[^\s"'`\\]"#;
+const NOT_FILLED_IN: &str = r"(?!\{\{|<|\$[A-Za-z_({])";
+
+// PRIVACY: login data written into free text, a script or a JSON body: the value after a header or key name, and a word that looks like a token after Bearer, Basic or Token.
+fn login_spans(text: &str) -> Vec<(usize, usize)> {
+    static RULES: LazyLock<[Regex; 4]> = LazyLock::new(|| {
+        let r = |s: String| Regex::new(&s).expect("static login regex");
+        let sep = r#"[\\"'`]*\s*[:=]\s*[\\"'`]*"#;
+        let value = format!("{NOT_FILLED_IN}({LOGIN_VALUE}");
+        [
+            r(format!(r#"(?i)(?<![\p{{L}}\p{{N}}])(?:authorization|cookie){sep}(?:(?:bearer|basic|token|digest|negotiate|apikey)\s+)?{NOT_FILLED_IN}([^\s"'`\\][^"'`\\\r\n]*)"#)),
+            r(format!(r"(?i)authorization{sep}digest\s+([^\r\n]+)")),
+            r(format!(r"(?i)(?<![\p{{L}}\p{{N}}])(?:api|auth|access)?[-_ ]?(?:key|token|secret|signature){sep}{value}+)")),
+            r(format!(r"(?i)(?<![\p{{L}}\p{{N}}])(bearer|basic|token|api[-_ ]?key)\s+{value}{{4,}})")),
+        ]
+    });
+    let [header, digest, named, scheme] = &*RULES;
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for c in header.captures_iter(text).chain(digest.captures_iter(text)).chain(named.captures_iter(text)).flatten() {
+        out.extend(c.get(1).map(|m| (m.start(), m.end())));
+    }
+    for c in scheme.captures_iter(text).flatten() {
+        if let (Some(name), Some(m)) = (c.get(1), c.get(2))
+            && (login_shaped(m.as_str()) || (name.as_str().eq_ignore_ascii_case("bearer") && !m.as_str().to_ascii_lowercase().starts_with("token")))
+        {
+            out.push((m.start(), m.end()));
+        }
+    }
+    out
+}
+
+fn login_shaped(word: &str) -> bool {
+    let word = word.trim_end_matches(['.', ':', '!', '?']);
+    let upper_inside = word.chars().skip(1).any(char::is_uppercase) && word.chars().any(char::is_lowercase);
+    upper_inside || word.contains(|c: char| c.is_ascii_digit() || "_~+/=".contains(c))
+}
+
 fn keep_escapes_whole(raw: &str, spans: &mut [(usize, usize)]) {
     let bytes = raw.as_bytes();
     let mut i = 0;
@@ -240,6 +279,7 @@ impl Ctx<'_> {
             .collect();
         if self.structure {
             held.extend(url_spans(raw));
+            held.extend(login_spans(raw));
         }
         if let Some(t) = self.text {
             held.extend(t.spans(raw));

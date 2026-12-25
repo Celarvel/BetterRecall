@@ -1422,7 +1422,7 @@ impl AgentApi for PipeAgent {
 
     fn save_replay(&self) -> Result<ui::ReplayClip, AgentError> {
         let ct = self.ct();
-        WireAgentApi::new(&*self.main_client).replay_save(&ct)
+        WireAgentApi::new(&*self.one_shot_client).replay_save(&ct)
     }
 
     fn delete_replay(&self, id: &str) -> Result<(), AgentError> {

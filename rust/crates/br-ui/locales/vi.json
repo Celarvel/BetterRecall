@@ -1363,6 +1363,7 @@
  "OS Integrity check": "Kiểm tra toàn vẹn OS",
  "OS Integrity found a sign of a backdoor on this PC. Open OS Integrity to see what was found and what you can do, or ignore it if you made this change yourself.": "Toàn vẹn OS phát hiện dấu hiệu cửa hậu trên PC này. Mở Toàn vẹn OS để xem chi tiết và cách xử lý, hoặc bỏ qua nếu đó là thay đổi của bạn.",
  "Off": "Tắt",
+ "Off until BetterRecall restarts: a Recall Gate rule started a program or script that may still be running": "Tắt cho đến khi BetterRecall khởi động lại: một quy tắc Recall Gate đã chạy chương trình hoặc tập lệnh có thể vẫn đang chạy",
  "Off while Developer Mode is on (saved: On)": "Tắt khi Chế độ nhà phát triển đang bật (đã lưu: Bật)",
  "Off: AI assistants (MCP) are allowed": "Tắt: trợ lý AI (MCP) được cho phép",
  "Off: Allow scripts (IPC) is off, so other programs cannot reach BetterRecall.": "Tắt: Cho phép tập lệnh (IPC) đang tắt, nên các chương trình khác không thể kết nối tới BetterRecall.",

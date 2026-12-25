@@ -597,6 +597,7 @@ pub struct AgentStatus {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AgentExits {
     pub gate_programs: bool,
+    pub gate_program_ran: bool,
     pub network_folder: Option<&'static str>,
 }
 
@@ -716,6 +717,13 @@ pub struct LocalAiProbe {
     pub server: String,
     pub version: String,
     pub models: Vec<LocalAiModel>,
+}
+
+impl LocalAiProbe {
+    pub fn listed(&self, model: &str) -> Option<&LocalAiModel> {
+        let ids = self.models.iter().map(|m| m.id.as_str());
+        br_contracts::AiDefaults::listed_model(&self.server, ids, model).map(|i| &self.models[i])
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]

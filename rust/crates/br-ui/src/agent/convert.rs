@@ -291,7 +291,7 @@ pub fn to_ui_status(s: c::AgentStatus) -> ui::AgentStatus {
         excluded_visible: s.excluded_visible,
         bypass: s.bypass.unwrap_or_default(),
         bypass_programs: s.bypass_programs.unwrap_or_default(),
-        exits: ui::AgentExits { gate_programs: s.gate_programs, network_folder: s.network_folder.map(|k| if k == "replay.exportDir" { "replay.exportDir" } else { "gate.writeFolders" }) },
+        exits: ui::AgentExits { gate_programs: s.gate_programs, gate_program_ran: s.gate_program_ran, network_folder: s.network_folder.map(|k| if k == "replay.exportDir" { "replay.exportDir" } else { "gate.writeFolders" }) },
     }
 }
 

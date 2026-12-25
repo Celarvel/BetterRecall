@@ -1363,6 +1363,7 @@
  "OS Integrity check": "OS 무결성 검사",
  "OS Integrity found a sign of a backdoor on this PC. Open OS Integrity to see what was found and what you can do, or ignore it if you made this change yourself.": "OS 무결성이 이 PC에서 백도어 징후를 발견했습니다. OS 무결성을 열어 발견 내용과 조치 방법을 확인하거나 직접 변경한 사항이면 무시하세요.",
  "Off": "끔",
+ "Off until BetterRecall restarts: a Recall Gate rule started a program or script that may still be running": "BetterRecall을 다시 시작할 때까지 꺼짐: Recall Gate 규칙이 시작한 프로그램이나 스크립트가 아직 실행 중일 수 있음",
  "Off while Developer Mode is on (saved: On)": "개발자 모드가 켜져 있는 동안 꺼짐 (저장된 값: 켜짐)",
  "Off: AI assistants (MCP) are allowed": "꺼짐: AI 어시스턴트(MCP)가 허용됨",
  "Off: Allow scripts (IPC) is off, so other programs cannot reach BetterRecall.": "꺼짐: 스크립트 허용 (IPC)이 꺼져 있어 다른 프로그램이 BetterRecall에 연결할 수 없습니다.",

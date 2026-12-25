@@ -1363,6 +1363,7 @@
 "OS Integrity check",
 "OS Integrity found a sign of a backdoor on this PC. Open OS Integrity to see what was found and what you can do, or ignore it if you made this change yourself.",
 "Off",
+"Off until BetterRecall restarts: a Recall Gate rule started a program or script that may still be running",
 "Off while Developer Mode is on (saved: On)",
 "Off: AI assistants (MCP) are allowed",
 "Off: Allow scripts (IPC) is off, so other programs cannot reach BetterRecall.",

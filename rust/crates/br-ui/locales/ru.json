@@ -1365,6 +1365,7 @@
  "OS Integrity check": "Проверка целостности ОС",
  "OS Integrity found a sign of a backdoor on this PC. Open OS Integrity to see what was found and what you can do, or ignore it if you made this change yourself.": "Целостность ОС нашла признак бэкдора на этом ПК. Откройте «Целостность ОС», чтобы узнать детали и меры, или проигнорируйте, если меняли сами.",
  "Off": "Выкл",
+ "Off until BetterRecall restarts: a Recall Gate rule started a program or script that may still be running": "Откл. до перезапуска BetterRecall: правило Recall Gate запустило программу или скрипт, которые могут ещё работать",
  "Off while Developer Mode is on (saved: On)": "Выключено, пока включён режим разработчика (сохранено: вкл.)",
  "Off: AI assistants (MCP) are allowed": "Откл.: разрешены ИИ-помощники (MCP)",
  "Off: Allow scripts (IPC) is off, so other programs cannot reach BetterRecall.": "Выкл.: Разрешить скрипты (IPC) выключено, поэтому другие программы не могут обратиться к BetterRecall.",
