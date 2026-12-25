@@ -181,14 +181,16 @@ fn a_model_that_does_not_fit_changes_nothing() {
 }
 
 #[test]
-fn a_newer_or_unreadable_number_leaves_every_byte_alone() {
+fn a_newer_number_or_an_unreadable_label_leaves_every_byte_alone() {
     let _why = br_testwhy::why!("D-53 e: an app with a lower index version than the history must not write, delete or index anything; the store refuses before its first write and opens again for the newer app");
     let newer = (INDEX_VERSION + 1).to_string();
-    for number in [newer.as_str(), "0", "-1", "1x", "", "99999999999"] {
+    let space = |revision: &str| format!("{MODEL_ID_BETTERRECALL_1_0}\n{revision}\n768");
+    for (number, label) in [(newer.as_str(), "rev-1.2".to_string()), ("0", format!("index-{newer}")), ("", "index-x".to_string())] {
         let mut t = TempStore::new();
         let v1 = t.store().ensure_own_space(&own("rev-1.2"), 1).unwrap();
         fill(t.store(), &v1, 0, 3);
         t.store().set_meta(INDEX_VERSION_KEY, Some(number)).unwrap();
+        t.store().set_meta("space", Some(&space(&label))).unwrap();
         raw_conn(&t).exec_batch("PRAGMA user_version=5").unwrap();
         let db = DataPaths::store_db(t.home.path());
         let wal = db.with_extension("db-wal");
@@ -204,15 +206,66 @@ fn a_newer_or_unreadable_number_leaves_every_byte_alone() {
         let k = t.key.clone();
         let res = EncryptedStore::open(t.home.path(), move || k.clone(), None);
 
-        let want = (number == newer).then_some(INDEX_VERSION + 1);
+        let want = (label != "index-x").then_some(INDEX_VERSION + 1);
         assert!(matches!(res, Err(StoreError::NewerIndex { history, app: INDEX_VERSION }) if history == want), "{number:?}");
         assert_eq!(fs::read(keep.join("db")).unwrap(), fs::read(&db).unwrap(), "{number:?}: store.db changed");
         assert_eq!(fs::read(keep.join("wal")).unwrap(), fs::read(&wal).unwrap(), "{number:?}: the log changed");
-        if number == newer {
+        if want.is_some() {
             as_app(&mut t, INDEX_VERSION + 1).unwrap();
             assert_eq!(3, t.store().stats().unwrap().rows);
         }
     }
+}
+
+#[test]
+fn a_damaged_or_missing_number_comes_from_the_labels() {
+    let _why = br_testwhy::why!("review of U2, 2 and 3: one damaged number locked a healthy history for good, and a missing one on a version 2 history counted as 1 and mixed both generations; the labels index-N are the lower limit, any other label is 1, and the next model writes the number again");
+    for number in [None, Some(""), Some("0"), Some(" 1"), Some("1 "), Some("-1"), Some("1x"), Some("99999999999")] {
+        let mut t = TempStore::new();
+        let v1 = t.store().ensure_own_space(&own("rev-1.2"), 1).unwrap();
+        let ids = fill(t.store(), &v1, 0, 3);
+        t.store().set_meta(INDEX_VERSION_KEY, number).unwrap();
+        as_app(&mut t, 1).unwrap();
+        assert_eq!(1, t.store().index_version().unwrap(), "{number:?}");
+        t.store().ensure_own_space(&own("rev-1.2"), 1).unwrap();
+        assert!(found(t.store(), 1, &ids[1]), "{number:?}");
+        assert_eq!(Some("1".to_string()), t.store().get_meta(INDEX_VERSION_KEY).unwrap(), "{number:?}: repaired");
+
+        as_app(&mut t, 2).unwrap();
+        let v2 = t.store().ensure_own_space(&own("rev-2.0"), 2).unwrap();
+        fill(t.store(), &v2, 3, 3);
+        t.store().set_meta(INDEX_VERSION_KEY, number).unwrap();
+        as_app(&mut t, 2).unwrap();
+        assert_eq!(2, t.store().index_version().unwrap(), "{number:?}");
+        assert!(matches!(t.store().ensure_own_space(&own("rev-1.2"), 1), Err(StoreError::IndexModel { history: 2, .. })));
+
+        t.store().set_meta("space", None).unwrap();
+        assert!(matches!(as_app(&mut t, 1), Err(StoreError::NewerIndex { history: Some(2), app: 1 })), "{number:?}: a row is enough");
+        as_app(&mut t, 2).unwrap();
+        assert_eq!((3, 3), (vectors_of(&t, "index-2"), vectors_of(&t, &v1.revision)), "{number:?}: nothing joined");
+    }
+}
+
+#[test]
+fn a_raise_that_cannot_be_written_never_compares_two_generations() {
+    let _why = br_testwhy::why!("review of U2, 4: on a full disk the raise failed after the new model was in use, and its vectors were compared with the old ones; search goes by text until the raise is written");
+    let mut t = TempStore::new();
+    let v1 = t.store().ensure_own_space(&own("rev-1.2"), 1).unwrap();
+    let ids = fill(t.store(), &v1, 0, 3);
+    as_app(&mut t, 2).unwrap();
+    t.store().ensure_own_space(&own("rev-1.2"), 1).unwrap();
+    assert!(found(t.store(), 1, &ids[1]));
+    raw_conn(&t)
+        .exec_batch("CREATE TRIGGER full BEFORE INSERT ON meta WHEN new.k = 'index_version' BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        .unwrap();
+    assert!(t.store().ensure_own_space(&own("rev-2.0"), 2).is_err());
+    assert_eq!((1, Some(v1)), (t.store().index_version().unwrap(), t.store().space()));
+    assert!(!found(t.store(), 1, &ids[1]), "by text only");
+    raw_conn(&t).exec_batch("DROP TRIGGER full").unwrap();
+    let v2 = t.store().ensure_own_space(&own("rev-2.0"), 2).unwrap();
+    let new = fill(t.store(), &v2, 3, 2);
+    assert_eq!(2, t.store().index_version().unwrap());
+    assert!(found(t.store(), 4, &new[1]));
 }
 
 #[test]

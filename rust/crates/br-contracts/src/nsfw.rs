@@ -57,7 +57,7 @@ pub fn filter_state(p: &crate::settings::PrivacySettings) -> &str {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LevelAfter<'a> {
     pub level: &'a str,
-    pub chosen_at: Option<&'a str>,
+    pub chosen_at: &'a str,
 }
 
 pub fn download_then_level(level: &str, chosen_at: &str) -> String {
@@ -65,10 +65,11 @@ pub fn download_then_level(level: &str, chosen_at: &str) -> String {
 }
 
 pub fn level_after_download(target: &str) -> (&str, Option<LevelAfter<'_>>) {
-    let mut parts = target.split('@');
-    match (parts.next(), parts.next()) {
-        (Some(FILTER_COMPONENT), Some(level)) if NSFW_LEVELS.contains(&level) => {
-            (FILTER_COMPONENT, Some(LevelAfter { level, chosen_at: parts.next() }))
+    let known = |level: &str| NSFW_LEVELS.contains(&level);
+    let parts: Vec<&str> = target.split('@').collect();
+    match parts[..] {
+        [FILTER_COMPONENT, level, chosen_at] if known(level) && (chosen_at == "off" || known(chosen_at)) => {
+            (FILTER_COMPONENT, Some(LevelAfter { level, chosen_at }))
         }
         _ => (target, None),
     }

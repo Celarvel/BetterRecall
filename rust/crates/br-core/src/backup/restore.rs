@@ -631,7 +631,7 @@ pub fn apply_at_start(home: &Path, prepare: Option<&dyn Fn(&KeyVault)>) -> io::R
             undo(home, &mut s)
         }
         RestorePhase::Restored => {
-            if let Err(e) = expire(home) {
+            if let Err(e) = expire(home, false) {
                 Log::warn_err("restore: the earlier history could not be deleted", &e.to_string());
             }
             Ok(())
@@ -803,7 +803,10 @@ fn tighten_earlier(home: &Path, present: &Settings, passphrase: Option<&str>, pr
             return Err(BackupError::WrongPassphrase);
         }
     }
-    let store = EncryptedStore::open_with_vault(&aside, keys.clone(), None).map_err(|e| broken(e.to_string()))?;
+    let store = EncryptedStore::open_with_vault(&aside, keys.clone(), None).map_err(|e| match e {
+        StoreError::NewerIndex { history: Some(_), .. } => BackupError::Newer,
+        e => broken(e.to_string()),
+    })?;
     let write = || -> Result<(), BackupError> {
         store.stats().map_err(|e| broken(e.to_string()))?;
         if let Some(why) = settings.replace(tightened(earlier, present))? {
@@ -900,7 +903,8 @@ fn opens(home: &Path, captures: i64, prepare: Option<&dyn Fn(&KeyVault)>) -> boo
     }
 }
 
-pub fn expire(home: &Path) -> io::Result<()> {
+// PRIVACY: the days count only while the history in place is open; one that this app cannot open leaves the earlier one as the only way back.
+pub fn expire(home: &Path, open: bool) -> io::Result<()> {
     let kept = EARLIER_HISTORY_DAYS * 24 * 60 * 60 * 1000;
     match read_state(home)? {
         Some(s) if s.phase == RestorePhase::Restored && s.closed => {
@@ -909,7 +913,7 @@ pub fn expire(home: &Path) -> io::Result<()> {
             }
             Ok(())
         }
-        Some(s) if s.phase == RestorePhase::Restored && s.restored_ms.is_none_or(|t| Utc::now().timestamp_millis() - t >= kept) => {
+        Some(s) if open && s.phase == RestorePhase::Restored && s.restored_ms.is_none_or(|t| Utc::now().timestamp_millis() - t >= kept) => {
             Log::info("restore: the earlier history is deleted, the time to go back is over");
             close(home)
         }

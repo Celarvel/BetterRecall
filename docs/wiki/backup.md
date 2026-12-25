@@ -53,6 +53,6 @@ The panic key, and the keys for lock and pause, also work while BetterRecall res
 
 ## Go back
 
-BetterRecall keeps the history from before the restore for 7 days. Select "Go back" on the Backup page to return to it. Screens saved since the restore are then deleted, and the recovery code from before the restore is the valid one again. If the earlier history had its own passphrase, you need it for this.
+BetterRecall keeps the history from before the restore for 7 days, and longer while the restored one does not open. Select "Go back" on the Backup page to return to it. Screens saved since the restore are then deleted, and the recovery code from before the restore is the valid one again. If the earlier history had its own passphrase, you need it for this.
 
 "Delete the earlier history" frees the space sooner. After that you can't go back.

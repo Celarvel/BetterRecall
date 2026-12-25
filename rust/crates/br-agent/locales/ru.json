@@ -35,7 +35,7 @@
  "BetterRecall deletes it when those are deleted.": "BetterRecall удалит его вместе с ними.",
  "BetterRecall deletes them as soon as it can.": "BetterRecall удалит их при первой возможности.",
  "BetterRecall is locked.": "BetterRecall заблокирован.",
- "BetterRecall is locked. Memory cleared.": "BetterRecall заблокирован. Память очищена.",
+ "BetterRecall is locked and capture is paused.": "BetterRecall заблокирован, запись на паузе.",
  "BetterRecall is not saving new screens": "BetterRecall не сохраняет новые экраны",
  "BetterRecall is running on a fallback": "BetterRecall работает в резервном режиме",
  "BetterRecall needs your attention": "BetterRecall требует вашего внимания",

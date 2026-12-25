@@ -1,6 +1,6 @@
 ---
 about: global keys, changing them, panic key
-full: db15ce80a565
+full: ae7fe0886749
 ---
 Work in every app while BetterRecall runs.
 
@@ -10,7 +10,7 @@ Work in every app while BetterRecall runs.
 - `hotkeys.pause`: pause or resume capture. Default Ctrl+Alt+P.
 - `hotkeys.replay`: save instant replay. Default Ctrl+Alt+R.
 - `hotkeys.lock`: lock history until unlock. Default none.
-- `hotkeys.panic`: lock, pause, clear memory. Default Ctrl+Alt+Shift+X.
+- `hotkeys.panic`: lock, pause. Saved history not deleted. Default Ctrl+Alt+Shift+X.
 
 ## Change a shortcut
 Settings > Appearance & Behavior > Keyboard shortcuts: select it, press new keys. Needs Ctrl, Alt or Win. Keys taken by Windows or another app: page says so, retried every minute.
@@ -19,5 +19,5 @@ Settings > Appearance & Behavior > Keyboard shortcuts: select it, press new keys
 Page Up, Page Down, Home, End scroll. Tab: next control. Inside text box, dropdown, list these keys act there.
 
 ## The panic key
-- First press: lock, pause, clear memory. Capture paused until unlock.
+- First press: lock, pause until unlock. Saved history not deleted. Dropped: unsaved data, for example minutes kept for instant replay.
 - Second press within 10 seconds (tray: 30 seconds): also deletes last `privacy.panicPurgeMinutes` minutes. Default 0 = nothing. Can't be undone.

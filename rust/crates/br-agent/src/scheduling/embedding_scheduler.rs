@@ -28,8 +28,8 @@ pub type JobDoneFn = Arc<dyn Fn(&str) + Send + Sync>;
 pub trait EmbeddingStore: Send + Sync {
     fn store_identity(&self) -> usize;
     fn ensure_embedding_space(&self, info: &EmbeddingInfo) -> Result<(), String>;
-    fn ensure_own_space(&self, info: &EmbeddingInfo, _version: i32) -> Result<EmbeddingInfo, String> {
-        self.ensure_embedding_space(info).map(|()| info.clone())
+    fn ensure_own_space(&self, info: &EmbeddingInfo, _version: i32) -> Result<EmbeddingInfo, StoreError> {
+        self.ensure_embedding_space(info).map(|()| info.clone()).map_err(StoreError::InvalidArgument)
     }
     fn take_pending_embeddings(&self, max: usize) -> Result<Vec<PendingJob>, String>;
     fn take_new_embeddings(&self, max: usize) -> Result<Vec<PendingJob>, String> {
@@ -62,8 +62,8 @@ impl EmbeddingStore for EncryptedStore {
         self.ensure_embedding_space(info).map_err(|e| e.to_string())
     }
 
-    fn ensure_own_space(&self, info: &EmbeddingInfo, version: i32) -> Result<EmbeddingInfo, String> {
-        self.ensure_own_space(info, version).map_err(|e| e.to_string())
+    fn ensure_own_space(&self, info: &EmbeddingInfo, version: i32) -> Result<EmbeddingInfo, StoreError> {
+        self.ensure_own_space(info, version)
     }
 
     fn take_pending_embeddings(&self, max: usize) -> Result<Vec<PendingJob>, String> {
@@ -142,6 +142,7 @@ struct SpaceState {
     index_version: Option<i32>,
     label: Option<EmbeddingInfo>,
     refused: Option<String>,
+    unfit: bool,
 }
 
 type StoreProvider = Arc<dyn Fn() -> Option<Arc<dyn EmbeddingStore>> + Send + Sync>;
@@ -256,6 +257,7 @@ impl EmbeddingScheduler {
                 index_version: None,
                 label: None,
                 refused: None,
+                unfit: false,
             }),
             attempts: Mutex::new(HashMap::new()),
             check_only: Mutex::new(HashSet::new()),
@@ -576,6 +578,7 @@ impl EmbeddingScheduler {
                 sp.space_store_id = None;
                 sp.label = None;
                 sp.refused = None;
+                sp.unfit = false;
                 self.aside_due_now();
             }
         }
@@ -598,10 +601,15 @@ impl EmbeddingScheduler {
         if sp.space_store_id == Some(id) {
             return;
         }
+        let mut unfit = false;
         let entered = match sp.index_version {
-            Some(v) => store.ensure_own_space(info, v),
+            Some(v) => store.ensure_own_space(info, v).map_err(|e| {
+                unfit = matches!(e, StoreError::IndexModel { .. });
+                e.to_string()
+            }),
             None => store.ensure_embedding_space(info).map(|()| info.clone()),
         };
+        sp.unfit = unfit;
         match entered {
             Ok(label) => {
                 sp.space_store_id = Some(id);
@@ -627,6 +635,10 @@ impl EmbeddingScheduler {
                 }
             }
         }
+    }
+
+    pub fn search_model_unfit(&self) -> bool {
+        self.inner.space.lock().unwrap_or_else(|e| e.into_inner()).unfit
     }
 
     fn own_model_refused(&self) -> bool {

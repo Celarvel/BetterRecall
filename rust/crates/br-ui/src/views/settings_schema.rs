@@ -3052,7 +3052,7 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
         action: "panic",
         key: "hotkeys.panic",
         label: "Panic",
-        description: "Locks your history, pauses capture and clears memory.",
+        description: "Locks your history and pauses capture. Your saved history is not deleted.",
     },
 ];
 

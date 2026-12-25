@@ -505,6 +505,7 @@ pub struct AgentHost {
     edition_fetches: Mutex<Vec<&'static str>>,
     edition_fetch_cancelled: Mutex<Option<&'static str>>,
     filter_choice_seq: AtomicU64,
+    filter_download_cancelled: AtomicBool,
     filter_sync_missed: AtomicBool,
     filter_fetch_seq: AtomicU64,
     filter_fetch_running: AtomicBool,
@@ -1024,6 +1025,7 @@ impl AgentHost {
             edition_fetches: Mutex::new(Vec::new()),
             edition_fetch_cancelled: Mutex::new(None),
             filter_choice_seq: AtomicU64::new(0),
+            filter_download_cancelled: AtomicBool::new(false),
             filter_sync_missed: AtomicBool::new(false),
             filter_fetch_seq: AtomicU64::new(0),
             filter_fetch_running: AtomicBool::new(false),
@@ -1455,7 +1457,7 @@ impl AgentHost {
                         on_battery: false,
                         has_battery: false,
                         bypass: None,
-                        panic: "Panic: lock and clear memory".to_string(),
+                        panic: "Panic: lock and pause".to_string(),
                     }
                 }
             }));
@@ -1580,10 +1582,11 @@ impl AgentHost {
             reindex.set_hello_listener_id(lid);
             let me = Arc::downgrade(self);
             self.supervisor.on_hello_received(Arc::new(move |h| {
-                if h.nsfw_head == Some(false)
-                    && let Some(me) = me.upgrade()
-                {
-                    me.filter_model_lacking();
+                let Some(me) = me.upgrade() else { return };
+                match h.nsfw_head {
+                    Some(false) => me.filter_model_lacking(),
+                    Some(true) => me.filter_model_spare(),
+                    None => {}
                 }
             }));
             let me = Arc::downgrade(self);
@@ -1917,7 +1920,7 @@ impl AgentHost {
                     let me = self.clone();
                     self.run_act(move || {
                         me.panic_lock();
-                        me.panic_notify("BetterRecall is locked. Memory cleared.");
+                        me.panic_notify("BetterRecall is locked and capture is paused.");
                     });
                 }
                 key => self.on_hotkey(key),
@@ -2375,8 +2378,12 @@ impl AgentHost {
                     return;
                 }
                 // PRIVACY: nothing is tried again and nothing is touched; the history waits for a newer app or for "Delete everything".
-                Err(e @ StoreError::NewerIndex { .. }) => {
+                Err(e @ StoreError::NewerIndex { history, .. }) => {
                     AgentLog::error_err("store open failed", &e.to_string());
+                    *self
+                        .key_lost_detail
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = history.is_none().then(|| br_contracts::HISTORY_UNREADABLE.to_string());
                     self.pause.set(PAUSE_HISTORY_NEWER, None);
                     self.pause.clear("keylocked");
                     self.pause.clear("storeerror");
@@ -3475,6 +3482,7 @@ impl AgentHost {
         let wanted = br_contracts::nsfw::filter_model_wanted(&s);
         let was_wanted = br_contracts::nsfw::filter_model_wanted(&old);
         if filter_changed || wanted != was_wanted {
+            self.filter_download_cancelled.store(false, Ordering::Release);
             self.sync_filter_selection(true);
         }
         self.record_settings_needs(&s);
@@ -3740,7 +3748,7 @@ impl AgentHost {
             PressAction::Ignore => me.panic_lock(),
             PressAction::LockOnly => {
                 me.panic_lock();
-                me.panic_notify("BetterRecall is locked. Memory cleared.");
+                me.panic_notify("BetterRecall is locked and capture is paused.");
             }
             PressAction::LockAndArm => {
                 me.panic_lock();
@@ -3788,7 +3796,7 @@ impl AgentHost {
         if minutes > 0 && self.panic_armed() {
             format!("Panic: delete the last {minutes} min")
         } else {
-            "Panic: lock and clear memory".to_string()
+            "Panic: lock and pause".to_string()
         }
     }
 
@@ -5118,6 +5126,9 @@ impl AgentHost {
             "keylocked" => "Locked: enter passphrase".to_string(),
             "keylost" => "Data key missing: purge all in Danger zone to start over".to_string(),
             "storeerror" => "Paused: storage could not be opened, retrying".to_string(),
+            PAUSE_HISTORY_NEWER if self.key_lost_detail.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(br_contracts::HISTORY_UNREADABLE) => {
+                "Paused: the history is damaged. Restore a backup".to_string()
+            }
             PAUSE_HISTORY_NEWER => "Paused: the history was made by a newer version. Update BetterRecall".to_string(),
             "lock" => "Paused: session locked".to_string(),
             "panic" => "Paused after panic: unlock to resume".to_string(),
@@ -5699,7 +5710,11 @@ impl AgentHost {
         } else if ocr_off_warning(&s) {
             list.push("ocr-off".to_string());
         }
-        match self.scheduler().map(|sc| sc.last_decision()).as_deref() {
+        let scheduler = self.scheduler();
+        if scheduler.as_ref().is_some_and(|sc| sc.search_model_unfit()) {
+            list.push(br_contracts::SEARCH_MODEL_UNFIT.to_string());
+        }
+        match scheduler.map(|sc| sc.last_decision()).as_deref() {
             Some("model-missing") => list.push(br_contracts::SEARCH_MODEL_MISSING.to_string()),
             Some(br_contracts::FILTER_MODEL_MISSING) => list.push(br_contracts::FILTER_MODEL_MISSING.to_string()),
             _ => {}
@@ -6501,7 +6516,7 @@ impl AgentHost {
     fn models_download_part_to_end(&self, target: &str, part: &str) -> Result<(), AgentError> {
         let mut last = None;
         let (res, stop) = self.run_agent_download(target, |note, ct| {
-            self.models_download(
+            self.models_download_synced(
                 part,
                 &mut |p| {
                     note(&p);
@@ -6514,6 +6529,9 @@ impl AgentHost {
         if stop == AgentStop::User && last.as_ref().is_none_or(|p| p.phase != "done") {
             AgentLog::info(&format!("models: the user stopped the download of {target}"));
             self.updater.metered().set_user_started(target, false);
+            if Self::brings_filter(target) {
+                self.filter_download_cancelled.store(true, Ordering::Release);
+            }
             return Err(AgentError::InvalidOperation(STOPPED_BY_USER.to_string()));
         }
         res?;
@@ -6624,6 +6642,7 @@ impl AgentHost {
         let mut targets: Vec<&'static str> = Vec::new();
         if catalog.component(br_contracts::nsfw::FILTER_COMPONENT).is_some()
             && self.filter_wanted_now(&eff)
+            && !self.filter_download_cancelled.load(Ordering::Acquire)
             && !crate::host::models::filter_removed(&models_dir, &catalog)
             && !self.models_later(br_contracts::Edition::parse(&live.inference.edition))
             && states.get(br_contracts::nsfw::FILTER_COMPONENT)
@@ -6692,9 +6711,32 @@ impl AgentHost {
             }
         }
         self.sync_filter_selection(false);
-        if !self.filter_fetch_running.load(Ordering::Acquire) {
+        if !self.filter_download_cancelled.load(Ordering::Acquire)
+            && !self.filter_fetch_running.load(Ordering::Acquire)
+        {
             self.start_filter_fetch();
         }
+    }
+
+    fn filter_model_spare(&self) {
+        let needed = br_contracts::ModelFileList::load(&DataPaths::models_needed(&self.opt.home));
+        if needed.components.contains_key(br_contracts::nsfw::FILTER_COMPONENT)
+            && !br_contracts::nsfw::filter_model_wanted(&self.core.settings().effective())
+        {
+            self.sync_filter_selection(true);
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn filter_model_spare_for_test(&self) {
+        self.filter_model_spare();
+    }
+
+    fn brings_filter(target: &str) -> bool {
+        let (target, _) = br_contracts::nsfw::level_after_download(target);
+        [br_contracts::nsfw::FILTER_COMPONENT, EDITION_SET_TARGET, "needed", "full", "minimal", "lite"]
+            .iter()
+            .any(|t| target.eq_ignore_ascii_case(t))
     }
 
     #[doc(hidden)]
@@ -7108,6 +7150,20 @@ impl AgentHost {
         }
     }
 
+    fn models_download_synced(
+        &self,
+        target: &str,
+        emit: &mut dyn FnMut(ModelsProgress),
+        ct: &CancelToken,
+    ) -> Result<(), AgentError> {
+        let res = self.models_download_claimed(target, emit, ct);
+        let level_asked = br_contracts::nsfw::level_after_download(target).1.is_some();
+        if level_asked || self.filter_sync_missed.load(Ordering::Acquire) {
+            self.sync_filter_selection(false);
+        }
+        res
+    }
+
     fn models_download_claimed(
         &self,
         target: &str,
@@ -7419,7 +7475,7 @@ impl AgentHost {
     }
 
     fn still_chosen(after: br_contracts::nsfw::LevelAfter<'_>, now: &Settings) -> bool {
-        after.chosen_at.is_none_or(|c| c == br_contracts::nsfw::filter_state(&now.privacy))
+        after.chosen_at == br_contracts::nsfw::filter_state(&now.privacy)
     }
 
     #[doc(hidden)]
@@ -8120,7 +8176,7 @@ impl AgentControl for AgentHost {
             warnings,
             user_paused: self.pause.paused_by_request(),
             unlock_needs: None,
-            pause_detail: if self.pause.has("keylost") || self.pause.has("storeerror") {
+            pause_detail: if self.pause.has("keylost") || self.pause.has("storeerror") || self.pause.has(PAUSE_HISTORY_NEWER) {
                 self.key_lost_detail
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -9005,10 +9061,14 @@ impl AgentControl for AgentHost {
         emit: &mut dyn FnMut(ModelsProgress),
         ct: &CancelToken,
     ) -> Result<(), AgentError> {
-        let res = self.models_download_claimed(target, emit, ct);
-        let level_asked = br_contracts::nsfw::level_after_download(target).1.is_some();
-        if level_asked || self.filter_sync_missed.load(Ordering::Acquire) {
-            self.sync_filter_selection(false);
+        self.filter_download_cancelled.store(false, Ordering::Release);
+        let seq = self.filter_choice_seq.load(Ordering::Acquire);
+        let res = self.models_download_synced(target, emit, ct);
+        if ct.is_cancelled()
+            && Self::brings_filter(target)
+            && self.filter_choice_seq.load(Ordering::Acquire) == seq
+        {
+            self.filter_download_cancelled.store(true, Ordering::Release);
         }
         res
     }
@@ -9715,6 +9775,36 @@ mod gate_lock_tests {
     }
 
     #[test]
+    fn a_history_whose_version_cannot_be_read_names_the_damage() {
+        let _why = br_testwhy::why!("review of U2, 2: a history with neither a number nor a label that can be read told people to update, which never helps; it says that it is damaged and names a backup");
+        let home = std::env::var_os("BR_TEST_TMP")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("history-damaged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let settings = r#"{"security":{"keyProtection":"dpapi","requireUnlock":false},"capture":{"consented":true}}"#;
+        std::fs::write(br_contracts::DataPaths::settings_file(&home), settings).unwrap();
+        let options = || br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() };
+        let first = CoreHost::create_with_hello_probe(options(), false);
+        first.open_store(&CancelToken::none()).unwrap();
+        let space = format!("{}\nindex-x\n768", br_contracts::embedding_models::MODEL_ID_BETTERRECALL_1_0);
+        first.store().unwrap().set_meta("space", Some(&space)).unwrap();
+        first.shutdown();
+        drop(first);
+
+        let core = CoreHost::create_with_hello_probe(options(), false);
+        let host = AgentHost::new(core.clone(), AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false });
+        host.open_store_loop();
+        let st = host.get_status();
+        assert_eq!((Some(PAUSE_HISTORY_NEWER), Some(br_contracts::HISTORY_UNREADABLE)), (st.pause_reason.as_deref(), st.pause_detail.as_deref()));
+        assert!(host.status_line().contains("Restore a backup"));
+        host.shutdown();
+        core.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
     fn rules_are_held_as_soon_as_betterrecall_locks() {
         let _why = br_testwhy::why!("s21 D17: Recall Gate learned of a lock or panic on the next status tick, so rules could still start for up to a second after it; lock and panic tell it at once");
         let home = std::env::var_os("BR_TEST_TMP")
@@ -10305,7 +10395,7 @@ mod tray_text_tests {
             AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false },
         );
         let owed = || host.owed_purges.lock().unwrap().len();
-        assert_eq!("Panic: lock and clear memory", host.tray_panic_text());
+        assert_eq!("Panic: lock and pause", host.tray_panic_text());
         AgentControl::panic(&*host);
         assert!(host.gate.is_user_locked() && host.pause.has("panic"));
         assert_eq!(0, owed(), "nothing is deleted yet");

@@ -5,7 +5,7 @@ order: 810
 summary: Common problems, logs, and how to report a problem.
 settings: log
 keys: log.level
-related: redaction, performance, recovery, models
+related: redaction, performance, recovery, models, backup
 ---
 ## Nothing is saved
 
@@ -23,6 +23,14 @@ An older version is installed over a history that a newer one has used. BetterRe
 
 - **Update** opens the About page. After the update your history is there again.
 - **Delete everything** opens the Danger zone, where you can start over with an empty history. It asks before it deletes.
+
+## "The version of this history can't be read"
+
+The history is damaged, and an update does not help. BetterRecall saves nothing and changes nothing. Select **Restore a backup** to go back to a saved history, or **Delete everything** to start over. See [Backup](backup.md).
+
+## "The installed search model does not fit"
+
+The search model on this PC belongs to another version of BetterRecall. New screens are saved, but they show in Timeline and Search only when the right model is there. Select **Open Models** and download the search model. BetterRecall then reads the waiting screens by itself.
 
 ## Search does not find it
 

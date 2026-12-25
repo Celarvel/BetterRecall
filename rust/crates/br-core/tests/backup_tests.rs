@@ -165,6 +165,12 @@ fn stage(home: &Path, file: &Path, password: &str, pc: u8) -> Result<(), BackupE
     .map(drop)
 }
 
+fn make_newer(home: &Path, pc: u8) {
+    let s = open(home, pc);
+    s.set_meta(INDEX_VERSION_KEY, Some(&(INDEX_VERSION + 1).to_string())).unwrap();
+    s.close();
+}
+
 fn ask_undo(home: &Path) -> Result<(), BackupError> {
     restore::ask_undo(home, &SettingsStore::read_only(home), None, Some(&on_pc(2)))
 }
@@ -1866,4 +1872,58 @@ fn a_history_of_a_newer_version_in_place_is_not_put_away_at_the_start() {
         EncryptedStore::open_with_vault(&home, vault(&home, 2), None),
         Err(StoreError::NewerIndex { history: Some(_), .. })
     ));
+}
+
+#[test]
+fn the_earlier_history_stays_while_the_one_in_place_does_not_open() {
+    let _why = br_testwhy::why!("review of U2, 5: the earlier history was deleted after its days although the restored one was refused as newer, so nothing usable was left; the days only end it while a history is open");
+    let made = history(1, "alpha.exe", 3);
+    let folder = Folder::new("kept");
+    let made = made.back_up(&folder.0, &mut |_, _, _| {}).unwrap();
+    let here = history(2, "beta.exe", 2);
+    let home = here.home.path().to_path_buf();
+    here.store.close();
+    stage(&home, &made.path, PASSWORD, 2).unwrap();
+    restore::apply_at_start(&home, Some(&on_pc(2))).unwrap();
+    let file = home.join("restore").join("restore.json");
+    let mut state: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert!(state["restoredMs"].is_i64(), "{state}");
+    state["restoredMs"] = 1.into();
+    fs::write(&file, state.to_string()).unwrap();
+    make_newer(&home, 2);
+
+    restore::apply_at_start(&home, Some(&on_pc(2))).unwrap();
+    let service = |store: Option<Arc<EncryptedStore>>| {
+        BackupService::new(&home, vault(&home, 2), Arc::new(SettingsStore::load(&home)), Arc::new(move || store.clone()))
+    };
+    service(None).delete_expired_restore();
+    assert!(restore::state(&home).unwrap().earlier_kept);
+    let old = home.join("restore").join("earlier");
+    let earlier = open(&old, 2);
+    assert_eq!(2, earlier.stats().unwrap().rows);
+    earlier.close();
+
+    let key = vault(&home, 2).derive("betterrecall-sqlite").unwrap().to_vec();
+    let newer_app = Arc::new(EncryptedStore::open_as_index_version(&home, move || key.clone(), INDEX_VERSION + 1).unwrap());
+    service(Some(newer_app.clone())).delete_expired_restore();
+    assert!(!old.exists(), "with an open history the days count");
+    newer_app.close();
+}
+
+#[test]
+fn going_back_to_a_newer_history_names_the_update() {
+    let _why = br_testwhy::why!("review of U2, 6: Go back to an earlier history with a higher index version said that it is damaged; it is whole and only needs an update");
+    let made = history(1, "alpha.exe", 3);
+    let folder = Folder::new("back-newer");
+    let made = made.back_up(&folder.0, &mut |_, _, _| {}).unwrap();
+    let here = history(2, "beta.exe", 2);
+    let home = here.home.path().to_path_buf();
+    here.store.close();
+    stage(&home, &made.path, PASSWORD, 2).unwrap();
+    restore::apply_at_start(&home, Some(&on_pc(2))).unwrap();
+    let old = home.join("restore").join("earlier");
+    make_newer(&old, 2);
+    assert!(matches!(ask_undo(&home), Err(BackupError::Newer)));
+    assert_eq!(RestorePhase::Restored, restore::state(&home).unwrap().phase);
+    assert!(old.exists());
 }

@@ -19,7 +19,7 @@ The index version is one number. It says which generation of our search model ma
 3. Upload the models and run `python Scripts/models/model_catalog.py <revision>`. It copies the number from the manifests into the catalog.
 4. `cargo test -p br-contracts` fails while the app and the catalog have different numbers.
 
-What users see: the first start with the new model reads the whole history again in the background. Until that is done, search by meaning finds only what is already done. An older app does not open that history any more, and it refuses its backups. Say both in the release notes.
+What users see: the first start with the new model reads the whole history again in the background. Until that is done, search by meaning finds only what is already done. BetterRecall 0.8.0 and later with a lower number do not open that history any more, and they refuse its backups. 0.7.x does not check the number: it opens the history and mixes its own vectors into it. Say all of this in the release notes, and that going back to 0.7.x is not supported.
 
 ## 2. Build
 

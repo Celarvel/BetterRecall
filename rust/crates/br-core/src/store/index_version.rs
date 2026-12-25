@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Index version: one integer in `meta` that names the generation of our own search model that made the vectors. It only goes up. Missing = 1, unreadable = newer than this app.
+//! Index version: one integer in `meta` that names the generation of our own search model that made the vectors. It only goes up. A label `index-N` on the space or on a row is a lower limit for it; a missing or unreadable number counts as that limit, or as 1.
 
 use std::sync::atomic::Ordering;
 use std::thread;
@@ -13,31 +13,58 @@ use chrono::Utc;
 use crate::log::Log;
 use crate::sqlite::{Connection, Value};
 use crate::store::StoreError;
-use crate::store::encrypted_store::{EncryptedStore, FTS_REBUILD_PAUSE, TRUNCATE_BATCH_ROWS, in_list};
+use crate::store::encrypted_store::{EncryptedStore, FTS_REBUILD_PAUSE, TRUNCATE_BATCH_ROWS, in_list, read_space};
 
 pub const INDEX_VERSION_KEY: &str = "index_version";
 pub const META_REINDEX_ACTIVE: &str = "reindex_active";
 pub const REINDEX_EMBED_ONLY: &str = "embed";
+const LABEL: &str = "index-";
 
-pub(crate) fn parse(v: Option<&str>) -> Option<i32> {
-    let Some(v) = v else {
-        return Some(1);
-    };
+fn parse(v: &str) -> Option<i32> {
     let plain = !v.is_empty() && v.len() <= 9 && v.bytes().all(|b| b.is_ascii_digit());
     v.parse().ok().filter(|n| plain && *n >= 1)
 }
 
+fn has_table(c: &Connection, name: &str) -> Result<bool, StoreError> {
+    Ok(c.query_scalar_i64("SELECT 1 FROM sqlite_master WHERE type='table' AND name=$n", &[("$n", Value::Text(name))])?.is_some())
+}
+
+fn from_labels(c: &Connection) -> Result<Option<i32>, StoreError> {
+    let mut labels: Vec<(String, String)> = read_space(c)?.into_iter().map(|s| (s.model_id, s.revision)).collect();
+    if has_table(c, "vecspaces")? {
+        let mut stmt = c.prepare("SELECT model_id, revision FROM vecspaces")?;
+        while stmt.step()? {
+            labels.push((stmt.get_string(0)?, stmt.get_string(1)?));
+        }
+    }
+    let mut least = 1;
+    for (_, revision) in labels.iter().filter(|(model, _)| is_own_model(model)) {
+        if let Some(n) = revision.strip_prefix(LABEL) {
+            let Some(n) = parse(n) else {
+                return Ok(None);
+            };
+            least = least.max(n);
+        }
+    }
+    Ok(Some(least))
+}
+
+// PRIVACY: None = neither the number nor the labels say which generation made the vectors; such a history is not touched.
 pub(crate) fn read(c: &Connection) -> Result<Option<i32>, StoreError> {
-    if c.query_scalar_i64("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'", &[])?.is_none() {
+    if !has_table(c, "meta")? {
         return Ok(Some(1));
     }
     let v = c.query_scalar_string("SELECT CAST(v AS TEXT) FROM meta WHERE k=$k", &[("$k", Value::Text(INDEX_VERSION_KEY))])?;
-    Ok(parse(v.as_deref()))
+    let least = from_labels(c)?;
+    Ok(match v.as_deref().and_then(parse) {
+        Some(n) => Some(n.max(least.unwrap_or(1))),
+        None => least,
+    })
 }
 
 pub(crate) fn write(w: &Connection, version: i32) -> Result<(), StoreError> {
     w.execute(
-        "INSERT INTO meta(k, v) VALUES($k, $v) ON CONFLICT(k) DO UPDATE SET v=excluded.v WHERE v<>excluded.v",
+        "INSERT INTO meta(k, v) VALUES($k, $v) ON CONFLICT(k) DO UPDATE SET v=excluded.v WHERE v IS NOT excluded.v",
         &[("$k", Value::Text(INDEX_VERSION_KEY)), ("$v", Value::Text(&version.to_string()))],
     )?;
     Ok(())
@@ -71,6 +98,10 @@ impl EncryptedStore {
             self.other_index.store(true, Ordering::Release);
             return Err(StoreError::IndexModel { model: version, history, app: self.app_index });
         }
+        // LOCK: set before the change, so a raise that cannot be written never compares vectors of two generations.
+        if version > history {
+            self.other_index.store(true, Ordering::Release);
+        }
         let label = self.own_label(info, version);
         let mut joined = 0;
         if version == 1 {
@@ -93,7 +124,7 @@ impl EncryptedStore {
         if version > 1 {
             return EmbeddingInfo {
                 model_id: MODEL_ID_BETTERRECALL_1_0.to_string(),
-                revision: format!("index-{version}"),
+                revision: format!("{LABEL}{version}"),
                 text_revision: None,
                 ..info.clone()
             };
@@ -120,7 +151,7 @@ impl EncryptedStore {
             )?;
             while stmt.step()? {
                 let (id, model, revision) = (stmt.get_i64(0)?, stmt.get_string(1)?, stmt.get_string(2)?);
-                if is_own_model(&model) && (model != label.model_id || revision != label.revision) {
+                if is_own_model(&model) && !revision.starts_with(LABEL) && (model != label.model_id || revision != label.revision) {
                     others.push(id);
                 }
             }

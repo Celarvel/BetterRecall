@@ -1394,6 +1394,10 @@ fn a_newer_history_says_so_to_programs_and_allows_only_update_and_delete_everyth
     f.agent.status.lock().unwrap().pause_reason = Some(br_contracts::PAUSE_HISTORY_NEWER.to_string());
     let (_, _, e) = f.call(&mut out, "search invoice");
     assert_eq!(Some(line(CommandProcessor::ERR_HISTORY_NEWER)), e);
+    f.agent.status.lock().unwrap().pause_detail = Some(br_contracts::HISTORY_UNREADABLE.to_string());
+    let (_, _, e) = f.call(&mut out, "search invoice");
+    assert_eq!(Some(line(CommandProcessor::ERR_HISTORY_UNREADABLE)), e);
+    f.agent.status.lock().unwrap().pause_detail = None;
     let (_, _, e) = f.call(&mut ui, "search invoice");
     assert_eq!(Some(line(CommandProcessor::ERR_NOT_OPEN)), e, "the window has its own banner");
     let (_, _, e) = f.call(&mut ui, "purge last 60");

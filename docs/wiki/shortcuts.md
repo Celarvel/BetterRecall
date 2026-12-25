@@ -18,7 +18,7 @@ These shortcuts work in any app while BetterRecall runs.
 | **Pause and resume** | Ctrl+Alt+P | Pauses capture, or resumes it. |
 | **Save instant replay** | Ctrl+Alt+R | Saves the last minutes as a replay. |
 | **Lock history** | none | Locks the history until you unlock it. |
-| **Panic** | Ctrl+Alt+Shift+X | Locks at once, pauses capture and clears memory. |
+| **Panic** | Ctrl+Alt+Shift+X | Locks at once and pauses capture. Your saved history is not deleted. |
 
 ## Change a shortcut
 
@@ -30,4 +30,9 @@ Page Up, Page Down, Home and End scroll the page. Tab moves to the next control 
 
 ## The panic key
 
-The first press locks your history, pauses capture and clears memory. A second press within 10 seconds also deletes the last minutes, but only if you set **Panic purge (minutes)** in the [privacy settings](privacy.md). In the tray menu you have 30 seconds for the second click. That can't be undone. Capture stays paused until you unlock.
+1. **Press once:** your history is locked and capture is paused until you unlock. Your saved history is not deleted.
+2. **Press again within 10 seconds:** the last minutes are deleted, if you have set that up. This can't be undone.
+
+To set it up, choose the number of minutes in **Panic purge (minutes)** in the [privacy settings](privacy.md). With 0, the default, the second press deletes nothing. In the tray menu you have 30 seconds for the second click.
+
+The first press also drops what was not saved yet, such as the last minutes kept for an instant replay.

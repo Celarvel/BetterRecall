@@ -1582,6 +1582,52 @@ fn fetch_nsfw_models_when_missing() {
 }
 
 #[test]
+fn a_search_model_of_another_index_version_is_offered_and_replaced() {
+    let _why = br_testwhy::why!("review of U2, 1: files of a model of another index version have the same length, so Models showed 0 bytes and the download of the whole set stayed off");
+    let dir = TempDir::new("models-unfit");
+    let host = make_test_host(&dir);
+    let manifest = |version: i32, graph: &[u8]| {
+        serde_json::to_vec(&serde_json::json!({
+            "id": "Celarvel/BetterRecall-Embedding-1.0",
+            "indexVersion": version,
+            "files": [{ "file": "text.fp16.onnx", "size": graph.len(), "sha256": sha256_hex(graph) }],
+        }))
+        .unwrap()
+    };
+    let (right, wrong) = (manifest(1, b"graph-one"), manifest(2, b"graph-two"));
+    let id = "embeddinggemma-2";
+    let server = LocalHttpServer::start(HashMap::from([
+        (format!("/{id}/manifest.json"), right.clone()),
+        (format!("/{id}/text.fp16.onnx"), b"graph-one".to_vec()),
+    ]));
+    host.set_catalog_for_test(Some(make_test_catalog(
+        &server.base_url(),
+        vec![Component {
+            id: id.to_string(),
+            sets: vec!["full".to_string(), "minimal".to_string()],
+            bytes: right.len() as u64 + 9,
+            files: vec![catalog_file("manifest.json", &right), catalog_file("text.fp16.onnx", b"graph-one")],
+        }],
+    )));
+    let models = DataPaths::models_dir(&dir.path().join("home"), &Default::default()).join(id);
+    fs::create_dir_all(&models).unwrap();
+    fs::write(models.join("manifest.json"), &wrong).unwrap();
+    fs::write(models.join("text.fp16.onnx"), b"graph-two").unwrap();
+
+    let list = host.models_list().unwrap();
+    let all = i64::try_from(right.len()).unwrap() + 9;
+    assert_eq!(("partial", all), (list.components[0].state.as_str(), i64::try_from(list.components[0].bytes).unwrap()));
+    assert_eq!(all, i64::try_from(list.full_bytes).unwrap());
+
+    host.models_download(id, &mut |_| {}, &CancelToken::none()).unwrap();
+    let list = host.models_list().unwrap();
+    assert_eq!(("complete", 0), (list.components[0].state.as_str(), i64::try_from(list.full_bytes).unwrap()));
+    assert_eq!(right, fs::read(models.join("manifest.json")).unwrap());
+    assert_eq!(b"graph-one".to_vec(), fs::read(models.join("text.fp16.onnx")).unwrap());
+    host.shutdown();
+}
+
+#[test]
 fn an_outdated_head_is_fetched_alone_and_the_graphs_stay() {
     let _why = br_testwhy::why!("R6 Embedding 1.2: a PC with Embedding 1.1 kept the old head for good, because the automatic fetch only looked for missing files, and a missing int8 build would have come along; only the manifest and the head are fetched, and the old ones stay in use offline");
     let dir = TempDir::new("fetch-head");
@@ -1745,7 +1791,7 @@ fn a_higher_filter_level_starts_only_when_its_model_is_there() {
     host.set_catalog_for_test(Some(make_test_catalog(&server.base_url(), vec![component])));
     get("nsfw-filter@strongest@fast").unwrap();
     assert_eq!(is(true, "strongest", "complete"), state());
-    get("nsfw-filter@fast").unwrap();
+    get("nsfw-filter@fast@strongest").unwrap();
     assert_eq!(is(true, "strongest", "complete"), state());
     host.shutdown();
 }
@@ -1873,6 +1919,63 @@ fn the_last_filter_choice_wins_over_a_level_download() {
     let res = pc.host.models_download("nsfw-filter@balanced@fast", &mut |_| {}, &CancelToken::none());
     assert!(matches!(res, Err(br_core::AgentError::Cancelled)), "{res:?}");
     assert_eq!("off", pc.chosen());
+    assert!(pc.server.requests().is_empty());
+    pc.host.shutdown();
+}
+
+#[test]
+fn a_cancelled_filter_download_does_not_come_back_by_itself() {
+    let _why = br_testwhy::why!("U6 review N1: after the user cancelled the filter model, the next refused check or worker start downloaded it again");
+    let dir = TempDir::new("filter-cancelled");
+    let pc = filter_pc(&dir, &["embeddinggemma-2"]);
+    let stop = CancelSource::new();
+    stop.cancel();
+    let _ = pc.host.models_download("nsfw-filter", &mut |_| {}, &stop.token());
+    pc.host.filter_model_lacking_for_test();
+    assert!(pc.host.fetch_nsfw_models());
+    assert!(!pc.filter_arrives(Duration::from_millis(1500)));
+    let list = pc.host.models_list().unwrap();
+    assert!(list.needed.iter().any(|n| n.id == "nsfw-filter"), "the notice still offers it");
+
+    pc.choose(true, "balanced");
+    assert!(pc.filter_arrives(Duration::from_secs(20)), "a new filter setting counts again");
+    pc.host.shutdown();
+}
+
+#[test]
+fn a_filter_model_no_longer_needed_leaves_the_notice() {
+    let _why = br_testwhy::why!("U6 review N2: when the search model could check images again, the filter model stayed listed as needed");
+    let dir = TempDir::new("filter-spare");
+    let pc = filter_pc(&dir, &["embeddinggemma-2"]);
+    let needed = || pc.host.models_list().unwrap().needed.iter().any(|n| n.id == "nsfw-filter");
+    let stop = CancelSource::new();
+    stop.cancel();
+    let _ = pc.host.models_download("nsfw-filter", &mut |_| {}, &stop.token());
+    pc.host.filter_model_lacking_for_test();
+    assert!(needed());
+    pc.host.filter_model_spare_for_test();
+    assert!(!needed());
+    assert_eq!("not-needed", pc.listed());
+
+    br_fetch::Selection::update(&pc.models, |s| {
+        s.removed_components.insert("nsfw-filter".to_string());
+    })
+    .unwrap();
+    pc.choose(true, "strongest");
+    pc.host.filter_model_spare_for_test();
+    assert!(needed(), "a level that uses the model keeps it");
+    pc.host.shutdown();
+}
+
+#[test]
+fn a_level_target_without_the_setting_it_was_chosen_at_is_refused() {
+    let _why = br_testwhy::why!("U6 review N4: such a target raised the level without a check against the last choice");
+    let dir = TempDir::new("filter-short-target");
+    let pc = filter_pc(&dir, &["embeddinggemma-2"]);
+    for target in ["nsfw-filter@strongest", "nsfw-filter@strongest@", "nsfw-filter@strongest@fast@fast"] {
+        assert!(pc.host.models_download(target, &mut |_| {}, &CancelToken::none()).is_err(), "{target}");
+    }
+    assert_eq!("fast", pc.chosen());
     assert!(pc.server.requests().is_empty());
     pc.host.shutdown();
 }
