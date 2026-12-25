@@ -59,6 +59,7 @@
  "Installs again and lets you choose the edition and the models. Your data and settings are kept.": "Повторная установка с выбором версии (полная или Lite) и моделей. Данные и параметры сохранятся.",
  "Instant replay": "Мгновенный повтор",
  "Keep my data and models (they stay in {0} for a later install)": "Оставить мои данные и модели (они останутся в {0} для будущей установки)",
+ "Keep my data and models for a later install (data in {0}, models in {1})": "Оставить мои данные и модели для будущей установки (данные в {0}, модели в {1})",
  "Keeps your data, settings and models.": "Данные, параметры и модели сохранятся.",
  "Language": "Язык",
  "Let Claude, Cursor and other AI tools search your history through MCP, only when you allow it. Off until you turn it on.": "Claude, Cursor и другие ИИ-инструменты смогут искать в вашей истории через MCP, только с вашего разрешения. Выключено, пока вы не включите.",

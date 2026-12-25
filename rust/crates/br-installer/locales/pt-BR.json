@@ -59,6 +59,7 @@
  "Installs again and lets you choose the edition and the models. Your data and settings are kept.": "Instala de novo e permite escolher a edição e os modelos. Seus dados e configurações são mantidos.",
  "Instant replay": "Replay instantâneo",
  "Keep my data and models (they stay in {0} for a later install)": "Manter meus dados e modelos (ficam em {0} para uma instalação futura)",
+ "Keep my data and models for a later install (data in {0}, models in {1})": "Manter meus dados e modelos para uma instalação futura (dados em {0}, modelos em {1})",
  "Keeps your data, settings and models.": "Mantém seus dados, configurações e modelos.",
  "Language": "Idioma",
  "Let Claude, Cursor and other AI tools search your history through MCP, only when you allow it. Off until you turn it on.": "Deixe Claude, Cursor e outras ferramentas de IA pesquisarem seu histórico via MCP, só quando você permitir. Desligado até você ligar.",

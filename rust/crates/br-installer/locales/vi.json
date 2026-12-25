@@ -59,6 +59,7 @@
  "Installs again and lets you choose the edition and the models. Your data and settings are kept.": "Cài lại và cho bạn chọn phiên bản (đầy đủ hoặc Lite) và mô hình. Dữ liệu và cài đặt được giữ lại.",
  "Instant replay": "Phát lại tức thì",
  "Keep my data and models (they stay in {0} for a later install)": "Giữ dữ liệu và mô hình của tôi (vẫn nằm trong {0} cho lần cài sau)",
+ "Keep my data and models for a later install (data in {0}, models in {1})": "Giữ dữ liệu và mô hình của tôi cho lần cài sau (dữ liệu trong {0}, mô hình trong {1})",
  "Keeps your data, settings and models.": "Giữ lại dữ liệu, cài đặt và mô hình của bạn.",
  "Language": "Ngôn ngữ",
  "Let Claude, Cursor and other AI tools search your history through MCP, only when you allow it. Off until you turn it on.": "Cho Claude, Cursor và công cụ AI khác tìm trong lịch sử của bạn qua MCP, chỉ khi bạn cho phép. Tắt cho đến khi bạn bật.",

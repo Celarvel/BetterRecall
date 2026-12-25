@@ -59,6 +59,7 @@
  "Installs again and lets you choose the edition and the models. Your data and settings are kept.": "다시 설치하면서 에디션과 모델을 선택할 수 있습니다. 데이터와 설정은 유지됩니다.",
  "Instant replay": "인스턴트 리플레이",
  "Keep my data and models (they stay in {0} for a later install)": "내 데이터와 모델 유지(나중에 다시 설치할 때 쓸 수 있도록 {0}에 남겨 둠)",
+ "Keep my data and models for a later install (data in {0}, models in {1})": "나중에 다시 설치할 때 쓸 수 있도록 내 데이터와 모델 유지(데이터는 {0}, 모델은 {1})",
  "Keeps your data, settings and models.": "데이터, 설정, 모델이 그대로 유지됩니다.",
  "Language": "언어",
  "Let Claude, Cursor and other AI tools search your history through MCP, only when you allow it. Off until you turn it on.": "허용한 경우에만 Claude, Cursor 등의 AI 도구가 MCP를 통해 기록을 검색할 수 있습니다. 직접 켜기 전까지는 꺼져 있습니다.",

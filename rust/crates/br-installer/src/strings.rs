@@ -414,11 +414,17 @@ fn format_size(bytes: u64) -> String {
     }
 }
 
-pub fn uninstall_keep_label(home: &Path) -> String {
-    tf(
-        "Keep my data and models (they stay in {0} for a later install)",
-        &[&home.display()],
-    )
+pub fn uninstall_keep_label(home: &Path, models_elsewhere: Option<&Path>) -> String {
+    match models_elsewhere {
+        Some(models) => tf(
+            "Keep my data and models for a later install (data in {0}, models in {1})",
+            &[&home.display(), &models.display()],
+        ),
+        None => tf(
+            "Keep my data and models (they stay in {0} for a later install)",
+            &[&home.display()],
+        ),
+    }
 }
 
 pub fn finish_installed(version: &str) -> String {
