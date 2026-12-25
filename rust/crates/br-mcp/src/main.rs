@@ -5,6 +5,7 @@
 
 use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use br_contracts::{DataPaths, InstallLayout, PipeNames};
 use br_core::win32;
@@ -52,16 +53,18 @@ fn run_server(exe_dir: &Path) -> i32 {
             let _ = writeln!(out, "{line}").and_then(|()| out.flush());
         });
     }
-    let pipe_ref = &pipe;
-    let mut server = McpServer::new(|line| pipe_ref.call(line));
+    let pipe = Arc::new(pipe);
+    let mut server = McpServer::new(|line| pipe.call(line));
+    let beside = Arc::clone(&pipe);
 
     let stdin = BufReader::new(io::stdin());
-    let mut stdout = io::stdout().lock();
+    // LOCK: not locked for the whole run, because the threads of the calls write their started note to it.
+    let mut stdout = io::stdout();
     let opts = HostOptions {
         on_client_gone: Some(|| std::process::exit(0)),
         ..HostOptions::default()
     };
-    McpHost::run(stdin, &mut stdout, &mut server, &pipe, opts)
+    McpHost::run_with(stdin, &mut stdout, &mut server, &*pipe, opts, Some(Arc::new(move |key, line| beside.call_beside(key, line))))
 }
 
 fn run_relay_role(exe_dir: &Path) -> i32 {

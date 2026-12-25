@@ -3,6 +3,8 @@
 
 //! Owner-drawn Fluent Setup wizard window (plan 0.7.0 section 1).
 
+mod access;
+
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -18,7 +20,7 @@ use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, 
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
     EndPaint, GetMonitorInfoW, HBRUSH, HMONITOR, InvalidateRect, MONITOR_DEFAULTTOPRIMARY,
-    MONITORINFO, MonitorFromPoint, PAINTSTRUCT, UpdateWindow,
+    MONITORINFO, MonitorFromPoint, MonitorFromRect, MonitorFromWindow, PAINTSTRUCT, UpdateWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -37,9 +39,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, RegisterClassExW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
     SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetCursor, SetTimer,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WHEEL_DELTA, WINDOW_EX_STYLE,
-    WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_GETMINMAXINFO, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCCREATE, WM_PAINT, WM_SETCURSOR, WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WM_THEMECHANGED,
+    WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE,
+    WM_GETMINMAXINFO, WM_GETOBJECT, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCCREATE, WM_PAINT, WM_SETCURSOR, WM_SETFOCUS, WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WM_SYSKEYDOWN, WM_THEMECHANGED,
     WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{PCWSTR, w};
@@ -63,6 +65,7 @@ use crate::log::log_line;
 use crate::payload::read_license_text;
 use crate::progress::{CancelGate, Press, Progress, Step};
 use crate::strings;
+use access::{Access, Item, Speech, TextKey};
 use crate::wizard::fluent::{
     self, Canvas, Fonts, ImageOp, Palette, Painter, RectF, Rgb, TextOp, ThemeKind,
 };
@@ -81,6 +84,7 @@ const WM_APP_STEP: u32 = WM_APP + 1;
 const WM_APP_BYTES: u32 = WM_APP + 2;
 const WM_APP_DONE: u32 = WM_APP + 3;
 const WM_APP_CHECKED: u32 = WM_APP + 4;
+const CLASS_NAME: PCWSTR = w!("BetterRecallSetupFluent");
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 
 const TOUR_TIMER: usize = 0x7001;
@@ -165,6 +169,20 @@ struct Scene {
     controls: Vec<ControlBox>,
     scroll: Option<ScrollLayout>,
     tour_image: Option<RectF>,
+    listening: bool,
+    items: Vec<Item>,
+}
+
+impl Scene {
+    fn say(&mut self, item: impl FnOnce() -> Item) {
+        if self.listening {
+            self.items.push(item());
+        }
+    }
+
+    fn say_text(&mut self, key: TextKey, rect: RectF, text: &str, speech: Speech) {
+        self.say(|| Item::Text { key, rect, text: t(text).to_string(), speech });
+    }
 }
 
 struct WrappedCache {
@@ -291,6 +309,7 @@ struct FluentApp {
     cancel_pending: bool,
 
     dpi: u32,
+    text_scale: f32,
     palette: Palette,
     reduced_motion: bool,
     fonts: Option<Fonts>,
@@ -305,6 +324,7 @@ struct FluentApp {
     focus: Option<ControlId>,
     show_focus: bool,
     tracking_mouse: bool,
+    access: Access,
 }
 
 impl FluentApp {
@@ -313,7 +333,7 @@ impl FluentApp {
     }
 
     fn scale(&self) -> f32 {
-        self.dpi as f32 / 96.0
+        self.dpi as f32 / 96.0 * self.text_scale
     }
 
     fn px(&self, dip: f32) -> f32 {
@@ -340,6 +360,35 @@ impl FluentApp {
             tour.state.still = self.reduced_motion;
         }
         self.wrapped = None;
+    }
+
+    fn refresh_text_scale(&mut self) {
+        let before = self.text_scale;
+        if self.hwnd.0.is_null() {
+            return;
+        }
+        // SAFETY: self.hwnd is the live Setup window; the call only looks up its monitor.
+        let room = work_area(unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTOPRIMARY) });
+        let now = wanted_text_scale(self.dpi, room);
+        if now == before {
+            return;
+        }
+        self.text_scale = now;
+        self.rebuild_fonts();
+        let mut rc = RECT {
+            left: 0,
+            top: 0,
+            right: self.px(BASE_W_DIP).round() as i32,
+            bottom: self.px(BASE_H_DIP).round() as i32,
+        };
+        let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
+        // SAFETY: rc is a live stack RECT and self.hwnd is the live Setup window on its own thread.
+        unsafe {
+            let _ = AdjustWindowRectExForDpi(&mut rc, style, false, WINDOW_EX_STYLE(0), self.dpi);
+            let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+            let (x, y) = centered_in(room, w, h);
+            let _ = SetWindowPos(self.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
     }
 
     fn buttons(&self) -> WizardButtons {
@@ -384,6 +433,11 @@ impl FluentApp {
     }
 
     fn invalidate(&self) {
+        self.access.changed();
+        self.repaint();
+    }
+
+    fn repaint(&self) {
         if !self.hwnd.0.is_null() {
             // SAFETY: self.hwnd is the live Setup window owned by this UI thread.
             unsafe {
@@ -1366,7 +1420,10 @@ impl FluentApp {
     }
 
     fn build_scene(&mut self, w: i32, h: i32, painter: &mut Painter) -> Scene {
-        let mut scene = Scene::default();
+        let mut scene = Scene {
+            listening: self.access.active(),
+            ..Scene::default()
+        };
         let s = self.scale();
         let p = self.palette.clone();
         let fonts = self.fonts.as_ref().expect("fonts initialized");
@@ -1387,7 +1444,9 @@ impl FluentApp {
         let dc = fluent::measure_dc();
         let step_w = (measure_width(dc, f_caption, &step_label) as f32 + 4.0).min(fw * 0.35);
         let title_w = (fw - pad * 2.0 - step_w - self.px(12.0)).max(1.0);
-        let title_rc = RectF::new(pad, self.px(18.0), title_w, self.px(34.0)).to_rect();
+        let title_box = RectF::new(pad, self.px(18.0), title_w, self.px(34.0));
+        let title_rc = title_box.to_rect();
+        scene.say_text(TextKey::Title, title_box, self.header_text(), Speech::Quiet);
         painter.text(TextOp {
             font: f_subtitle,
             text: wide(self.header_text()),
@@ -1397,7 +1456,9 @@ impl FluentApp {
             clip: None,
             single: false,
         });
-        let step_rc = RectF::new(fw - pad - step_w, self.px(24.0), step_w, self.px(22.0)).to_rect();
+        let step_box = RectF::new(fw - pad - step_w, self.px(24.0), step_w, self.px(22.0));
+        let step_rc = step_box.to_rect();
+        scene.say_text(TextKey::Step, step_box, &step_label, Speech::Quiet);
         painter.text(TextOp {
             font: f_caption,
             text: wide(&step_label),
@@ -1555,6 +1616,7 @@ impl FluentApp {
             clip: None,
             single: false,
         });
+        scene.say_text(TextKey::Intro, RectF::new(x, y, w, lh), strings::LANGUAGE_LABEL, Speech::Quiet);
         y += lh + self.px(8.0);
 
         let id = ControlId::LangBox;
@@ -1577,7 +1639,7 @@ impl FluentApp {
             font: f_body,
             text: fluent::wide(LANGUAGES[lang::current()].1),
             rect: RectF::new(x + self.px(12.0), y, rect.w - self.px(12.0) - arrow_w, rect.h).to_rect(),
-            color: p.text,
+            color: p.control_text,
             flags: DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             clip: None,
             single: false,
@@ -1586,7 +1648,7 @@ impl FluentApp {
             font: f_icons,
             text: fluent::wide("\u{E70D}"),
             rect: RectF::new(rect.x + rect.w - arrow_w, y, arrow_w, rect.h).to_rect(),
-            color: p.text2,
+            color: if p.kind == ThemeKind::HighContrast { p.control_text } else { p.text2 },
             flags: DT_CENTER | DT_VCENTER | DT_SINGLELINE,
             clip: None,
             single: false,
@@ -1596,9 +1658,11 @@ impl FluentApp {
             rect,
             enabled: true,
         });
+        scene.say(|| Item::Languages { rect, name: t(strings::LANGUAGE_LABEL).to_string() });
         y += rect.h + self.px(12.0);
 
         let nh = measure_height(dc, f_caption, strings::LANGUAGE_NOTE, width) as f32;
+        scene.say_text(TextKey::Note, RectF::new(x, y, w, nh), strings::LANGUAGE_NOTE, Speech::WithPage);
         painter.text(TextOp {
             font: f_caption,
             text: wide(strings::LANGUAGE_NOTE),
@@ -1672,6 +1736,7 @@ impl FluentApp {
                 rect: row,
                 enabled: true,
             });
+            scene.say(|| Item::Language { index: i as u8, rect: row });
         }
     }
 
@@ -1683,6 +1748,7 @@ impl FluentApp {
         y: f32,
         w: f32,
         text: &str,
+        scene: &mut Scene,
         painter: &mut Painter,
         p: &Palette,
         font: windows::Win32::Graphics::Gdi::HFONT,
@@ -1690,6 +1756,7 @@ impl FluentApp {
         let inner_w = (w - self.px(28.0)).max(1.0);
         let th = measure_height(dc, font, text, inner_w.round() as i32) as f32;
         let card = RectF::new(x, y, w, th + self.px(20.0));
+        scene.say_text(TextKey::Intro, card, text, Speech::WithPage);
         painter.fill(card, self.px(CARD_RADIUS_DIP), p.card);
         painter.stroke(card, self.px(CARD_RADIUS_DIP), 1.0, p.card_stroke);
         painter.text(TextOp {
@@ -1721,10 +1788,10 @@ impl FluentApp {
         let mut y = top;
         if let Some(version) = &self.installed_version {
             let text = strings::choose_installed(version, &self.ctx.install_dir);
-            y = self.draw_text_card(dc, x, y, w, &text, painter, p, f_body);
+            y = self.draw_text_card(dc, x, y, w, &text, scene, painter, p, f_body);
         } else if self.model.data_only {
             let text = strings::choose_data_only(&self.ctx.home);
-            y = self.draw_text_card(dc, x, y, w, &text, painter, p, f_body);
+            y = self.draw_text_card(dc, x, y, w, &text, scene, painter, p, f_body);
         }
         let (full, full_desc, remove, remove_desc) = if self.model.data_only {
             (
@@ -1796,6 +1863,7 @@ impl FluentApp {
             clip: None,
             single: false,
         });
+        scene.say_text(TextKey::Intro, RectF::new(x, y, w, welcome_h), strings::LICENCE_WELCOME, Speech::WithPage);
         y += welcome_h + self.px(12.0);
 
         let third_h =
@@ -1827,6 +1895,7 @@ impl FluentApp {
             single: false,
         });
 
+        scene.say_text(TextKey::Note, RectF::new(x, third_y, w, third_h), strings::LICENCE_THIRD_PARTY, Speech::WithPage);
         let check_y = third_y + third_h + self.px(10.0);
         self.draw_checkbox(
             dc,
@@ -1906,6 +1975,7 @@ impl FluentApp {
         if !note.is_empty() {
             y += self.px(10.0);
             let nh = measure_height(dc, f_caption, &note, w.round() as i32) as f32;
+            scene.say_text(TextKey::Note, RectF::new(x, y, w, nh), &note, Speech::WithPage);
             painter.text(TextOp {
                 font: f_caption,
                 text: wide(&note),
@@ -2027,6 +2097,12 @@ impl FluentApp {
 
         let note = self.models_note();
         let nh = measure_height(dc, f_caption, &note, w.round() as i32) as f32;
+        let speech = if self.model.action == Action::Modify {
+            Speech::Change
+        } else {
+            Speech::WithPage
+        };
+        scene.say_text(TextKey::Note, RectF::new(x, y, w, nh), &note, speech);
         painter.text(TextOp {
             font: f_caption,
             text: wide(&note),
@@ -2119,6 +2195,13 @@ impl FluentApp {
                 clip: None,
                 single: false,
             });
+            let key = [TextKey::Row0, TextKey::Row1, TextKey::Row2][i];
+            scene.say(|| Item::Text {
+                key,
+                rect: RectF::new(inner_x, ry, inner_w, *rh),
+                text: format!("{} {value}", t(label)),
+                speech: Speech::WithPage,
+            });
             ry += *rh;
         }
         y += card.h + self.px(14.0);
@@ -2134,6 +2217,7 @@ impl FluentApp {
             clip: None,
             single: false,
         });
+        scene.say_text(TextKey::Status, RectF::new(x, y, w, sh), &summary, Speech::Change);
         y += sh + self.px(14.0);
 
         self.draw_checkbox(
@@ -2243,6 +2327,7 @@ impl FluentApp {
                 clip: None,
                 single: false,
             });
+            scene.say_text(TextKey::Warning, card, warn, Speech::Change);
             y += card.h + self.px(12.0);
             self.draw_checkbox(
                 dc,
@@ -2291,12 +2376,17 @@ impl FluentApp {
             clip: None,
             single: false,
         });
+        scene.say_text(TextKey::Status, RectF::new(x, y, w, sh), status, Speech::Change);
         y += sh + self.px(12.0);
 
         let bar_h = self.px(6.0).max(4.0);
         let track = RectF::new(x, y, w, bar_h);
         let radius = bar_h / 2.0;
         painter.fill(track, radius, p.control_stroke_bottom);
+        scene.say(|| Item::Progress {
+            rect: track,
+            percent: (!self.progress_marquee).then_some(self.progress_pos.min(1000) / 10),
+        });
         if self.progress_marquee {
             let seg_w = w * 0.28;
             let phase = if self.reduced_motion {
@@ -2328,6 +2418,7 @@ impl FluentApp {
 
         let detail_h = self.px(18.0);
         if !self.progress_detail.is_empty() {
+            scene.say_text(TextKey::Detail, RectF::new(x, y, w, detail_h), &self.progress_detail, Speech::Quiet);
             painter.text(TextOp {
                 font: f_caption,
                 text: wide(&self.progress_detail),
@@ -2373,11 +2464,14 @@ impl FluentApp {
                 clip: None,
                 single: false,
             });
+            scene.say_text(TextKey::SlideTitle, RectF::new(tx, y + pad_in, tw, th), &slide.title, Speech::Quiet);
             let counter = tour.counter();
             let ch = self.px(18.0);
             let cy = y + avail_h - pad_in - ch;
             let body_y = y + pad_in + th + self.px(8.0);
             let body_h = (cy - self.px(6.0) - body_y).max(1.0);
+            scene.say_text(TextKey::SlideText, RectF::new(tx, body_y, tw, body_h), &slide.text, Speech::Quiet);
+            scene.say_text(TextKey::SlideCounter, RectF::new(tx, cy, tw, ch), &counter, Speech::Quiet);
             painter.text(TextOp {
                 font: f_caption,
                 text: wide(&slide.text),
@@ -2418,7 +2512,10 @@ impl FluentApp {
         let Some(msg) = self.finish_message.clone() else {
             return;
         };
-        let (glyph, circle_bg, glyph_fg) = if msg.header == strings::FINISH_HEADER_ERROR {
+        let failed = msg.header == strings::FINISH_HEADER_ERROR;
+        let (glyph, circle_bg, glyph_fg) = if failed && p.kind == ThemeKind::HighContrast {
+            ("\u{E711}", p.text, p.bg)
+        } else if failed {
             ("\u{E711}", Rgb::hex(0xc42b1c), Rgb::hex(0xffffff))
         } else if msg.header == strings::FINISH_HEADER_CANCELLED {
             ("\u{E7BA}", p.caution_bg, p.text)
@@ -2460,6 +2557,12 @@ impl FluentApp {
             single: false,
         });
 
+        scene.say_text(
+            TextKey::Status,
+            card,
+            &msg.summary,
+            if failed { Speech::Alert } else { Speech::Change },
+        );
         let y = top + card_h + self.px(14.0);
         if !msg.detail.is_empty() {
             let avail_h = (bottom - self.px(14.0) - y).max(self.px(48.0));
@@ -2476,6 +2579,7 @@ impl FluentApp {
                     f_caption,
                 );
             } else {
+                scene.say_text(TextKey::Detail, RectF::new(x, y, w, needed), &msg.detail, Speech::Change);
                 painter.text(TextOp {
                     font: f_body,
                     text: wide(&msg.detail),
@@ -2592,7 +2696,7 @@ impl FluentApp {
             } else {
                 p.control
             };
-            let text = if enabled { p.text } else { p.text_disabled };
+            let text = if enabled { p.control_text } else { p.text_disabled };
             (bg, text, p.control_stroke_bottom)
         };
         painter.fill(rect, r, fill);
@@ -2618,6 +2722,7 @@ impl FluentApp {
             rect,
             enabled,
         });
+        scene.say(|| Item::Button { id, rect, name: t(label).to_string(), enabled });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2732,6 +2837,14 @@ impl FluentApp {
             rect: card,
             enabled,
         });
+        scene.say(|| Item::Radio {
+            id,
+            rect: card,
+            name: t(title).to_string(),
+            desc: t(desc).to_string(),
+            checked,
+            enabled,
+        });
         y + h
     }
 
@@ -2820,6 +2933,7 @@ impl FluentApp {
             rect,
             enabled,
         });
+        scene.say(|| Item::Check { id, rect, name: t(label).to_string(), checked, enabled });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2961,6 +3075,21 @@ impl FluentApp {
             id,
             rect: card,
             enabled: true,
+        });
+        let name = match page {
+            PageId::Licence => strings::LICENCE_HEADER,
+            PageId::SystemCheck => strings::SYSCHECK_HEADER,
+            _ => self.header_text(),
+        };
+        scene.say(|| Item::Document {
+            id,
+            rect: card,
+            view: RectF::new(view_x, view_y, view_w, view_h),
+            track,
+            name: t(name).to_string(),
+            text: t(text).to_string(),
+            max_scroll,
+            spoken: page != PageId::Licence,
         });
     }
 
@@ -3151,6 +3280,7 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         tour_timer_on: false,
         cancel_pending: false,
         dpi: 96,
+        text_scale: 1.0,
         palette,
         reduced_motion,
         fonts: None,
@@ -3164,38 +3294,20 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         focus: None,
         show_focus: false,
         tracking_mouse: false,
+        access: Access::default(),
     });
     app.focus = app.default_focus();
 
-    // SAFETY: passing None returns the current module handle.
-    let hinstance = match unsafe { GetModuleHandleW(None) } {
-        Ok(m) => HINSTANCE::from(m),
-        Err(_) => return exit_code::OTHER,
+    let Some(hinstance) = register_class() else {
+        return exit_code::OTHER;
     };
-
-    let class_name = w!("BetterRecallSetupFluent");
-    // SAFETY: static system cursor identifier; failure falls back to default cursor handle.
-    let cursor: HCURSOR = unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default();
-    let wc = WNDCLASSEXW {
-        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-        style: CS_HREDRAW | CS_VREDRAW,
-        lpfnWndProc: Some(wnd_proc),
-        hInstance: hinstance,
-        hCursor: cursor,
-        hbrBackground: HBRUSH::default(),
-        lpszClassName: class_name,
-        ..Default::default()
-    };
-    // SAFETY: wc is initialized with valid size, static class name, and live wnd_proc.
-    unsafe {
-        let _ = RegisterClassExW(&wc);
-    }
 
     // SAFETY: GetDpiForSystem queries the primary system DPI without preconditions.
     let sys_dpi = unsafe { GetDpiForSystem() }.max(96);
     let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
     let title_w = to_wide_nul(strings::window_title());
-    let scale = sys_dpi as f32 / 96.0;
+    app.text_scale = wanted_text_scale(sys_dpi, work_area(cursor_monitor()));
+    let scale = sys_dpi as f32 / 96.0 * app.text_scale;
     let mut rc = RECT {
         left: 0,
         top: 0,
@@ -3208,11 +3320,11 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
     let (x, y) = centered_origin(win_w, win_h);
 
     let app_ptr = (&mut *app as *mut FluentApp) as *const c_void;
-    // SAFETY: class_name, title_w, hinstance, and boxed app stay alive for the entire window lifetime and message loop.
+    // SAFETY: CLASS_NAME, title_w, hinstance, and boxed app stay alive for the entire window lifetime and message loop.
     let Ok(hwnd) = (unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            class_name,
+            CLASS_NAME,
             PCWSTR(title_w.as_ptr()),
             style,
             x,
@@ -3228,16 +3340,20 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         return exit_code::OTHER;
     };
     app.hwnd = hwnd;
+    app.access.connect(hwnd);
 
     // SAFETY: GetDpiForWindow returns the monitor DPI of the newly created window.
     let actual_dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
     app.dpi = actual_dpi;
+    if actual_dpi != sys_dpi {
+        app.text_scale = wanted_text_scale(actual_dpi, work_area(cursor_monitor()));
+    }
     app.rebuild_fonts();
     set_window_icons(hwnd, hinstance, actual_dpi);
     fluent::apply_window(hwnd, &app.palette, app.windows_build);
 
     if actual_dpi != sys_dpi {
-        let s2 = actual_dpi as f32 / 96.0;
+        let s2 = app.scale();
         let mut r2 = RECT {
             left: 0,
             top: 0,
@@ -3283,23 +3399,85 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
 }
 
 fn centered_origin(w: i32, h: i32) -> (i32, i32) {
+    centered_in(work_area(cursor_monitor()), w, h)
+}
+
+fn centered_in(room: Option<RECT>, w: i32, h: i32) -> (i32, i32) {
+    let Some(wa) = room else {
+        return (100, 100);
+    };
+    let x = wa.left + ((wa.right - wa.left) - w) / 2;
+    let y = wa.top + ((wa.bottom - wa.top) - h) / 2;
+    (x.max(wa.left), y.max(wa.top))
+}
+
+fn register_class() -> Option<HINSTANCE> {
+    // SAFETY: passing None returns the current module handle.
+    let hinstance = match unsafe { GetModuleHandleW(None) } {
+        Ok(m) => HINSTANCE::from(m),
+        Err(_) => return None,
+    };
+
+    // SAFETY: static system cursor identifier; failure falls back to default cursor handle.
+    let cursor: HCURSOR = unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default();
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(wnd_proc),
+        hInstance: hinstance,
+        hCursor: cursor,
+        hbrBackground: HBRUSH::default(),
+        lpszClassName: CLASS_NAME,
+        ..Default::default()
+    };
+    // SAFETY: wc is initialized with valid size, static class name, and live wnd_proc.
+    unsafe {
+        let _ = RegisterClassExW(&wc);
+    }
+    Some(hinstance)
+}
+
+fn cursor_monitor() -> HMONITOR {
     let mut pt = POINT::default();
     // SAFETY: pt is a valid stack POINT populated with the cursor position.
     let _ = unsafe { GetCursorPos(&mut pt) };
     // SAFETY: MonitorFromPoint always returns a valid HMONITOR with MONITOR_DEFAULTTOPRIMARY.
-    let mon: HMONITOR = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY) };
+    unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY) }
+}
+
+fn work_area(mon: HMONITOR) -> Option<RECT> {
     let mut mi = MONITORINFO {
         cbSize: std::mem::size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
     // SAFETY: mi.cbSize matches sizeof(MONITORINFO) and mon is valid.
-    if unsafe { GetMonitorInfoW(mon, &mut mi) }.as_bool() {
-        let wa = mi.rcWork;
-        let x = wa.left + ((wa.right - wa.left) - w) / 2;
-        let y = wa.top + ((wa.bottom - wa.top) - h) / 2;
-        return (x.max(wa.left), y.max(wa.top));
-    }
-    (100, 100)
+    let ok = unsafe { GetMonitorInfoW(mon, &mut mi) }.as_bool();
+    ok.then_some(mi.rcWork)
+}
+
+fn resized(size: (i32, i32), factor: f32) -> (i32, i32) {
+    let of = |v: i32| (v as f32 * factor).round() as i32;
+    (of(size.0), of(size.1))
+}
+
+fn wanted_text_scale(dpi: u32, room: Option<RECT>) -> f32 {
+    let wanted = fluent::text_scale();
+    let Some(room) = room else {
+        return wanted;
+    };
+    let mut frame = RECT::default();
+    let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
+    // SAFETY: frame is a live stack RECT; the call only adds the frame of this window style to it.
+    let _ = unsafe { AdjustWindowRectExForDpi(&mut frame, style, false, WINDOW_EX_STYLE(0), dpi) };
+    let s = dpi as f32 / 96.0;
+    fluent::fit_text_scale(
+        wanted,
+        (BASE_W_DIP * s, BASE_H_DIP * s),
+        (
+            room.right - room.left - (frame.right - frame.left),
+            room.bottom - room.top - (frame.bottom - frame.top),
+        ),
+    )
 }
 
 fn set_window_icons(hwnd: HWND, hinstance: HINSTANCE, dpi: u32) {
@@ -3366,6 +3544,23 @@ unsafe extern "system" fn wnd_proc(
             }
         }
     }
+    match msg {
+        WM_GETOBJECT => {
+            if let Some(answer) = access::get_object(hwnd, wparam, lparam) {
+                return answer;
+            }
+        }
+        WM_SETFOCUS => access::window_focus(hwnd, true),
+        WM_KILLFOCUS => access::window_focus(hwnd, false),
+        _ => {}
+    }
+    access::enter();
+    let answer = handle_message(hwnd, msg, wparam, lparam);
+    access::leave(hwnd);
+    answer
+}
+
+fn handle_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // SAFETY: app_from returns None before WM_NCCREATE and a valid mutable reference while the window lives.
     let Some(app) = (unsafe { app_from(hwnd) }) else {
         // SAFETY: forwards messages arriving before GWLP_USERDATA is initialized.
@@ -3404,10 +3599,13 @@ unsafe extern "system" fn wnd_proc(
                 let _ = unsafe {
                     AdjustWindowRectExForDpi(&mut rc, style, false, WINDOW_EX_STYLE(0), app.dpi)
                 };
+                // SAFETY: hwnd is the live Setup window; the call only looks up its monitor.
+                let room = work_area(unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY) });
+                let (w, h) = room.map_or((i32::MAX, i32::MAX), |r| (r.right - r.left, r.bottom - r.top));
                 // SAFETY: mmi points to a valid MINMAXINFO struct provided by Win32 for WM_GETMINMAXINFO.
                 unsafe {
-                    (*mmi).ptMinTrackSize.x = rc.right - rc.left;
-                    (*mmi).ptMinTrackSize.y = rc.bottom - rc.top;
+                    (*mmi).ptMinTrackSize.x = (rc.right - rc.left).min(w);
+                    (*mmi).ptMinTrackSize.y = (rc.bottom - rc.top).min(h);
                 }
             }
             LRESULT(0)
@@ -3415,12 +3613,19 @@ unsafe extern "system" fn wnd_proc(
         WM_DPICHANGED => {
             let new_dpi = u32::from(loword(wparam.0)).max(96);
             app.dpi = new_dpi;
+            let suggested = lparam.0 as *const RECT;
+            // SAFETY: Win32 passes a valid suggested window RECT in lparam for WM_DPICHANGED.
+            let suggested = (!suggested.is_null()).then(|| unsafe { *suggested });
+            let before = app.text_scale;
+            if let Some(r) = suggested {
+                // SAFETY: r is a live stack RECT; the call only looks up its monitor.
+                let room = work_area(unsafe { MonitorFromRect(&r, MONITOR_DEFAULTTOPRIMARY) });
+                app.text_scale = wanted_text_scale(new_dpi, room);
+            }
             app.rebuild_fonts();
             app.canvas = None;
-            let suggested = lparam.0 as *const RECT;
-            if !suggested.is_null() {
-                // SAFETY: Win32 passes a valid suggested window RECT in lparam for WM_DPICHANGED.
-                let r = unsafe { *suggested };
+            if let Some(r) = suggested {
+                let (w, h) = resized((r.right - r.left, r.bottom - r.top), app.text_scale / before);
                 // SAFETY: hwnd is live and resized per WM_DPICHANGED suggestion.
                 unsafe {
                     let _ = SetWindowPos(
@@ -3428,8 +3633,8 @@ unsafe extern "system" fn wnd_proc(
                         None,
                         r.left,
                         r.top,
-                        r.right - r.left,
-                        r.bottom - r.top,
+                        w,
+                        h,
                         SWP_NOZORDER | SWP_NOACTIVATE,
                     );
                 }
@@ -3437,8 +3642,14 @@ unsafe extern "system" fn wnd_proc(
             app.invalidate();
             LRESULT(0)
         }
+        WM_EXITSIZEMOVE => {
+            app.refresh_text_scale();
+            app.invalidate();
+            LRESULT(0)
+        }
         WM_SETTINGCHANGE | WM_THEMECHANGED => {
             app.refresh_theme();
+            app.refresh_text_scale();
             app.invalidate();
             LRESULT(0)
         }
@@ -3515,18 +3726,34 @@ unsafe extern "system" fn wnd_proc(
             app.on_key(loword(wparam.0));
             LRESULT(0)
         }
+        WM_SYSKEYDOWN
+            if loword(wparam.0) == VK_DOWN.0
+                && (app.lang_open || app.focus == Some(ControlId::LangBox)) =>
+        {
+            if app.lang_open {
+                app.close_languages();
+            } else {
+                app.open_languages();
+            }
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == MARQUEE_TIMER => {
             if app.progress_marquee && !app.reduced_motion {
                 app.marquee_phase = (app.marquee_phase + 0.022) % 1.0;
-                app.invalidate();
+                app.repaint();
             }
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == TOUR_TIMER => {
-            if let Some(tour) = app.tour.as_mut()
-                && tour.on_timer()
-            {
-                app.invalidate();
+            if let Some(tour) = app.tour.as_mut() {
+                let shown = tour.counter();
+                if tour.on_timer() {
+                    let turned = tour.counter() != shown;
+                    app.repaint();
+                    if turned {
+                        app.access.changed();
+                    }
+                }
             }
             LRESULT(0)
         }
@@ -3542,6 +3769,10 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_APP_CHECKED => {
             app.invalidate();
+            LRESULT(0)
+        }
+        access::WM_APP_ACCESS => {
+            app.run_access_requests();
             LRESULT(0)
         }
         WM_APP_DONE => {
@@ -3564,6 +3795,7 @@ unsafe extern "system" fn wnd_proc(
         WM_DESTROY => {
             app.stop_marquee_timer();
             app.stop_tour_timer();
+            access::disconnect(hwnd, app);
             // SAFETY: clears GWLP_USERDATA before quitting so late messages never dereference a dropped FluentApp.
             unsafe {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -3588,7 +3820,7 @@ fn loword(v: usize) -> u16 {
 mod tests {
     use super::*;
 
-    fn app(action: Action, page: PageId) -> FluentApp {
+    pub(super) fn app(action: Action, page: PageId) -> FluentApp {
         let model = WizardModel::new(WizardInit { action, ..Default::default() });
         let root = std::env::temp_dir().join("br-j6-scene");
         FluentApp {
@@ -3633,6 +3865,7 @@ mod tests {
             tour_timer_on: false,
             cancel_pending: false,
             dpi: 96,
+            text_scale: 1.0,
             palette: fluent::palette(ThemeKind::Light, None, false),
             reduced_motion: true,
             fonts: Some(Fonts::new(1.0, 26100)),
@@ -3646,6 +3879,7 @@ mod tests {
             focus: None,
             show_focus: false,
             tracking_mouse: false,
+            access: Access::default(),
         }
     }
 

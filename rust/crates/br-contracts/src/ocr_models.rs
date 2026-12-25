@@ -9,6 +9,9 @@ pub const FAKE_OCR_REV: &str = "fake";
 
 pub const UNREAD_OCR_REV: &str = "unread";
 
+// PRIVACY: a picture that came back from a file set aside before it was ever read; it is not shown until it is read and redacted.
+pub const HELD_OCR_REV: &str = "unread/held";
+
 pub fn unread_failed_rev(cur: &str) -> String {
     format!("{UNREAD_OCR_REV}/{cur}")
 }

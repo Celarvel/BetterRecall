@@ -27,7 +27,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO, NIIF_NOSOUND, NIM_ADD,
-    NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_BALLOONUSERCLICK, NIN_SELECT,
+    NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_BALLOONHIDE, NIN_BALLOONSHOW, NIN_BALLOONTIMEOUT, NIN_BALLOONUSERCLICK,
+    NIN_SELECT,
     NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -141,12 +142,13 @@ pub type HotkeyHandler = Arc<dyn Fn(&str) + Send + Sync>;
 pub type CommandHandler = Arc<dyn Fn(TrayCommand) + Send + Sync>;
 pub type SessionHandler = Arc<dyn Fn(i32) + Send + Sync>;
 pub type SimpleHandler = Arc<dyn Fn() + Send + Sync>;
+pub type ClickHandler = Arc<dyn Fn(&str) + Send + Sync>;
 pub type MenuStateProvider = Arc<dyn Fn() -> MenuStateSnapshot + Send + Sync>;
 
 struct WindowCallbacks {
     hotkey: Option<HotkeyHandler>,
     command: Option<CommandHandler>,
-    balloon_clicked: Option<SimpleHandler>,
+    balloon_clicked: Option<ClickHandler>,
     session_changed: Option<SessionHandler>,
     display_changed: Option<SimpleHandler>,
     end_session: Option<SimpleHandler>,
@@ -170,8 +172,61 @@ struct WindowInner {
     hotkey_names: Mutex<HashMap<i32, String>>,
     hotkey_repeat: Mutex<HotkeyRepeatFilter>,
     invokes: Mutex<VecDeque<InvokeFn>>,
+    click_pages: Mutex<ClickPages>,
     // LOCK: Always clone the callback Arc and drop callbacks before invoking so handlers can re-enter MessageWindow.
     callbacks: Mutex<WindowCallbacks>,
+}
+
+const HOME_PAGE: &str = "home";
+const SHOWN_WITHIN: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+pub struct ClickPages {
+    sent: VecDeque<(Instant, String)>,
+    shown: Option<String>,
+    newest: Option<String>,
+    free_since: Option<Instant>,
+}
+
+impl ClickPages {
+    pub fn sent(&mut self, now: Instant, page: &str) {
+        self.sent.push_back((now, page.to_string()));
+        self.newest = Some(page.to_string());
+    }
+
+    pub fn shown(&mut self, now: Instant) {
+        if self.shown.is_some() {
+            self.free_since = Some(now);
+        }
+        let free = self.free_since;
+        let missed = |at: Instant| now.saturating_duration_since(free.map_or(at, |f| f.max(at))) > SHOWN_WITHIN;
+        while self.sent.len() > 1 && self.sent.front().is_some_and(|(at, _)| missed(*at)) {
+            self.sent.pop_front();
+        }
+        self.shown = self.sent.pop_front().map(|(_, page)| page);
+    }
+
+    pub fn gone(&mut self, now: Instant) {
+        self.shown = None;
+        self.free_since = Some(now);
+    }
+
+    pub fn clicked(&mut self, now: Instant) -> String {
+        let page = match self.shown.take() {
+            Some(page) => {
+                self.free_since = Some(now);
+                if self.newest.as_ref() == Some(&page) {
+                    self.newest = None;
+                }
+                page
+            }
+            None => self.newest.take().unwrap_or_else(|| HOME_PAGE.to_string()),
+        };
+        if self.newest.is_none() {
+            self.sent.clear();
+        }
+        page
+    }
 }
 
 pub const HOTKEY_REPEAT_MS: u64 = 400;
@@ -230,6 +285,7 @@ impl MessageWindow {
             hotkey_names: Mutex::new(HashMap::new()),
             hotkey_repeat: Mutex::new(HotkeyRepeatFilter::default()),
             invokes: Mutex::new(VecDeque::new()),
+            click_pages: Mutex::new(ClickPages::default()),
             callbacks: Mutex::new(WindowCallbacks {
                 hotkey: None,
                 command: None,
@@ -356,7 +412,7 @@ impl MessageWindow {
             .command = Some(cb);
     }
 
-    pub fn set_on_balloon_clicked(&self, cb: SimpleHandler) {
+    pub fn set_on_balloon_clicked(&self, cb: ClickHandler) {
         self.inner
             .callbacks
             .lock()
@@ -550,7 +606,7 @@ impl MessageWindow {
             && (self.inner.icon_added.load(Ordering::Acquire) || self.inner.taking_back.load(Ordering::Acquire))
     }
 
-    pub fn notify_raw(&self, title: &str, text: &str) {
+    pub fn notify_raw(&self, title: &str, text: &str, page: &str) {
         if !self.inner.icon_added.load(Ordering::Acquire) {
             return;
         }
@@ -559,6 +615,7 @@ impl MessageWindow {
         d.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
         set_wide_buf(&mut d.szInfoTitle, title);
         set_wide_buf(&mut d.szInfo, text);
+        self.inner.click_pages.lock().unwrap_or_else(|e| e.into_inner()).sent(Instant::now(), page);
         // SAFETY: d is an initialized NOTIFYICONDATAW with cbSize set and NUL-terminated szInfoTitle and szInfo.
         unsafe {
             let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
@@ -577,6 +634,7 @@ impl MessageWindow {
         unsafe {
             let _ = Shell_NotifyIconW(NIM_DELETE, &d);
         }
+        *self.inner.click_pages.lock().unwrap_or_else(|e| e.into_inner()) = ClickPages::default();
         std::thread::sleep(ICON_GONE_FOR);
         let tip = self.inner.tip.lock().unwrap_or_else(|e| e.into_inner()).clone();
         show_tray_inner(&self.inner, &tip);
@@ -1009,7 +1067,12 @@ unsafe extern "system" fn wnd_proc(
                         cb(TrayCommand::Search)
                     }));
                 }
+            } else if ev == NIN_BALLOONSHOW {
+                w.click_pages.lock().unwrap_or_else(|e| e.into_inner()).shown(Instant::now());
+            } else if ev == NIN_BALLOONHIDE || ev == NIN_BALLOONTIMEOUT {
+                w.click_pages.lock().unwrap_or_else(|e| e.into_inner()).gone(Instant::now());
             } else if ev == NIN_BALLOONUSERCLICK {
+                let page = w.click_pages.lock().unwrap_or_else(|e| e.into_inner()).clicked(Instant::now());
                 let cb = w
                     .callbacks
                     .lock()
@@ -1017,7 +1080,7 @@ unsafe extern "system" fn wnd_proc(
                     .balloon_clicked
                     .clone();
                 if let Some(cb) = cb {
-                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb()));
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb(&page)));
                 }
             }
             return LRESULT(0);
@@ -1109,6 +1172,54 @@ unsafe extern "system" fn wnd_proc(
 
     // SAFETY: Forwards unhandled Win32 window message parameters verbatim to DefWindowProcW.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod click_page_tests {
+    use super::*;
+
+    #[test]
+    fn a_click_opens_the_page_of_the_notification_on_the_screen() {
+        let _why = br_testwhy::why!("B16 rest: all notifications shared one click target, so a click on the one on the screen opened the page of a newer one that was still waiting; Windows says when one is shown, and they are shown in order");
+        let t0 = Instant::now();
+        let mut p = ClickPages::default();
+        p.sent(t0, "settings:storage");
+        p.shown(t0);
+        p.sent(t0, "replays");
+        assert_eq!("settings:storage", p.clicked(t0));
+        p.shown(t0 + Duration::from_secs(5));
+        assert_eq!("replays", p.clicked(t0));
+        assert_eq!("home", p.clicked(t0), "an older one in the list of Windows");
+
+        p.sent(t0, "gate");
+        assert_eq!("gate", p.clicked(t0), "without word from Windows the newest one counts");
+
+        p.sent(t0, "gate");
+        p.sent(t0 + Duration::from_secs(300), "replays");
+        p.shown(t0 + Duration::from_secs(300));
+        assert_eq!("replays", p.clicked(t0), "the first one was never on the screen");
+
+        p.sent(t0, "gate");
+        p.shown(t0);
+        p.gone(t0);
+        p.sent(t0, "replays");
+        assert_eq!("replays", p.clicked(t0));
+
+        let mut p = ClickPages::default();
+        p.sent(t0, "gate");
+        p.sent(t0 + Duration::from_secs(20), "replays");
+        p.shown(t0 + Duration::from_secs(20));
+        assert_eq!("replays", p.clicked(t0), "review of dc6a1389: one held back 20 s ago gave its page to the next");
+
+        let mut p = ClickPages::default();
+        p.sent(t0, "gate");
+        p.shown(t0);
+        p.sent(t0 + Duration::from_secs(1), "replays");
+        p.sent(t0 + Duration::from_secs(2), "home");
+        p.gone(t0 + Duration::from_secs(25));
+        p.shown(t0 + Duration::from_secs(26));
+        assert_eq!("replays", p.clicked(t0), "one that waits behind another keeps its page");
+    }
 }
 
 #[cfg(test)]

@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
-    COLOR_BTNFACE, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
+    COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
     COLOR_WINDOW, COLOR_WINDOWTEXT, CreateCompatibleDC, CreateDIBSection, CreateFontW,
     DEFAULT_CHARSET, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_NOPREFIX, DT_WORDBREAK,
     DeleteDC, DeleteObject, DrawTextW, FW_NORMAL, FW_SEMIBOLD, GdiFlush, GetSysColor,
@@ -154,6 +154,7 @@ pub struct Palette {
     pub on_accent: Rgb,
     pub on_accent_disabled: Rgb,
     pub control: Rgb,
+    pub control_text: Rgb,
     pub control_hover: Rgb,
     pub control_pressed: Rgb,
     pub control_stroke: Rgb,
@@ -199,6 +200,7 @@ fn light_palette(accent: Rgb, mica: bool) -> Palette {
         on_accent: Rgb::hex(0xffffff),
         on_accent_disabled: Rgb::hex(0xffffff),
         control: Rgb::hex(0xfdfdfd),
+        control_text: Rgb::hex(0x1b1b1b),
         control_hover: Rgb::hex(0xf6f6f6),
         control_pressed: Rgb::hex(0xf3f3f3),
         control_stroke: Rgb::hex(0xe5e5e5),
@@ -237,6 +239,7 @@ fn dark_palette(accent: Rgb, mica: bool) -> Palette {
         on_accent: Rgb::hex(0x000000),
         on_accent_disabled: Rgb::hex(0x878787),
         control: Rgb::hex(0x2d2d2d),
+        control_text: Rgb::hex(0xffffff),
         control_hover: Rgb::hex(0x323232),
         control_pressed: Rgb::hex(0x272727),
         control_stroke: Rgb::hex(0x303030),
@@ -257,7 +260,7 @@ fn high_contrast_palette(use_system: bool) -> Palette {
         // SAFETY: GetSysColor takes a plain colour index and only reads the current system colours.
         Rgb::from_colorref(unsafe { GetSysColor(i) })
     };
-    let (bg, text, hi, hi_text, gray, face) = if use_system {
+    let (bg, text, hi, hi_text, gray, face, face_text) = if use_system {
         (
             sys(COLOR_WINDOW),
             sys(COLOR_WINDOWTEXT),
@@ -265,6 +268,7 @@ fn high_contrast_palette(use_system: bool) -> Palette {
             sys(COLOR_HIGHLIGHTTEXT),
             sys(COLOR_GRAYTEXT),
             sys(COLOR_BTNFACE),
+            sys(COLOR_BTNTEXT),
         )
     } else {
         (
@@ -274,6 +278,7 @@ fn high_contrast_palette(use_system: bool) -> Palette {
             Rgb::hex(0x263b50),
             Rgb::hex(0xa6a6a6),
             Rgb::hex(0x000000),
+            Rgb::hex(0xffffff),
         )
     };
     Palette {
@@ -297,6 +302,7 @@ fn high_contrast_palette(use_system: bool) -> Palette {
         on_accent: hi_text,
         on_accent_disabled: bg,
         control: face,
+        control_text: face_text,
         control_hover: face,
         control_pressed: face,
         control_stroke: text,
@@ -335,6 +341,16 @@ fn apps_use_light_theme() -> Option<u32> {
         w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
         w!("AppsUseLightTheme"),
     )
+}
+
+pub fn text_scale() -> f32 {
+    let percent = reg_dword(w!(r"Software\Microsoft\Accessibility"), w!("TextScaleFactor"));
+    percent.unwrap_or(100).clamp(100, 225) as f32 / 100.0
+}
+
+pub fn fit_text_scale(wanted: f32, window: (f32, f32), room: (i32, i32)) -> f32 {
+    let fits = (room.0 as f32 / window.0).min(room.1 as f32 / window.1);
+    wanted.min(fits).max(1.0)
 }
 
 fn system_accent_palette() -> Option<[Rgb; 7]> {
@@ -958,6 +974,15 @@ pub fn free_dc(dc: HDC) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn larger_text_scales_setup_only_as_far_as_the_screen_allows() {
+        let _why = br_testwhy::why!("0.8.0 Setup with a screen reader: Setup ignored the Windows text size; it follows it, but the window never grows past the work area and never shrinks");
+        assert_eq!(1.0, fit_text_scale(1.0, (680.0, 500.0), (1920, 1040)));
+        assert_eq!(1.5, fit_text_scale(1.5, (680.0, 500.0), (1920, 1040)));
+        assert_eq!(2.0, fit_text_scale(2.25, (680.0, 500.0), (1920, 1000)));
+        assert_eq!(1.0, fit_text_scale(2.25, (1020.0, 750.0), (1366, 700)));
+    }
 
     #[test]
     fn dark_only_when_apps_are_dark_without_high_contrast_on_1903_or_later() {

@@ -108,7 +108,8 @@ impl History {
     }
 
     fn back_up(&self, folder: &Path, progress: &mut dyn FnMut(Step, u64, u64)) -> Result<Made, BackupError> {
-        let settings = SettingsStore::read_only(self.home.path());
+        let mut settings = SettingsStore::read_only(self.home.path());
+        settings.storage.min_free_gb = 0;
         create(
             &Job {
                 home: self.home.path(),
@@ -176,6 +177,22 @@ fn images(s: &EncryptedStore) -> usize {
         .iter()
         .filter(|m| s.get_keyframe(&m.id).unwrap().is_some_and(|k| k.bytes.len() >= 20_000))
         .count()
+}
+
+#[test]
+fn a_leftover_in_an_earlier_backup_folder_goes_with_the_next_backup() {
+    let _why = br_testwhy::why!("0.8.0 r6 2: after a change of the backup folder an unfinished backup in the old folder stayed until the next start; the next backup deletes it too");
+    let h = history(1, "alpha.exe", 1);
+    let (old, new) = (Folder::new("old"), Folder::new("new"));
+    let left = old.0.join("BetterRecall 2026-01-02 030405.brarchive.partial");
+    fs::write(&left, "unfinished").unwrap();
+    br_core::ExportJournal::add(Some(h.home.path()), &left);
+    let made = h.back_up(&new.0, &mut |_, _, _| {}).unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while left.exists() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!left.exists() && made.path.exists());
 }
 
 #[test]
@@ -275,11 +292,13 @@ fn a_delete_ends_a_running_backup() {
             let (go, wait) = std::sync::mpsc::channel::<()>();
             let store = &a.store;
             let purge = t.spawn(move || {
-                wait.recv().unwrap();
+                if wait.recv().is_err() {
+                    return None;
+                }
                 let scope = PurgeScope { kind: "app".into(), from: None, to: None, app: Some("alpha.exe".into()), site: None, id: None };
                 let at = std::time::Instant::now();
                 assert_eq!(store.purge(&scope).unwrap(), 30);
-                at.elapsed()
+                Some(at.elapsed())
             });
             let res = a.back_up(&folder.0, &mut |step, _, _| {
                 if step == phase && !once.swap(true, Ordering::Relaxed) {
@@ -287,7 +306,10 @@ fn a_delete_ends_a_running_backup() {
                     std::thread::sleep(std::time::Duration::from_millis(500));
                 }
             });
-            assert!(purge.join().unwrap().as_secs() < 5);
+            drop(go);
+            let took = purge.join().unwrap();
+            assert!(took.is_some(), "{phase:?}: the backup ended before this step: {:?}", res.err());
+            assert!(took.is_some_and(|t| t.as_secs() < 5));
             res
         });
         assert!(matches!(res, Err(BackupError::HistoryChanged)), "{phase:?}");
@@ -586,7 +608,9 @@ fn serving(rows: i64) -> Serving {
 impl Serving {
     fn started(&self) -> Arc<BackupService> {
         let store = self.store.clone();
-        BackupService::new(self.home.path(), self.keys.clone(), Arc::new(SettingsStore::load(self.home.path())), Arc::new(move || Some(store.clone())))
+        let settings = SettingsStore::load(self.home.path());
+        assert_eq!(None, settings.try_update(&serde_json::json!({ "storage": { "minFreeGb": 0 } })));
+        BackupService::new(self.home.path(), self.keys.clone(), Arc::new(settings), Arc::new(move || Some(store.clone())))
     }
 
     fn state(&self) -> BackupState {
