@@ -178,6 +178,7 @@ pub fn run_with_args(args: &[String]) -> i32 {
                 install_dir = PathBuf::from(&args[i]);
             }
             "--no-autostart" => autostart = false,
+            "--show-ui" => host::agent_host::SHOW_UI_AT_START.store(true, std::sync::atomic::Ordering::Release),
             "--unregister" => {
                 StartupRegistration::unregister();
                 return 0;
@@ -284,6 +285,14 @@ pub fn run_with_args(args: &[String]) -> i32 {
     AgentLog::init(DataPaths::logs_dir(&home), "info");
     AgentLog::info(&format!("agent start, pid {pid_str}"));
     keep_process_mta_alive();
+
+    if let Err(e) = br_core::backup::restore::apply_at_start(&home, None) {
+        AgentLog::error_err("restore: the data folder is in use, tried again at the next start", &e.to_string());
+        AgentLog::flush();
+        cleanup_pid_file(&pid_file, &pid_str);
+        return 5;
+    }
+    let restart_dir = install_dir.clone();
 
     let core = CoreHost::create(CoreHostOptions {
         home: home.clone(),
@@ -399,6 +408,18 @@ pub fn run_with_args(args: &[String]) -> i32 {
     AgentLog::flush();
 
     cleanup_pid_file(&pid_file, &pid_str);
+    if host.restart_asked() {
+        drop(_mutex_guard);
+        let exe = br_contracts::InstallLayout::full(&restart_dir, br_contracts::InstallLayout::AGENT_EXE);
+        let mut next = std::process::Command::new(&exe);
+        if !autostart {
+            next.arg("--no-autostart");
+        }
+        if let Err(e) = next.arg("--show-ui").spawn() {
+            AgentLog::error_err("restart after a restore", &e.to_string());
+            AgentLog::flush();
+        }
+    }
     0
 }
 

@@ -183,6 +183,8 @@ pub fn balloon_text(f: &ActiveFallback) -> (&'static str, String) {
         "whisper-off" => "The speech model keeps failing to load, so audio is not turned into text.".to_string(),
         "integration-webhook" => "A Recall Gate webhook keeps failing, so its events are not delivered.".to_string(),
         "integration-home-assistant" => "Calls to Home Assistant keep failing, so Recall Gate rules cannot control it.".to_string(),
+        "backup-failed" => return ("The automatic backup was not made", "Settings > Backup shows why. BetterRecall tries again in an hour.".to_string()),
+        "restored-rules" => return ("A backup was restored", "Restored rules are off until you review them in Recall Gate.".to_string()),
         "local-ai" => "Your local AI server keeps failing, so AI Ask and AI Rule Assist cannot get answers.".to_string(),
         "integration-home-assistant-link" => "BetterRecall cannot connect to Home Assistant, so Home Assistant triggers do not fire.".to_string(),
         "isolation-process-dacl" => "BetterRecall could not lock down its process memory, so other programs running as you on this PC may be able to read captured screens from memory.".to_string(),

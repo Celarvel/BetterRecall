@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use br_contracts::bypass::{BypassFeature, UNTIL_OFF, bypass_ids};
 use br_core::program_bypass::{AskKind, ProgramId};
+use br_core::backup::service::BackupEvent;
 use br_core::bypass::Bypass;
 use br_contracts::{
     AgentStatus, AudioState, BenchReport, BenchResult, CaptureDrops, CaptureMeta, DataPaths,
@@ -97,6 +98,10 @@ fn version_triple(v: &str) -> Option<(u32, u32, u32)> {
     let mut it = core.split('.').map(|p| p.parse::<u32>().ok());
     Some((it.next()??, it.next()??, it.next().flatten().unwrap_or(0)))
 }
+
+pub static SHOW_UI_AT_START: AtomicBool = AtomicBool::new(false);
+const BACKUP_FALLBACK: &str = "backup-failed";
+const RESTORED_RULES: &str = "restored-rules";
 
 pub fn ui_due_at_start(
     start_minimized: bool,
@@ -384,6 +389,7 @@ pub fn index_backlog_log_line(
 
 pub struct AgentHost {
     core: Arc<CoreHost>,
+    restart_asked: AtomicBool,
     opt: AgentOptions,
     gate: Arc<ReadGate>,
     pause: Arc<PauseController>,
@@ -856,6 +862,7 @@ impl AgentHost {
 
         let host = Arc::new(Self {
             core,
+            restart_asked: AtomicBool::new(false),
             opt,
             gate,
             pause,
@@ -1698,6 +1705,17 @@ impl AgentHost {
             *self.purged_guard.lock().unwrap_or_else(|e| e.into_inner()) = Some(pg);
         }
 
+        {
+            let me = Arc::downgrade(self);
+            self.core.backup().set_rules_off(super::gate::model::all_rules_off);
+            self.core.backup().set_listener(move |e| {
+                if let Some(h) = me.upgrade() {
+                    h.on_backup(&e);
+                }
+            });
+            self.note_restored_rules();
+        }
+
         let embedder = Arc::new(QueryEmbedderImpl::new(self.worker.clone()));
         self.core
             .start_pipes(self.clone(), embedder, self.thumbs.clone());
@@ -1787,7 +1805,8 @@ impl AgentHost {
             STARTED_BY_SETUP.load(Ordering::Acquire),
             &s.ui.onboarded,
             env!("CARGO_PKG_VERSION"),
-        ) {
+        ) || SHOW_UI_AT_START.load(Ordering::Acquire)
+        {
             UiLauncher::start(&self.opt.install_dir, &InstallLayout::UI_SHOW_HOME);
         }
 
@@ -1849,6 +1868,12 @@ impl AgentHost {
             Duration::from_secs(3600),
             Duration::from_secs(3600),
             |h| h.maintenance(),
+        ));
+        list.push(self.spawn_timer(
+            "BetterRecall.BackupTimer",
+            Duration::from_secs(5 * 60),
+            Duration::from_secs(60),
+            |h| h.backup_tick(),
         ));
         list.push(self.spawn_timer(
             "BetterRecall.OsIntegrityTimer",
@@ -3286,7 +3311,65 @@ impl AgentHost {
             && self.storage.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|g| g.at_floor())
     }
 
+    fn backup_tick(&self) {
+        let backup = self.core.backup();
+        backup.watch();
+        backup.delete_expired_restore();
+        self.note_restored_rules();
+        if HardwareProbe::battery_saver() {
+            backup.cancel_automatic();
+        } else {
+            backup.run_if_due();
+        }
+    }
+
+    // PRIVACY: said as long as every rule of the backup is still off, so nobody relies on a rule that does not run.
+    fn note_restored_rules(&self) {
+        let home = self.core.home();
+        let waiting = br_core::backup::restore::state(home)
+            .is_some_and(|s| s.rules_off && s.phase == br_contracts::backup::RestorePhase::Restored)
+            && std::fs::read_to_string(DataPaths::gate_rules_file(home))
+                .is_ok_and(|t| t.contains("[[rule]]") && super::gate::model::all_rules_off(&t).is_some_and(|off| off == t));
+        if waiting {
+            super::fallbacks::set(RESTORED_RULES, "restored rules are off", None, 1);
+        } else {
+            super::fallbacks::clear(RESTORED_RULES);
+        }
+    }
+
+    fn on_backup(&self, e: &BackupEvent) {
+        match e {
+            BackupEvent::Done { .. } => super::fallbacks::clear(BACKUP_FALLBACK),
+            BackupEvent::RestoreReady => AgentControl::restart(self),
+            BackupEvent::Failed { automatic: true, first: true, text } => {
+                super::fallbacks::set(BACKUP_FALLBACK, text, None, 1);
+            }
+            _ => {}
+        }
+        self.raise_status(true);
+    }
+
+    pub fn restart_asked(&self) -> bool {
+        self.restart_asked.load(Ordering::Acquire)
+    }
+
+    // PRIVACY: at the size limit old captures are deleted every half minute, which would end every backup. They wait for it as long as the drive keeps the free space the user asked for.
+    fn space_can_wait(&self) -> bool {
+        self.store().is_some_and(|s| s.snapshot_running())
+            && StorageGuard::free_bytes_of(self.core.home())
+                .is_some_and(|free| free > i64::from(self.settings().storage.min_free_gb) << 30)
+    }
+
     fn storage_check(&self) {
+        if self.space_can_wait() {
+            return;
+        }
+        // PRIVACY: the log that grew during a backup takes free space too; it is given back before old captures are deleted for space.
+        if let Some(s) = self.store()
+            && s.snapshot_running()
+        {
+            s.let_go_of_snapshot();
+        }
         let Some(_gate) = crate::util::try_lock_recover(&self.storage_gate, "storage_gate") else {
             return;
         };
@@ -5447,6 +5530,7 @@ impl AgentHost {
     }
 
     pub fn end_session_shutdown(self: &Arc<Self>) {
+        self.core.backup().cancel();
         self.stop_background_work();
         let store = self.store();
         let me = self.clone();
@@ -7323,7 +7407,9 @@ impl AgentControl for AgentHost {
             bypass: Some(self.core.settings().bypass().active()).filter(|b| !b.is_empty()),
             bypass_programs: Some(self.core.settings().bypass().programs()).filter(|b| !b.is_empty()),
             gate_programs: self.gate_rt().is_some_and(|g| g.runs_programs()),
-            network_folder: network_folder_key(&s).map(str::to_string),
+            network_folder: network_folder_key(&s)
+                .or_else(|| self.core.backup().uses_network_folder().then_some("backup.folder"))
+                .map(str::to_string),
         }
     }
 
@@ -7625,6 +7711,11 @@ impl AgentControl for AgentHost {
 
     fn on_warnings_changed(&self) {
         self.raise_status(true);
+    }
+
+    fn restart(&self) {
+        self.restart_asked.store(true, Ordering::Release);
+        self.request_quit_with_source("restart for a restore");
     }
 
     fn capture_recheck(&self) -> Result<br_contracts::CaptureRecheck, AgentError> {

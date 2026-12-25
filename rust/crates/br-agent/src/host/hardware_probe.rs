@@ -135,6 +135,12 @@ impl HardwareProbe {
         }
     }
 
+    pub fn battery_saver() -> bool {
+        let mut st = SYSTEM_POWER_STATUS::default();
+        // SAFETY: st is a valid writable stack SYSTEM_POWER_STATUS out-pointer.
+        unsafe { GetSystemPowerStatus(&mut st) }.is_ok() && st.SystemStatusFlag == 1
+    }
+
     pub fn battery_percent() -> Option<u8> {
         let mut st = SYSTEM_POWER_STATUS::default();
         // SAFETY: st is a valid writable stack SYSTEM_POWER_STATUS out-pointer.
