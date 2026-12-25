@@ -3928,6 +3928,13 @@ impl AgentHost {
         for month in self.store().map(|st| st.take_months_set_aside()).unwrap_or_default() {
             self.notify_privacy("Some images cannot be shown", &Self::month_set_aside_text(&month));
         }
+        for (month, images) in self.store().map(|st| st.take_images_lost()).unwrap_or_default() {
+            self.notify_privacy("Some images cannot be shown", &Self::images_lost_text(&month, images));
+        }
+    }
+
+    pub fn images_lost_text(month: &str, images: usize) -> String {
+        format!("Images from {month} that are damaged and cannot be recovered: {images}. You can still search the text of these captures.")
     }
 
     pub fn month_set_aside_text(month: &str) -> String {

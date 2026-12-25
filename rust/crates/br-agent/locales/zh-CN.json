@@ -94,6 +94,7 @@
  "If one shows what you deleted, switch to the full BetterRecall and delete it on its Replays page, or use Delete everything, which also deletes your history.": "如果其中有回放显示了你删除的内容，请切换到完整版 BetterRecall 并在“回放”页面删除它，或使用“删除全部”（也会删除你的历史记录）。",
  "If one shows what you deleted, use Delete everything, which also deletes your history.": "如果其中有回放显示了你删除的内容，请使用“删除全部”（也会删除你的历史记录）。",
  "Image filter precision": "图像过滤器精度",
+ "Images from {0} that are damaged and cannot be recovered: {1}. You can still search the text of these captures.": "{0} 中已损坏且无法恢复的图像：{1} 张。你仍可搜索这些捕获的文本。",
  "Install updates automatically": "自动安装更新",
  "Instant replay is not in BetterRecall Lite.": "BetterRecall Lite 不提供即时回放。",
  "Instant replay is off. You can turn it on in Settings.": "即时回放已关闭。你可以在设置中开启。",

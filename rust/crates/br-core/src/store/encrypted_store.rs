@@ -194,6 +194,7 @@ pub struct EncryptedStore {
     next_listener_id: AtomicU64,
     pub(crate) months_set_aside: Mutex<Vec<String>>,
     pub(crate) aside_told: Mutex<HashSet<PathBuf>>,
+    pub(crate) images_lost: Mutex<Vec<(String, usize)>>,
     last_timings: Mutex<Option<String>>,
     last_vector_timings: Mutex<Option<String>>,
     boot_instant: Instant,
@@ -304,6 +305,7 @@ impl EncryptedStore {
             next_listener_id: AtomicU64::new(1),
             months_set_aside: Mutex::new(Vec::new()),
             aside_told: Mutex::new(HashSet::new()),
+            images_lost: Mutex::new(Vec::new()),
             last_timings: Mutex::new(None),
             last_vector_timings: Mutex::new(None),
             boot_instant,
@@ -1905,7 +1907,7 @@ impl EncryptedStore {
     pub fn pending_new_count(&self) -> Result<i64, StoreError> {
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
-        Ok(r.query_scalar_i64(PENDING_NEW_COUNT_SQL, &[])?.unwrap_or(0))
+        Ok(r.query_scalar_i64(&format!("{PENDING_NEW_COUNT_SQL}{}", self.not_aside_sql(r, "c.")?), &[])?.unwrap_or(0))
     }
 
     #[doc(hidden)]
@@ -4113,13 +4115,13 @@ impl EncryptedStore {
         fs::metadata(p).map(|m| m.len() as i64).unwrap_or(0)
     }
 
-    fn keyframe_bytes(&self) -> i64 {
+    fn keyframe_bytes(&self, c: &Connection) -> i64 {
         let mut t = 0i64;
         for m in self.kf_months() {
             let p = self.kf_path(&m);
             t += Self::file_size(&p) + Self::file_size(&wal_path(&p));
         }
-        t + self.set_aside_bytes()
+        t + self.set_aside_bytes(c)
     }
 
     pub fn stats(&self) -> Result<StoreStats, StoreError> {
@@ -4129,14 +4131,20 @@ impl EncryptedStore {
         let vectors = self.vectors.load(Ordering::Relaxed);
         let oldest = r.query_scalar_i64("SELECT min(ts) FROM captures WHERE state=1", &[])?;
         let newest = r.query_scalar_i64("SELECT max(ts) FROM captures WHERE state=1", &[])?;
+        let not_aside = self.not_aside_sql(r, "c.")?;
+        let all_jobs = if not_aside.is_empty() {
+            "SELECT count(*) FROM jobs".to_string()
+        } else {
+            format!("SELECT count(*) FROM jobs j JOIN captures c ON c.rid = j.rid WHERE 1{not_aside}")
+        };
         let pending = r
-            .query_scalar_i64("SELECT count(*) FROM jobs", &[])?
+            .query_scalar_i64(&all_jobs, &[])?
             .unwrap_or(0);
         let pending_new = r
-            .query_scalar_i64(PENDING_NEW_COUNT_SQL, &[])?
+            .query_scalar_i64(&format!("{PENDING_NEW_COUNT_SQL}{not_aside}"), &[])?
             .unwrap_or(0);
         let db = DataPaths::store_db(&self.home);
-        let kf_bytes = self.keyframe_bytes();
+        let kf_bytes = self.keyframe_bytes(r);
         Ok(StoreStats {
             rows,
             bytes: Self::file_size(&db) + Self::file_size(&wal_path(&db)) + kf_bytes,

@@ -434,11 +434,27 @@ fn an_image_of_a_deleted_capture_does_not_go_to_a_new_one() {
 fn a_bad_page_stops_only_its_own_images() {
     let _why = br_testwhy::why!("review of 11959f0a: one page that cannot be read stopped the rest of the month at every run; the other images come back, the file stays for the ones that are left, and the run does not fail");
     let mut m = month();
+    common::raw_conn(&m.t)
+        .execute("UPDATE captures SET text=NULL, ocr_rev='unread' WHERE rid IN (1, 40)", &[])
+        .unwrap();
     let mut good = m.put_aside();
     let page = good.len() / 4096 / 2;
     good[page * 4096 + 200..page * 4096 + 900].iter_mut().for_each(|b| *b ^= 0x55);
-    for _ in 0..2 {
+    let live = fs::metadata(&m.file).unwrap().len() as i64;
+    m.t.store().queue_vectorless_screens().unwrap();
+    assert_eq!(1, m.t.store().stats().unwrap().pending_embeddings, "re-check 3: jobs that wait for the file are no queue");
+    for run in 0..2 {
         m.come_back(&good);
+        if run == 0 {
+            let back = m.t.store().keyframe_count_for_test().unwrap() as usize;
+            let jobs = m.t.store().take_pending_embeddings(100).unwrap().len();
+            assert_eq!(back, jobs, "re-check 1: one bad page left every capture of the month without its job");
+            let unread = m.t.store().stale_ocr_batch("cur", 100).unwrap().iter().filter(|r| r.unread).count();
+            assert_eq!(3, unread, "and its two unread screens hidden and never offered for reading; the third one was taken afterwards");
+        }
+        let used = m.t.store().stats().unwrap().thumb_bytes;
+        let now = fs::metadata(&m.file).unwrap().len() as i64;
+        assert!(now > live && used < now + good.len() as i64 / 2, "re-check 2: images that are back do not count twice, {used} {now}");
         let there = m.t.store().keyframe_count_for_test().unwrap();
         assert!((36..41).contains(&there), "{there}");
         assert_eq!(1, fs::read_dir(m.file.parent().unwrap()).unwrap().flatten().filter(|e| {
@@ -446,6 +462,25 @@ fn a_bad_page_stops_only_its_own_images() {
             n.contains(".unreadable-") && n.ends_with(".db")
         }).count());
     }
+    assert!(m.t.store().take_images_lost().is_empty());
+    let c = common::raw_conn(&m.t);
+    let rest = c.query_scalar_string("SELECT v FROM meta WHERE k='set_aside_rest'", &[]).unwrap().unwrap();
+    let mut v: serde_json::Value = serde_json::from_str(&rest).unwrap();
+    for r in v.as_object_mut().unwrap().values_mut() {
+        r[0] = (r[0].as_i64().unwrap() - 25 * 3_600_000).into();
+    }
+    c.execute(&format!("UPDATE meta SET v='{v}' WHERE k='set_aside_rest'"), &[]).unwrap();
+    drop(c);
+    let there = m.t.store().keyframe_count_for_test().unwrap();
+    {
+        let _held = OpenOptions::new().read(true).share_mode(0).open(m.aside_file()).unwrap();
+        let _ = m.t.store().run_maintenance(&Settings::default(), true);
+        assert!(m.t.store().take_images_lost().is_empty(), "a locked file is not a damaged one");
+    }
+    m.come_back(&good);
+    assert_eq!(0, m.named(".unreadable-"), "damaged in every run over a day: the file goes");
+    assert_eq!(there, m.t.store().keyframe_count_for_test().unwrap());
+    assert_eq!(vec![(m.now.format("%Y-%m").to_string(), 41 - there as usize)], m.t.store().take_images_lost());
 }
 
 #[test]
