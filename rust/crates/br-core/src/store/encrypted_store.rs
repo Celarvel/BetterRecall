@@ -4930,7 +4930,7 @@ fn rollback_leftover(c: &Connection) {
     }
 }
 
-fn read_space(w: &Connection) -> Result<Option<EmbeddingInfo>, StoreError> {
+pub(crate) fn read_space(w: &Connection) -> Result<Option<EmbeddingInfo>, StoreError> {
     let Some(s) = w.query_scalar_string("SELECT v FROM meta WHERE k='space'", &[])? else {
         return Ok(None);
     };
