@@ -4820,6 +4820,28 @@ fn uninstall_removes_old_and_staging_folders_of_earlier_setups() {
 }
 
 #[test]
+fn uninstall_waits_for_a_file_that_is_freed_soon_instead_of_asking_for_a_restart() {
+    let _why = br_testwhy::why!("r5 uninstaller 1: a file in the old install folder that another process held for a moment made Uninstall Complete ask for a restart, the folder was gone seconds later; the removal is tried again before a restart is planned");
+    let env = TestEnv::new("r5-uninst-wait");
+    let exe = env.build_installer("setup", b"MZ-STUB", "0.3.0-dev", &[(InstallLayout::AGENT_EXE, b"agent")]);
+    install(&env.ctx, &exe, &InstallOpts::default()).expect("install");
+    let old = env.root.join(format!("{OLD_PREFIX}0011223344556677"));
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("a.exe"), b"x").unwrap();
+    let held = OpenOptions::new().read(true).share_mode(1).open(old.join("a.exe")).expect("hold a.exe");
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        drop(held);
+    });
+    let out = uninstall(&env.ctx, &UninstallOpts::default()).expect("uninstall");
+    holder.join().unwrap();
+    assert!(matches!(out, Outcome::Uninstalled { reboot_required: false, .. }), "{out:?}");
+    assert!(!old.exists());
+    let planned = read_reg_sz(&env.ctx.reg_key(RUNONCE_SUBKEY), &format!("{CLEANUP_VALUE_NAME}.0011223344556677"));
+    assert!(!matches!(planned, Ok(Some(_))), "nothing is planned for the next sign-in");
+}
+
+#[test]
 fn install_that_cannot_take_the_setup_mutex_leaves_no_staging_folder() {
     let _why = br_testwhy::why!("s21 I10: an error between extraction and the swap returned without removing the staging folder, up to a full install in size");
     let env = TestEnv::new("i10-staging");
