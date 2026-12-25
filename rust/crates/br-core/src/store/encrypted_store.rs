@@ -78,6 +78,7 @@ const TAKE_PENDING_SQL: &str = "SELECT j.rid, c.id, c.kind, c.text, c.kf_month, 
 
 const TAKE_BACKLOG_SQL: &str = "SELECT j.rid, c.id, c.kind, c.text, c.kf_month, c.has_keyframe, 0, c.change_pct, c.is_switch,
             c.state = 1 AND c.rid <= coalesce((SELECT CAST(v AS INTEGER) FROM meta WHERE k = 'kept_upto'), 0)
+                AND c.ts <= coalesce((SELECT CAST(v AS INTEGER) FROM meta WHERE k = 'kept_newest'), 0)
      FROM jobs j CROSS JOIN captures c ON c.rid = j.rid
      WHERE c.state <> 0 ORDER BY j.rid DESC LIMIT $n";
 

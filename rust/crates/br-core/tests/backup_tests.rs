@@ -1685,7 +1685,9 @@ fn a_restored_screen_is_not_judged_again_by_the_filter_of_this_pc() {
     c.title = "aside".into();
     let aside = a.store.add_screen_capture(&c).unwrap();
     a.store.set_aside_unchecked(&aside, "test").unwrap();
-    a.store.set_meta("kept_upto", Some("999999")).unwrap();
+    for k in ["kept_upto", "kept_newest"] {
+        a.store.set_meta(k, Some("9999999999999")).unwrap();
+    }
     let folder = Folder::new("kept");
     let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap().path;
 
@@ -1732,6 +1734,11 @@ fn a_restored_screen_is_not_judged_again_by_the_filter_of_this_pc() {
     s.close();
     let s = open(home, 2);
     assert_eq!(kept(&s).iter().filter(|j| j.1).count(), 4, "the mark stays with a change of the model and a restart");
+    s.purge(&PurgeScope::range(Utc::now() - Duration::days(1), Utc::now() + Duration::days(1))).unwrap();
+    let again = s.add_screen_capture(&screen(Utc::now(), "own.exe", "row number used again", true)).unwrap();
+    s.settle_without_vector(&again).unwrap();
+    s.queue_vectorless_screens().unwrap();
+    assert!(kept(&s).iter().any(|j| j.0 == again && !j.1), "a new screen with the row number of a restored one is not covered");
     s.close();
     drop(s);
     ask_undo(home).unwrap();

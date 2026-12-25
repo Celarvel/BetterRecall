@@ -1885,6 +1885,15 @@ impl AgentHost {
         for name in pressed {
             match *name {
                 "pause" => self.pause(None, "user"),
+                // PRIVACY: this press can be minutes old and its message was never seen, so it locks but does not count as the first of two presses that delete.
+                "panic" => {
+                    self.hold_now("panic");
+                    let me = self.clone();
+                    self.run_act(move || {
+                        me.panic_lock();
+                        me.panic_notify("BetterRecall is locked. Memory cleared.");
+                    });
+                }
                 key => self.on_hotkey(key),
             }
         }
@@ -1906,6 +1915,7 @@ impl AgentHost {
             let _end = end;
             work_bg();
             me.finish_last_acts();
+            me.end_if_the_loop_hangs();
         });
         if let Err(e) = spawned {
             AgentLog::warn_err("wind down", &e.to_string());
@@ -1919,6 +1929,25 @@ impl AgentHost {
         self.window.lock().unwrap_or_else(|e| e.into_inner()).take();
         window.dispose();
         self.finish_last_acts();
+    }
+
+    // LOCK: the watchdog of a quit ends with the first loop, so a key or a menu that blocks the window thread now must not keep the process alive.
+    fn end_if_the_loop_hangs(self: &Arc<Self>) {
+        let (Some(window), me) = (self.window.lock().unwrap_or_else(|e| e.into_inner()).clone(), Arc::downgrade(self)) else {
+            return;
+        };
+        let _ = thread::Builder::new().name("BetterRecall.LastWatch".to_string()).spawn(move || {
+            thread::sleep(Duration::from_secs(10));
+            if window.handle() == 0 {
+                return;
+            }
+            AgentLog::error("quit: the window did not end; the process ends now");
+            AgentLog::flush();
+            if let Some(hook) = me.upgrade().and_then(|h| h.exit_hook.lock().unwrap_or_else(|e| e.into_inner()).take()) {
+                hook();
+            }
+            std::process::exit(0);
+        });
     }
 
     fn quitting(&self) -> bool {
@@ -3549,7 +3578,7 @@ impl AgentHost {
     }
 
     // PRIVACY: while the agent stops, the state is set and written first, because the rest may wait for parts that are ending.
-    fn hold_while_quitting(&self, name: &str) {
+    fn hold_now(&self, name: &str) {
         match name {
             "panic" => {
                 self.pause.set("panic", None);
@@ -3566,7 +3595,7 @@ impl AgentHost {
         if self.quitting() {
             match name {
                 "panic" => {}
-                "lock" => return self.hold_while_quitting(name),
+                "lock" => return self.hold_now(name),
                 "pause" if self.pause.paused_by_request() => return self.set_pause_while_quitting(false, None),
                 "pause" => return self.set_pause_while_quitting(true, None),
                 _ => return,
@@ -3623,9 +3652,13 @@ impl AgentHost {
 
     fn panic_off_loop(self: &Arc<Self>, again: String, tray: bool) {
         if self.quitting() {
-            self.hold_while_quitting("panic");
+            self.hold_now("panic");
         }
         let act = self.panic_press(again, tray);
+        self.run_act(act);
+    }
+
+    fn run_act(&self, act: impl FnOnce() + Send + 'static) {
         if let Ok(t) = thread::Builder::new().name("BetterRecall.Panic".to_string()).spawn(act) {
             let mut acts = self.last_acts.lock().unwrap_or_else(|e| e.into_inner());
             acts.retain(|a| !a.is_finished());
@@ -3688,6 +3721,11 @@ impl AgentHost {
     fn end_panic(&self) {
         self.pause.clear("panic");
         self.panic_presses.lock().unwrap_or_else(|e| e.into_inner()).disarm();
+    }
+
+    #[doc(hidden)]
+    pub fn panic_armed_for_test(&self) -> bool {
+        self.panic_armed()
     }
 
     fn panic_armed(&self) -> bool {
