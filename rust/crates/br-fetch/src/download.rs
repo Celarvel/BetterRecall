@@ -263,26 +263,26 @@ impl Default for Downloader {
 impl Downloader {
     pub fn new() -> Self {
         Self {
-            agent: Self::agent(CONNECT_TIMEOUT, None),
+            agent: Self::agent(CONNECT_TIMEOUT, None, READ_STALL_TIMEOUT),
             user_agent: format!("BetterRecall/{}", env!("CARGO_PKG_VERSION")),
             retry_delays: DEFAULT_RETRY_DELAYS.to_vec(),
             stall: StallPolicy::default(),
         }
     }
 
-    pub fn with_connect_timeout(mut self, limit: Duration) -> Self {
-        self.agent = Self::agent(limit, Some(limit));
+    pub fn with_answer_timeout(mut self, limit: Duration) -> Self {
+        self.agent = Self::agent(limit, Some(limit), limit);
         self
     }
 
-    fn agent(connect: Duration, resolve: Option<Duration>) -> ureq::Agent {
+    fn agent(connect: Duration, resolve: Option<Duration>, answer: Duration) -> ureq::Agent {
         let config = ureq::Agent::config_builder()
             .max_redirects(0)
             .http_status_as_error(false)
             .timeout_connect(Some(connect))
             .timeout_resolve(resolve)
-            .timeout_send_request(Some(READ_STALL_TIMEOUT))
-            .timeout_recv_response(Some(READ_STALL_TIMEOUT))
+            .timeout_send_request(Some(answer))
+            .timeout_recv_response(Some(answer))
             .tls_config(
                 ureq::tls::TlsConfig::builder()
                     .provider(ureq::tls::TlsProvider::NativeTls)

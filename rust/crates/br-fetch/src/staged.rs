@@ -34,6 +34,7 @@ const OLD_DIR: &str = ".old";
 const DONE_DIR: &str = ".done";
 const MANIFEST: &str = "manifest.json";
 pub const STAGE_TIME_LIMIT: Duration = Duration::from_secs(30 * 60);
+const STAGE_ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 const SWITCH_RETRY_FOR: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -339,11 +340,12 @@ pub fn stage(
     }
     progress.total(total);
     let online = Cell::new(false);
+    let downloader = opts.downloader.clone().with_answer_timeout(STAGE_ANSWER_TIMEOUT);
     for (id, f, dest) in pending {
         let url = join_base_url(&opts.base_url, id, &f.path);
         progress.file(&format!("{id}/{}", f.path));
         let fetch = || {
-            opts.downloader
+            downloader
                 .download_file_in_run(&url, &dest, f.size, &f.sha256, progress, cancel, &online)
         };
         let part = part_path(&dest);

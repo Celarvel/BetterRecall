@@ -824,8 +824,6 @@ impl FetchProgress for StageProgress<'_> {
     }
 }
 
-const STAGE_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
-
 fn stage_models(
     ctx: &Ctx,
     cat: &Catalog,
@@ -864,7 +862,6 @@ fn stage_models(
     progress.step(Step::StagingModels);
     let mut guard = StagedGuard { models_dir, home: ctx.home.clone(), lock, keep: false };
     let opts = InstallOptions::for_catalog(cat);
-    let downloader = opts.downloader.clone().with_connect_timeout(STAGE_CONNECT_TIMEOUT);
     let bridge = StageProgress {
         progress,
         done: AtomicU64::new(0),
@@ -875,7 +872,7 @@ fn stage_models(
         br_fetch::STAGE_TIME_LIMIT,
         &guard.models_dir,
         &plan,
-        &opts.with_downloader(downloader),
+        &opts,
         &guard.lock,
         &bridge,
         &cancel,

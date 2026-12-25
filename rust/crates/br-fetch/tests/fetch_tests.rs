@@ -2138,6 +2138,21 @@ fn staged_switch_with_a_model_file_in_use_keeps_the_old_model_and_works_later() 
 }
 
 #[test]
+fn staging_from_a_silent_server_ends_soon_after_the_limit_or_a_cancel() {
+    let _why = br_testwhy::why!("U1 re-check B: a server that takes the connection and never answers held Cancel and the time limit up for 60 s; staging waits 10 s for an answer");
+    let f = StagedFixture::new("staged-silent");
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let cat = f.catalog.clone().with_base_url_for_test(format!("http://{}/", silent.local_addr().unwrap()));
+    let (opts, plan) = (InstallOptions::for_catalog(&cat), f.plan("0.7.2"));
+    let started = std::time::Instant::now();
+    let limit = Duration::from_secs(1);
+    let res = br_fetch::stage_within(limit, &f.models, &plan, &opts, &f.lock(), &NoFetchProgress, &|| false);
+    assert_eq!(br_fetch::Staged::TimeUp, res.unwrap());
+    assert!(started.elapsed() < Duration::from_secs(25), "{:?}", started.elapsed());
+    assert!(!br_fetch::staged_plan(&f.models).expect("the plan stays").1);
+}
+
+#[test]
 fn staged_folder_of_another_update_is_reused_or_removed() {
     let _why = br_testwhy::why!("U1 (D-52) verified 2026-12-25: a newer update with the same models reuses the loaded files; other or unreadable staging folders go, and an unfinished one is loaded on by its own version only");
     let mut f = StagedFixture::new("staged-other");
