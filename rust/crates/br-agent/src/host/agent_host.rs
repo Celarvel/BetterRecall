@@ -3556,7 +3556,7 @@ impl AgentHost {
         if HardwareProbe::battery_saver() {
             backup.cancel_automatic();
         } else {
-            if !self.core.is_work_held() {
+            if let Ok(_pass) = self.core.enter_work() {
                 backup.run_if_due();
             }
         }
@@ -6063,10 +6063,8 @@ impl AgentHost {
     #[doc(hidden)]
     pub fn hold_work_for_update(&self) -> bool {
         self.core.hold_work(true);
-        let is_saving = crate::util::try_lock_recover(&self.save_lock, "save_lock").is_none();
-        let is_acting = self.last_acts.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|a| !a.is_finished());
         let is_loading = self.models_downloading.load(Ordering::Acquire) || self.update_downloading.load(Ordering::Acquire);
-        let is_free = !(is_saving || is_acting || is_loading || self.core.is_work_running());
+        let is_free = !(is_loading || self.is_user_work_running());
         if is_free {
             self.save_holds();
         } else {
@@ -6076,9 +6074,36 @@ impl AgentHost {
         is_free
     }
 
+    fn is_user_work_running(&self) -> bool {
+        crate::util::try_lock_recover(&self.save_lock, "save_lock").is_none()
+            || self.last_acts.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|a| !a.is_finished())
+            || self.core.is_work_running()
+    }
+
+    // LOCK: a Setup that still runs after `limit` no longer holds the user's work. From then on work and Setup exclude each other through the fence: Setup gives up while work runs, and no work starts once Setup closes BetterRecall.
+    #[doc(hidden)]
+    pub fn late_setup_tick(&self, limit: Duration) {
+        let fence = self.updater.fence();
+        if self.updater.is_setup_late(limit) {
+            if self.core.is_work_held() && !self.is_update_step.load(Ordering::Acquire) && !fence.is_setup_closing() {
+                AgentLog::warn("auto-update: Setup takes too long; saving, export, backup and delete work again");
+                let gate = fence.clone();
+                self.core.set_work_gate(Some(Arc::new(move || gate.enter().map(|u| Box::new(u) as _))));
+                self.core.hold_work(false);
+            }
+            if self.core.has_work_gate() && self.is_user_work_running() {
+                drop(fence.enter());
+            }
+        } else if self.core.has_work_gate() && !self.updater.is_applying() {
+            self.core.set_work_gate(None);
+        }
+        fence.leave_if(|| !self.is_user_work_running());
+    }
+
     #[doc(hidden)]
     pub fn urgent_tick(&self) {
         self.updater.settle_install(Utc::now());
+        self.late_setup_tick(LATE_SETUP);
         if !self.core.is_work_held() || self.updater.is_applying() || self.is_update_step.load(Ordering::Acquire) {
             self.held_ticks.store(0, Ordering::Release);
         } else if self.held_ticks.fetch_add(1, Ordering::AcqRel) > 0 {
@@ -9158,9 +9183,7 @@ impl AgentControl for AgentHost {
         let capture = self
             .capture()
             .ok_or_else(|| AgentError::InvalidOperation("Replay is not running.".to_string()))?;
-        if self.core.is_work_held() {
-            return Err(AgentError::InvalidOperation(br_core::CommandProcessor::ERR_UPDATE_INSTALLING.to_string()));
-        }
+        let _pass = self.core.enter_work().map_err(|e| AgentError::InvalidOperation(e.to_string()))?;
         // LOCK: Serialize replay saves via save_lock so concurrent saves do not collide on export scratch or clip IDs.
         let guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
         let sw = Instant::now();
@@ -9821,6 +9844,8 @@ fn bypass_line(active: &[BypassEnd], now: DateTime<Local>) -> Option<String> {
 fn urgent_done_text(done: &UrgentInstall) -> String {
     format!("BetterRecall {} was installed because it repairs a critical problem. Reason: {}", done.version, done.reason)
 }
+
+const LATE_SETUP: Duration = Duration::from_secs(10 * 60);
 
 fn urgent_failed_text(version: &str) -> String {
     format!(

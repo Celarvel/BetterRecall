@@ -1165,9 +1165,13 @@ pub(crate) const UPDATE_READY_FILE: &str = "ready";
 pub(crate) const UPDATE_OLD_DIR: &str = ".old";
 const SWITCH_RETRY_FOR: Duration = Duration::from_secs(5);
 
-pub(crate) fn update_dir(comp_dir: &Path, comp: &Component) -> Option<PathBuf> {
+fn own_update_dir(comp_dir: &Path, comp: &Component) -> Option<PathBuf> {
     let manifest = comp.files.iter().find(|f| f.path == "manifest.json")?;
-    let dir = comp_dir.join(format!("{UPDATE_DIR_PREFIX}{}", manifest.sha256.get(..12).unwrap_or("0")));
+    Some(comp_dir.join(format!("{UPDATE_DIR_PREFIX}{}", manifest.sha256.get(..12).unwrap_or("0"))))
+}
+
+pub(crate) fn update_dir(comp_dir: &Path, comp: &Component) -> Option<PathBuf> {
+    let dir = own_update_dir(comp_dir, comp)?;
     let is_cut = || is_update_ready(&dir) && !comp_dir.join("manifest.json").exists();
     (crate::selection::old_manifest_in_use(comp_dir, comp) || is_cut()).then_some(dir)
 }
@@ -1239,6 +1243,7 @@ fn switch_update(comp_dir: &Path, staged: &Path, comp: &Component) -> Result<(),
             added.push(&file.path);
         }
     }
+    let _ = fs::remove_file(staged.join(UPDATE_READY_FILE));
     let _ = fs::remove_dir_all(staged);
     Ok(())
 }
@@ -1261,10 +1266,23 @@ fn switch_back(comp_dir: &Path, staged: &Path, comp: &Component, added: &[&str])
 }
 
 pub(crate) fn undo_update(comp_dir: &Path, comp: &Component) -> Result<(), FetchError> {
-    if let Some(staged) = update_dir(comp_dir, comp).filter(|d| d.exists()) {
+    undo_update_in(comp_dir, update_dir(comp_dir, comp), comp)
+}
+
+fn undo_update_in(comp_dir: &Path, staged: Option<PathBuf>, comp: &Component) -> Result<(), FetchError> {
+    if let Some(staged) = staged.filter(|d| d.exists()) {
         switch_back(comp_dir, &staged, comp, &[])?;
     }
     drop_other_updates(comp_dir, None)
+}
+
+fn undo_damaged(comp_dir: &Path, staged: PathBuf, comp: &Component) -> Result<(), FetchError> {
+    undo_update_in(comp_dir, Some(staged), comp)?;
+    let manifest = comp_dir.join("manifest.json");
+    if manifest.is_file() && !crate::selection::old_manifest_in_use(comp_dir, comp) {
+        fs::remove_file(&manifest).map_err(|e| FetchError::io(format!("removing {}", manifest.display()), e))?;
+    }
+    Ok(())
 }
 
 fn keep_part(old_part: &Path, staged_part: &Path) {
@@ -1287,13 +1305,18 @@ pub fn finish_model_updates(models_dir: &Path, catalog: &Catalog) -> Result<Vec<
     finish_updates_held(models_dir, catalog, &|_| false, &lock)
 }
 
-fn damaged_file(comp_dir: &Path, staged: &Path, comp: &Component) -> Result<Option<PathBuf>, FetchError> {
+fn damaged_file(
+    comp_dir: &Path,
+    staged: &Path,
+    comp: &Component,
+    selection: &crate::selection::Selection,
+) -> Result<Option<PathBuf>, FetchError> {
     for file in &comp.files {
         validate_rel_path(&file.path)?;
         let new = staged.join(&file.path);
         let path = if new.exists() {
             new
-        } else if staged.join(UPDATE_OLD_DIR).join(&file.path).exists() {
+        } else if staged.join(UPDATE_OLD_DIR).join(&file.path).exists() || selection.wants_file(&comp.id, file) {
             comp_dir.join(&file.path)
         } else {
             continue;
@@ -1332,14 +1355,15 @@ pub(crate) fn finish_updates_held(
 ) -> Result<Vec<String>, FetchError> {
     let mut done = Vec::new();
     let mut failed = None;
+    let selection = crate::selection::Selection::load(models_dir);
     for comp in open_updates(models_dir, catalog) {
         let comp_dir = models_dir.join(&comp.id);
-        let staged = update_dir(&comp_dir, comp);
+        let staged = own_update_dir(&comp_dir, comp).filter(|d| is_update_ready(d)).or_else(|| update_dir(&comp_dir, comp));
         let res = drop_other_updates(&comp_dir, staged.as_deref()).and_then(|()| match staged.filter(|d| is_update_ready(d)) {
             Some(dir) => {
-                let damaged = if is_checked(&comp.id) { None } else { damaged_file(&comp_dir, &dir, comp)? };
+                let damaged = if is_checked(&comp.id) { None } else { damaged_file(&comp_dir, &dir, comp, &selection)? };
                 if let Some(path) = damaged {
-                    return undo_update(&comp_dir, comp).and(Err(FetchError::Verify { path }));
+                    return undo_damaged(&comp_dir, dir, comp).and(Err(FetchError::Verify { path }));
                 }
                 switch_update(&comp_dir, &dir, comp).map(|()| done.push(comp.id.clone()))
             }

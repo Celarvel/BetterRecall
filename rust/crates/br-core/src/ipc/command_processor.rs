@@ -440,6 +440,9 @@ struct LeavePassphrase {
     epoch: u64,
 }
 
+pub type WorkPass = Box<dyn std::any::Any + Send>;
+pub type WorkGate = Arc<dyn Fn() -> Option<WorkPass> + Send + Sync>;
+
 pub struct CommandProcessor {
     d: CommandDeps,
     backup: std::sync::OnceLock<Arc<crate::backup::service::BackupService>>,
@@ -479,6 +482,7 @@ pub struct CommandProcessor {
     active_exports: AtomicUsize,
     active_work: AtomicUsize,
     work_held: AtomicBool,
+    work_gate: Mutex<Option<WorkGate>>,
     ui_status_streams: AtomicUsize,
     describe_tickets: DescribeTickets,
     describe_epoch: Arc<AtomicU64>,
@@ -931,6 +935,7 @@ impl CommandProcessor {
             active_exports: AtomicUsize::new(0),
             active_work: AtomicUsize::new(0),
             work_held: AtomicBool::new(false),
+            work_gate: Mutex::new(None),
             ui_status_streams: AtomicUsize::new(0),
             describe_tickets,
             describe_epoch,
@@ -963,6 +968,23 @@ impl CommandProcessor {
 
     pub fn hold_work(&self, on: bool) {
         self.work_held.store(on, Ordering::SeqCst);
+    }
+
+    pub fn set_work_gate(&self, gate: Option<WorkGate>) {
+        *self.work_gate.lock().unwrap_or_else(|e| e.into_inner()) = gate;
+    }
+
+    pub fn has_work_gate(&self) -> bool {
+        self.work_gate.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    // LOCK: keep what this returns until the work counts as running (or has ended).
+    pub fn enter_work(&self) -> Result<Option<WorkPass>, &'static str> {
+        if self.is_work_held() {
+            return Err(Self::ERR_UPDATE_INSTALLING);
+        }
+        let gate = self.work_gate.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        gate.map(|g| g().ok_or(Self::ERR_UPDATE_INSTALLING)).transpose()
     }
 
     fn is_work(line: &str) -> bool {
@@ -1568,9 +1590,10 @@ impl CommandProcessor {
     // LOCK: work counts itself first and then looks at the hold, and an urgent update sets the hold first and then looks at the count, so one of the two always sees the other.
     pub fn handle(&self, session: &mut ClientSession, line: &str, ct: &CancelToken) -> Reply {
         let work = Self::is_work(line).then(|| ActiveExportGuard::acquire(&self.active_work));
-        if work.is_some() && self.is_work_held() {
-            return Reply::err(Self::ERR_UPDATE_INSTALLING);
-        }
+        let _pass = match work.as_ref().map(|_| self.enter_work()).transpose() {
+            Ok(pass) => pass,
+            Err(e) => return Reply::err(e),
+        };
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.dispatch(session, line, ct)
         })) {

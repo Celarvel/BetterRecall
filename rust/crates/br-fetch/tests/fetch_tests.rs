@@ -1635,6 +1635,48 @@ fn a_damaged_file_of_a_ready_update_is_not_switched_in_and_the_old_model_stays_u
 }
 
 #[test]
+fn a_file_that_is_gone_or_was_moved_before_the_cut_is_checked_too_u1() {
+    let _why = br_testwhy::why!("U1 re-check 1: a finished model update cut off by a power loss looked only at files in its folder and at replaced ones; a file taken away by an antivirus, a new file that was moved already and damage after the last move passed, so old weights ran under the new manifest. The installed file is checked against the catalog as well");
+    let gone = Vec::<(&str, &str)>::new();
+    let whole = [("a.onnx", "new-a"), ("sub/b.onnx", "new-b"), ("manifest.json", "new manifest")];
+    for (case, in_folder, moved, other_file) in [
+        ("quarantined in the folder", whole[1..].to_vec(), gone.clone(), None),
+        ("new file moved and damaged", whole[..].to_vec(), gone.clone(), Some("\0\0\0\0")),
+        ("damaged after the last move", gone.clone(), vec![("a.onnx", "\0\0\0\0\0"), whole[1], whole[2]], None),
+        ("lost after the last move", gone, vec![("a.onnx", ""), whole[1], whole[2]], None),
+    ] {
+        let dir = TestDir::new("update-lost");
+        let (models, mut comp, _) = update_case(&dir);
+        let c = models.join("comp-a");
+        if let Some(bytes) = other_file {
+            comp.files.push(catalog_file("added.bin", b"more"));
+            fs::write(c.join("added.bin"), bytes).unwrap();
+        }
+        let sha = comp.files.iter().find(|f| f.path == "manifest.json").unwrap().sha256.clone();
+        let staged = c.join(format!(".update-{}", &sha[..12]));
+        fs::create_dir_all(staged.join(".old").join("sub")).unwrap();
+        fs::create_dir_all(staged.join("sub")).unwrap();
+        for (path, bytes) in in_folder {
+            fs::write(staged.join(path), bytes).unwrap();
+        }
+        for (path, bytes) in moved {
+            fs::rename(c.join(path), staged.join(".old").join(path)).unwrap();
+            if !bytes.is_empty() {
+                fs::write(c.join(path), bytes).unwrap();
+            }
+        }
+        fs::write(staged.join("ready"), "").unwrap();
+        let catalog = make_test_catalog("http://127.0.0.1:1/", vec![comp]);
+        let res = br_fetch::finish_model_updates(&models, &catalog);
+        assert!(matches!(res, Err(FetchError::Verify { .. })), "{case}: {res:?}");
+        let (a, b, manifest, _) = update_state(&models);
+        assert_eq!(("old-a", "old-b", "old manifest"), (a.as_str(), b.as_str(), manifest.as_str()), "{case}");
+        assert!(!staged.exists(), "{case}");
+        assert!(br_fetch::finish_model_updates(&models, &catalog).unwrap().is_empty(), "{case}");
+    }
+}
+
+#[test]
 fn a_blocked_model_update_puts_the_old_files_back_f8() {
     let _why = br_testwhy::why!("F8 review M1: a model file that another program held longer than the switch waits left new files next to the old manifest, and the worker started on the mix; the moved files go back and the next start tries again. A cancelled download run keeps the ready mark");
     let dir = TestDir::new("update-blocked");

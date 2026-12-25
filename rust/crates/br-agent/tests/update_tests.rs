@@ -4246,3 +4246,118 @@ fn u1_the_loading_time_of_new_models_is_saved_while_they_load() {
     });
     host.shutdown();
 }
+
+#[test]
+fn u4_only_the_user_can_install_while_the_start_cannot_be_saved() {
+    let _why = br_testwhy::why!("U4 re-check 3: with a state.json that can't be written every installation was refused, also one the user started; his goes on with a warning, automatic and urgent ones wait, because without the saved start they could repeat without end");
+    let u = U4::new("u4-no-state");
+    u.serve_urgent("0.8.1", "0.8.1");
+    let host = u.host("0.8.0");
+    host.update_check(&CancelToken::none()).unwrap();
+    host.update_download(&mut |_| {}, &CancelToken::none()).unwrap();
+    let state = DataPaths::updates_dir(&u.dir.path().join("home")).join("state.json");
+    fs::remove_file(&state).unwrap();
+    fs::create_dir_all(state.join("blocked")).unwrap();
+    assert_eq!(u.step(&host, 0, true, true), AutoStepOutcome::Failed);
+    let away = Utc.with_ymd_and_hms(2026, 12, 25, 12, 0, 0).unwrap();
+    assert!(host.updater().apply_at(away, true).unwrap_err().to_string().contains("could not be saved"));
+    assert_eq!(u.launched(), 0);
+    assert_eq!(host.update_apply().unwrap().state, "applying");
+    assert_eq!(u.launched(), 1);
+    host.shutdown();
+}
+
+#[test]
+fn u4_a_late_report_of_a_counted_start_is_no_second_failure() {
+    let _why = br_testwhy::why!("U4 re-check 4: a Setup report that came after its start was counted as ended without a result counted as a second failure; it only brings its better error text, and the next start counts again");
+    for restart in [false, true] {
+        let u = U4::new("u4-late-report");
+        u.serve_urgent("0.8.1", "0.8.1");
+        let host = u.host("0.8.0");
+        assert_eq!(u.step(&host, 0, true, true), AutoStepOutcome::Applied);
+        host.shutdown();
+        let mut host = u.host("0.8.0");
+        assert_eq!(u.step(&host, 1, true, true), AutoStepOutcome::Deferred);
+        let report = |utc: &str| {
+            let json = serde_json::json!({"version": "0.8.1", "exitCode": 5, "utc": utc});
+            fs::write(DataPaths::updates_dir(&u.dir.path().join("home")).join("last-install.json"), json.to_string()).unwrap();
+        };
+        report("2026-12-25T12:01:30Z");
+        if restart {
+            host.shutdown();
+            host = u.host("0.8.0");
+        }
+        assert_eq!(u.step(&host, 2, true, true), AutoStepOutcome::Deferred);
+        assert_eq!(update_state_of(&u.dir)["failedCount"], 1, "restart {restart}");
+        assert!(host.updater().status(true).error.unwrap().contains("setup exit code 5"), "restart {restart}");
+        assert_eq!(u.step(&host, 62, true, true), AutoStepOutcome::Applied);
+        host.shutdown();
+        report("2026-12-25T13:03:00Z");
+        let host = u.host("0.8.0");
+        assert_eq!(update_state_of(&u.dir)["failedCount"], 2, "restart {restart}");
+        host.shutdown();
+    }
+}
+
+struct NoEmbedder;
+impl br_core::QueryEmbedder for NoEmbedder {
+    fn embed_query(&self, _: &str, _: &CancelToken) -> Result<Vec<f32>, br_core::EmbedError> {
+        Err(br_core::EmbedError::Failed("unused".to_string()))
+    }
+}
+
+struct NoThumbs;
+impl br_core::Thumbnailer for NoThumbs {
+    fn get_thumb(&self, _: &str, _: i32, _: &CancelToken) -> Option<br_contracts::ThumbData> {
+        None
+    }
+    fn clear_cache(&self) {}
+}
+
+#[test]
+fn u4_a_setup_that_hangs_gives_the_work_back_and_can_not_cut_it_off_later() {
+    let _why = br_testwhy::why!("U4 re-check 2: a Setup that hung kept saving, export, backup and delete refused without an end; after 10 minutes they work again. While such work runs the agent owns the mutex Setup needs to close BetterRecall, so Setup gives up instead, and once Setup has it no new work starts");
+    let u = U4::new("u4-hangs");
+    u.serve_urgent("0.8.1", "0.8.1");
+    let (home, install_dir) = (u.dir.path().join("home"), u.dir.path().join("install"));
+    fs::create_dir_all(&install_dir).unwrap();
+    let core = br_core::CoreHost::create_with_hello_probe(
+        br_contracts::CoreHostOptions { home: home.clone(), install_dir: install_dir.clone() },
+        false,
+    );
+    let options = br_agent::host::AgentOptions { install_dir, home: home.clone(), autostart: false };
+    let host = br_agent::host::AgentHost::new(core.clone(), options);
+    host.set_update_test_config(Some(UpdateTestConfig { launcher: Some(u.hook.clone()), ..k3_config(&u.server, &u.root, "0.8.0", None) }));
+    let id = std::process::id();
+    core.set_pipe_name_override(Some(Arc::new(move |kind, _| format!("br-test-hang-{kind:?}-{id}"))));
+    core.start_pipes(host.clone(), Arc::new(NoEmbedder), Arc::new(NoThumbs));
+    let mutex_taken = || br_agent::setup_running(&home);
+
+    assert_eq!(u.step(&host, 0, true, true), AutoStepOutcome::Applied);
+    core.hold_work(true);
+    host.urgent_tick();
+    assert!(core.enter_work().is_err(), "Setup just started");
+    {
+        let _closing = HeldSetup::new(&u.dir);
+        host.late_setup_tick(Duration::ZERO);
+        assert!(core.is_work_held(), "Setup closes BetterRecall now");
+    }
+    host.late_setup_tick(Duration::ZERO);
+    assert!(!core.is_work_held() && !mutex_taken());
+
+    let work = core.enter_work().unwrap().expect("behind the fence");
+    host.late_setup_tick(Duration::ZERO);
+    assert!(mutex_taken(), "Setup can't close BetterRecall while work starts");
+    drop(work);
+    host.late_setup_tick(Duration::ZERO);
+    assert!(!mutex_taken(), "a slow Setup may still finish");
+
+    let closing = HeldSetup::new(&u.dir);
+    assert!(core.enter_work().is_err(), "Setup was first");
+    drop(closing);
+    assert!(core.enter_work().is_ok());
+    assert!(host.update_apply().is_err(), "no second Setup");
+    assert_eq!((u.launched(), host.updater().status(true).state.as_str()), (1, "applying"));
+    host.shutdown();
+    core.shutdown();
+}
