@@ -2604,11 +2604,12 @@ fn ensure_dialog_trap(id_prefix: &'static str, use_default_btn: bool, window: &m
     if TOP_TRAP.with(|t| t.borrow_mut().insert(win, (trap, initial))).is_some() {
         return;
     }
+    let drawn_with = window.focused(cx);
     window.defer(cx, move |window, cx| {
         let Some((trap, initial)) = TOP_TRAP.with(|t| t.borrow_mut().remove(&win)) else {
             return;
         };
-        if !trap.contains_focused(window, cx) {
+        if !trap.contains_focused(window, cx) && window.focused(cx) == drawn_with {
             if let Some(scroll) = DIALOG_SCROLLS.with(|m| m.borrow().get(id_prefix).cloned()) {
                 scroll.set_offset(gpui::Point::default());
             }
