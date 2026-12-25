@@ -21,6 +21,6 @@ pub use selection::{
     Backend, HardwareProfile, SELECTION_FILE, Selection, prune_unwanted, remove_from_shared_folder, remove_old_models,
 };
 pub use staged::{
-    Leftover, MAX_PLAN_BYTES, ModelPlan, PLAN_FORMAT, PlanComponent, STAGED_DIR, discard_staged, plan_for_installed,
-    plan_for_set, settle_staged, stage, stage_later, staged_plan, switch_staged, wants_staged,
+    Leftover, MAX_PLAN_BYTES, ModelPlan, PLAN_FORMAT, PlanComponent, STAGE_TIME_LIMIT, STAGED_DIR, Staged, discard_staged,
+    plan_for_installed, plan_for_set, settle_staged, stage, stage_later, stage_within, staged_plan, switch_staged, wants_staged,
 };

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use br_contracts::{DataPaths, UpdateProgress, UpdateStatus};
 use br_core::{AgentError, CancelToken, CommandProcessor, win32};
-use br_fetch::{Downloader, FetchError, FetchProgress, ModelPlan, ModelsDirLock, StallPolicy};
+use br_fetch::{Downloader, FetchError, FetchProgress, ModelPlan, ModelsDirLock, StallPolicy, Staged};
 use br_integrity::{
     TrustRoot, UPDATE_JSON, UPDATE_SIG_JSON, UpdateManifest, VerifiedTrust,
     verify_update_manifest,
@@ -90,6 +90,7 @@ const NOTICE_WAIT_HOURS: i64 = 24;
 pub struct ModelTestHooks {
     pub planner: ModelPlanner,
     pub base_url: String,
+    pub time_limit: Duration,
 }
 
 struct NewModels<'a> {
@@ -554,6 +555,20 @@ impl UpdateManager {
         }
     }
 
+    fn is_model_notice_held(&self, version: &str, now: DateTime<Utc>, tell: &dyn Fn(&str, u64, u64) -> bool) -> bool {
+        let (app, models) = {
+            let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            let p = &rt.persisted;
+            let app = p.latest.as_ref().filter(|l| l.version == version).and_then(|l| l.installer_bytes);
+            match (p.models_notice_waits_since, app, p.models_bytes) {
+                (Some(_), Some(app), Some(models)) if p.models_version.as_deref() == Some(version) => (app, models),
+                _ => return false,
+            }
+        };
+        let new = NewModels { metered: false, by_user: false, tell };
+        !self.told_about_models(version, app, models, now, &new)
+    }
+
     fn told_about_models(&self, version: &str, app: u64, models: u64, now: DateTime<Utc>, new: &NewModels<'_>) -> bool {
         let waits_since = {
             let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
@@ -610,8 +625,13 @@ impl UpdateManager {
                 return !ct.is_cancelled();
             }
         };
-        if new.metered || self.metered.is_metered() {
-            AgentLog::info("update: the new models wait for an unmetered connection");
+        let revoked = self.installed_key_revoked();
+        if revoked || new.metered || self.metered.is_metered() {
+            AgentLog::info(if revoked {
+                "update: it replaces a withdrawn signing key, so the new models are loaded after it"
+            } else {
+                "update: the new models wait for an unmetered connection"
+            });
             if let Err(e) = br_fetch::stage_later(&models_dir, &plan, &lock) {
                 AgentLog::warn(&format!("update: the new models are not planned: {e}"));
             }
@@ -629,14 +649,20 @@ impl UpdateManager {
         ));
         let mut opts = plan.install_options();
         opts = opts.with_downloader(make_installer_downloader(cfg.fast_retries));
+        let mut limit = br_fetch::STAGE_TIME_LIMIT;
         if let Some(h) = self.model_hooks.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             opts.base_url.clone_from(&h.base_url);
+            limit = h.time_limit;
         }
         sink.start_models(plan.bytes());
-        let res = br_fetch::stage(&models_dir, &plan, &opts, &lock, sink, &|| ct.is_cancelled());
+        let res = br_fetch::stage_within(limit, &models_dir, &plan, &opts, &lock, sink, &|| ct.is_cancelled());
         let drop_them = match &res {
-            Ok(()) => {
+            Ok(Staged::Ready) => {
                 AgentLog::info("update: the new models are ready");
+                false
+            }
+            Ok(Staged::TimeUp) => {
+                AgentLog::info("update: the new models load too slowly; the new version loads the rest");
                 false
             }
             Err(FetchError::Cancelled) => new.by_user,
@@ -1639,6 +1665,12 @@ impl UpdateManager {
             let metered = self.metered.is_metered();
             if metered && self.waits_when_metered(latest_ver.as_deref()) {
                 AgentLog::info("auto-update: the download waits for an unmetered connection");
+                return AutoStepOutcome::Deferred;
+            }
+            if !metered
+                && !self.installed_key_revoked()
+                && latest_ver.as_deref().is_some_and(|v| self.is_model_notice_held(v, now, on_new_models))
+            {
                 return AutoStepOutcome::Deferred;
             }
             let mut last_phase = String::new();

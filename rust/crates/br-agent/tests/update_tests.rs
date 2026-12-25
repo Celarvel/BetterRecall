@@ -3171,6 +3171,7 @@ impl U1 {
         host.updater().set_model_hooks_for_test(Some(br_agent::host::ModelTestHooks {
             planner: Arc::new(move |_| Ok(Some(plan.clone()))),
             base_url: self.server.base_url(),
+            time_limit: Duration::from_secs(60),
         }));
         host.set_catalog_for_test(Some(self.catalog.clone().with_base_url_for_test(self.server.base_url())));
         host
@@ -3231,6 +3232,109 @@ fn u1_automatic_update_tells_first_then_loads_the_new_models() {
     assert_eq!(AutoStepOutcome::Deferred, silent(t0));
     assert_eq!(AutoStepOutcome::Downloaded, silent(t0 + chrono::Duration::hours(25)));
     host.shutdown();
+}
+
+#[test]
+fn u1_held_notice_does_not_run_setup_again() {
+    let _why = br_testwhy::why!("U1 review 5: while full screen held the notice, every 15 min step hashed Setup and ran it for its models again; the known sizes are used until the notice was shown");
+    let dir = TempDir::new("u1-held");
+    let u = U1::new(&dir);
+    let host = u.host(&dir, "0.7.1");
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (plan, count) = (u.plan("0.8.0"), asked.clone());
+    host.updater().set_model_hooks_for_test(Some(br_agent::host::ModelTestHooks {
+        planner: Arc::new(move |_| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Some(plan.clone()))
+        }),
+        base_url: u.server.base_url(),
+        time_limit: Duration::from_secs(60),
+    }));
+    let t0 = Utc.with_ymd_and_hms(2026, 12, 25, 10, 0, 0).unwrap();
+    let step = |minutes, shown: bool| {
+        let now = t0 + chrono::Duration::minutes(minutes);
+        host.updater().auto_step_telling(now, &|| (60_000, false), true, &|_, _| {}, &|_, _, _| shown, &CancelToken::none())
+    };
+    for minutes in [0, 15, 30, 45] {
+        assert_eq!(AutoStepOutcome::Deferred, step(minutes, false));
+    }
+    assert_eq!(1, asked.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(AutoStepOutcome::Downloaded, step(60, true));
+    assert_eq!(2, asked.load(std::sync::atomic::Ordering::SeqCst));
+    host.shutdown();
+}
+
+#[test]
+fn u1_slow_model_download_ends_at_the_time_limit_and_the_update_goes_on() {
+    let _why = br_testwhy::why!("U1 review 2: a slow model download held the update back for hours, by hand with no way around it; at the time limit the update goes on and the new version loads the rest from where it stopped");
+    let dir = TempDir::new("u1-slow");
+    let u = U1::new(&dir);
+    let host = u.host(&dir, "0.7.1");
+    u.server.set_slow("/m/weights.bin", 1, Duration::from_secs(3));
+    let plan = u.plan("0.8.0");
+    host.updater().set_model_hooks_for_test(Some(br_agent::host::ModelTestHooks {
+        planner: Arc::new(move |_| Ok(Some(plan.clone()))),
+        base_url: u.server.base_url(),
+        time_limit: Duration::from_secs(1),
+    }));
+    let mut last = String::new();
+    host.update_download(&mut |p| last = p.phase, &CancelToken::none()).unwrap();
+    assert_eq!("done", last);
+    assert_eq!(Some("0.8.0"), host.updater().status(true).downloaded_version.as_deref());
+    assert!(!br_fetch::staged_plan(&u.models).expect("the plan stays").1);
+    assert!(u.model_is(false));
+    host.shutdown();
+    drop(host);
+
+    u.server.clear_slow();
+    let host = u.host(&dir, "0.8.0");
+    host.settle_update_models();
+    let (plan, _) = br_fetch::staged_plan(&u.models).unwrap();
+    host.finish_update_models(plan);
+    assert!(u.model_is(true));
+    host.shutdown();
+}
+
+#[test]
+fn u1_update_for_a_withdrawn_key_does_not_wait_for_its_models() {
+    let _why = br_testwhy::why!("U1 review 1: an update that replaces a withdrawn signing key waited up to 24 h for the model notice while an app was full screen; it is ready at once and the new version loads the models");
+    let dir = TempDir::new("u1-revoked");
+    let u = U1::new(&dir);
+    let (a, b) = (KeyPair::generate(), KeyPair::generate());
+    let install = dir.path().join("install");
+    fs::create_dir_all(&install).unwrap();
+    let files = br#"{"format":1,"version":"0.2.0","files":[]}"#;
+    fs::write(install.join(br_integrity::INTEGRITY_JSON), files).unwrap();
+    fs::write(install.join(br_integrity::INTEGRITY_SIG_JSON), sign_manifest(files, &a.priv_pem).unwrap()).unwrap();
+    let mut chain = TestChain::new(&[(&a, "Alice (@alice)"), (&b, "Bob (@bob)")], FAR);
+    let root = root_of(&chain);
+    chain.next(FAR, |tf| set_status(tf, &a.id, KeyStatus::Revoked));
+    let server = LocalHttpServer::start(HashMap::new());
+    serve_trust(&server, &chain, 2, 2);
+    serve_release(&server, "0.3.0", &b, false);
+    let now = Utc.with_ymd_and_hms(2026, 11, 22, 12, 0, 0).unwrap();
+    for by_hand in [false, true] {
+        let host = make_test_host(&dir);
+        host.set_update_test_config(Some(k3_config(&server, &root, "0.2.0", None)));
+        let plan = u.plan("0.3.0");
+        host.updater().set_model_hooks_for_test(Some(br_agent::host::ModelTestHooks {
+            planner: Arc::new(move |_| Ok(Some(plan.clone()))),
+            base_url: u.server.base_url(),
+            time_limit: Duration::from_secs(60),
+        }));
+        if by_hand {
+            host.update_download(&mut |_| {}, &CancelToken::none()).unwrap();
+        } else {
+            let out = host.updater().auto_step_telling(now, &|| (60_000, false), true, &|_, _| {}, &|_, _, _| false, &CancelToken::none());
+            assert_eq!(AutoStepOutcome::Downloaded, out);
+        }
+        assert!(host.updater().installed_key_revoked());
+        assert_eq!(Some("0.3.0"), host.updater().status(true).downloaded_version.as_deref(), "by_hand={by_hand}");
+        assert_eq!(0, u.loads("/m/"));
+        assert!(!br_fetch::staged_plan(&u.models).expect("planned for the new version").1);
+        host.shutdown();
+        fs::remove_dir_all(DataPaths::updates_dir(&dir.path().join("home"))).unwrap();
+    }
 }
 
 #[test]
@@ -3297,6 +3401,7 @@ fn u1_cancel_or_failure_while_models_load_keeps_the_old_model() {
     host.updater().set_model_hooks_for_test(Some(br_agent::host::ModelTestHooks {
         planner: Arc::new(move |_| Ok(Some(plan.clone()))),
         base_url: u.server.base_url(),
+        time_limit: Duration::from_secs(60),
     }));
     host.update_download(&mut |p| last = p.phase, &CancelToken::none()).unwrap();
     assert_eq!(("done", 0), (last.as_str(), u.loads("/m/")));

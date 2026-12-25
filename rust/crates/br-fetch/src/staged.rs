@@ -33,6 +33,7 @@ const READY_FILE: &str = "ready";
 const OLD_DIR: &str = ".old";
 const DONE_DIR: &str = ".done";
 const MANIFEST: &str = "manifest.json";
+pub const STAGE_TIME_LIMIT: Duration = Duration::from_secs(30 * 60);
 const SWITCH_RETRY_FOR: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +63,12 @@ pub enum Leftover {
     Unfinished(ModelPlan),
     Kept,
     Dropped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Staged {
+    Ready,
+    TimeUp,
 }
 
 impl ModelPlan {
@@ -361,6 +368,24 @@ pub fn stage(
     }
     let mark = plan_mark(&dir).unwrap_or_default();
     write_synced(&dir.join(READY_FILE), mark.as_bytes())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn stage_within(
+    limit: Duration,
+    models_dir: &Path,
+    plan: &ModelPlan,
+    opts: &InstallOptions,
+    lock: &ModelsDirLock,
+    progress: &dyn FetchProgress,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Staged, FetchError> {
+    let started = Instant::now();
+    match stage(models_dir, plan, opts, lock, progress, &|| cancel() || started.elapsed() >= limit) {
+        Ok(()) => Ok(Staged::Ready),
+        Err(FetchError::Cancelled) if !cancel() => Ok(Staged::TimeUp),
+        Err(e) => Err(e),
+    }
 }
 
 fn move_file(from: &Path, to: &Path, model_file: &Path, started: Instant) -> Result<(), FetchError> {

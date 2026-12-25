@@ -858,7 +858,8 @@ fn stage_models(
         file_base: AtomicU64::new(0),
         total: AtomicU64::new(0),
     };
-    let staged = br_fetch::stage(
+    let staged = br_fetch::stage_within(
+        br_fetch::STAGE_TIME_LIMIT,
         &guard.models_dir,
         &plan,
         &opts.with_downloader(downloader),
@@ -872,11 +873,12 @@ fn stage_models(
             "new models: {} models, {} bytes, before the upgrade: {}",
             plan.components.len(),
             plan.bytes(),
-            staged.as_ref().map_or_else(ToString::to_string, |()| "ready".to_string())
+            staged.as_ref().map_or_else(ToString::to_string, |s| format!("{s:?}"))
         ),
     );
     match staged {
-        Ok(()) => Ok(Ahead::Ready(guard)),
+        Ok(br_fetch::Staged::Ready) => Ok(Ahead::Ready(guard)),
+        Ok(br_fetch::Staged::TimeUp) => Ok(Ahead::Later(guard, ModelsResult::LoadsLater)),
         Err(FetchError::Cancelled) => Err(InstallError::Cancelled),
         Err(e @ FetchError::NotEnoughSpace { .. }) => Ok(Ahead::Later(guard, ModelsResult::Failed(e.to_string()))),
         Err(e) if e.may_pass() => Ok(Ahead::Later(guard, ModelsResult::LoadsLater)),
