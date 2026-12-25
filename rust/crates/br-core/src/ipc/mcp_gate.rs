@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 use crate::win32::tick_count64;
-use br_contracts::mcp_tools::{McpApproval, McpToolDef};
+use br_contracts::mcp_tools::{McpApproval, McpToolDef, mcp_tool};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -157,6 +157,21 @@ struct ImageGrant {
 }
 
 const IMAGES_PER_MINUTE: usize = 60;
+const STORED_VERSION: u32 = 2;
+
+// PRIVACY: before version 2 the key of a script did not hold its content, so such an entry can match no program any more. An entry for a tool that takes no lasting approval has no effect either.
+fn drop_without_effect(st: &mut StoredApprovals) -> bool {
+    let count = |st: &StoredApprovals| (st.clients.len(), st.clients.values().map(|c| c.tools.len()).sum::<usize>());
+    let before = count(st);
+    if st.version < STORED_VERSION {
+        st.clients.retain(|key, _| !key.starts_with("script:"));
+    }
+    for c in st.clients.values_mut() {
+        c.tools.retain(|t| mcp_tool(t).is_some_and(|t| t.approval == McpApproval::Ask));
+    }
+    st.clients.retain(|_, c| !c.tools.is_empty());
+    count(st) != before
+}
 
 pub struct McpGate {
     path: Option<PathBuf>,
@@ -171,18 +186,24 @@ impl McpGate {
 
     pub fn new(home: Option<&Path>) -> Self {
         let path = home.map(|h| h.join(Self::FILE));
-        let stored = path
+        let mut stored = path
             .as_deref()
             .and_then(|p| fs::read(p).ok())
             .and_then(|b| serde_json::from_slice::<StoredApprovals>(&b).ok())
             .unwrap_or_default();
-        Self {
+        let cleaned = drop_without_effect(&mut stored);
+        stored.version = STORED_VERSION;
+        let gate = Self {
             path,
             stored: Mutex::new(stored),
             image_grants: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             images_sent: Mutex::new(HashMap::new()),
+        };
+        if cleaned {
+            gate.save(&gate.stored.lock().unwrap_or_else(|e| e.into_inner()));
         }
+        gate
     }
 
     fn save(&self, st: &StoredApprovals) {
@@ -233,7 +254,10 @@ impl McpGate {
                     && let Some(key) = &client.key
                 {
                     let mut st = self.stored.lock().unwrap_or_else(|e| e.into_inner());
-                    st.version = 1;
+                    // PRIVACY: a changed script gets a new key, and the approval of its old content ends here.
+                    if key.starts_with("script:") {
+                        st.clients.retain(|k, c| k == key || !k.starts_with("script:") || c.display != client.display);
+                    }
                     let entry = st.clients.entry(key.clone()).or_default();
                     entry.display = client.display.clone();
                     entry.tools.insert(tool.name.to_string());
@@ -347,5 +371,34 @@ impl McpGate {
         }
         q.extend(std::iter::repeat_n(now, n));
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn approvals_without_effect_leave_the_list_r5_5() {
+        let _why = br_testwhy::why!("r5 5 (0.8.0): approvals of scripts from before the key held the content stayed in the list without effect, as did those of a script that changed since; both are removed");
+        let base = std::env::var_os("BR_TEST_TMP").map_or_else(std::env::temp_dir, PathBuf::from);
+        let dir = base.join(format!("r5-approvals-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(McpGate::FILE);
+        fs::write(&file, r#"{"version":1,"clients":{"script:old":{"display":"py","tools":["save_replay"]},"signer:A|a.exe":{"display":"A","tools":["save_replay","search_history"]},"exe:b":{"display":"B","tools":["get_images"]}}}"#).unwrap();
+        let list = |g: &McpGate| g.standing().into_iter().map(|c| (c.client, c.tools.join(","))).collect::<Vec<_>>();
+        let row = |key: &str| (key.to_string(), "save_replay".to_string());
+        let gate = McpGate::new(Some(&dir));
+        assert_eq!(vec![row("signer:A|a.exe")], list(&gate));
+        assert!(!fs::read_to_string(&file).unwrap().contains("script:old"), "removed from the file too");
+        let script = |key: &str, display: &str| McpClientInfo { key: Some(key.into()), display: display.into(), claim: None, check: McpClientCheck::ScriptHost };
+        let save = mcp_tool("save_replay").unwrap();
+        for (key, display) in [("script:one", "node running a.js"), ("script:other", "node running b.js"), ("script:two", "node running a.js")] {
+            assert!(gate.record(&script(key, display), save, McpApprovalAnswer::Always));
+        }
+        let want = vec![row("script:other"), row("script:two"), row("signer:A|a.exe")];
+        assert_eq!(want, list(&gate));
+        assert_eq!(want, list(&McpGate::new(Some(&dir))), "new entries survive a restart");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
