@@ -40,6 +40,7 @@ const TWO_CARDS_MIN: f32 = 520.0;
 const SEARCH_HITS: usize = 30;
 const HEADING_SEEN: f32 = 56.0;
 const SETTLE_FOR: Duration = Duration::from_millis(400);
+const SETTLE_MAX: Duration = Duration::from_secs(5);
 
 pub enum HelpEvent {
     ShowIntroduction,
@@ -77,8 +78,10 @@ enum Spot {
 
 struct Settle {
     to: Spot,
+    began: Instant,
     since: Instant,
     set: f32,
+    max: f32,
     laid_out: bool,
 }
 
@@ -269,7 +272,8 @@ impl HelpView {
         self.glide = None;
         self.wanted = if let Spot::Section(s) = spot { Some(s) } else { None };
         self.scroll.set_offset(point(px(0.0), px(0.0)));
-        self.settle = Some(Settle { to: spot, since: Instant::now(), set: 0.0, laid_out: false });
+        let now = Instant::now();
+        self.settle = Some(Settle { to: spot, began: now, since: now, set: 0.0, max: 0.0, laid_out: false });
     }
 
     fn step_settle(&mut self, window: &Window) {
@@ -292,7 +296,12 @@ impl HelpView {
             Spot::Section(s) => self.section_top(s),
         };
         self.scroll.set_offset(point(px(0.0), px(-to)));
-        if settle.since.elapsed() < SETTLE_FOR {
+        if (max - settle.max).abs() > 0.5 {
+            settle.max = max;
+            settle.since = Instant::now();
+        }
+        let short = matches!(settle.to, Spot::Top(top) if top > max + 1.0);
+        if settle.began.elapsed() < SETTLE_MAX && (short || settle.since.elapsed() < SETTLE_FOR) {
             settle.set = to;
             self.settle = Some(settle);
             window.request_animation_frame();
