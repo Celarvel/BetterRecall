@@ -7,6 +7,7 @@ pub mod container;
 pub mod restore;
 pub mod service;
 pub mod state;
+pub mod target;
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -26,6 +27,7 @@ use crate::store::export_journal::ExportJournal;
 use crate::store::snapshot::open_shared;
 use crate::store::{EncryptedStore, StoreError};
 use crate::win32;
+use target::at_target;
 use container::{ArchiveReader, ArchiveWriter, CHUNK_BYTES, Entry, Index, MasterKey, Packing, Secret};
 
 pub const GIB: u64 = 1 << 30;
@@ -40,6 +42,8 @@ pub enum BackupError {
     Incomplete,
     #[error("This backup is damaged.")]
     Damaged,
+    #[error("This backup has database parts that BetterRecall does not make, so it is not restored.")]
+    Foreign,
     #[error("The password is wrong.")]
     WrongPassword,
     #[error("This backup asks for more than BetterRecall allows.")]
@@ -56,6 +60,10 @@ pub enum BackupError {
     HistoryChanged,
     #[error("The history is busy. Try again in a few minutes.")]
     Busy,
+    #[error("The backup took too long. Choose a folder on a faster drive.")]
+    TooSlow,
+    #[error("The backup folder does not answer.")]
+    NoAnswer,
     #[error("Too many wrong passwords. Try again in {0} seconds.")]
     Wait(i32),
     #[error("{0}")]
@@ -225,12 +233,12 @@ fn reserve(home: &Path, folder: &Path, settings: &Settings) -> u64 {
     if same { (settings.storage.min_free_gb.max(0) as u64 + 1) * GIB } else { 64 << 20 }
 }
 
-fn copy_into(w: &mut ArchiveWriter, file: &mut File, len: u64, step: &mut dyn FnMut(u64) -> Result<(), BackupError>) -> Result<(), BackupError> {
+fn copy_into(w: &mut ArchiveWriter, read: &mut dyn FnMut(&mut [u8]) -> Result<(), BackupError>, len: u64, step: &mut dyn FnMut(u64) -> Result<(), BackupError>) -> Result<(), BackupError> {
     let mut buf = vec![0u8; CHUNK_BYTES];
     let mut left = len;
     while left > 0 {
         let n = left.min(buf.len() as u64) as usize;
-        file.read_exact(&mut buf[..n])?;
+        read(&mut buf[..n])?;
         w.write(&buf[..n])?;
         left -= n as u64;
         step(n as u64)?;
@@ -245,7 +253,7 @@ struct Partial<'a> {
 
 impl Partial<'_> {
     fn delete(&self) {
-        match fs::remove_file(&self.path) {
+        match at_target(|| fs::remove_file(&self.path)) {
             Ok(()) => ExportJournal::forget(Some(self.home), &self.path),
             Err(e) if e.kind() == io::ErrorKind::NotFound => ExportJournal::forget(Some(self.home), &self.path),
             Err(e) => Log::warn_err("backup: the unfinished file could not be deleted, tried again at the next start", &e.to_string()),
@@ -277,11 +285,13 @@ pub fn create(
 ) -> Result<Made, BackupError> {
     let deleted = Arc::new(AtomicBool::new(false));
     let seen = deleted.clone();
+    let end = job.store.snapshot_ender();
     let _listening = Listening(
         job.store,
         job.store.on_purged(move |n| {
             if n.by_user() {
                 seen.store(true, Ordering::Release);
+                end();
             }
         }),
     );
@@ -296,10 +306,12 @@ fn create_inner(
     stop: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(Step, u64, u64),
 ) -> Result<Made, BackupError> {
-    if !job.folder.is_dir() {
+    if !at_target(|| job.folder.is_dir()) {
         return Err(BackupError::FolderMissing);
     }
-    let mut snap = job.store.snapshot()?;
+    let snap = job.store.snapshot()?;
+    let user_deleted = snap.user_deleted();
+    let ends = || if user_deleted() { Err(BackupError::HistoryChanged) } else if stop() { Err(BackupError::Cancelled) } else { Ok(()) };
     let small = pack_small(job.home)?;
     let mut replays = saved_replays(job.home)?;
 
@@ -319,20 +331,20 @@ fn create_inner(
         entries,
     };
     let bytes = ArchiveWriter::length_for(&index)?;
-    let needed = bytes + reserve(job.home, job.folder, job.settings);
-    if win32::free_disk_bytes(job.folder).is_some_and(|free| (free as u64) < needed) {
+    let needed = bytes + at_target(|| reserve(job.home, job.folder, job.settings));
+    if at_target(|| win32::free_disk_bytes(job.folder)).is_some_and(|free| (free as u64) < needed) {
         return Err(BackupError::NoSpace { needed });
     }
 
     let target = job.folder.join(file_name(job.now, job.automatic));
-    if target.exists() {
+    if at_target(|| target.exists()) {
         return Err(BackupError::Busy);
     }
     let mut name = target.as_os_str().to_os_string();
     name.push(".partial");
     let mut partial = Partial { home: job.home, path: PathBuf::from(name) };
     ExportJournal::add(Some(job.home), &partial.path);
-    let out = OpenOptions::new().write(true).create_new(true).share_mode(0).open(&partial.path)?;
+    let out = at_target(|| OpenOptions::new().write(true).create_new(true).share_mode(0).open(&partial.path))?;
 
     let total = index.size();
     let mut done = 0u64;
@@ -340,7 +352,7 @@ fn create_inner(
         let mut step = |n: u64| {
             done += n;
             progress(Step::Writing, done, total);
-            if stop() { Err(BackupError::Cancelled) } else { Ok(()) }
+            ends()
         };
         let mut w = ArchiveWriter::create(out, job.master, &job.keys.key_for_backup()?, &index)?;
         for s in &small {
@@ -349,11 +361,11 @@ fn create_inner(
         }
         let gate = snap.stop_flag();
         let mut held = |n: u64| if gate() { Err(BackupError::HistoryChanged) } else { step(n) };
-        for f in &mut snap.files {
-            copy_into(&mut w, &mut f.file, f.len, &mut held)?;
+        for (i, f) in snap.files.iter().enumerate() {
+            copy_into(&mut w, &mut |b| Ok(snap.read(i, b)?), f.len, &mut held)?;
         }
         for (_, file, len) in &mut replays {
-            copy_into(&mut w, file, *len, &mut held)?;
+            copy_into(&mut w, &mut |b| Ok(file.read_exact(b)?), *len, &mut held)?;
         }
         if gate() {
             return Err(BackupError::HistoryChanged);
@@ -364,11 +376,9 @@ fn create_inner(
         drop(w.finish()?);
     }
 
-    check(&partial.path, &Secret::Master(job.master), &index, stop, &mut |n| progress(Step::Checking, n, total))?;
-    if stop() {
-        return Err(BackupError::Cancelled);
-    }
-    win32::move_new(&partial.path, &target)?;
+    check(&partial.path, &Secret::Master(job.master), &index, &|| ends().is_err(), &mut |n| progress(Step::Checking, n, total)).map_err(|e| ends().err().unwrap_or(e))?;
+    ends()?;
+    at_target(|| win32::move_new(&partial.path, &target))?;
     ExportJournal::forget(Some(job.home), &partial.path);
     partial.path = PathBuf::new();
     Ok(Made { path: target, bytes, months_left_out: index.months_left_out.len() })
@@ -381,7 +391,7 @@ pub fn check(
     stop: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(u64),
 ) -> Result<(), BackupError> {
-    let mut r = ArchiveReader::open(File::open(path)?, secret, stop)?;
+    let mut r = ArchiveReader::open(at_target(|| File::open(path))?, secret, stop)?;
     if r.index != *expect {
         return Err(BackupError::Damaged);
     }

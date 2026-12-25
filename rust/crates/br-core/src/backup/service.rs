@@ -19,14 +19,17 @@ use zeroize::Zeroizing;
 
 use super::container::MasterKey;
 use super::state::BackupState;
+use super::target::{TargetIo, at_target};
 use super::{BackupError, Job, Step, restore};
 use crate::crypto::{KeyVault, UnlockPassword};
 use crate::log::Log;
 use crate::settings_store::SettingsStore;
 use crate::store::EncryptedStore;
+use crate::store::snapshot::WAL_LIMIT;
 use crate::win32;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const NO_ANSWER_AFTER: Duration = Duration::from_secs(10 * 60);
 const MIN_BETWEEN_AUTOMATIC: Duration = Duration::from_secs(60 * 60);
 
 type StoreFn = Arc<dyn Fn() -> Option<Arc<EncryptedStore>> + Send + Sync>;
@@ -46,6 +49,7 @@ struct Work {
     last_automatic: Option<Instant>,
     restore_failed: Option<String>,
     wrong: (i32, i64),
+    ended_by: Option<BackupError>,
 }
 
 pub struct BackupService {
@@ -56,6 +60,7 @@ pub struct BackupService {
     work: Mutex<Work>,
     state_gate: Mutex<()>,
     cancel: AtomicBool,
+    io: Arc<TargetIo>,
     network: AtomicBool,
     rules_off: Mutex<Option<RulesOff>>,
     listener: Mutex<Option<Listener>>,
@@ -80,9 +85,10 @@ impl BackupService {
             keys,
             settings,
             store,
-            work: Mutex::new(Work { running: None, last_automatic: None, restore_failed: None, wrong: (0, 0) }),
+            work: Mutex::new(Work { running: None, last_automatic: None, restore_failed: None, wrong: (0, 0), ended_by: None }),
             state_gate: Mutex::new(()),
             cancel: AtomicBool::new(false),
+            io: Arc::default(),
             network: AtomicBool::new(false),
             rules_off: Mutex::new(None),
             listener: Mutex::new(None),
@@ -124,6 +130,9 @@ impl BackupService {
             let w = locked(&self.work);
             out.running = w.running.clone();
             out.restore_failed = w.restore_failed.clone();
+        }
+        if let Some(r) = &mut out.restore {
+            r.before.clear();
         }
         if let Some(store) = (self.store)()
             && let Ok(s) = BackupState::load(&store)
@@ -234,6 +243,7 @@ impl BackupService {
         }
         w.running = Some(BackupRunning { phase, done: 0, total: 0, automatic });
         w.restore_failed = None;
+        w.ended_by = None;
         self.cancel.store(false, Ordering::Release);
         Ok(Ended(self.clone()))
     }
@@ -246,11 +256,35 @@ impl BackupService {
 
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Release);
+        self.io.cancel();
     }
 
     pub fn cancel_automatic(&self) {
         if locked(&self.work).running.as_ref().is_some_and(|r| r.automatic) {
             self.cancel();
+        }
+    }
+
+    fn end_because(&self, why: BackupError) {
+        locked(&self.work).ended_by.get_or_insert(why);
+        self.cancel();
+    }
+
+    // LOCK: runs on the timer thread, never on the backup thread, which may be the one that hangs.
+    pub fn watch(&self) {
+        if locked(&self.work).running.is_none() {
+            return;
+        }
+        if self.io.waiting().is_some_and(|d| d >= NO_ANSWER_AFTER) {
+            self.end_because(BackupError::NoAnswer);
+        } else if self.cancel.load(Ordering::Acquire) {
+            self.io.cancel();
+        }
+        if let Some(store) = (self.store)()
+            && store.end_snapshot_over_limit(WAL_LIMIT)
+        {
+            Log::warn("backup: ended, because the log of the history grew too large meanwhile");
+            self.end_because(BackupError::TooSlow);
         }
     }
 
@@ -260,6 +294,7 @@ impl BackupService {
         let until = Instant::now() + wait;
         while locked(&self.work).running.is_some() && Instant::now() < until {
             thread::sleep(Duration::from_millis(20));
+            self.io.cancel();
         }
     }
 
@@ -314,6 +349,7 @@ impl BackupService {
 
     fn make(&self, store: &EncryptedStore, master: &MasterKey, folder: &str, automatic: bool) -> Result<(BackupMade, MasterKey), BackupError> {
         let _quiet = win32::BackgroundThread::begin();
+        let _io = self.io.enter();
         let now = Utc::now();
         let settings = self.settings.current();
         let started = Instant::now();
@@ -349,6 +385,8 @@ impl BackupService {
     }
 
     fn settle(&self, store: &EncryptedStore, res: Result<(BackupMade, MasterKey), BackupError>, automatic: bool) {
+        let res = res.map_err(|e| locked(&self.work).ended_by.take().unwrap_or(e));
+        let made_one = res.is_ok();
         let _g = locked(&self.state_gate);
         let verb = if automatic { "backup automatic" } else { "backup" };
         audit(store, verb, i32::from(res.is_ok()));
@@ -362,7 +400,6 @@ impl BackupService {
         let event = match res {
             Ok((made, master)) => {
                 s.succeeded(made, &master);
-                s.delete_old();
                 BackupEvent::Done { automatic }
             }
             Err(e) => {
@@ -385,6 +422,19 @@ impl BackupService {
         }
         drop(_g);
         self.tell(event);
+        if made_one && automatic {
+            // LOCK: the folder may not answer, so nothing is locked while old files are deleted there.
+            let _io = self.io.enter();
+            let gone = s.delete_old();
+            if !gone.is_empty()
+                && let Err(e) = self.change(|s| {
+                    s.forget_deleted(&gone);
+                    Ok(())
+                })
+            {
+                Log::warn_err("backup: the list of automatic backups was not saved", &e.to_string());
+            }
+        }
     }
 
     fn counted<T>(&self, f: impl FnOnce() -> Result<T, BackupError>) -> Result<T, BackupError> {
@@ -408,8 +458,8 @@ impl BackupService {
 
     pub fn read_info(&self, path: &str, password: &str, stop: &dyn Fn() -> bool) -> Result<BackupInfo, BackupError> {
         let path = archive_path(path)?;
-        let days = self.settings.current().retention.days;
-        self.counted(|| restore::read_info(&path, password, days, stop))
+        let present = self.settings.current();
+        self.counted(|| restore::read_info(&path, password, &present, stop))
     }
 
     pub fn restore(self: &Arc<Self>, path: &str, password: &str) -> Result<(), BackupError> {
@@ -419,6 +469,8 @@ impl BackupService {
         let (me, password) = (self.clone(), Zeroizing::new(password.to_string()));
         spawn("BetterRecall.Restore", move || {
             let _ended = ended;
+            let _io = me.io.enter();
+            let before = restore::fingerprint(&me.home);
             let present: Settings = me.settings.current();
             let res = me.counted(|| {
                 restore::build(
@@ -427,6 +479,7 @@ impl BackupService {
                         path: &path,
                         password: &password,
                         present: &present,
+                        before: before.clone(),
                         rules_off: &*rules_off,
                         prepare: None,
                     },
@@ -479,7 +532,7 @@ fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<(), BackupErro
 fn archive_path(path: &str) -> Result<PathBuf, BackupError> {
     let p = PathBuf::from(path.trim());
     let named = p.extension().is_some_and(|e| e.eq_ignore_ascii_case(BACKUP_EXTENSION));
-    if !p.is_absolute() || !named || !p.is_file() {
+    if !p.is_absolute() || !named || !at_target(|| p.is_file()) {
         return Err(BackupError::Refused("The backup file was not found."));
     }
     Ok(p)

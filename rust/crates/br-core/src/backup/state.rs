@@ -108,13 +108,18 @@ impl BackupState {
         self.password_set() && !self.folder.is_empty()
     }
 
-    // PRIVACY: a clock that jumps ahead or back must not start one backup after the other: a time in the future counts as now, and every run moves the next one a whole interval on.
+    // PRIVACY: a clock that jumps ahead or back must not start one backup after the other: a time in the future counts as due, and every run moves the next one a whole interval on from the clock of that run.
     pub fn due(&mut self, now_ms: i64) -> bool {
         if self.every_days <= 0 || !self.ready() {
             return false;
         }
-        self.due_from_ms = self.due_from_ms.min(now_ms);
-        self.try_after_ms = self.try_after_ms.min(now_ms + HOUR_MS);
+        let ahead = |t: i64| t > now_ms + 2 * HOUR_MS;
+        if ahead(self.try_after_ms) {
+            self.try_after_ms = 0;
+        }
+        if ahead(self.due_from_ms) {
+            self.due_from_ms = 0;
+        }
         let interval = i64::from(self.every_days) * DAY_MS;
         now_ms >= self.try_after_ms && (self.due_from_ms == 0 || now_ms - self.due_from_ms >= interval - HOUR_MS / 2)
     }
@@ -135,29 +140,32 @@ impl BackupState {
     }
 
     // PRIVACY: only automatic backups that this install wrote and that still start with the salt it used are deleted, never another file at that path.
-    pub fn delete_old(&mut self) {
+    pub fn delete_old(&self) -> Vec<String> {
         let extra = self.kept.len().saturating_sub(BACKUP_KEEP);
-        let mut left = Vec::new();
-        for k in self.kept.drain(..extra) {
+        let mut gone: Vec<String> = Vec::new();
+        for k in &self.kept[..extra] {
             let path = PathBuf::from(&k.path);
             match first_bytes(&path) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound && path.parent().is_some_and(Path::is_dir) => {}
-                Ok(salt) if hex_lower(&salt) != k.salt => Log::warn("backup: an old automatic backup was replaced by another file and stays"),
-                Ok(_) => match fs::remove_file(&path) {
-                    Ok(()) => Log::info("backup: an old automatic backup was deleted"),
-                    Err(e) => {
-                        Log::warn_err("backup: an old automatic backup could not be deleted", &e.to_string());
-                        left.push(k);
-                    }
-                },
-                Err(e) => {
-                    Log::warn_err("backup: an old automatic backup could not be read", &e.to_string());
-                    left.push(k);
+                Err(e) if e.kind() == io::ErrorKind::NotFound && path.parent().is_some_and(Path::is_dir) => gone.push(k.path.clone()),
+                Ok(salt) if hex_lower(&salt) != k.salt => {
+                    Log::warn("backup: an old automatic backup was replaced by another file and stays");
+                    gone.push(k.path.clone());
                 }
+                Ok(_) => match fs::remove_file(&path) {
+                    Ok(()) => {
+                        Log::info("backup: an old automatic backup was deleted");
+                        gone.push(k.path.clone());
+                    }
+                    Err(e) => Log::warn_err("backup: an old automatic backup could not be deleted", &e.to_string()),
+                },
+                Err(e) => Log::warn_err("backup: an old automatic backup could not be read", &e.to_string()),
             }
         }
-        left.append(&mut self.kept);
-        self.kept = left;
+        gone
+    }
+
+    pub fn forget_deleted(&mut self, gone: &[String]) {
+        self.kept.retain(|k| !gone.contains(&k.path));
     }
 }
 

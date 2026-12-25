@@ -307,6 +307,16 @@ impl Connection {
         Ok(())
     }
 
+    pub fn set_defensive(&self) -> Result<(), SqliteError> {
+        const SQLITE_DBCONFIG_DEFENSIVE: c_int = 1010;
+        // SAFETY: self.db is a live sqlite3 connection handle; this option takes an int and a pointer that may be null.
+        let rc = unsafe { (self.api.db_config)(self.db, SQLITE_DBCONFIG_DEFENSIVE, 1 as c_int, ptr::null_mut::<c_int>()) };
+        if rc != SQLITE_OK {
+            return Err(read_error(self.api, self.db, rc));
+        }
+        Ok(())
+    }
+
     pub fn is_autocommit(&self) -> bool {
         // SAFETY: self.db is a live sqlite3 connection handle.
         unsafe { (self.api.get_autocommit)(self.db) != 0 }

@@ -3,7 +3,7 @@
 
 //! The .brarchive container: salt, masked header, AES-256-GCM chunks (docs/brarchive-format.md).
 
-use std::fs::File;
+use super::target::TargetFile;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 use aes_gcm::aead::AeadInPlace;
@@ -164,7 +164,7 @@ impl Header {
         h
     }
 
-    fn read(file: &mut File) -> Result<(Self, [u8; SALT_BYTES]), BackupError> {
+    fn read(file: &mut TargetFile) -> Result<(Self, [u8; SALT_BYTES]), BackupError> {
         let length = file.metadata()?.len();
         if length < PAYLOAD_AT {
             return Err(BackupError::NotABackup);
@@ -263,7 +263,7 @@ fn payload_length(body: u64) -> u64 {
 }
 
 pub struct ArchiveWriter {
-    out: File,
+    out: TargetFile,
     hash: Sha256,
     header: Header,
     salt: [u8; SALT_BYTES],
@@ -281,7 +281,8 @@ impl ArchiveWriter {
         Ok(PAYLOAD_AT + payload_length(padded(json.len() as u64 + index.entries.iter().map(|e| e.stored).sum::<u64>())))
     }
 
-    pub fn create(mut out: File, master: &MasterKey, data_key: &[u8], index: &Index) -> Result<Self, BackupError> {
+    pub fn create(out: impl Into<TargetFile>, master: &MasterKey, data_key: &[u8], index: &Index) -> Result<Self, BackupError> {
+        let mut out = out.into();
         let json = Zeroizing::new(serde_json::to_vec(index).map_err(|e| BackupError::Internal(e.to_string()))?);
         let content = json.len() as u64 + index.entries.iter().map(|e| e.stored).sum::<u64>();
         let body = padded(content);
@@ -365,7 +366,7 @@ impl ArchiveWriter {
         Ok(())
     }
 
-    pub fn finish(mut self) -> Result<File, BackupError> {
+    pub fn finish(mut self) -> Result<TargetFile, BackupError> {
         if self.left != 0 {
             return Err(BackupError::Internal("less data than the index says".to_string()));
         }
@@ -394,7 +395,7 @@ pub enum Secret<'a> {
 }
 
 pub struct ArchiveReader {
-    file: File,
+    file: TargetFile,
     hash: Sha256,
     expected: [u8; 32],
     cipher: Cipher,
@@ -409,7 +410,8 @@ pub struct ArchiveReader {
 
 impl ArchiveReader {
     // PRIVACY: everything read here may come from a hostile file, so each size is checked against the real length of the file before memory is taken.
-    pub fn open(mut file: File, secret: &Secret<'_>, stop: &dyn Fn() -> bool) -> Result<Self, BackupError> {
+    pub fn open(file: impl Into<TargetFile>, secret: &Secret<'_>, stop: &dyn Fn() -> bool) -> Result<Self, BackupError> {
+        let mut file = file.into();
         let (header, salt) = Header::read(&mut file)?;
         let master = match secret {
             Secret::Master(m) if m.salt != salt || m.kdf != header.kdf => return Err(BackupError::Damaged),
@@ -536,7 +538,7 @@ impl ArchiveReader {
 }
 
 // PRIVACY: tells a wrong password from a damaged file. It reads the whole file, so it runs only after the password did not open it.
-fn payload_matches(file: &mut File, mut hash: Sha256, expected: &[u8; 32], stop: &dyn Fn() -> bool) -> Result<bool, BackupError> {
+fn payload_matches(file: &mut TargetFile, mut hash: Sha256, expected: &[u8; 32], stop: &dyn Fn() -> bool) -> Result<bool, BackupError> {
     let mut buf = vec![0u8; CHUNK_BYTES];
     loop {
         if stop() {
@@ -552,6 +554,7 @@ fn payload_matches(file: &mut File, mut hash: Sha256, expected: &[u8; 32], stop:
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
     use std::path::PathBuf;
 
     use super::*;

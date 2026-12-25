@@ -125,6 +125,9 @@ impl CommandProcessor {
                 if let Some(e) = locked {
                     return Reply::err(e);
                 }
+                if let Some(e) = self.restore_error() {
+                    return Reply::err(&e);
+                }
                 b.forget_restore()
             }
             "restart" => {

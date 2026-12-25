@@ -77,6 +77,12 @@ pub struct RestoreState {
     pub not_taken: Vec<String>,
     #[serde(default)]
     pub rules_off: bool,
+    #[serde(default)]
+    pub passphrase_off: bool,
+    #[serde(default)]
+    pub why: Option<String>,
+    #[serde(default)]
+    pub before: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +113,7 @@ pub struct BackupInfo {
     pub newest_ms: Option<i64>,
     pub months_left_out: usize,
     pub retention_days: i32,
+    pub passphrase_off: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

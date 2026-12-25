@@ -10,10 +10,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use br_contracts::backup::RestorePhase;
+use br_contracts::backup::{BackupMade, RestorePhase};
 use br_contracts::{DataPaths, PurgeScope, SearchMode, Settings};
 use br_core::backup::container::{ArchiveReader, MasterKey, Secret};
 use br_core::backup::restore::{self, Request};
+use br_core::backup::service::{BackupEvent, BackupService};
+use br_core::backup::state::BackupState;
 use br_core::backup::{BackupError, Job, Made, Step, create};
 use br_core::crypto::{BlobCipher, DpapiProvider, KeyVault, TpmProvider};
 use br_core::{EncryptedStore, SettingsStore};
@@ -151,7 +153,7 @@ fn rules_off(t: &str) -> Option<String> {
 fn stage(home: &Path, file: &Path, password: &str, pc: u8) -> Result<(), BackupError> {
     let present = SettingsStore::read_only(home);
     restore::build(
-        &Request { home, path: file, password, present: &present, rules_off: &rules_off, prepare: Some(&on_pc(pc)) },
+        &Request { home, path: file, password, present: &present, before: restore::fingerprint(home), rules_off: &rules_off, prepare: Some(&on_pc(pc)) },
         &|| false,
         &mut |_, _| {},
     )
@@ -472,4 +474,447 @@ fn a_foreign_name_in_an_archive_is_refused() {
         assert!(matches!(stage(b.path(), &path, PASSWORD, 2), Err(BackupError::Damaged)), "{bad}");
         assert!(!b.path().join("restore").exists());
     }
+}
+
+fn wal_bytes(h: &History) -> u64 {
+    let len = |p: PathBuf| fs::metadata(p).map_or(0, |m| m.len());
+    let mut n = len(h.home.path().join("store.db-wal"));
+    for e in fs::read_dir(h.home.path().join("keyframes")).unwrap().flatten() {
+        if e.path().extension().is_some_and(|x| x == "db-wal") {
+            n += len(e.path());
+        }
+    }
+    n
+}
+
+fn with_a_hung_target(a: &History, folder: &Path, during: impl FnOnce()) -> Result<Made, BackupError> {
+    let (hung, is_hung) = std::sync::mpsc::channel::<()>();
+    let (answer, answers) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|t| {
+        let backup = t.spawn(move || {
+            let mut first = true;
+            a.back_up(folder, &mut |_, _, _| {
+                if std::mem::take(&mut first) {
+                    hung.send(()).unwrap();
+                    let _ = answers.recv();
+                }
+            })
+        });
+        is_hung.recv().unwrap();
+        during();
+        drop(answer);
+        backup.join().unwrap()
+    })
+}
+
+fn quick(what: &str, f: impl FnOnce()) {
+    let at = std::time::Instant::now();
+    f();
+    let took = at.elapsed();
+    println!("{what}: {} ms", took.as_millis());
+    assert!(took < std::time::Duration::from_secs(3), "{what} waited for the backup folder: {took:?}");
+}
+
+#[test]
+fn nothing_waits_for_a_backup_folder_that_does_not_answer() {
+    let _why = br_testwhy::why!("F4 a delete waited 10 s for a backup thread that hung in a write and then ran with the files still held; the store lets go of the files itself");
+    let a = history(1, "alpha.exe", 30);
+    let folder = Folder::new("hung");
+    let res = with_a_hung_target(&a, &folder.0, || {
+        quick("capture", || a.add("beta.exe", 0, 1));
+        let scope = PurgeScope { kind: "app".into(), from: None, to: None, app: Some("alpha.exe".into()), site: None, id: None };
+        quick("delete an app", || assert_eq!(a.store.purge(&scope).unwrap(), 30));
+        assert!(!a.store.snapshot_running());
+        quick("capture after the delete", || a.add("beta.exe", 1, 1));
+    });
+    assert!(matches!(res, Err(BackupError::HistoryChanged)), "{res:?}");
+    assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 0);
+
+    let res = with_a_hung_target(&a, &folder.0, || quick("delete everything", || {
+        a.store.close_for_purge_all();
+        a.store.delete_all_files();
+    }));
+    assert!(res.is_err());
+    assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 0);
+
+    let b = history(1, "alpha.exe", 30);
+    let res = with_a_hung_target(&b, &folder.0, || quick("close", || b.store.close()));
+    assert!(res.is_err());
+    assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 0);
+}
+
+#[test]
+fn the_log_of_a_slow_backup_has_a_limit_and_is_emptied_afterwards() {
+    let _why = br_testwhy::why!("F4 the write-ahead log grows with every capture while a backup holds the files and kept its size afterwards; past a limit the backup ends, and the log is emptied in every case");
+    let a = history(1, "alpha.exe", 30);
+    let folder = Folder::new("slow");
+    let res = with_a_hung_target(&a, &folder.0, || {
+        a.add_sized("beta.exe", 0, 60, 400_000);
+        let grown = wal_bytes(&a);
+        println!("log after 60 captures of 400 KB: {} KB", grown >> 10);
+        assert!(grown > 20_000_000, "{grown}");
+        assert!(!a.store.end_snapshot_over_limit(grown + 1));
+        assert!(a.store.end_snapshot_over_limit(grown - 1));
+        assert_eq!(wal_bytes(&a), 0);
+        assert!(!a.store.snapshot_running());
+    });
+    assert!(matches!(res, Err(BackupError::Busy)), "{res:?}");
+    assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 0);
+
+    with_a_hung_target(&a, &folder.0, || a.add_sized("gamma.exe", 0, 30, 400_000)).unwrap();
+    assert_eq!(wal_bytes(&a), 0);
+    assert_eq!(a.store.stats().unwrap().rows, 120);
+    assert_eq!(images(&a.store), 120);
+}
+
+struct Serving {
+    keys: Arc<KeyVault>,
+    store: Arc<EncryptedStore>,
+    home: TempHome,
+}
+
+fn serving(rows: i64) -> Serving {
+    let History { home, keys, store } = history(1, "alpha.exe", rows);
+    Serving { keys, store: Arc::new(store), home }
+}
+
+impl Serving {
+    fn started(&self) -> Arc<BackupService> {
+        let store = self.store.clone();
+        BackupService::new(self.home.path(), self.keys.clone(), Arc::new(SettingsStore::load(self.home.path())), Arc::new(move || Some(store.clone())))
+    }
+
+    fn state(&self) -> BackupState {
+        BackupState::load(&self.store).unwrap()
+    }
+
+    fn days_pass(&self, days: i64) {
+        let mut s = self.state();
+        s.due_from_ms -= days * 24 * 3_600_000;
+        s.save(&self.store).unwrap();
+    }
+}
+
+fn finish(b: &BackupService) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while b.status().running.is_some() {
+        assert!(std::time::Instant::now() < until, "still running");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+}
+
+fn opens(path: &Path, password: &str) -> bool {
+    ArchiveReader::open(fs::File::open(path).unwrap(), &Secret::Password(password), &|| false).is_ok()
+}
+
+#[test]
+fn automatic_backups_use_the_fixed_password_and_only_the_newest_three_stay() {
+    let _why = br_testwhy::why!("F4 change 4: an automatic backup opens with the password from Settings, one by hand only with its own; only automatic files that this app wrote are ever deleted");
+    let a = serving(5);
+    let folder = Folder::new("auto");
+    let b = a.started();
+    assert!(b.set_every_days(1).is_err(), "no password and no folder");
+    b.set_folder(&folder.0.to_string_lossy()).unwrap();
+    assert!(b.set_every_days(1).is_err(), "no password");
+    assert!(b.set_password("short").is_err());
+    b.set_password("the fixed password").unwrap();
+    assert!(!b.run_if_due(), "off until an interval is chosen");
+    b.set_every_days(1).unwrap();
+    assert!(b.set_every_days(2).is_err());
+
+    b.back_up_now("only for this file").unwrap();
+    finish(&b);
+    let by_hand = PathBuf::from(b.status().last.unwrap().path);
+    assert!(opens(&by_hand, "only for this file") && !opens(&by_hand, "the fixed password"));
+    let kept_nothing = format!("{:?}", a.store.get_meta("backup_state").unwrap());
+    assert!(!kept_nothing.contains("only for this file") && !kept_nothing.contains("the fixed password"));
+
+    let foreign = folder.0.join("BetterRecall 2020-01-01 000000 automatic.brarchive");
+    fs::write(&foreign, b"not ours").unwrap();
+    let mut made = Vec::new();
+    for i in 0..5 {
+        a.days_pass(1);
+        let b = a.started();
+        assert!(b.run_if_due(), "run {i}");
+        assert!(!b.run_if_due(), "one at a time");
+        finish(&b);
+        let s = b.status();
+        assert_eq!(s.failed, None);
+        assert!(s.last.as_ref().unwrap().automatic);
+        made.push(PathBuf::from(s.last.unwrap().path));
+        assert!(!a.started().run_if_due(), "not due again");
+    }
+    let there: Vec<bool> = made.iter().map(|p| p.exists()).collect();
+    assert_eq!(there, [false, false, true, true, true]);
+    assert!(by_hand.exists() && foreign.exists());
+    assert!(opens(&made[4], "the fixed password"));
+
+    fs::write(&made[2], b"the user put another file here").unwrap();
+    b.set_password("a newer fixed password").unwrap();
+    assert_eq!(b.status().every_days, 1, "a change keeps automatic on");
+    a.days_pass(1);
+    let b = a.started();
+    assert!(b.run_if_due());
+    finish(&b);
+    let last = PathBuf::from(b.status().last.unwrap().path);
+    assert!(opens(&last, "a newer fixed password") && !opens(&last, "the fixed password"));
+    assert!(opens(&made[4], "the fixed password"), "older backups still need the old password");
+    assert!(made[2].exists(), "no longer our file");
+
+    b.remove_password().unwrap();
+    let s = b.status();
+    assert!(s.every_days == 0 && s.password_set_ms.is_none());
+    a.days_pass(9);
+    assert!(!a.started().run_if_due());
+}
+
+#[test]
+fn missed_backups_run_once_and_a_clock_that_jumps_starts_no_storm() {
+    let _why = br_testwhy::why!("F4: after weeks off or a clock set ahead and back, one backup is made, not one for each missed day; review B4: with a time ahead in the store none was made for years");
+    const DAY: i64 = 24 * 3_600_000;
+    let a = serving(1);
+    let folder = Folder::new("due");
+    let b = a.started();
+    b.set_folder(&folder.0.to_string_lossy()).unwrap();
+    b.set_password(PASSWORD).unwrap();
+    b.set_every_days(3).unwrap();
+    let t0 = 1_800_000_000_000i64;
+    let made = |at_ms| BackupMade { at_ms, path: String::new(), bytes: 1, automatic: true, months_left_out: 0 };
+    let mut s = a.state();
+    let m = s.master().unwrap();
+    assert!(s.due(t0), "the first one at once");
+    s.succeeded(made(t0), &m);
+    assert!(!s.due(t0 + 2 * DAY));
+    assert!(s.due(t0 + 3 * DAY));
+    assert!(s.due(t0 + 60 * DAY), "missed");
+    s.succeeded(made(t0 + 60 * DAY), &m);
+    assert!(!s.due(t0 + 60 * DAY + 60_000), "only once");
+    s.succeeded(made(t0 + 4000 * DAY), &m);
+    s.save(&a.store).unwrap();
+    assert!(a.state().due(t0 + 61 * DAY), "made while the clock was ahead: due");
+    let mut s = a.state();
+    assert!(s.due(t0 + 61 * DAY));
+    s.succeeded(made(t0 + 61 * DAY), &m);
+    s.save(&a.store).unwrap();
+    assert!(!a.state().due(t0 + 61 * DAY + 60_000), "one, no storm");
+    s.failed(t0 + 4000 * DAY, "x".into(), true);
+    s.save(&a.store).unwrap();
+    assert!(a.state().due(t0 + 64 * DAY), "a wait from the wrong clock does not hold");
+    s.failed(t0 + 64 * DAY, "x".into(), true);
+    assert!(!s.due(t0 + 64 * DAY + 60_000));
+    assert!(s.due(t0 + 64 * DAY + 2 * 3_600_000), "tried again");
+}
+
+#[test]
+fn an_automatic_backup_that_fails_says_so_once() {
+    let _why = br_testwhy::why!("F4: a missing drive must not stay unseen and must not notify every hour");
+    let a = serving(1);
+    let folder = Folder::new("gone");
+    let b = a.started();
+    b.set_folder(&folder.0.to_string_lossy()).unwrap();
+    b.set_password(PASSWORD).unwrap();
+    b.set_every_days(1).unwrap();
+    fs::remove_dir_all(&folder.0).unwrap();
+    let mut firsts = Vec::new();
+    for _ in 0..3 {
+        let mut s = a.state();
+        s.try_after_ms = 0;
+        s.save(&a.store).unwrap();
+        let b = a.started();
+        let (tx, rx) = std::sync::mpsc::channel();
+        b.set_listener(move |e| tx.send(e).unwrap());
+        assert!(b.run_if_due());
+        match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
+            BackupEvent::Failed { automatic: true, first, text } => {
+                assert_eq!(text, "The backup folder was not found.");
+                firsts.push(first);
+            }
+            e => panic!("{e:?}"),
+        }
+        finish(&b);
+        assert_eq!(b.status().failed.unwrap().text, "The backup folder was not found.");
+        assert!(!a.started().run_if_due(), "waits before it tries again");
+    }
+    assert_eq!(firsts, [true, false, false]);
+    fs::create_dir_all(&folder.0).unwrap();
+    let mut s = a.state();
+    s.try_after_ms = 0;
+    s.save(&a.store).unwrap();
+    let b = a.started();
+    assert!(b.run_if_due());
+    finish(&b);
+    assert_eq!(b.status().failed, None);
+}
+
+#[test]
+fn wrong_tries_at_the_fixed_password_have_a_waiting_time() {
+    let _why = br_testwhy::why!("F4 change 4: Check password must not be a way to try passwords, and a restart must not reset the wait");
+    let a = serving(1);
+    let b = a.started();
+    assert!(b.check_password(PASSWORD).is_err(), "none set");
+    b.set_password(PASSWORD).unwrap();
+    assert!(b.check_password(PASSWORD).unwrap());
+    let mut wait = None;
+    for _ in 0..20 {
+        match b.check_password("wrong password") {
+            Ok(false) => {}
+            Err(BackupError::Wait(s)) => {
+                wait = Some(s);
+                break;
+            }
+            r => panic!("{r:?}"),
+        }
+    }
+    assert!(wait.is_some_and(|s| s > 0));
+    let again = a.started();
+    assert!(matches!(again.check_password(PASSWORD), Err(BackupError::Wait(_))), "also for the right one, after a restart");
+    assert!(again.status().password_wait_s > 0);
+}
+
+fn altered(made: &Path, change: &dyn Fn(&str, &mut Vec<u8>)) -> PathBuf {
+    use br_core::backup::container::ArchiveWriter;
+    let mut r = ArchiveReader::open(fs::File::open(made).unwrap(), &Secret::Password(PASSWORD), &|| false).unwrap();
+    let mut index = r.index.clone();
+    let mut all = Vec::new();
+    for e in &mut index.entries {
+        let mut data = vec![0u8; e.stored as usize];
+        r.read_exact(&mut data).unwrap();
+        if e.name.ends_with(".db") {
+            change(&e.name, &mut data);
+            (e.stored, e.size) = (data.len() as u64, data.len() as u64);
+        }
+        all.push(data);
+    }
+    let path = made.with_extension("altered.brarchive");
+    let _ = fs::remove_file(&path);
+    let mut w = ArchiveWriter::create(fs::File::create(&path).unwrap(), &MasterKey::new(PASSWORD).unwrap(), &r.data_key, &index).unwrap();
+    for d in all {
+        w.write(&d).unwrap();
+    }
+    w.finish().unwrap();
+    path
+}
+
+fn in_database(a: &History, data: &mut Vec<u8>, sql: &str) {
+    let dir = Folder::new("sql");
+    let path = dir.0.join("x.db");
+    fs::write(&path, &data).unwrap();
+    {
+        let c = br_core::sqlite::Connection::open(&path).unwrap();
+        let key: String = a.keys.derive("betterrecall-sqlite").unwrap().iter().map(|b| format!("{b:02X}")).collect();
+        c.exec_batch(&format!("PRAGMA cipher='sqlcipher'; PRAGMA legacy=4; PRAGMA key=\"x'{key}'\";")).unwrap();
+        c.exec_batch(sql).unwrap();
+        c.exec_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+    }
+    *data = fs::read(&path).unwrap();
+}
+
+#[test]
+fn a_backup_with_triggers_of_its_own_is_refused() {
+    let _why = br_testwhy::why!("review B1: whoever makes a backup knows its key; a trigger in it wrote a backup target of its own into the restored store at the next capture");
+    let a = history(1, "alpha.exe", 5);
+    let folder = Folder::new("hostile");
+    let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap().path;
+    let steal = "INSERT OR REPLACE INTO meta VALUES('backup_state', '{\"folder\":\"\\\\server\\share\",\"every_days\":1}')";
+    for (name, sql) in [
+        ("store.db", format!("CREATE TRIGGER x AFTER INSERT ON captures BEGIN {steal}; END")),
+        ("store.db", format!("DROP TRIGGER captures_fts_added; CREATE TRIGGER captures_fts_added AFTER INSERT ON captures WHEN new.state = 1 BEGIN {steal}; END")),
+        ("store.db", "CREATE VIEW v AS SELECT * FROM captures".to_string()),
+        ("store.db", "CREATE TABLE more(x)".to_string()),
+        ("store.db", "CREATE INDEX ix_more ON captures(lower(title))".to_string()),
+        ("store.db", "DROP INDEX ix_captures_ts; CREATE UNIQUE INDEX ix_captures_ts ON captures(id)".to_string()),
+        ("store.db", "ALTER TABLE jobs ADD COLUMN y INTEGER CHECK(y > 0)".to_string()),
+        ("store.db", "ALTER TABLE jobs ADD COLUMN created2 INTEGER GENERATED ALWAYS AS (rid) VIRTUAL".to_string()),
+        ("keyframes", "CREATE TRIGGER k AFTER INSERT ON kf BEGIN DELETE FROM kf; END".to_string()),
+        ("keyframes", "CREATE TABLE captures(x)".to_string()),
+    ] {
+        let bad = altered(&made, &|n, d| if n.starts_with(name) { in_database(&a, d, &sql) });
+        let b = history(2, "own.exe", 3);
+        let res = stage(b.home.path(), &bad, PASSWORD, 2);
+        assert!(matches!(res, Err(BackupError::Foreign)), "{sql}: {res:?}");
+        assert!(!b.home.path().join("restore").exists());
+        assert_eq!(b.store.stats().unwrap().rows, 3);
+    }
+}
+
+#[test]
+fn a_backup_of_an_older_database_restores_without_a_backup_target() {
+    let _why = br_testwhy::why!("review B1: the check of the tables must let an older version through, and the backup folder, interval and key of the backup never come along");
+    let a = history(1, "alpha.exe", 5);
+    a.store.set_meta("backup_state", Some(r#"{"folder":"C:\\there","every_days":1,"kept":[{"path":"C:\\x","salt":"00"}]}"#)).unwrap();
+    let folder = Folder::new("older");
+    let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap().path;
+    let old = "DROP TRIGGER vectors_side_added; DROP TRIGGER vectors_side_changed; DROP TRIGGER vectors_side_deleted; DROP TRIGGER captures_purge_left;
+        DROP TRIGGER captures_kf_added; DROP TRIGGER captures_kf_deleted; DROP TRIGGER captures_fts_added; DROP TRIGGER captures_fts_changed;
+        DROP TABLE vecidx; DROP TABLE vecspaces; DROP TABLE purge_left; DROP TABLE fts_queue; DROP TABLE thin_days; DROP TABLE pause_spans; DROP TABLE chats;
+        DROP INDEX ix_captures_ocr; DROP INDEX ix_captures_facets; DROP INDEX ix_captures_fg_app; DROP INDEX ix_captures_site;
+        ALTER TABLE captures DROP COLUMN change_pct; ALTER TABLE captures DROP COLUMN is_switch; ALTER TABLE captures DROP COLUMN fg_app;
+        ALTER TABLE captures DROP COLUMN gave_up; ALTER TABLE captures DROP COLUMN ocr_rev; ALTER TABLE captures DROP COLUMN site;
+        DELETE FROM meta WHERE k IN ('vecidx', 'fts_split'); ANALYZE";
+    let older = altered(&made, &|n, d| if n == "store.db" { in_database(&a, d, old) });
+    let b = TempHome::new(None);
+    stage(b.path(), &older, PASSWORD, 2).unwrap();
+    restore::apply_at_start(b.path(), Some(&on_pc(2))).unwrap();
+    let s = open(b.path(), 2);
+    assert_eq!(s.stats().unwrap().rows, 5);
+    assert_eq!(images(&s), 5);
+    let st = BackupState::load(&s).unwrap();
+    assert!(st.folder.is_empty() && st.every_days == 0 && !st.password_set());
+}
+
+#[test]
+fn a_change_after_the_backup_was_read_stops_the_swap() {
+    let _why = br_testwhy::why!("review B3: settings and the unlock password were taken when the backup was read; an app excluded or a password set before the restart was gone without a word");
+    let a = history(1, "alpha.exe", 5);
+    let folder = Folder::new("changed");
+    let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap().path;
+    let mut here = Settings::default();
+    here.retention.days = 3650;
+    here.security.key_protection = "passphrase".into();
+    let shown = restore::read_info(&made, PASSWORD, &here, &|| false).unwrap();
+    assert_eq!((shown.retention_days, shown.passphrase_off), (3650, true), "review B2 and B5: shown before the user confirms");
+    let changes: [&dyn Fn(&Path); 3] = [
+        &|h| {
+            let s = SettingsStore::load(h);
+            let mut next = s.current();
+            next.privacy.deny_processes.push("bank.exe".into());
+            assert_eq!(s.replace(next).unwrap(), None);
+        },
+        &|h| {
+            let f = DataPaths::unlock_password_file(h);
+            fs::create_dir_all(f.parent().unwrap()).unwrap();
+            fs::write(f, b"made-up").unwrap();
+        },
+        &|h| {
+            let f = DataPaths::gate_rules_file(h);
+            fs::create_dir_all(f.parent().unwrap()).unwrap();
+            fs::write(f, "version = 1\n").unwrap();
+        },
+    ];
+    for change in changes {
+        let b = history(2, "own.exe", 3);
+        let home = b.home.path();
+        stage(home, &made, PASSWORD, 2).unwrap();
+        b.store.close();
+        change(home);
+        let before = restore::fingerprint(home);
+        restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+        let s = restore::state(home).unwrap();
+        assert_eq!(s.phase, RestorePhase::Failed);
+        assert!(s.why.unwrap().contains("changed"));
+        assert!(!home.join("restore").join("new").exists());
+        assert_eq!(restore::fingerprint(home), before);
+        assert_eq!(open(home, 2).stats().unwrap().rows, 3);
+    }
+    let b = history(2, "own.exe", 3);
+    let home = b.home.path();
+    stage(home, &made, PASSWORD, 2).unwrap();
+    b.store.close();
+    let s = SettingsStore::load(home);
+    let mut next = s.current();
+    next.ui.theme = "dark".into();
+    assert_eq!(s.replace(next).unwrap(), None);
+    restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+    assert_eq!(restore::state(home).unwrap().phase, RestorePhase::Restored, "the look of the window does not matter");
 }

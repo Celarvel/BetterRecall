@@ -14,21 +14,25 @@ use br_contracts::backup::{BackupInfo, EARLIER_HISTORY_DAYS, RestorePhase, Resto
 use br_contracts::privacy_guard::{extract_guarded_values, restore_weakened_keys};
 use br_contracts::{AuditEntry, DataPaths, Settings, atomic_file};
 use chrono::Utc;
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use super::container::{ArchiveReader, CHUNK_BYTES, Entry, Packing, Secret};
+use super::target::at_target;
 use super::{BackupError, GIB, known_name, small_file};
 use crate::crypto::KeyVault;
 use crate::crypto::key_vault::STORE_LABEL;
 use crate::gate_guard::GateGuard;
 use crate::log::Log;
-use crate::settings_guard::SettingsGuard;
+use crate::settings_guard::{SettingsGuard, hex_lower};
 use crate::settings_store::SettingsStore;
-use crate::store::EncryptedStore;
+use crate::store::schema_guard::{self, Holds};
+use crate::store::{EncryptedStore, StoreError};
 use crate::store::set_aside::key_fits;
 use crate::win32;
 
 const SCHEMA: i32 = 2;
+const CHANGED: &str = "Settings, rules or the unlock password were changed after the backup was read, so nothing was replaced. Restore the backup again.";
 const MOVE_TRIES: usize = 50;
 const MOVE_WAIT: Duration = Duration::from_millis(100);
 
@@ -80,11 +84,14 @@ pub fn earlier_kept(home: &Path) -> bool {
     old_dir(home).join("store.db").exists()
 }
 
-pub fn read_info(path: &Path, password: &str, retention_days: i32, stop: &dyn Fn() -> bool) -> Result<BackupInfo, BackupError> {
-    let file = File::open(path)?;
+pub fn read_info(path: &Path, password: &str, present: &Settings, stop: &dyn Fn() -> bool) -> Result<BackupInfo, BackupError> {
+    let file = at_target(|| File::open(path))?;
     let bytes = file.metadata()?.len();
-    let r = ArchiveReader::open(file, &Secret::Password(password), stop)?;
+    let mut r = ArchiveReader::open(file, &Secret::Password(password), stop)?;
     check_version(&r)?;
+    let theirs = settings_in(&mut r)?;
+    let passphrase_off = passphrase_off(&theirs, present);
+    let (settings, _) = for_this_pc(theirs, present);
     Ok(BackupInfo {
         created_ms: r.index.created_ms,
         app_version: r.index.app_version.clone(),
@@ -93,8 +100,23 @@ pub fn read_info(path: &Path, password: &str, retention_days: i32, stop: &dyn Fn
         oldest_ms: r.index.oldest_ms,
         newest_ms: r.index.newest_ms,
         months_left_out: r.index.months_left_out.len(),
-        retention_days,
+        retention_days: settings.retention.days,
+        passphrase_off,
     })
+}
+
+fn settings_in(r: &mut ArchiveReader) -> Result<Settings, BackupError> {
+    let entries = std::mem::take(&mut r.index.entries);
+    for e in &entries {
+        if e.packing != Packing::Deflate {
+            break;
+        }
+        let raw = unpack_small(r, e)?;
+        if e.name == "settings.json" {
+            return serde_json::from_slice(&raw).map_err(|_| BackupError::Damaged);
+        }
+    }
+    Ok(Settings::default())
 }
 
 fn numbers(v: &str) -> [u64; 3] {
@@ -117,6 +139,7 @@ pub struct Request<'a> {
     pub path: &'a Path,
     pub password: &'a str,
     pub present: &'a Settings,
+    pub before: String,
     pub rules_off: &'a dyn Fn(&str) -> Option<String>,
     pub prepare: Option<&'a dyn Fn(&KeyVault)>,
 }
@@ -151,7 +174,7 @@ fn build_inner(
     stop: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<RestoreState, BackupError> {
-    let mut r = ArchiveReader::open(File::open(req.path)?, &Secret::Password(req.password), stop)?;
+    let mut r = ArchiveReader::open(at_target(|| File::open(req.path))?, &Secret::Password(req.password), stop)?;
     check_version(&r)?;
     let entries = std::mem::take(&mut r.index.entries);
     let mut seen = HashSet::new();
@@ -204,6 +227,14 @@ fn build_inner(
         if key_fits(&small_file(&new, &e.name), &label)? != Some(true) {
             return Err(BackupError::Damaged);
         }
+        let holds = if e.name == "store.db" { Holds::History } else { Holds::Images };
+        schema_guard::check_file(&small_file(&new, &e.name), &label, holds).map_err(|e| match e {
+            StoreError::ForeignPart(part) => {
+                Log::warn_err("restore: the backup was refused", &part);
+                BackupError::Foreign
+            }
+            e => e.into(),
+        })?;
     }
     let store = EncryptedStore::open_with_vault(&new, keys.clone(), None)?;
     store.check_restored(index.captures)?;
@@ -211,6 +242,7 @@ fn build_inner(
         return Err(BackupError::Cancelled);
     }
 
+    let passphrase_off = passphrase_off(&settings.current(), req.present);
     let (next, not_taken) = for_this_pc(settings.current(), req.present);
     if let Some(why) = settings.replace(next)? {
         return Err(BackupError::Internal(format!("restored settings: {why}")));
@@ -245,6 +277,9 @@ fn build_inner(
         earlier_kept: false,
         not_taken,
         rules_off: rules,
+        passphrase_off,
+        why: None,
+        before: req.before.clone(),
     };
     save_state(req.home, &state)?;
     Log::info("restore: the backup is ready and takes the place of the history at the next start");
@@ -272,6 +307,16 @@ fn for_this_pc(backup: Settings, here: &Settings) -> (Settings, Vec<String>) {
     let present = extract_guarded_values(here);
     restore_weakened_keys(&present, &mut s);
     s.security.key_protection = "auto".to_string();
+    let r = &mut s.retention;
+    r.days = r.days.max(here.retention.days);
+    r.progressive_after_days = match (r.progressive_after_days, here.retention.progressive_after_days) {
+        (a, b) if a <= 0 || b <= 0 => 0,
+        (a, b) => a.max(b),
+    };
+    r.progressive_over_days = r.progressive_over_days.max(here.retention.progressive_over_days);
+    let most_gb = s.storage.max_gb.max(here.storage.max_gb);
+    s.storage = here.storage.clone();
+    s.storage.max_gb = most_gb;
 
     let after = extract_guarded_values(&s);
     let mut not_taken: Vec<String> = extract_guarded_values(&backup)
@@ -288,6 +333,24 @@ fn for_this_pc(backup: Settings, here: &Settings) -> (Settings, Vec<String>) {
         }
     }
     (s, not_taken)
+}
+
+fn passphrase_off(backup: &Settings, here: &Settings) -> bool {
+    [backup, here].iter().any(|s| s.security.key_protection == KeyVault::MODE_PASSPHRASE)
+}
+
+// PRIVACY: the swap puts settings, rules and unlock password away. A change made after the backup was read would be gone without a word, so the state at that moment is kept as a hash and compared before the swap. The look of the window is left out: it comes from the backup in any case.
+pub fn fingerprint(home: &Path) -> String {
+    let mut s = SettingsStore::read_only(home);
+    s.security.bypass = Default::default();
+    s.ui = Default::default();
+    let mut h = Sha256::new();
+    let files = [DataPaths::gate_rules_file(home), DataPaths::unlock_password_file(home)].map(|p| fs::read(p).unwrap_or_default());
+    for part in [serde_json::to_vec(&s).unwrap_or_default()].iter().chain(&files) {
+        h.update((part.len() as u64).to_le_bytes());
+        h.update(part);
+    }
+    hex_lower(&h.finalize())
 }
 
 // PRIVACY: a rule from a backup can start programs and send data, so each one stays off until the user turns it on.
@@ -314,6 +377,20 @@ fn switch_rules_off(
     Ok(!off.trim().is_empty())
 }
 
+fn unpack_small(r: &mut ArchiveReader, e: &Entry) -> Result<Zeroizing<Vec<u8>>, BackupError> {
+    let mut packed = Zeroizing::new(vec![0u8; e.stored as usize]);
+    r.read_exact(&mut packed)?;
+    let mut raw = Zeroizing::new(Vec::new());
+    flate2::read::DeflateDecoder::new(&packed[..])
+        .take(e.size + 1)
+        .read_to_end(&mut raw)
+        .map_err(|_| BackupError::Damaged)?;
+    if raw.len() as u64 != e.size {
+        return Err(BackupError::Damaged);
+    }
+    Ok(raw)
+}
+
 fn unpack(
     r: &mut ArchiveReader,
     e: &Entry,
@@ -321,17 +398,7 @@ fn unpack(
     step: &mut dyn FnMut(u64) -> Result<(), BackupError>,
 ) -> Result<(), BackupError> {
     if e.packing == Packing::Deflate {
-        let mut packed = Zeroizing::new(vec![0u8; e.stored as usize]);
-        r.read_exact(&mut packed)?;
-        let mut raw = Zeroizing::new(Vec::new());
-        flate2::read::DeflateDecoder::new(&packed[..])
-            .take(e.size + 1)
-            .read_to_end(&mut raw)
-            .map_err(|_| BackupError::Damaged)?;
-        if raw.len() as u64 != e.size {
-            return Err(BackupError::Damaged);
-        }
-        out.write_all(&raw)?;
+        out.write_all(&unpack_small(r, e)?)?;
         return step(e.size);
     }
     let mut buf = Zeroizing::new(vec![0u8; CHUNK_BYTES]);
@@ -429,12 +496,19 @@ fn note(aside: &Path, name: &str) -> io::Result<()> {
 // LOCK: runs before anything opens the data folder, with the lock that allows one agent per folder. A swap that was cut off by a crash or a power loss is finished first.
 pub fn apply_at_start(home: &Path, prepare: Option<&dyn Fn(&KeyVault)>) -> io::Result<()> {
     let Some(mut s) = state(home) else {
-        if new_dir(home).exists() && !old_dir(home).exists() {
+        if !state_file(home).exists() && dir(home).exists() && home.join("store.db").exists() {
             remove_tree(&dir(home))?;
         }
         return Ok(());
     };
     match s.phase {
+        RestorePhase::Ready if s.before != fingerprint(home) => {
+            Log::warn("restore: settings, rules or the unlock password changed after the backup was read; nothing is replaced");
+            s.phase = RestorePhase::Failed;
+            s.why = Some(CHANGED.to_string());
+            save_state(home, &s)?;
+            remove_tree(&new_dir(home))
+        }
         RestorePhase::Ready | RestorePhase::Swapping => {
             s.phase = RestorePhase::Swapping;
             save_state(home, &s)?;
@@ -467,7 +541,10 @@ pub fn apply_at_start(home: &Path, prepare: Option<&dyn Fn(&KeyVault)>) -> io::R
             }
             Ok(())
         }
-        RestorePhase::Failed => Ok(()),
+        RestorePhase::Failed => {
+            clean(home);
+            Ok(())
+        }
     }
 }
 
@@ -477,14 +554,21 @@ fn undo(home: &Path, s: &mut RestoreState, then: RestorePhase) -> io::Result<()>
         s.phase = then;
         s.earlier_kept = false;
         save_state(home, s)?;
-        for d in [dropped_dir(home), new_dir(home), old_dir(home)] {
-            remove_tree(&d)?;
-        }
+        clean(home);
         return Ok(());
     }
     Log::info("restore: the earlier history is back");
+    clean(home);
     fs::remove_file(state_file(home))?;
     remove_tree(&dir(home))
+}
+
+fn clean(home: &Path) {
+    for d in [dropped_dir(home), new_dir(home), old_dir(home)] {
+        if let Err(e) = remove_tree(&d) {
+            Log::warn_err("restore: left over files could not be deleted, tried again at the next start", &e.to_string());
+        }
+    }
 }
 
 fn opens(home: &Path, captures: i64, prepare: Option<&dyn Fn(&KeyVault)>) -> bool {
@@ -582,6 +666,32 @@ mod tests {
             }
         }
         assert!(guarded_keys().count() > 60);
+    }
+
+    #[test]
+    fn the_longer_retention_and_the_larger_limit_apply() {
+        let _why = br_testwhy::why!("review B2: a backup of a PC that keeps 30 days cut the restored history to 30 days on a PC that keeps ten years");
+        let of = |days, after, gb| {
+            let mut s = Settings::default();
+            (s.retention.days, s.retention.progressive_after_days, s.storage.max_gb) = (days, after, gb);
+            s
+        };
+        for (backup, here) in [(of(30, 7, 20), of(3650, 0, 100)), (of(3650, 0, 100), of(30, 7, 20))] {
+            let s = for_this_pc(backup, &here).0;
+            assert_eq!((s.retention.days, s.retention.progressive_after_days, s.storage.max_gb), (3650, 0, 100));
+            assert_eq!(s.storage.min_free_gb, here.storage.min_free_gb);
+        }
+        assert_eq!(for_this_pc(of(30, 7, 20), &of(60, 14, 20)).0.retention.progressive_after_days, 14);
+    }
+
+    #[test]
+    fn a_passphrase_that_goes_is_said() {
+        let _why = br_testwhy::why!("review B5: after a restore the key loads by itself; a PC that asked for a passphrase at every start stopped asking and nobody was told");
+        let mut with = Settings::default();
+        with.security.key_protection = "passphrase".into();
+        let plain = Settings::default();
+        assert!(passphrase_off(&with, &plain) && passphrase_off(&plain, &with) && !passphrase_off(&plain, &plain));
+        assert_eq!(for_this_pc(with.clone(), &with).0.security.key_protection, "auto");
     }
 
     #[test]

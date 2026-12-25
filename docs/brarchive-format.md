@@ -100,6 +100,8 @@ Not in a backup: models, caches, logs, the running replay, API keys, tokens and 
 ## Reading the history
 
 - Databases: SQLite with SQLCipher 4 (`PRAGMA cipher='sqlcipher'`, `legacy=4`), raw key `HKDF-SHA256(key = data key, salt = empty, info = "betterrecall-sqlite", length = 32)`.
+- A backup is a file from outside, so its databases are looked at before anything is written to them: with SQLite in defensive mode and `trusted_schema` off, every table, index and trigger is compared with the ones BetterRecall creates. Triggers, indexes and the full-text tables must have the same text. Other tables may have fewer columns, as an older version leaves them, but no other word. Anything else, a view for example, refuses the whole backup.
+- Of the small values in the table `meta` only the ones that the database itself needs are kept. Settings signatures, rules, the backup folder and its key are dropped.
 - `.enc` replays: the BetterRecall blob format with the key `HKDF-SHA256(data key, empty, "betterrecall-blob", 32)`: 20 bytes header (`BRB1`, 1, three zeros, 12 bytes nonce), then AES-256-GCM chunks of 64 KiB. The nonce has the chunk number XORed into its last 8 bytes (big-endian); associated data is the header and one byte that is 1 for the last chunk.
 
 ## What a reader says
@@ -113,5 +115,6 @@ Not in a backup: models, caches, logs, the running replay, API keys, tokens and 
 | Chunk 0 does not open and the payload hash differs | This backup is damaged. |
 | Chunk 0 does not open and the payload hash is right | The password is wrong. |
 | A later chunk does not open | This backup is damaged. |
+| A database has a part that BetterRecall does not create | This backup has database parts that BetterRecall does not make, so it is not restored. |
 
 A header that someone changed and gave a new checksum is refused too, but with "The password is wrong": without the right key the two cannot be told apart.

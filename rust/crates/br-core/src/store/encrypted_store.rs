@@ -396,18 +396,7 @@ impl EncryptedStore {
         incremental_vacuum: bool,
     ) -> Result<Connection, StoreError> {
         let conn = Connection::open(path)?;
-        let key = (self.key_fn)()?;
-        let mut hex = Zeroizing::new(String::with_capacity(key.len() * 2 + 16));
-        hex.push_str("PRAGMA key=\"x'");
-        for &b in key.as_slice() {
-            let _ = write!(&mut *hex, "{b:02X}");
-        }
-        hex.push_str("'\"");
-        conn.exec_batch("PRAGMA cipher='sqlcipher'")?;
-        conn.exec_batch("PRAGMA legacy=4")?;
-        conn.exec_batch_sensitive(&hex)?;
-        drop(hex);
-        drop(key);
+        key_connection(&conn, (self.key_fn)()?.as_slice())?;
 
         let _ = conn.query_scalar_i64("SELECT count(*) FROM sqlite_master", &[])?;
         if incremental_vacuum {
@@ -423,6 +412,32 @@ impl EncryptedStore {
     fn open_main(&self) -> Result<(), StoreError> {
         let path = DataPaths::store_db(&self.home);
         let w = self.open_encrypted(&path, false)?;
+        Self::make_tables(&w, win32::free_disk_bytes(&self.home))?;
+
+        let r = self.open_encrypted(&path, false)?;
+        r.exec_batch("PRAGMA query_only=ON")?;
+        r.exec_batch("PRAGMA cache_size=-8192")?;
+
+        let rv = self.open_encrypted(&path, false)?;
+        rv.exec_batch("PRAGMA query_only=ON")?;
+        rv.exec_batch("PRAGMA cache_size=-16384")?;
+
+        let space = read_space(&w)?;
+        let (rows, vectors) = Self::count_rows(&w)?;
+        self.rows.store(rows, Ordering::Relaxed);
+        self.vectors.store(vectors, Ordering::Relaxed);
+        let clean = self.take_keyframes_clean(&w)?;
+        let mut st = self.wl.lock();
+        st.space = space;
+        st.orphans_swept = clean;
+        st.w = Some(w);
+        *self.rl.lock().expect("rl") = Some(r);
+        *self.vl.lock().expect("vl") = Some(rv);
+        self.load_index_locked(&st)?;
+        Ok(())
+    }
+
+    pub(crate) fn make_tables(w: &Connection, free: Option<i64>) -> Result<(), StoreError> {
         w.exec_batch(
             "CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS captures(
@@ -471,32 +486,10 @@ impl EncryptedStore {
              CREATE INDEX IF NOT EXISTS ix_audit_ts ON audit(ts);",
         )?;
         w.exec_batch("INSERT OR IGNORE INTO meta(k, v) VALUES('schema', '1')")?;
-        self.migrate(&w)?;
-
-        let r = self.open_encrypted(&path, false)?;
-        r.exec_batch("PRAGMA query_only=ON")?;
-        r.exec_batch("PRAGMA cache_size=-8192")?;
-
-        let rv = self.open_encrypted(&path, false)?;
-        rv.exec_batch("PRAGMA query_only=ON")?;
-        rv.exec_batch("PRAGMA cache_size=-16384")?;
-
-        let space = read_space(&w)?;
-        let (rows, vectors) = Self::count_rows(&w)?;
-        self.rows.store(rows, Ordering::Relaxed);
-        self.vectors.store(vectors, Ordering::Relaxed);
-        let clean = self.take_keyframes_clean(&w)?;
-        let mut st = self.wl.lock();
-        st.space = space;
-        st.orphans_swept = clean;
-        st.w = Some(w);
-        *self.rl.lock().expect("rl") = Some(r);
-        *self.vl.lock().expect("vl") = Some(rv);
-        self.load_index_locked(&st)?;
-        Ok(())
+        Self::migrate(w, free)
     }
 
-    fn migrate(&self, w: &Connection) -> Result<(), StoreError> {
+    fn migrate(w: &Connection, free: Option<i64>) -> Result<(), StoreError> {
         let mut cols = HashSet::new();
         {
             let mut stmt = w.prepare("SELECT name FROM pragma_table_info('captures')")?;
@@ -532,7 +525,7 @@ impl EncryptedStore {
         Self::migrate_pause_spans(w)?;
         Self::migrate_replay_ocr_rev(w)?;
         Self::migrate_fts_split(w)?;
-        self.migrate_side_index(w)?;
+        Self::migrate_side_index(w, free)?;
         // PRIVACY: a full disk must not keep the store closed; the flag stays missing, so the next maintenance or delete tries again.
         if !Self::has_purge_left(w)?
             && let Err(e) = Self::migrate_fts(w)
@@ -715,10 +708,15 @@ impl EncryptedStore {
 
     fn open_month(&self, path: &Path, new: bool) -> Result<Connection, StoreError> {
         let c = self.open_encrypted(path, new)?;
+        Self::make_image_table(&c)?;
+        Ok(c)
+    }
+
+    pub(crate) fn make_image_table(c: &Connection) -> Result<(), StoreError> {
         c.exec_batch(
             "CREATE TABLE IF NOT EXISTS kf(rid INTEGER PRIMARY KEY, mime TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, data BLOB NOT NULL)",
         )?;
-        Ok(c)
+        Ok(())
     }
 
     fn put_keyframe(
@@ -2768,6 +2766,7 @@ impl EncryptedStore {
     pub fn purge(&self, scope: &PurgeScope) -> Result<usize, StoreError> {
         let _user_delete = self.between_user_deletes();
         let gate = self.purge_gate.lock().unwrap_or_else(|e| e.into_inner());
+        self.snapshot_gate.user_deletes();
         self.end_snapshot();
         let mut st = self.enter_write_priority();
         st.check_open()?;
@@ -4692,6 +4691,19 @@ pub(crate) fn ms_to_utc(ms: i64) -> DateTime<Utc> {
     Utc.timestamp_millis_opt(ms)
         .single()
         .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
+}
+
+pub(crate) fn key_connection(conn: &Connection, key: &[u8]) -> Result<(), StoreError> {
+    let mut hex = Zeroizing::new(String::with_capacity(key.len() * 2 + 16));
+    hex.push_str("PRAGMA key=\"x'");
+    for &b in key {
+        let _ = write!(&mut *hex, "{b:02X}");
+    }
+    hex.push_str("'\"");
+    conn.exec_batch("PRAGMA cipher='sqlcipher'")?;
+    conn.exec_batch("PRAGMA legacy=4")?;
+    conn.exec_batch_sensitive(&hex)?;
+    Ok(())
 }
 
 pub(crate) fn wal_path(p: &Path) -> PathBuf {

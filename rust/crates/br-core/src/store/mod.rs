@@ -10,6 +10,7 @@ pub mod export_journal;
 pub mod ids;
 pub mod pause_spans;
 pub(crate) mod set_aside;
+pub(crate) mod schema_guard;
 mod side_index;
 pub mod snapshot;
 pub mod storage;
@@ -51,6 +52,8 @@ pub enum StoreError {
     },
     #[error("the images are in a file that this key does not open")]
     ImagesUnreadable,
+    #[error("the database has a part that this app did not make: {0}")]
+    ForeignPart(String),
     #[error("Store is disposed.")]
     Disposed,
     #[error("Store is not open.")]
