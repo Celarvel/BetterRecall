@@ -30,9 +30,9 @@ use crate::fluent::icons::{
 use crate::fluent::page::{PAGE_PAD_BOTTOM, PAGE_PAD_TOP, page_column};
 use crate::fluent::tokens::{FluentTheme, FillStyle as _};
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
-use crate::i18n::{tr, trf, trn};
+use crate::i18n::{tr, trf};
 use crate::links;
-use crate::short_search::{self, ShortHint};
+use crate::short_search::{self, SHOWN, ShortHint};
 use crate::meaning::{FEEDBACK_PAGE, feedback_line, MAX_NEAR, MeaningBox, Target, search_icon};
 use crate::mock::AgentApi;
 use crate::motion::{self, Tween};
@@ -105,6 +105,10 @@ pub struct HelpView {
     status_message: Option<(bool, String)>,
     query: Entity<InputState>,
     hint: Entity<ShortHint>,
+    searched: SharedString,
+    all_hits: bool,
+    complete: bool,
+    all_focus: FocusHandle,
     hits: Vec<WikiHit>,
     near: Vec<WikiHit>,
     loose: Vec<WikiHit>,
@@ -247,7 +251,11 @@ impl HelpView {
             this.join_near_hits(busy, cx);
         });
         let hint = ShortHint::new(&query, |text| short_search::typed(text).guide().is_none(), window, cx);
-        let subs = vec![near, cx.observe(&hint, |_, _, cx| cx.notify()), cx.subscribe_in(&query, window, |this, _, ev: &InputEvent, window, cx| match ev {
+        let subs = vec![near, cx.observe(&hint, |_, _, cx| cx.notify()), cx.observe(&query, |this, query, cx| {
+            if short_search::follows_input_method() && query.read(cx).value() != this.searched {
+                this.typed(cx);
+            }
+        }), cx.subscribe_in(&query, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => this.typed(cx),
             InputEvent::Focus => this.meaning.update(cx, |m, cx| m.check(cx)),
             InputEvent::PressEnter { .. } => {
@@ -268,6 +276,10 @@ impl HelpView {
             status_message: None,
             query,
             hint,
+            searched: SharedString::default(),
+            all_hits: false,
+            complete: false,
+            all_focus: cx.focus_handle().tab_stop(true),
             hits: Vec::new(),
             near: Vec::new(),
             loose: Vec::new(),
@@ -330,13 +342,17 @@ impl HelpView {
         !self.query.read(cx).value().trim().is_empty()
     }
 
+    fn hidden_hits(&self) -> usize {
+        if self.all_hits { 0 } else { self.hits.len().saturating_sub(SHOWN) }
+    }
+
     fn sections(&self) -> [(&'static str, Vec<&WikiHit>); 3] {
         let other = |hit: &&WikiHit, than: &[WikiHit]| !than.iter().any(|h| h.page == hit.page);
         let near = (tr("What you might want"), self.near.iter().collect());
         let loose = self.loose.iter().filter(|h| self.loose_shown && (self.near_last || other(h, &self.near)));
         let loose = (tr("Pages with some of these words"), loose.collect());
         let [second, third] = if self.near_last { [loose, near] } else { [near, loose] };
-        [("", self.hits.iter().collect()), second, third]
+        [("", self.hits[..self.hits.len() - self.hidden_hits()].iter().collect()), second, third]
     }
 
     fn shown_hits(&self) -> impl Iterator<Item = &WikiHit> {
@@ -363,13 +379,16 @@ impl HelpView {
     }
 
     fn typed(&mut self, cx: &mut Context<Self>) {
-        let typed = short_search::typed(&self.query.read(cx).value());
+        self.searched = self.query.read(cx).value();
+        let typed = short_search::typed(&self.searched);
         self.near.clear();
         self.meaning.update(cx, |m, cx| m.typed(typed.for_meaning(), cx));
         let found = typed.guide();
         let on = found.is_some();
         let found = found.unwrap_or_default();
         (self.hits, self.loose) = (found.hits, found.loose);
+        self.all_hits = false;
+        self.complete = self.hits.len() > SHOWN && typed.is_complete();
         (self.loose_shown, self.near_last, self.over) = (false, false, None);
         self.tree.filter(on);
         self.join_near_hits(false, cx);
@@ -1008,7 +1027,7 @@ impl HelpView {
         let sections = self.sections();
         let found: usize = sections.iter().map(|(_, hits)| hits.len()).sum();
         let count = if found > 0 {
-            trn(found as i64, "1 result", "{0} results")
+            short_search::count_text(found, self.hidden_hits(), self.complete)
         } else if self.meaning.read(cx).settled() {
             tr("No results found").to_string()
         } else {
@@ -1060,6 +1079,20 @@ impl HelpView {
                         )
                         .into_any_element(),
                 );
+            }
+            if at == 0 && self.hidden_hits() > 0 {
+                out.push(short_search::more_line(
+                    "help-search-all",
+                    self.hits.len(),
+                    self.complete,
+                    self.all_focus.clone(),
+                    t,
+                    cx.listener(|this, _, window, cx| {
+                        this.all_hits = true;
+                        window.focus(&gpui::Focusable::focus_handle(this.query.read(cx), cx), cx);
+                        cx.notify();
+                    }),
+                ));
             }
         }
         if found == 0 {

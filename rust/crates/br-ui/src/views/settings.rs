@@ -30,7 +30,7 @@ use crate::fluent::breadcrumb::FluentBreadcrumb;
 use crate::fluent::controls::FluentSettingsCard;
 use crate::fluent::controls::DropdownNav;
 use crate::meaning::{FEEDBACK_PAGE, feedback_line, MAX_NEAR, MeaningBox, Target, search_icon};
-use crate::short_search::{self, ShortHint};
+use crate::short_search::{self, SHOWN, ShortHint};
 use crate::fluent::icons::{BACK, DOCUMENT, MORE, OPEN_IN_NEW, SEARCH, glyph_icon};
 use crate::fluent::page::{PAGE_PAD_BOTTOM, PAGE_PAD_TOP, PAGE_PAD_X, row_width};
 use crate::fluent::tokens::{FillStyle, FluentTheme, ThemeVariant};
@@ -542,6 +542,11 @@ pub struct SettingsShellView {
     search_input: Entity<InputState>,
     search_hits: Vec<SearchHit>,
     search_words: usize,
+    search_found: Vec<SearchHit>,
+    search_all: bool,
+    search_complete: bool,
+    searched: SharedString,
+    search_all_focus: FocusHandle,
     meaning: Entity<MeaningBox>,
     search_hint: Entity<ShortHint>,
     search_open: bool,
@@ -719,6 +724,11 @@ impl SettingsShellView {
             search_input,
             search_hits: Vec::new(),
             search_words: 0,
+            search_found: Vec::new(),
+            search_all: false,
+            search_complete: false,
+            searched: SharedString::default(),
+            search_all_focus: cx.focus_handle().tab_stop(true),
             meaning,
             search_hint,
             search_open: false,
@@ -888,17 +898,8 @@ impl SettingsShellView {
         let search = cx.subscribe_in(
             &view.search_input,
             window,
-            |this, state, ev: &InputEvent, window, cx| match ev {
-                InputEvent::Change => {
-                    let typed = short_search::typed(&state.read(cx).value());
-                    let hits = typed.settings();
-                    this.search_open = hits.is_some();
-                    this.search_hits = hits.unwrap_or_default();
-                    this.search_words = this.search_hits.len();
-                    this.search_sel = 0;
-                    this.meaning.update(cx, |m, cx| m.typed(typed.for_meaning(), cx));
-                    this.join_near_hits(cx);
-                }
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => this.search_typed(cx),
                 InputEvent::Focus => this.meaning.update(cx, |m, cx| m.check(cx)),
                 InputEvent::PressEnter { .. } => this.open_search_hit(None, window, cx),
                 _ => {}
@@ -907,6 +908,12 @@ impl SettingsShellView {
         view._subscriptions.push(search);
         let near = cx.observe_in(&view.meaning, window, |this, _, window, cx| this.near_hits_came(window, cx));
         view._subscriptions.push(near);
+        let composed = cx.observe(&view.search_input, |this, input, cx| {
+            if short_search::follows_input_method() && input.read(cx).value() != this.searched {
+                this.search_typed(cx);
+            }
+        });
+        view._subscriptions.push(composed);
         let hint = cx.observe(&view.search_hint, |_, _, cx| cx.notify());
         view._subscriptions.push(hint);
         view.meaning.update(cx, |m, cx| m.check(cx));
@@ -915,6 +922,31 @@ impl SettingsShellView {
 
     pub fn route(&self) -> SettingsRoute {
         self.route
+    }
+
+    fn search_typed(&mut self, cx: &mut Context<Self>) {
+        self.searched = self.search_input.read(cx).value();
+        let typed = short_search::typed(&self.searched);
+        let found = typed.settings();
+        self.search_open = found.is_some();
+        self.search_found = found.unwrap_or_default();
+        self.search_all = false;
+        self.search_complete = self.search_found.len() > SHOWN && typed.is_complete();
+        self.search_sel = 0;
+        self.meaning.update(cx, |m, cx| m.typed(typed.for_meaning(), cx));
+        self.join_near_hits(cx);
+    }
+
+    fn show_all_hits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_all = true;
+        self.join_near_hits(cx);
+        self.search_sel = SHOWN;
+        self.reveal_search_hit();
+        window.focus(&input_of(&self.search_input, cx), cx);
+    }
+
+    fn hidden_hits(&self) -> usize {
+        self.search_found.len() - self.search_words
     }
 
     fn near_hits_came(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -931,6 +963,7 @@ impl SettingsShellView {
 
     fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search_open = false;
+        self.search_found.clear();
         self.search_hits.clear();
         self.search_words = 0;
         self.search_sel = 0;
@@ -962,16 +995,12 @@ impl SettingsShellView {
             return false;
         }
         let input = input_of(&self.search_input, cx);
-        let (guide, feedback) = (self.search_guide_focus.clone(), self.search_feedback_focus.clone());
-        let next = if guide.is_focused(window) {
-            if back { Some(input) } else { self.search_hits.is_empty().then_some(feedback) }
-        } else if feedback.is_focused(window) {
-            back.then_some(guide)
-        } else if back {
-            None
-        } else {
-            Some(guide)
-        };
+        let mut stops = vec![input];
+        stops.extend((self.hidden_hits() > 0 && self.search_complete).then(|| self.search_all_focus.clone()));
+        stops.push(self.search_guide_focus.clone());
+        stops.extend(self.search_hits.is_empty().then(|| self.search_feedback_focus.clone()));
+        let at = stops.iter().position(|stop| stop.is_focused(window)).unwrap_or(0);
+        let next = if back { at.checked_sub(1) } else { Some(at + 1) }.and_then(|to| stops.get(to).cloned());
         match &next {
             Some(next) => window.focus(next, cx),
             None => {
@@ -988,13 +1017,14 @@ impl SettingsShellView {
     }
 
     fn join_near_hits(&mut self, cx: &mut Context<Self>) {
-        self.search_hits.truncate(self.search_words);
+        self.search_words = if self.search_all { self.search_found.len() } else { self.search_found.len().min(SHOWN) };
+        self.search_hits = self.search_found[..self.search_words].to_vec();
         let near = self.meaning.read(cx).found().iter().filter_map(|t| match t {
             Target::Setting(route) => Some(*route),
             _ => None,
         });
         let new: Vec<SearchHit> = near
-            .filter(|route| !self.search_hits.iter().any(|h| h.route == *route))
+            .filter(|route| !self.search_found.iter().any(|h| h.route == *route))
             .take(MAX_NEAR)
             .filter_map(crate::views::settings_schema::hit_of)
             .collect();
@@ -1022,8 +1052,9 @@ impl SettingsShellView {
     }
 
     fn reveal_search_hit(&self) {
-        let heading = self.search_hits.len() > self.search_words && self.search_sel >= self.search_words;
-        self.search_scroll.scroll_to_item(self.search_sel + usize::from(heading));
+        let near = self.search_sel >= self.search_words;
+        let above = usize::from(near) + usize::from(near && self.hidden_hits() > 0);
+        self.search_scroll.scroll_to_item(self.search_sel + above);
     }
 
     fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -6414,13 +6445,25 @@ impl SettingsShellView {
                 .child(crate::fluent::typography::body_strong(tr("What you might want")).text_color(t.text_primary));
             rows.insert(self.search_words, heading.into_any_element());
         }
+        let hidden = self.hidden_hits();
+        if hidden > 0 {
+            let line = short_search::more_line(
+                "settings-search-all",
+                self.search_found.len(),
+                self.search_complete,
+                self.search_all_focus.clone(),
+                t,
+                cx.listener(|this, _, window, cx| this.show_all_hits(window, cx)),
+            );
+            rows.insert(self.search_words, line);
+        }
         let width = f32::from(anchor.size.width).max(320.0);
         let list = v_flex()
             .id("settings-search-list")
             .role(gpui::Role::ListBox)
             .aria_label(tr("Find a setting"))
             .w_full()
-            .max_h(px((room - f32::from(anchor.top())).clamp(96.0, 8.0 * 44.0 + 8.0)))
+            .max_h(px((room - f32::from(anchor.top())).clamp(96.0, 10.0 * 44.0 + 48.0)))
             .overflow_y_scroll()
             .track_scroll(&self.search_scroll)
             .p(px(4.0))
@@ -6430,11 +6473,7 @@ impl SettingsShellView {
                 div()
                     .id("settings-search-count")
                     .aria_live(gpui::accesskit::Live::Polite)
-                    .aria_label(SharedString::from(trn(
-                        count as i64,
-                        "1 result",
-                        "{0} results",
-                    )))
+                    .aria_label(SharedString::from(short_search::count_text(count, hidden, self.search_complete)))
                     .w(px(0.0))
                     .h(px(0.0))
                     .overflow_hidden(),

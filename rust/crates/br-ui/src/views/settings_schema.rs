@@ -510,7 +510,9 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("ipc.readClients", "Programs that may read your history"),
 ];
 
-const EXACT: u8 = 6;
+const EXACT: u8 = 8;
+const STARTS_WITH_WORD: u8 = 7;
+const WORD_IN_NAME: u8 = 6;
 const NAME_STARTS: u8 = 5;
 const IN_NAME: u8 = 4;
 const PAGE_ABOUT_IT: u8 = 3;
@@ -523,7 +525,11 @@ fn has_word(text: &str, query: &str) -> bool {
 }
 
 pub fn is_whole_word(text: &str, word: &str) -> bool {
-    text.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| w == word)
+    let text = text.to_lowercase();
+    text.match_indices(word).any(|(at, _)| {
+        let (before, after) = (&text[..at], &text[at + word.len()..]);
+        !before.ends_with(char::is_alphanumeric) && !after.starts_with(char::is_alphanumeric)
+    })
 }
 
 fn search_score(query: &str, page: bool, labels: &[&str], extra: &[&str]) -> u8 {
@@ -531,6 +537,8 @@ fn search_score(query: &str, page: bool, labels: &[&str], extra: &[&str]) -> u8 
         let l = l.to_lowercase();
         if l == query {
             EXACT
+        } else if is_whole_word(&l, query) {
+            if l.starts_with(query) { STARTS_WITH_WORD } else { WORD_IN_NAME }
         } else if l.starts_with(query) {
             NAME_STARTS
         } else if has_word(&l, query) {
@@ -3683,7 +3691,7 @@ mod tests {
             let hits = search_settings_in(q, usize::MAX, &|en| en);
             assert!(hits.is_sorted_by_key(|h| std::cmp::Reverse(h.score)), "{q}");
         }
-        assert_eq!(IN_NAME, search_score("m\u{1EAD}t kh\u{1EA9}u", false, &["\u{1EA8}n m\u{1EAD}t kh\u{1EA9}u"], &[]), "several words inside a name");
+        assert_eq!(WORD_IN_NAME, search_score("m\u{1EAD}t kh\u{1EA9}u", false, &["\u{1EA8}n m\u{1EAD}t kh\u{1EA9}u"], &[]), "several words inside a name");
         assert_eq!(IN_NAME, search_score("\u{5BB9}\u{91CF}", false, &["\u{7A7A}\u{304D}\u{5BB9}\u{91CF}"], &[]), "a script without spaces");
     }
 

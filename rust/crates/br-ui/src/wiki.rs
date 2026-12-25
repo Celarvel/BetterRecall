@@ -12,7 +12,7 @@ use crate::fluent::controls::FluentHyperlinkButton;
 use crate::i18n::tr;
 use crate::views::settings_schema::{self, SettingsRoute};
 
-pub use br_wiki::{WikiHit, WikiPage, page, page_of_nav, page_of_settings, target};
+pub use br_wiki::{WikiHit, WikiPage, page, pages, page_of_nav, page_of_settings, target};
 
 #[derive(Default)]
 pub struct Found {

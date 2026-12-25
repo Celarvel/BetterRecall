@@ -1,24 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! From which text on the searches in Settings and in the guide start, and the gray hint behind a text that is too short. The hint is
-//! English only, because the limit is.
+//! From which text on the searches in Settings and in the guide start, how many hits they show first, and the gray hint behind a text
+//! that is too short. The hint is English only, because the limit is.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use gpui::{
-    AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, TextAlign, TextRun, Window, canvas, div, point, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use unicode_normalization::UnicodeNormalization as _;
 
+use crate::fluent::controls::FluentHyperlinkButton;
 use crate::fluent::tokens::FluentTheme;
+use crate::fluent::typography::body;
+use crate::i18n::{tr, trf, trn};
 use crate::views::settings_schema::{self, SearchHit};
 use crate::wiki::{self, Found};
 
 const MIN_LETTERS: usize = 3;
+pub const SHOWN: usize = 10;
 const HINT_AFTER: Duration = Duration::from_secs(5);
 const HINTS: [&str; 5] = ["Any more ideas?", "Hmm...", "How about a bit more?", "And then?", "Go on..."];
 const TEXT_SIZE: f32 = 14.0;
@@ -73,8 +77,72 @@ impl Typed {
         }
     }
 
+    pub fn is_complete(&self) -> bool {
+        let text = self.text.to_lowercase();
+        if text.chars().any(is_cjk) {
+            return text.chars().nth(1).is_some() || text.chars().any(is_ideograph);
+        }
+        let targets = settings_schema::search_targets();
+        let texts: Vec<&str> = targets.iter().flat_map(|t| [t.label, t.description, t.words]).collect();
+        let whole = |word: &str| {
+            if word.chars().nth(1).is_none() {
+                return texts.iter().any(|text| tr(text) != *text && tr(text).split_whitespace().any(|w| w.to_lowercase() == word));
+            }
+            texts.iter().flat_map(|text| [tr(text), *text]).any(|text| settings_schema::is_whole_word(text, word)) || in_guide(word)
+        };
+        text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).all(whole)
+    }
+
     pub fn for_meaning(&self) -> &str {
         if self.reach == Reach::Everything { &self.text } else { "" }
+    }
+}
+
+fn in_guide(word: &str) -> bool {
+    wiki::pages().iter().any(|p| {
+        settings_schema::is_whole_word(p.title, word) || p.sections.iter().any(|s| [&s.heading, &s.body].iter().any(|t| settings_schema::is_whole_word(t, word)))
+    })
+}
+
+fn is_ideograph(c: char) -> bool {
+    matches!(c, '\u{3400}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{3FFFF}')
+}
+
+fn is_cjk(c: char) -> bool {
+    is_ideograph(c) || matches!(c, '\u{3040}'..='\u{30FF}' | '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' | '\u{AC00}'..='\u{D7AF}')
+}
+
+pub fn follows_input_method() -> bool {
+    !matches!(crate::i18n::current(), "en" | "zh-CN" | "ja")
+}
+
+pub fn count_text(shown: usize, hidden: usize, complete: bool) -> String {
+    if hidden == 0 {
+        return trn(shown as i64, "1 result", "{0} results");
+    }
+    let count = trf("Showing {0} of {1} results", &[&shown, &(shown + hidden)]);
+    if complete { count } else { format!("{count}. {}", tr("Describe more to narrow it down")) }
+}
+
+pub fn more_line(
+    id: &'static str,
+    total: usize,
+    complete: bool,
+    focus: FocusHandle,
+    t: &FluentTheme,
+    show_all: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let line = div().px(px(if complete { 8.0 } else { 12.0 })).py(px(6.0)).flex();
+    if complete {
+        line.child(
+            FluentHyperlinkButton::new(id, trf("Show all ({0})", &[&total]))
+                .focus_handle(focus)
+                .padding(px(2.0), px(3.0), px(2.0), px(3.0))
+                .on_click(show_all),
+        )
+        .into_any_element()
+    } else {
+        line.child(body(tr("Describe more to narrow it down")).text_color(t.text_secondary)).into_any_element()
     }
 }
 
@@ -101,7 +169,7 @@ pub struct ShortHint {
 }
 
 impl ShortHint {
-    pub fn new(input: &Entity<InputState>, too_short: fn(&str) -> bool, window: &mut Window, cx: &mut gpui::App) -> Entity<Self> {
+    pub fn new(input: &Entity<InputState>, too_short: fn(&str) -> bool, window: &mut Window, cx: &mut App) -> Entity<Self> {
         cx.new(|cx| Self {
             input: input.clone(),
             too_short,
@@ -140,7 +208,7 @@ impl ShortHint {
         }));
     }
 
-    pub fn render(&self, right: f32, window: &Window, cx: &gpui::App) -> Option<impl IntoElement + use<>> {
+    pub fn render(&self, right: f32, window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
         let Hint { behind, line } = self.hint.as_ref()?;
         let input = self.input.read(cx);
         if input.value() != *behind || !input.focus_handle(cx).is_focused(window) {
@@ -222,5 +290,25 @@ mod tests {
             assert!(!found.is_empty(), "{text} finds nothing in its language");
         }
         assert_eq!(typed_in("ổ", false).text, typed_in("o\u{302}\u{309}", false).text);
+    }
+
+    #[test]
+    fn whole_words_lead_and_can_show_all_d85() {
+        let _why = br_testwhy::why!("D-84 to D-86: with 10 settings shown, a name with the typed word stood behind names with longer words and was cut off; only a word typed in full offers the rest");
+        let word = |text: &str| typed_in(text, true);
+        for text in ["search", "capture", "screen"] {
+            let found = word(text).settings().unwrap();
+            assert!(found.len() > SHOWN && word(text).is_complete(), "{text}");
+            let named: Vec<bool> = found.iter().filter(|h| h.score >= 4).map(|h| settings_schema::is_whole_word(&h.label, text)).collect();
+            assert!(named.is_sorted_by(|a, b| a >= b), "{text}: {named:?}");
+        }
+        for text in ["scree", "captur"] {
+            assert!(!word(text).is_complete(), "{text}");
+        }
+        for (text, complete) in [("e", false), ("の", false), ("锁", true), ("モデル", true)] {
+            assert_eq!(complete, typed_in(text, false).is_complete(), "{text}");
+        }
+        assert_eq!("10 results", count_text(10, 0, false));
+        assert_eq!("Showing 10 of 26 results", count_text(10, 16, true));
     }
 }
