@@ -1,10 +1,10 @@
 ---
 about: contents, search, command line
-full: 85c4849c0534
+full: 19c5c02945ab
 ---
-Built in, works offline and while locked. Settings > Diagnostic & Feedback > Help.
+Built in, works offline and while locked. Settings > User guide.
 - Contents left; narrow window: "Contents" button. Arrow keys move, open, close; Home, End; Enter opens; typing searches.
-- Search box: all pages, also setting names in your language.
+- Search box: all pages, also setting names in your language. Order: pages with all words, "What you might want" (up to 5 by meaning, needs the loaded search model), pages with some of the words.
 - "Learn more" on pages and settings opens the matching page.
 - "Set up BetterRecall again": first-start guide.
 

@@ -426,7 +426,7 @@ impl MainShell {
         });
         let diagnostics_view =
             cx.new(|_| crate::views::diagnostics::DiagnosticsView::new(no_shell, agent.clone()));
-        let help_view = cx.new(|cx| HelpView::new(no_shell, window, cx));
+        let help_view = cx.new(|cx| HelpView::new(no_shell, agent.clone(), window, cx));
         let wiki_shell = cx.entity().downgrade();
         cx.set_global(crate::wiki::WikiOpener(Rc::new(move |id, window, cx| {
             let _ = wiki_shell.update(cx, |this, cx| {
@@ -450,13 +450,17 @@ impl MainShell {
                 "mcpTools",
                 Rc::new(move |cx| arrive_mcp.update(cx, |m, cx| m.refresh(cx))),
             );
-            v.set_group_extra("log", diagnostics_view.clone().into());
             v.set_group_extra("security", bypass_view.clone().into());
             v.set_group_extra("ipc", program_access_view.clone().into());
             let arrive_bypass = bypass_view.clone();
             v.set_page_arrive("security", Rc::new(move |cx| arrive_bypass.update(cx, |b, cx| b.reload(cx))));
             let arrive_programs = program_access_view.clone();
             v.set_page_arrive("ipc", Rc::new(move |cx| arrive_programs.update(cx, |p, cx| p.arrive(cx))));
+        });
+        let log_level = cx.new(|_| crate::views::settings::LogLevelRow(settings_view.clone()));
+        help_view.update(cx, |v, _| {
+            v.set_control("log-level", log_level.into());
+            v.set_control("logs", diagnostics_view.into());
         });
         let _ = assets_dir;
         let onboarding_view = cx.new(|cx| OnboardingView::new(agent.clone(), cx));
@@ -1614,7 +1618,7 @@ impl MainShell {
     pub fn on_settings_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.maybe_show_whats_new(window, cx);
         self.refresh_gate_callers(cx);
-        if self.active_page == Page::Settings {
+        if matches!(self.active_page, Page::Settings | Page::Help) {
             self.settings_view
                 .update(cx, |v, cx| v.on_settings_loaded(window, cx));
             self.refresh_mcp_settings_if_shown(cx);
@@ -1669,9 +1673,12 @@ impl MainShell {
             None => self.settings_view.read(cx).route(),
         });
         let (page, param) = match settings_route.and_then(crate::views::settings_schema::page_of_route) {
-            Some(p) => (p, None),
+            Some(there) => there,
             None => (page, param),
         };
+        if let Some(route) = settings_route.filter(|_| page == Page::Help) {
+            self.settings_view.update(cx, |v, cx| v.mark_setting(route, cx));
+        }
         let prev = self.active_page;
         let settings_from_outside = !in_settings(prev);
         if prev == Page::Player && page != Page::Player {

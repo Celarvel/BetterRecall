@@ -3,10 +3,11 @@ title: Updates and About
 group: Problems and updates
 order: 820
 summary: How BetterRecall updates itself, and what the About page shows.
+asks: how do I get the newest version | don't update by itself | the update does not install | #the-about-page which version do I have | is the update real or a virus
 pages: about
 settings: about
 keys: update.auto
-related: network, install, whats-new
+related: network, install, whats-new, feedback
 ---
 **Install updates automatically** is on by default. BetterRecall then looks at GitHub every 4 hours. It installs an update when you have not used the PC for 10 minutes. It does not install while capture is paused or your history is locked by you.
 
@@ -43,4 +44,4 @@ To bring the models too, put a folder named `models` next to Setup on the USB dr
 
 ## The About page
 
-About shows the version, who signed it, the state of the no-network guarantee, the licences, and a button to report a problem. That button opens a page on GitHub in your browser with only the version of BetterRecall and of Windows filled in.
+About shows the version, who signed it, the state of the no-network guarantee and the licences. To report a problem, see [Diagnostics & feedback](feedback.md).

@@ -3,6 +3,7 @@ title: Speed and power
 group: Speed and models
 order: 510
 summary: How much of the PC BetterRecall may use.
+asks: #if-the-pc-gets-slow why is my PC so slow | my games stutter since I use it | the laptop gets hot | #power-and-load it drains my battery | it eats all my memory
 settings: performance, inference, governance
 keys: performance.mode, performance.batteryMode, performance.custom, inference.device, inference.gpuAdapter, inference.laptopMode, inference.amdExperimental, inference.modelDir, inference.imageTokens, inference.cpuThreads, inference.idleExitS, governance.ecoQos, governance.deferCpuPercent, governance.deferGpuPercent, governance.gpuYield, governance.pauseOnBattery
 related: benchmark, models, editions, troubleshooting

@@ -309,6 +309,10 @@ pub trait QueryEmbedder: Send + Sync {
     fn warm(&self) -> bool {
         true
     }
+
+    fn embed_words(&self, _text: &str, _ct: &CancelToken) -> Option<Vec<f32>> {
+        None
+    }
 }
 
 pub trait Thumbnailer: Send + Sync {

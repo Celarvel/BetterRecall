@@ -3,6 +3,7 @@ title: Uninstall
 group: Problems and updates
 order: 830
 summary: Remove BetterRecall, with or without your data.
+asks: does it delete my data when I remove it | files are left after I removed it | I want to clean up what an old install left on the disk | what stays on the PC afterwards
 related: delete, install
 ---
 Open the Windows settings, go to Apps > Installed apps > BetterRecall, and select Uninstall. Setup asks what to do with your data:

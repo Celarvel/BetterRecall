@@ -3,6 +3,7 @@ title: Explicit images
 group: Privacy and security
 order: 230
 summary: Drop screens that show nudity.
+asks: don't save porn | it deleted a harmless picture | a naked picture was saved anyway | the filter for adult images is too strict
 settings: nsfw
 keys: privacy.nsfwFilter, privacy.nsfwLevel, privacy.nsfwThreshold, privacy.nsfwPrecision, privacy.nsfwDevice, privacy.nsfwGpuAdapter
 related: privacy, models, performance

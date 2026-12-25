@@ -19,7 +19,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WIKI = os.path.join(ROOT, "docs", "wiki")
 AI = os.path.join(WIKI, "ai")
 UI = os.path.join(ROOT, "rust", "crates", "br-ui", "src")
-FIELDS = {"title", "group", "order", "summary", "pages", "settings", "keys", "related", "source", "draft"}
+FIELDS = {"title", "group", "order", "summary", "pages", "settings", "keys", "related", "source", "draft", "asks"}
+MAIL = "mailto:br-feedback@celarvel.com"
+CONTROLS = r"^<!-- controls: ([a-z-]+(?:, [a-z-]+)*) -->$"
 LISTS = ("pages", "settings", "keys", "related")
 # Settings that the guide leaves out on purpose (D-66): docs/developer-mode.md is for people who read the source.
 NOT_IN_GUIDE = {"developer.mode", "inference.fake", "notifications.show.developerMode"}
@@ -128,7 +130,7 @@ def app():
 
 def readme(pages):
     out = ["# BetterRecall user guide", "",
-           "The same pages are built into BetterRecall: Settings > Diagnostic & Feedback > Help. They describe this version of the source code.", "",
+           "The same pages are built into BetterRecall: Settings > User guide. They describe this version of the source code.", "",
            "<!-- Written by Scripts/wiki.py write. Do not edit. -->"]
     group = None
     for p in pages:
@@ -250,9 +252,39 @@ def check_groups(shown, bad):
             bad.append(f"the pages of the group {group!r} do not stand together: change 'order:'")
 
 
+def check_controls(p, bad):
+    """Live controls of the window: known names above the steps that every other reader gets."""
+    known = re.findall(r'"([^"]+)"', block(read(ROOT, "rust", "crates", "br-wiki", "src", "markdown.rs"), "CONTROLS: &[&str]", ";\n"))
+    lines = p["prose"].split("\n")
+    for i, line in enumerate(lines):
+        m = re.match(CONTROLS, line)
+        if not m:
+            continue
+        bad += [f"{p['id']}.md: the window has no control {name!r}, only {', '.join(known)}" for name in m[1].split(", ") if name not in known]
+        if not re.match(r"1\. ", lines[i + 1] if i + 1 < len(lines) else ""):
+            bad.append(f"{p['id']}.md: numbered steps must stand directly below {line!r}: other readers see them instead of the controls")
+
+
+def check_asks(p, bad):
+    """Example questions for the search by meaning: 3 to 10, each once, with the name of a section that exists."""
+    asks = [q.strip() for q in p.get("asks", "").split("|") if q.strip()]
+    if not 3 <= len(asks) <= 10:
+        bad.append(f"{p['id']}.md: {len(asks)} example questions in 'asks:', 3 to 10 are needed (docs/wiki-writing.md)")
+    known, seen = {anchor(h) for h in p["anchors"]}, set()
+    for ask in asks:
+        section, question = re.match(r"(?:#(\S+)\s+)?(.*)", ask).groups()
+        if section and section not in known:
+            bad.append(f"{p['id']}.md: 'asks:' names the section #{section}, which the page does not have")
+        if question.lower() in seen:
+            bad.append(f"{p['id']}.md: 'asks:' has {question!r} twice")
+        seen.add(question.lower())
+
+
 def check_markdown(p, bad):
     check_structure(p["id"] + ".md", p["body"], bad)
-    prose = re.sub(r"`[^`\n]*`", "`x`", p["prose"])
+    check_controls(p, bad)
+    check_asks(p, bad)
+    prose = re.sub(r"`[^`\n]*`", "`x`", re.sub(CONTROLS, "", p["prose"], flags=re.M))
     for rule, why in NOT_ALLOWED:
         for m in re.finditer(rule, prose, re.M):
             bad.append(f"{p['id']}.md: {m[0].strip()!r}: {why} (docs/wiki-writing.md)")
@@ -368,7 +400,7 @@ def check(pages, bad):
             if label and f"**{label}**" not in p["body"]:
                 bad.append(f"{p['id']}.md: the setting {key} is named {label!r} in the app, and the page has no **{label}**")
         for link in p["links"]:
-            if link.startswith("https://"):
+            if link.startswith("https://") or link == MAIL:
                 continue
             file, _, part = link.partition("#")
             to = ids.get(file.removesuffix(".md")) if file else p

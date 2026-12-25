@@ -3,6 +3,7 @@ title: Private text
 group: Privacy and security
 order: 220
 summary: What is blacked out before a screen is saved, and where this can fail.
+asks: black out my email address and phone number | #it-is-not-perfect it did not hide my name | it blacks out the wrong words | #older-captures hide private text in old screenshots too
 settings: redaction
 keys: privacy.requireTextRecognition, privacy.redactPasswords, privacy.redactCards, privacy.redactIds, privacy.redactBirthDates, privacy.redactEmails, privacy.redactPhones, privacy.redactNames, privacy.redactAddresses
 related: privacy, capture, text-recognition, replays, delete

@@ -227,13 +227,14 @@ impl Render for DiagnosticsView {
                 fluent_card(&t).px(px(16.0)).py(px(12.0)).child(
                     h_flex()
                         .w_full()
+                        .flex_wrap()
                         .gap(px(16.0))
                         .items_center()
                         .justify_between()
                         .child(
                             v_flex()
                                 .flex_1()
-                                .min_w_0()
+                                .min_w(px(240.0))
                                 .gap(px(2.0))
                                 .child(body_strong(tr("Diagnostics")).text_color(t.text_primary))
                                 .child(

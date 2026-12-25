@@ -1,6 +1,6 @@
 ---
 about: automatic updates, About page
-full: 56b0c423e3cd
+full: b471369c3fac
 ---
 `update.auto` "Install updates automatically": default on. Looks at GitHub every 4 hours; installs after 10 minutes without use. Not while capture paused or history locked by you. Signature and content checked before running.
 
@@ -16,4 +16,4 @@ New AI models: downloaded with the update before it installs, only changed files
 Copy `BetterRecall-Setup-<version>.exe` from the releases page by USB, run it, choose upgrade; no internet needed. Old models keep working, new ones download when online. Optional: folder `models` next to Setup, one subfolder per model (as in the models folder of an updated PC); every file is checked, only matching ones are used.
 
 ## The About page
-Settings > Diagnostic & Feedback > About. Version, signer, no-network guarantee, licences, "Report a problem" (GitHub page, only BetterRecall and Windows version filled in).
+Settings > About. Version, signer, no-network guarantee, licences. Report a problem: page feedback.

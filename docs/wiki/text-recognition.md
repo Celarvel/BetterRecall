@@ -3,6 +3,7 @@ title: Text recognition
 group: Capture and search
 order: 440
 summary: How BetterRecall reads the text on your screen.
+asks: it can't read the text in my screenshots | #engine-and-languages it does not read Korean, Russian or Thai | the recognized text is full of mistakes | turn off reading text
 settings: ocr
 keys: ocr.enabled, ocr.engine, ocr.languages, ocr.device, ocr.model, ocr.precision
 related: redaction, search, models, performance

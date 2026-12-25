@@ -742,6 +742,11 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         })
     }
 
+    pub fn embed_words(&self, text: &str, ct: &CancelToken) -> Result<br_contracts::EmbedWordsReply, AgentError> {
+        let line = format!("embed-words {}", convert::one_line(text));
+        self.client.send(&line, ct).into_typed(|v| serde_json::from_value(v.clone()).map_err(|_| ()))
+    }
+
     pub fn history_add(&self, q: &str, ct: &CancelToken) -> Result<(), AgentError> {
         let line = format!("history add {}", convert::one_line(q));
         self.client.send(&line, ct).into_unit()

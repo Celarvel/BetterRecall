@@ -12,6 +12,7 @@ mod graphics_log;
 mod integrity_gate;
 mod i18n;
 mod links;
+mod meaning;
 mod mock;
 mod motion;
 mod platform;

@@ -3,6 +3,7 @@ title: What goes online
 group: Privacy and security
 order: 320
 summary: When BetterRecall uses the internet, and what the no-network guarantee means.
+asks: why does it connect to GitHub and Hugging Face | #the-no-network-guarantee why is the no-network guarantee off | does it spy on me | block all internet access
 related: updates, models, ai-features, integrations, programs
 ---
 On its own, BetterRecall connects to two places:
@@ -16,7 +17,7 @@ On a metered connection, automatic downloads wait. The exception is an update th
 
 ## The no-network guarantee
 
-Settings > Diagnostic & Feedback > About shows the state of the guarantee. "On" means that no feature is turned on that could take your history off this PC. It turns off, with the reason, when one of these is on:
+Settings > About shows the state of the guarantee. "On" means that no feature is turned on that could take your history off this PC. It turns off, with the reason, when one of these is on:
 
 - AI Features with a cloud provider, or with a local model that runs in the cloud
 - AI clients (MCP) or scripts (IPC)

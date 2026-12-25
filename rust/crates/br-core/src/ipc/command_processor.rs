@@ -466,6 +466,7 @@ pub struct CommandProcessor {
     chat: Option<Arc<ChatService>>,
     public_searches: Mutex<VecDeque<Instant>>,
     mcp_searches: Mutex<VecDeque<Instant>>,
+    embedded_words: Mutex<VecDeque<Instant>>,
     monotonic_now: Mutex<MonotonicClockFn>,
     purge_all_epoch: AtomicI32,
     gate_sub_epoch: Arc<AtomicU64>,
@@ -493,6 +494,9 @@ impl CommandProcessor {
     pub const UI_MAX_RESULTS: i32 = 500;
     pub const MAX_REMOVED_IDS: usize = 500;
     pub const COLD_EMBED_WAIT: Duration = Duration::from_secs(3);
+    pub const EMBED_WORDS_MAX_CHARS: usize = 200;
+    pub const EMBED_WORDS_PER_SECOND: usize = 5;
+    pub const EMBED_WORDS_WAIT: Duration = Duration::from_secs(15);
     pub const WARM_EMBED_WAIT: Duration = Duration::from_secs(4);
     pub const VECTOR_EMBED_WAIT: Duration = Duration::from_secs(20);
     pub const DESCRIBE_TICKET_TTL: Duration = Duration::from_secs(120);
@@ -659,7 +663,7 @@ impl CommandProcessor {
     ];
     pub const USAGE_PRESENCE: &'static str = "Usage: presence foreground|background|activity";
     pub const USAGE_HELLO_OWNER: &'static str = "Usage: hello-owner <window handle>";
-    const UI_ONLY_VERBS: [&'static str; 37] = [
+    const UI_ONLY_VERBS: [&'static str; 38] = [
         "backup",
         "program-ask",
         "read-access",
@@ -687,6 +691,7 @@ impl CommandProcessor {
         "capture",
         "ocr",
         "reindex",
+        "embed-words",
         "embedding-switch-estimate",
         "ai",
         "describe",
@@ -913,6 +918,7 @@ impl CommandProcessor {
             chat,
             public_searches: Mutex::new(VecDeque::new()),
             mcp_searches: Mutex::new(VecDeque::new()),
+            embedded_words: Mutex::new(VecDeque::new()),
             monotonic_now: Mutex::new(Arc::new(Instant::now)),
             purge_all_epoch: AtomicI32::new(0),
             gate_sub_epoch,
@@ -1723,6 +1729,7 @@ impl CommandProcessor {
             "bench" => self.bench(s, &args, rest, ct),
             "settings" => self.settings_verb(s, rest),
             "performance" => self.performance_verb(&args),
+            "embed-words" => self.embed_words_verb(s, raw_rest(line), ct),
             "timeline" => self.timeline(s, &args),
             "pauses" => self.pauses(s, &args, ct),
             "keyframe" => self.keyframe(s, &args),
@@ -2380,6 +2387,34 @@ impl CommandProcessor {
         }
         times.push_back(now);
         false
+    }
+
+    // PRIVACY: the typed words go to the worker and nowhere else: no log line, no audit row, no store, and errors don't repeat them.
+    fn embed_words_verb(&self, s: &ClientSession, text: &str, ct: &CancelToken) -> Reply {
+        if s.kind != PipeKind::Ui {
+            return Reply::err("Unknown command 'embed-words'.");
+        }
+        if text.chars().count() > Self::EMBED_WORDS_MAX_CHARS {
+            return Reply::err("The text is too long.");
+        }
+        {
+            let now = self.monotonic_now();
+            let mut times = self.embedded_words.lock().unwrap_or_else(|e| e.into_inner());
+            while times.front().is_some_and(|t| now.saturating_duration_since(*t) >= Duration::from_secs(1)) {
+                times.pop_front();
+            }
+            if times.len() >= Self::EMBED_WORDS_PER_SECOND {
+                return Reply::err(Self::ERR_RATE);
+            }
+            times.push_back(now);
+        }
+        let to = CancelSource::with_timeout(ct, Self::EMBED_WORDS_WAIT);
+        let found = self.d.embedder.embed_words(text.trim(), &to.token());
+        let ready = found.is_some();
+        let v = found.unwrap_or_default();
+        let top = v.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        let vector = if top > 0.0 { v.iter().map(|x| (x / top * 127.0).round() as i8).collect() } else { Vec::new() };
+        Reply::ok(CoreJson::to_string(&br_contracts::EmbedWordsReply { ready, vector }).unwrap())
     }
 
     fn search(&self, s: &ClientSession, rest: &str, ct: &CancelToken) -> Reply {

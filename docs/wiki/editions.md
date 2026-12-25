@@ -3,6 +3,7 @@ title: The full edition and Lite
 group: Start
 order: 20
 summary: What Lite leaves out, and how to switch without losing anything.
+asks: is Lite enough for my old PC | why is this setting grey | #switch-the-edition do I lose my history when I switch to Lite | #what-lite-leaves-out no replays and no sound in Lite
 keys: inference.edition
 related: models, install, performance
 ---

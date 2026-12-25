@@ -1533,6 +1533,17 @@ pub struct WorkerRequest {
     pub entities: Option<bool>,
 }
 
+pub const KIND_QUERY_IF_LOADED: &str = "query-if-loaded";
+pub const DROPPED_NOT_LOADED: &str = "not-loaded";
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbedWordsReply {
+    pub ready: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vector: Vec<i8>,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NsfwScores {

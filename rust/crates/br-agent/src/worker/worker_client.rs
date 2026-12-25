@@ -369,6 +369,28 @@ impl WorkerClient {
         })
     }
 
+    pub fn embed_words_if_loaded(&self, text: &str, ct: &CancelToken) -> Option<Vec<f32>> {
+        use br_contracts::embedding_models::{INDEX_VERSION, index_version_of};
+        let conn = self.supervisor.connection()?;
+        let req = WorkerRequest {
+            op: "embed_text".to_string(),
+            text: Some(text.to_string()),
+            kind: Some(br_contracts::KIND_QUERY_IF_LOADED.to_string()),
+            ..Default::default()
+        };
+        let counter = &self.lanes_waiting[WorkerLane::Normal.index()];
+        counter.fetch_add(1, Ordering::AcqRel);
+        let _lane = LaneGuard { counter };
+        let reply = match conn.send_in(req, &[], ct, WorkerLane::Normal) {
+            Ok(r) => r,
+            Err(WorkerError::Cancelled) => return Some(Vec::new()),
+            Err(_) => return None,
+        };
+        let h = &reply.header;
+        let ours = h.model.as_deref().and_then(|m| index_version_of(m, h.index_version)) == Some(INDEX_VERSION);
+        (h.ok && h.dropped.is_none() && ours).then(|| BinaryFrame::bytes_to_floats(&reply.payload))
+    }
+
     pub fn transcribe(
         &self,
         pcm_16k_mono: &[f32],
@@ -507,5 +529,9 @@ impl QueryEmbedder for QueryEmbedderImpl {
 
     fn warm(&self) -> bool {
         self.worker.supervisor().is_running()
+    }
+
+    fn embed_words(&self, text: &str, ct: &CancelToken) -> Option<Vec<f32>> {
+        self.worker.embed_words_if_loaded(text, ct)
     }
 }

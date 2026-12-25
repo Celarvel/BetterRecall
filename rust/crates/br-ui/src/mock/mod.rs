@@ -526,6 +526,9 @@ pub trait AgentApi: Send + Sync {
         to: Option<DateTime<Utc>>,
     ) -> Result<FacetsReply, AgentError>;
     fn history(&self) -> Result<Vec<HistoryEntry>, AgentError>;
+    fn embed_words(&self, _text: &str) -> Result<br_contracts::EmbedWordsReply, AgentError> {
+        Ok(br_contracts::EmbedWordsReply::default())
+    }
     fn history_add(&self, q: &str) -> Result<(), AgentError>;
     fn history_delete(&self, q: &str) -> Result<(), AgentError>;
     fn history_clear(&self) -> Result<(), AgentError>;

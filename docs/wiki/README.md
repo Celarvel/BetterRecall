@@ -1,6 +1,6 @@
 # BetterRecall user guide
 
-The same pages are built into BetterRecall: Settings > Diagnostic & Feedback > Help. They describe this version of the source code.
+The same pages are built into BetterRecall: Settings > User guide. They describe this version of the source code.
 
 <!-- Written by Scripts/wiki.py write. Do not edit. -->
 
@@ -66,7 +66,8 @@ The same pages are built into BetterRecall: Settings > Diagnostic & Feedback > H
 
 ## Problems and updates
 
-- [Something does not work](troubleshooting.md): Common problems, logs, and how to report a problem.
+- [Something does not work](troubleshooting.md): Common problems and what to do.
+- [Diagnostics & feedback](feedback.md): Save logs, report a problem or send an idea, and what to leave out.
 - [Updates and About](updates.md): How BetterRecall updates itself, and what the About page shows.
 - [Uninstall](uninstall.md): Remove BetterRecall, with or without your data.
 - [Using this guide](help.md): How to find something in the user guide.

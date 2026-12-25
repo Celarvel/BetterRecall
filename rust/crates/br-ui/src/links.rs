@@ -9,6 +9,8 @@ pub const RELEASES: &str = "https://github.com/Celarvel/BetterRecall/releases";
 pub const MODELS: &str = "https://huggingface.co/Celarvel/BetterRecall-models";
 pub const LICENCES: &str = "https://github.com/Celarvel/BetterRecall/blob/main/LICENSING.md";
 pub const ISSUES_NEW: &str = "https://github.com/Celarvel/BetterRecall/issues/new";
+pub const ISSUES: &str = "https://github.com/Celarvel/BetterRecall/issues";
+pub const FEEDBACK_MAIL: &str = "mailto:br-feedback@celarvel.com";
 pub const USER_GUIDE: &str = "https://github.com/Celarvel/BetterRecall/blob/main/docs/user-guide.md";
 pub const DONATE: &str = "https://celarvel.com/BetterRecall/donations";
 
@@ -35,7 +37,14 @@ pub fn build_bug_report_url(version: &str, windows_build: &str) -> String {
     )
 }
 
+pub fn may_open(url: &str) -> bool {
+    ["https://", "ms-settings:"].iter().any(|s| url.starts_with(s)) || url == FEEDBACK_MAIL
+}
+
 pub fn open_url(url: &str, no_shell: bool) -> Result<(), String> {
+    if !may_open(url) {
+        return Err(crate::i18n::tr("BetterRecall doesn't open addresses of this kind.").to_string());
+    }
     if no_shell {
         eprintln!("open-url {url}");
         return Ok(());
@@ -155,5 +164,14 @@ mod tests {
         assert!(text.contains("Warnings: ocr-failing"));
         let off = format_diagnostics("v", "w", "t", "m", &DiagnosticsState::default());
         assert!(off.contains("Agent: not connected") && !off.contains("Capture:"));
+    }
+
+    #[test]
+    fn only_known_addresses_open_d74() {
+        let _why = br_testwhy::why!("D-74, verified behavior: the feedback address is the only mailto that opens, without subject or other parts, so nothing typed can go into it");
+        assert!(may_open(FEEDBACK_MAIL) && may_open(ISSUES) && may_open("ms-settings:privacy"));
+        for bad in ["mailto:someone@example.com", "mailto:br-feedback@celarvel.com?subject=x", "MAILTO:br-feedback@celarvel.com", "file:///C:/x", "http://example.com", ""] {
+            assert!(!may_open(bad) && open_url(bad, true).is_err(), "{bad}");
+        }
     }
 }

@@ -2,7 +2,7 @@
 
 The user guide is `docs/wiki/*.md`. The same page is shown in three places:
 
-- in the window (Settings > Diagnostic & Feedback > Help), as Markdown
+- in the window (Settings > User guide), as Markdown
 - on the command line (`betterrecall wiki <page>`), as plain ASCII, made from the Markdown by fixed rules
 - by the MCP server, as a short text for AI clients, written by hand in `docs/wiki/ai/<page>.md`
 
@@ -20,6 +20,7 @@ title: Keyboard shortcuts
 group: Every day
 order: 160
 summary: The keys that work in every app, and how to change them.
+asks: which keys can I press | the shortcut is already used by another program | #the-panic-key what does the panic key do
 pages: shortcuts
 settings: shortcuts
 keys: hotkeys.search, hotkeys.timeline
@@ -33,12 +34,21 @@ related: search, privacy
 | `group` | yes | Branch of the contents. Use an existing one unless there are three pages for a new one. A new group also needs its name in all languages (`Scripts/i18n_catalog.py extract`, then `delta` and `merge`). |
 | `order` | yes | Place in the contents. The pages of a group stand together. |
 | `summary` | yes | One sentence, shown below the title and in the contents. |
+| `asks` | yes | 3 to 10 example questions for the search, see below. |
 | `pages` | if there is one | Pages of the app that this page explains ("Learn more" there opens it). |
 | `settings` | if there is one | Settings pages that this page explains. |
 | `keys` | if there is one | Settings that this page explains. Each key is in one page only. |
 | `related` | if there is one | Pages for "See also". Every page that the text links to must be here. |
 | `source` | no | Text comes from this file instead, such as `../recall-gate/code.md`. |
 | `draft` | no | `true` keeps the page out of the app. |
+
+`asks` helps the search by meaning find the page. The app, the command line, the AI text and the search results never show these questions. They can be read in the source file.
+
+- Write what people type when something annoys them: "it fills up my drive", not "How do I configure storage limits?". English is enough: the search model compares other languages with it.
+- Ask only what the page answers.
+- Put ` | ` between two questions. `#section-name` in front of a question opens that section.
+- Don't use sayings or words with a second meaning: "does it phone home" also matched a question about the inventor of the telephone.
+- After a change, rebuild the vectors: `python Scripts/meaning.py build --model <folder>`.
 
 Every page has its own icon in `page_glyph` (`rust/crates/br-ui/src/views/help.rs`), and no icon stands twice in a group. A page about a page or section of the app has the icon the app shows there. For others choose a glyph that is in both Segoe Fluent Icons and Segoe MDL2 Assets, the icon font of Windows 10.
 
@@ -60,6 +70,20 @@ Style:
 - Table cells: short. A cell longer than about 15 words belongs into the text, because the command line shows it as a narrow column.
 - Say in words what a picture would show. Pictures are not allowed.
 
+A page can show live controls of the app, such as the log level. They work only in the window, so the page always has steps for everybody else:
+
+```
+<!-- controls: log-level, logs -->
+1. In BetterRecall, open Settings > User guide > Diagnostics & feedback.
+2. Select "Export logs" and choose where to save the file.
+```
+
+The window shows the controls instead of the list directly below the line. GitHub, a website and the command line show only the list. It must make sense alone: where to go in the app, full addresses, links. What everybody must know stands outside the list. The AI text says that the user does these steps, not the AI app.
+
+The names are fixed: `log-level`, `logs` (export logs, copy diagnostics), `report-problem`, `github-issues`, `email`. They are in `CONTROLS` in `rust/crates/br-wiki/src/markdown.rs` and are drawn by `render_control` in `rust/crates/br-ui/src/views/help.rs`. `check` refuses other names and a line without numbered steps below it.
+
+The words that lead a search straight to "Diagnostics & feedback" (crash, bug, logs and so on, in all languages) are in `rust/crates/br-wiki/src/feedback_words.txt`.
+
 Allowed Markdown is only what the table in step 2 lists. `Scripts/wiki.py check` reports everything else.
 
 ## Step 2: the command line text
@@ -78,6 +102,8 @@ Nobody writes this text. `rust/crates/br-wiki/src/ascii.rs` makes it with one fi
 | `[text](page.md)` | `text [page]` |
 | `[text](page.md#some-heading)` | `text [page some-heading]` |
 | `[text](https://example.com)` | `text (https://example.com)` |
+| `[br-feedback@celarvel.com](mailto:br-feedback@celarvel.com)` | The address alone. It is the only email address allowed, without a subject or other parts. |
+| `<!-- controls: logs -->` | Nothing. The steps below it are shown. |
 | Table | Columns with 2 spaces between them and a line of `-` below the head. A column that is too wide is wrapped; then the rows have an empty line between them. |
 | Code block | 4 spaces before each line, never wrapped |
 | `> **Note:** text` | `! Note: text` |

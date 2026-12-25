@@ -3,6 +3,7 @@ title: Models
 group: Speed and models
 order: 520
 summary: Download, change and remove the AI models.
+asks: the download does not finish | #install-by-hand how do I add a model without internet | delete a model I don't need | #versions which model size should I take | why does it need so many gigabytes of models
 settings: models
 keys: inference.nerPrecision
 related: redaction, editions, benchmark, text-recognition, network, updates

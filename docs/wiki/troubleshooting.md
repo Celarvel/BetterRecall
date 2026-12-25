@@ -2,10 +2,9 @@
 title: Something does not work
 group: Problems and updates
 order: 810
-summary: Common problems, logs, and how to report a problem.
-settings: log
-keys: log.level
-related: redaction, performance, recovery, models, backup
+summary: Common problems and what to do.
+asks: it does not work | #this-history-was-made-by-a-newer-version-of-betterrecall it says my history is from a newer version | #the-version-of-this-history-cant-be-read BetterRecall can't open my history file any more | #the-installed-search-model-does-not-fit it says the installed search model does not fit | #a-replay-is-black my replay shows only black at the start
+related: redaction, performance, recovery, models, backup, feedback
 ---
 ## Nothing is saved
 
@@ -52,10 +51,8 @@ See [Speed and power](performance.md).
 
 ## Logs
 
-**Log level** is "Errors" by default. Before you try to repeat a problem, set it to Debug. Set it back afterwards.
-
-"Export logs" in Settings > Diagnostic & Feedback > Logs and diagnostics saves the logs of the last 3 days in one file. Look into it before you send it to someone. "Copy diagnostics" copies versions and states, without paths and titles.
+The log level, "Export logs" and "Copy diagnostics" are on the page [Diagnostics & feedback](feedback.md#logs-and-diagnostics).
 
 ## Report a problem
 
-Use "Report a problem" on the About page. Report security problems privately, with a security advisory on GitHub.
+[Diagnostics & feedback](feedback.md) has the addresses and says what to leave out. Report security problems privately, with a security advisory on GitHub.

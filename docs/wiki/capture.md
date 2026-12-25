@@ -3,6 +3,7 @@ title: Screen capture
 group: Capture and search
 order: 410
 summary: When BetterRecall takes a picture of the screen, and how it is stored.
+asks: it takes too many pictures | the pictures are blurry and I can't read them | #a-yellow-border why is there a coloured line around my monitor | record only one of my two monitors | it should not record while I play a game | does it film my screen all day
 settings: capture, keyframes
 keys: capture.enabled, capture.intervalMs, capture.monitors, capture.maxWidth, capture.dhashThreshold, capture.dirtyMinPercent, capture.eventTriggers, capture.pauseOnFullscreen, keyframes.enabled, keyframes.format, keyframes.quality, keyframes.thumbCacheMb
 related: privacy, storage, performance, text-recognition

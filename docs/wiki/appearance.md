@@ -3,6 +3,7 @@ title: Appearance and language
 group: Every day
 order: 170
 summary: Language, theme, animations and how BetterRecall starts.
+asks: my eyes hurt, everything is too bright | the app is in the wrong language | the animations make me dizzy | the search window hides behind other windows | don't open the window every time I start the PC
 settings: appearance
 keys: ui.language, ui.theme, ui.catppuccinAccent, ui.motion, ui.searchAlwaysOnTop, ui.startMinimized
 related: notifications, shortcuts

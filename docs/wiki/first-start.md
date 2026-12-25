@@ -3,6 +3,7 @@ title: First start
 group: Start
 order: 30
 summary: Consent, the guide with the first choices, and the test of your PC.
+asks: I clicked through the first pages too fast, show them again | #consent why is it not recording yet after I installed it | what should I choose at the start
 pages: consent
 keys: capture.consented
 related: privacy, security, benchmark, install
@@ -19,7 +20,7 @@ The guide shows the most important choices: language and look, capture, instant 
 
 One page asks for an unlock password when Windows Hello is not set up. Don't skip it on a PC that others use: until a password is set, anyone who uses your Windows account can set one and open your history.
 
-To see the guide again, open Help and select "Set up BetterRecall again".
+To see the guide again, open Settings > User guide and select "Set up BetterRecall again".
 
 ## Test the PC
 
