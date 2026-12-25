@@ -2001,7 +2001,7 @@ impl StagedFixture {
     }
 
     fn settle(&self, version: &str) -> Result<br_fetch::Leftover, FetchError> {
-        br_fetch::settle_staged(&self.models, &self.catalog, version, &|v| v == "9.0.0")
+        br_fetch::settle_staged(&self.models, &self.catalog, ModelSet::Lite, version, &|v| v == "9.0.0")
     }
 
     fn staged(&self) -> PathBuf {
@@ -2031,7 +2031,7 @@ fn staged_update_loads_only_changed_files_of_installed_models_and_switches_them(
     f.stage("0.7.2").unwrap();
     assert!(f.model_is(false), "the old model works on until the switch");
     assert_eq!(2, f.server.requests().len());
-    assert_eq!(br_fetch::Leftover::Kept, br_fetch::settle_staged(&f.models, &f.catalog, "0.7.1", &|v| v == "0.7.2").unwrap());
+    assert_eq!(br_fetch::Leftover::Kept, br_fetch::settle_staged(&f.models, &f.catalog, ModelSet::Lite, "0.7.1", &|v| v == "0.7.2").unwrap());
     assert_eq!(br_fetch::Leftover::Switched(vec!["m".to_string()]), f.settle("0.7.2").unwrap());
     assert!(f.model_is(true));
     assert!(!f.staged().exists());
@@ -2065,6 +2065,40 @@ fn staged_switch_stopped_at_any_move_ends_in_a_whole_model() {
             assert!(f.model_is(!is_damaged), "moves={moves} damaged={is_damaged}");
             assert!(!f.staged().exists(), "moves={moves}");
         }
+    }
+}
+
+#[test]
+fn staged_switch_leaves_out_models_that_are_no_longer_wanted_or_whole() {
+    let _why = br_testwhy::why!("U1 review 3: a model removed, left out by the edition or without one unchanged file while the update waited came back with only its changed files; the switch skips it");
+    let f = StagedFixture::new("staged-removed");
+    f.stage("0.7.2").unwrap();
+    fs::remove_dir_all(f.models.join("m")).unwrap();
+    Selection::update(&f.models, |s| {
+        s.removed_components.insert("m".to_string());
+    })
+    .unwrap();
+    assert_eq!(br_fetch::Leftover::Switched(vec![]), f.settle("0.7.2").unwrap());
+    assert!(!f.models.join("m").exists() && !f.staged().exists());
+
+    let mut f = StagedFixture::new("staged-edition");
+    f.stage("0.7.2").unwrap();
+    f.catalog.components[0].sets = vec!["full".to_string()];
+    assert_eq!(br_fetch::Leftover::Switched(vec![]), f.settle("0.7.2").unwrap());
+    assert!(f.model_is(false) && !f.staged().exists());
+
+    for whole_folder in [false, true] {
+        let f = StagedFixture::new(&format!("staged-gone-{whole_folder}"));
+        f.stage("0.7.2").unwrap();
+        if whole_folder {
+            fs::remove_dir_all(f.models.join("m")).unwrap();
+        } else {
+            fs::remove_file(f.models.join("m/shared.bin")).unwrap();
+        }
+        assert_eq!(br_fetch::Leftover::Switched(vec![]), f.settle("0.7.2").unwrap());
+        assert!(!f.staged().exists());
+        assert_eq!(!whole_folder, fs::read(f.models.join("m/weights.bin")).is_ok_and(|b| b == STAGED_FILES[0].1));
+        assert_eq!(!whole_folder, f.models.join("m").exists());
     }
 }
 

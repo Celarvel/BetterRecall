@@ -22,5 +22,5 @@ pub use selection::{
 };
 pub use staged::{
     Leftover, MAX_PLAN_BYTES, ModelPlan, PLAN_FORMAT, PlanComponent, STAGED_DIR, discard_staged, plan_for_installed,
-    plan_for_set, settle_staged, stage, stage_later, staged_plan, switch_staged,
+    plan_for_set, settle_staged, stage, stage_later, staged_plan, switch_staged, wants_staged,
 };

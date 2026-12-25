@@ -5940,6 +5940,13 @@ impl AgentHost {
         true
     }
 
+    fn edition_model_set(&self) -> br_fetch::ModelSet {
+        match br_contracts::Edition::parse(&self.core.settings().current().inference.edition) {
+            br_contracts::Edition::Lite => br_fetch::ModelSet::Lite,
+            br_contracts::Edition::Full => br_fetch::ModelSet::Full,
+        }
+    }
+
     #[doc(hidden)]
     pub fn settle_update_models(&self) {
         let Ok((catalog, _)) = self.effective_catalog() else {
@@ -5947,7 +5954,7 @@ impl AgentHost {
         };
         let models_dir = DataPaths::models_dir(&self.opt.home, &self.core.settings().current());
         let running = self.updater.running_version();
-        match br_fetch::settle_staged(&models_dir, &catalog, &running, &|v| self.updater.is_offered(v)) {
+        match br_fetch::settle_staged(&models_dir, &catalog, self.edition_model_set(), &running, &|v| self.updater.is_offered(v)) {
             Ok(br_fetch::Leftover::Nothing) => {}
             Ok(br_fetch::Leftover::Switched(ids)) => {
                 AgentLog::info(&format!("models: new ones from the update are in place: {}", ids.join(", ")));
@@ -5970,8 +5977,11 @@ impl AgentHost {
             if br_fetch::staged_plan(&models_dir).is_none_or(|(p, _)| p.version != plan.version) {
                 return;
             }
-            let removed = br_fetch::Selection::load(&models_dir).removed_components;
-            plan.components.retain(|c| !removed.contains(&c.id));
+            let Ok((catalog, _)) = self.effective_catalog() else {
+                return;
+            };
+            let (set, selection) = (self.edition_model_set(), br_fetch::Selection::load(&models_dir));
+            plan.components.retain(|c| br_fetch::wants_staged(&catalog, set, &selection, &c.id));
             let Some(first) = plan.components.first().map(|c| c.id.clone()) else {
                 self.drop_update_models(&models_dir);
                 return;
@@ -6039,7 +6049,9 @@ impl AgentHost {
         res?;
         let ids = {
             let _hold = self.supervisor.hold_stopped();
-            br_fetch::switch_staged(models_dir, &catalog, &plan.version, &lock)?
+            let (set, selection) = (self.edition_model_set(), br_fetch::Selection::load(models_dir));
+            let wanted = |id: &str| br_fetch::wants_staged(&catalog, set, &selection, id);
+            br_fetch::switch_staged(models_dir, &catalog, &plan.version, &wanted, &lock)?
         };
         AgentLog::info(&format!("models: new ones from the update are in place: {}", ids.join(", ")));
         self.updater.metered().models_changed();

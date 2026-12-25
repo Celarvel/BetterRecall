@@ -447,18 +447,61 @@ pub fn discard_staged(models_dir: &Path, _lock: &ModelsDirLock) -> Result<(), Fe
         .map_err(|e| FetchError::io(format!("removing {}", dir.display()), e))
 }
 
+pub fn wants_staged(catalog: &Catalog, set: ModelSet, selection: &Selection, id: &str) -> bool {
+    selection.wants_component(id)
+        && !selection.removed_components.contains(id)
+        && catalog.components_for(set).iter().any(|c| c.id == id)
+}
+
+fn has_unchanged_files(
+    models_dir: &Path,
+    catalog: &Catalog,
+    selection: &Selection,
+    comp: &PlanComponent,
+) -> Result<bool, FetchError> {
+    let Some(all) = catalog.component(&comp.id) else {
+        return Ok(false);
+    };
+    let dir = models_dir.join(&comp.id);
+    for f in all.files.iter().filter(|f| selection.wants_file(&comp.id, f)) {
+        if !comp.files.iter().any(|p| p.path == f.path)
+            && !file_matches_catalog(&dir.join(&f.path), f.size, &f.sha256, &|| false)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 // LOCK: The caller holds the models folder lock and has closed every process that reads the models.
 pub fn switch_staged(
     models_dir: &Path,
     catalog: &Catalog,
     version: &str,
+    wanted: &dyn Fn(&str) -> bool,
     lock: &ModelsDirLock,
 ) -> Result<Vec<String>, FetchError> {
     let dir = staged_dir(models_dir);
-    let Some(plan) = read_plan(&dir).filter(|p| p.version == version && is_ready(&dir)) else {
+    let Some(mut plan) = read_plan(&dir).filter(|p| p.version == version && is_ready(&dir)) else {
         return Ok(Vec::new());
     };
     let mut whole = plan.matches_catalog(catalog);
+    if whole {
+        let selection = Selection::load(models_dir);
+        let mut kept = Vec::new();
+        for comp in std::mem::take(&mut plan.components) {
+            if !wanted(&comp.id) {
+                continue;
+            }
+            if has_unchanged_files(models_dir, catalog, &selection, &comp)? {
+                kept.push(comp);
+            } else {
+                let id = Path::new(&comp.id);
+                put_back(&dir.join(OLD_DIR).join(id), &models_dir.join(id), &dir.join(id), Instant::now())?;
+            }
+        }
+        plan.components = kept;
+    }
     for (id, f) in plan.files() {
         let place = |base: &Path| file_matches_catalog(&base.join(id).join(&f.path), f.size, &f.sha256, &|| false);
         whole = whole && !is_link(&models_dir.join(id)) && (place(&dir)? || place(models_dir)?);
@@ -482,6 +525,7 @@ pub fn switch_staged(
 pub fn settle_staged(
     models_dir: &Path,
     catalog: &Catalog,
+    set: ModelSet,
     version: &str,
     is_for_offered_update: &dyn Fn(&str) -> bool,
 ) -> Result<Leftover, FetchError> {
@@ -495,7 +539,9 @@ pub fn settle_staged(
     if let Some(plan) = read_plan(&dir) {
         if plan.version == version && plan.matches_catalog(catalog) {
             return if is_ready(&dir) {
-                switch_staged(models_dir, catalog, version, &lock).map(Leftover::Switched)
+                let selection = Selection::load(models_dir);
+                let wanted = |id: &str| wants_staged(catalog, set, &selection, id);
+                switch_staged(models_dir, catalog, version, &wanted, &lock).map(Leftover::Switched)
             } else {
                 Ok(Leftover::Unfinished(plan))
             };

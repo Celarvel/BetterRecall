@@ -693,7 +693,7 @@ where
             .map(|(cat, _)| cat)
             .or(opts.catalog.as_ref());
         write_model_selection(&ctx.home, edition == Edition::Lite, sel_cat);
-        switch_models(ctx, &ahead, sel_cat, &version);
+        switch_models(ctx, &ahead, sel_cat, edition, &version);
 
         restart_on_exit.armed = false;
         if ctx.start_after && (model_plan.is_none() || !matches!(ahead, Ahead::No)) {
@@ -891,7 +891,8 @@ fn stage_models(
 }
 
 // LOCK: The caller holds SETUP_MUTEX with every BetterRecall process closed, so no worker reads the models that are switched.
-fn switch_models(ctx: &Ctx, ahead: &Ahead, catalog: Option<&Catalog>, version: &str) {
+fn switch_models(ctx: &Ctx, ahead: &Ahead, catalog: Option<&Catalog>, edition: Edition, version: &str) {
+    let set = if edition == Edition::Lite { ModelSet::Lite } else { ModelSet::Full };
     let models_dir = resolve_models_dir(&ctx.home);
     if !models_dir.join(br_fetch::STAGED_DIR).exists() {
         return;
@@ -908,9 +909,10 @@ fn switch_models(ctx: &Ctx, ahead: &Ahead, catalog: Option<&Catalog>, version: &
         },
     };
     let done = match ahead {
-        Ahead::Ready(g) => br_fetch::switch_staged(&g.models_dir, cat, version, &g.lock).map(br_fetch::Leftover::Switched),
+        Ahead::Ready(g) => br_fetch::switch_staged(&g.models_dir, cat, version, &|_| true, &g.lock)
+            .map(br_fetch::Leftover::Switched),
         Ahead::Later(..) => return,
-        Ahead::No => br_fetch::settle_staged(&models_dir, cat, version, &|_| false),
+        Ahead::No => br_fetch::settle_staged(&models_dir, cat, set, version, &|_| false),
     };
     log_line(
         &ctx.home,
