@@ -5339,3 +5339,185 @@ fn delete_everything_names_clips_in_an_earlier_replay_folder_it_cannot_delete() 
     assert_eq!(data_left, DataLeft { files: vec![linked.join(CLIP)], folders: vec![behind], tpm_key: false });
     assert!(target.join(CLIP).is_file() && target.join("holiday.mp4").is_file());
 }
+
+const U1_OLD: [(&str, &[u8]); 2] = [("weights.bin", b"old-weights"), ("manifest.json", br#"{"id":"comp-min-old"}"#)];
+
+fn u1_old_install(env: &TestEnv) -> PathBuf {
+    let v1 = env.build_installer("v1", b"MZ-STUB-V1", "0.3.0", &[(InstallLayout::AGENT_EXE, b"agent-v1")]);
+    let opts = InstallOpts { model_mode: ModelMode::Minimal, skip_model_download: true, ..Default::default() };
+    install(&env.ctx, &v1, &opts).expect("seed v1");
+    let models = resolve_models_dir(&env.ctx.home);
+    fs::create_dir_all(models.join("comp-min")).unwrap();
+    for (name, data) in U1_OLD {
+        fs::write(models.join("comp-min").join(name), data).unwrap();
+    }
+    models
+}
+
+fn u1_model_is_old(models: &Path) -> bool {
+    U1_OLD.iter().all(|(n, d)| fs::read(models.join("comp-min").join(n)).is_ok_and(|b| b == *d))
+}
+
+fn u1_model_is_new(models: &Path) -> bool {
+    let (_, files) = tiny_catalog_data();
+    U1_OLD.iter().all(|(n, _)| fs::read(models.join("comp-min").join(n)).is_ok_and(|b| b == files[&format!("/comp-min/{n}")]))
+}
+
+fn u1_agent(env: &TestEnv) -> Vec<u8> {
+    fs::read(env.ctx.install_dir.join(InstallLayout::AGENT_EXE)).unwrap()
+}
+
+#[test]
+fn u1_upgrade_loads_new_models_before_it_closes_the_app() {
+    let _why = br_testwhy::why!("U1 (D-52) verified 2026-12-25: Setup's upgrade loads new models while the old version still runs, then swaps app and models together and starts the agent once");
+    use br_installer::{TestHookEvent, TestHookGuard};
+    let env = TestEnv::new("u1-upgrade");
+    let models = u1_old_install(&env);
+    let v2 = env.build_installer("v2", b"MZ-STUB-V2", "0.4.0", &[(InstallLayout::AGENT_EXE, b"agent-v2")]);
+    let (_server, catalog) = start_tiny_model_server();
+    let mut ctx = env.ctx.clone();
+    ctx.start_after = true;
+    let guard = TestHookGuard::install(true);
+    let opts = InstallOpts { model_mode: ModelMode::Minimal, catalog: Some(catalog), ..Default::default() };
+    let out = install(&ctx, &v2, &opts).expect("upgrade");
+    assert_eq!(out, Outcome::Installed { version: "0.4.0".to_string(), models: ModelsResult::Complete });
+    assert!(u1_model_is_new(&models));
+    assert!(!models.join(br_fetch::STAGED_DIR).exists());
+    let events = guard.events();
+    let at = |e: TestHookEvent| events.iter().position(|x| *x == e);
+    assert!(at(TestHookEvent::StageModels) < at(TestHookEvent::CloseRunning), "{events:?}");
+    assert!(at(TestHookEvent::StageModels).is_some() && at(TestHookEvent::DownloadModels).is_none(), "{events:?}");
+    assert_eq!(1, events.iter().filter(|e| **e == TestHookEvent::StartAgent).count());
+}
+
+#[test]
+fn u1_upgrade_frees_the_models_folder_before_it_starts_the_new_agent() {
+    let _why = br_testwhy::why!("U1 review 9: Setup still held the models folder lock when it started the new agent, so the agent put its model work off; the lock is free by then");
+    use br_installer::{TestHookEvent, TestHookGuard};
+    for offline in [false, true] {
+        let env = TestEnv::new(&format!("u1-lock-{offline}"));
+        u1_old_install(&env);
+        let v2 = env.build_installer("v2", b"MZ-STUB-V2", "0.4.0", &[(InstallLayout::AGENT_EXE, b"agent-v2")]);
+        let (_server, mut catalog) = start_tiny_model_server();
+        if offline {
+            catalog = catalog.with_base_url_for_test(format!("http://127.0.0.1:{}/", closed_loopback_port()));
+        }
+        let mut ctx = env.ctx.clone();
+        ctx.start_after = true;
+        let guard = TestHookGuard::install(true);
+        let opts = InstallOpts { model_mode: ModelMode::Minimal, catalog: Some(catalog), ..Default::default() };
+        install(&ctx, &v2, &opts).expect("upgrade");
+        let events = guard.events();
+        assert!(events.contains(&TestHookEvent::StageModels) && events.contains(&TestHookEvent::StartAgent), "{events:?}");
+        assert!(!events.contains(&TestHookEvent::ModelsLockedAtStart), "{events:?}");
+    }
+}
+
+#[test]
+fn u1_upgrade_without_internet_keeps_the_old_model_and_leaves_the_rest_to_the_app() {
+    let _why = br_testwhy::why!("U1 (user, 2026-12-25) verified: Setup carried over on a USB stick upgrades offline without a long wait or an error; the old model stays and the new one is planned for later");
+    let env = TestEnv::new("u1-offline");
+    let models = u1_old_install(&env);
+    let v2 = env.build_installer("v2", b"MZ-STUB-V2", "0.4.0", &[(InstallLayout::AGENT_EXE, b"agent-v2")]);
+    let (cat, _) = tiny_catalog_data();
+    let cat = cat.with_base_url_for_test(format!("http://127.0.0.1:{}/", closed_loopback_port()));
+    let started = Instant::now();
+    let opts = InstallOpts { model_mode: ModelMode::Minimal, catalog: Some(cat), ..Default::default() };
+    let out = install(&env.ctx, &v2, &opts).expect("offline upgrade");
+    assert_eq!(out, Outcome::Installed { version: "0.4.0".to_string(), models: ModelsResult::LoadsLater });
+    assert!(started.elapsed() < Duration::from_secs(30), "{:?}", started.elapsed());
+    assert_eq!(b"agent-v2".to_vec(), u1_agent(&env));
+    assert!(u1_model_is_old(&models));
+    let (plan, ready) = br_fetch::staged_plan(&models).expect("plan for the app");
+    assert_eq!(("0.4.0", false), (plan.version.as_str(), ready));
+}
+
+#[test]
+fn u1_cancel_while_models_load_leaves_the_old_version_unchanged() {
+    let _why = br_testwhy::why!("U1 (D-52) verified 2026-12-25: Cancel while the new models load ends the upgrade with the old app, the old model and no staging folder");
+    struct CancelAtModels(AtomicBool);
+    impl Progress for CancelAtModels {
+        fn step(&self, step: Step) {
+            if step == Step::StagingModels {
+                self.0.store(true, AtomicOrdering::SeqCst);
+            }
+        }
+        fn bytes(&self, _done: u64, _total: u64) {}
+        fn cancelled(&self) -> bool {
+            self.0.load(AtomicOrdering::SeqCst)
+        }
+    }
+    let env = TestEnv::new("u1-cancel");
+    let models = u1_old_install(&env);
+    let v2 = env.build_installer("v2", b"MZ-STUB-V2", "0.4.0", &[(InstallLayout::AGENT_EXE, b"agent-v2")]);
+    let (_server, catalog) = start_tiny_model_server();
+    let opts = InstallOpts { model_mode: ModelMode::Minimal, catalog: Some(catalog), ..Default::default() };
+    let res = install_with_progress(&env.ctx, &v2, &opts, available_disk_space, &CancelAtModels(AtomicBool::new(false)));
+    assert!(matches!(res, Err(InstallError::Cancelled)), "{res:?}");
+    assert_eq!(b"agent-v1".to_vec(), u1_agent(&env));
+    assert!(u1_model_is_old(&models));
+    assert!(!models.join(br_fetch::STAGED_DIR).exists());
+    assert!(!has_prefix_dir(&env.root, STAGING_PREFIX));
+}
+
+#[test]
+fn u1_silent_setup_names_its_models_and_uses_the_ones_the_app_loaded() {
+    let _why = br_testwhy::why!("U1 (D-52) verified 2026-12-25: the app asks the verified Setup for the models (--model-plan), loads them and Setup /S switches them in without any download; damaged ones are dropped");
+    for damaged in [false, true] {
+        let env = TestEnv::new("u1-silent");
+        let models = u1_old_install(&env);
+        let (raw_cat, files) = tiny_catalog_data();
+        let server = TinyHttpServer::start(files);
+        let cat_path = env.root.join("cat.json");
+        fs::write(&cat_path, serde_json::to_string(&raw_cat).unwrap()).unwrap();
+        let zip = env.root.join("payload.zip");
+        build_zip(&zip, "0.4.0", &[(InstallLayout::AGENT_EXE, b"agent-v2")]);
+        let setup = env.root.join("Setup.exe");
+        append_payload(Path::new(env!("CARGO_BIN_EXE_br-installer")), &zip, &setup).unwrap();
+        let out = env.root.join("plan.json");
+        let url = server.base_url();
+        let dev = [
+            "/S", "--dev-root", env.root.to_str().unwrap(), "--dev-reg-prefix", &env.reg_prefix,
+            "--dev-models-catalog", cat_path.to_str().unwrap(), "--dev-models-url", &url,
+        ];
+        let run = |more: &[&str]| {
+            Command::new(&setup).args(dev).args(more).creation_flags(CREATE_NO_WINDOW.0).status().unwrap().code()
+        };
+        assert_eq!(Some(exit_code::OK), run(&["--model-plan", "1", "--model-plan-out", out.to_str().unwrap()]));
+        assert_eq!(b"agent-v1".to_vec(), u1_agent(&env), "asking changes nothing");
+        let plan = br_fetch::ModelPlan::from_json(&fs::read(&out).unwrap()).unwrap();
+        assert_eq!(("0.4.0", 1), (plan.version.as_str(), plan.components.len()));
+        assert_eq!(Some(models.as_path()), plan.models_dir.as_deref());
+
+        let mut opts = plan.install_options();
+        opts.base_url = url.clone();
+        {
+            let lock = br_fetch::ModelsDirLock::try_acquire(&models).unwrap().unwrap();
+            br_fetch::stage(&models, &plan, &opts, &lock, &br_fetch::NoFetchProgress, &|| false).unwrap();
+        }
+        if damaged {
+            fs::write(models.join(br_fetch::STAGED_DIR).join("comp-min/weights.bin"), b"damaged-weights-data").unwrap();
+        }
+        let before = server.requests().len();
+        assert_eq!(Some(exit_code::OK), run(&["/norun"]));
+        assert_eq!(b"agent-v2".to_vec(), u1_agent(&env));
+        assert!(if damaged { u1_model_is_old(&models) } else { u1_model_is_new(&models) });
+        assert!(!models.join(br_fetch::STAGED_DIR).exists());
+        assert_eq!(before, server.requests().len());
+    }
+}
+
+#[test]
+fn u1_model_plan_flags_need_each_other_and_a_silent_run() {
+    let _why = br_testwhy::why!("U1 (D-52) verified 2026-12-25: --model-plan only answers in a silent run; a Setup that doesn't know the flag ends with a usage error, which the app reads as no models");
+    assert!(parse_args(["/S", "--model-plan", "1", "--model-plan-out", "x.json"]).unwrap().model_plan.is_some());
+    for bad in [
+        vec!["--model-plan", "1", "--model-plan-out", "x"],
+        vec!["/S", "--model-plan", "1"],
+        vec!["/S", "--model-plan-out", "x"],
+        vec!["/S", "--model-plan", "0", "--model-plan-out", "x"],
+        vec!["/S", "/uninstall", "--model-plan", "1", "--model-plan-out", "x"],
+    ] {
+        assert!(matches!(parse_args(&bad), Err(InstallError::Usage(_))), "{bad:?}");
+    }
+}

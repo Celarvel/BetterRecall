@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use br_contracts::{DataPaths, UpdateProgress, UpdateStatus};
 use br_core::{AgentError, CancelToken, CommandProcessor, win32};
-use br_fetch::{Downloader, FetchError, FetchProgress, StallPolicy};
+use br_fetch::{Downloader, FetchError, FetchProgress, ModelPlan, ModelsDirLock, StallPolicy, Staged};
 use br_integrity::{
     TrustRoot, UPDATE_JSON, UPDATE_SIG_JSON, UpdateManifest, VerifiedTrust,
     verify_update_manifest,
@@ -38,6 +38,7 @@ use windows::Win32::System::Threading::{
 use windows::core::{PCWSTR, PWSTR};
 
 use crate::host::metered::Metered;
+use crate::host::update_models::{ask_setup, is_pinned_repo, same_folder};
 use crate::util::AgentLog;
 
 pub const PROD_FEED_URL: &str =
@@ -76,6 +77,27 @@ const DOWNLOAD_MIN_RATE: (u64, Duration) = (128 * 1024, Duration::from_secs(30))
 const DOWNLOAD_MAX_BODY_TIME: Duration = Duration::from_secs(10 * 60);
 const DOWNLOAD_RETRY_DELAYS_SECS: [u64; 8] = [1, 2, 4, 8, 15, 30, 30, 30];
 const TEST_DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(3);
+
+pub type ModelPlanner = Arc<dyn Fn(&Path) -> io::Result<Option<ModelPlan>> + Send + Sync>;
+
+type ModelsDirFn = Arc<dyn Fn() -> PathBuf + Send + Sync>;
+
+const MODELS_LOCK_WAIT: Duration = Duration::from_secs(10);
+const NOTICE_WAIT_HOURS: i64 = 24;
+
+#[derive(Clone)]
+#[doc(hidden)]
+pub struct ModelTestHooks {
+    pub planner: ModelPlanner,
+    pub base_url: String,
+    pub time_limit: Duration,
+}
+
+struct NewModels<'a> {
+    metered: bool,
+    by_user: bool,
+    tell: &'a dyn Fn(&str, u64, u64) -> bool,
+}
 
 pub type InstallerLauncher =
     Arc<dyn Fn(&Path, &[String]) -> io::Result<Option<HANDLE>> + Send + Sync>;
@@ -138,6 +160,18 @@ struct PersistedState {
     metered_failed_version: Option<String>,
     #[serde(default)]
     metered_failed_count: u32,
+    #[serde(default)]
+    models_version: Option<String>,
+    #[serde(default)]
+    models_bytes: Option<u64>,
+    #[serde(default)]
+    models_notice_version: Option<String>,
+    #[serde(default, with = "br_contracts::utc_timestamp::opt")]
+    models_notice_waits_since: Option<DateTime<Utc>>,
+    #[serde(default)]
+    models_try_version: Option<String>,
+    #[serde(default, with = "br_contracts::utc_timestamp::opt")]
+    models_try_since: Option<DateTime<Utc>>,
 }
 
 impl PersistedState {
@@ -300,6 +334,8 @@ pub struct UpdateManager {
     models_downloading: Arc<AtomicBool>,
     installed_key_revoked: Arc<AtomicBool>,
     metered: Metered,
+    models_dir: Option<ModelsDirFn>,
+    model_hooks: Mutex<Option<ModelTestHooks>>,
 }
 
 impl UpdateManager {
@@ -406,6 +442,8 @@ impl UpdateManager {
             models_downloading,
             installed_key_revoked: Arc::new(AtomicBool::new(br_integrity::startup_key_revoked())),
             metered: Metered::default(),
+            models_dir: None,
+            model_hooks: Mutex::new(None),
         }
     }
 
@@ -439,6 +477,225 @@ impl UpdateManager {
     pub fn with_install_dir(mut self, dir: PathBuf) -> Self {
         self.install_dir = Some(dir);
         self
+    }
+
+    pub fn with_models_dir(mut self, dir: ModelsDirFn) -> Self {
+        self.models_dir = Some(dir);
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn set_model_hooks_for_test(&self, hooks: Option<ModelTestHooks>) {
+        *self.model_hooks.lock().unwrap_or_else(|e| e.into_inner()) = hooks;
+    }
+
+    fn models_dir(&self) -> PathBuf {
+        self.models_dir
+            .as_ref()
+            .map_or_else(|| DataPaths::models_dir(&self.home, &br_contracts::Settings::default()), |f| f())
+    }
+
+    pub fn running_version(&self) -> String {
+        self.effective_config().current_version
+    }
+
+    pub fn is_offered(&self, version: &str) -> bool {
+        let newer = match (Version::parse(version), Version::parse(&self.effective_config().current_version)) {
+            (Ok(v), Ok(running)) => v > running,
+            _ => false,
+        };
+        newer && DataPaths::updates_dir(&self.home).join(version).is_dir()
+    }
+
+    fn ask_for_models(
+        &self,
+        cfg: &EffectiveConfig,
+        installer: &Path,
+        rel: &UpdateManifest,
+        ct: &CancelToken,
+    ) -> Result<Option<ModelPlan>, String> {
+        let hooks = self.model_hooks.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let is_test = self.test_config.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        if hooks.is_none() && (is_test || cfg.launcher.is_some()) {
+            return Ok(None);
+        }
+        let mut held = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0)
+            .open(installer)
+            .map_err(|e| e.to_string())?;
+        if !ct_eq_str(&hash_open_file(&mut held).map_err(|e| e.to_string())?, &rel.sha256) {
+            return Err("the downloaded installer changed".to_string());
+        }
+        let work_dir = installer.parent().unwrap_or(&self.home);
+        let plan = match &hooks {
+            Some(h) => (h.planner)(installer),
+            None => ask_setup(installer, work_dir, ct),
+        }
+        .map_err(|e| e.to_string())?;
+        drop(held);
+        let Some(plan) = plan.filter(|p| !p.is_empty()) else {
+            return Ok(None);
+        };
+        plan.validate().map_err(|e| e.to_string())?;
+        if hooks.is_none() && !is_pinned_repo(&plan.repo) {
+            return Err(format!("the model plan names another model repository ({})", plan.repo));
+        }
+        if plan.version != rel.version {
+            return Err(format!("the model plan is for version {}", plan.version));
+        }
+        if !plan.models_dir.as_deref().is_some_and(|d| same_folder(d, &self.models_dir())) {
+            return Err("Setup and BetterRecall use different models folders".to_string());
+        }
+        Ok(Some(plan))
+    }
+
+    fn drop_staged_models(&self) {
+        let dir = self.models_dir();
+        if fs::symlink_metadata(dir.join(br_fetch::STAGED_DIR)).is_err() {
+            return;
+        }
+        let dropped = ModelsDirLock::acquire(&dir, Some(MODELS_LOCK_WAIT), &|| false)
+            .and_then(|lock| br_fetch::discard_staged(&dir, &lock));
+        if let Err(e) = dropped {
+            AgentLog::warn(&format!("update: the new models were not removed: {e}"));
+        }
+    }
+
+    fn is_model_notice_held(&self, version: &str, now: DateTime<Utc>, tell: &dyn Fn(&str, u64, u64) -> bool) -> bool {
+        let (app, models) = {
+            let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            let p = &rt.persisted;
+            let app = p.latest.as_ref().filter(|l| l.version == version).and_then(|l| l.installer_bytes);
+            match (p.models_notice_waits_since, app, p.models_bytes) {
+                (Some(_), Some(app), Some(models)) if p.models_version.as_deref() == Some(version) => (app, models),
+                _ => return false,
+            }
+        };
+        let new = NewModels { metered: false, by_user: false, tell };
+        !self.told_about_models(version, app, models, now, &new)
+    }
+
+    fn told_about_models(&self, version: &str, app: u64, models: u64, now: DateTime<Utc>, new: &NewModels<'_>) -> bool {
+        let waits_since = {
+            let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            if new.by_user || rt.persisted.models_notice_version.as_deref() == Some(version) {
+                return true;
+            }
+            rt.persisted.models_notice_waits_since
+        };
+        let told = (new.tell)(version, app, models);
+        let waited = waits_since.is_some_and(|t| now.signed_duration_since(t) >= ChronoDuration::hours(NOTICE_WAIT_HOURS));
+        let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        if told {
+            rt.persisted.models_notice_version = Some(version.to_string());
+        }
+        rt.persisted.models_notice_waits_since = (!told).then(|| waits_since.unwrap_or(now));
+        let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
+        told || waited
+    }
+
+    fn time_left_for_models(&self, version: &str, limit: Duration, now: DateTime<Utc>) -> Duration {
+        let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        let p = &mut rt.persisted;
+        let is_same = p.models_try_version.as_deref() == Some(version);
+        let since = p.models_try_since.filter(|t| is_same && *t <= now).unwrap_or(now);
+        p.models_try_version = Some(version.to_string());
+        p.models_try_since = Some(since);
+        let _ = save_state(&updates_state_path(&self.home), p);
+        limit.saturating_sub(now.signed_duration_since(since).to_std().unwrap_or_default())
+    }
+
+    fn load_new_models(
+        &self,
+        installer: &Path,
+        rel: &UpdateManifest,
+        now: DateTime<Utc>,
+        new: &NewModels<'_>,
+        sink: &UpdateProgressSink<'_>,
+        ct: &CancelToken,
+    ) -> bool {
+        let cfg = self.effective_config();
+        let plan = match self.ask_for_models(&cfg, installer, rel, ct) {
+            Ok(p) => p,
+            Err(_) if ct.is_cancelled() => return false,
+            Err(e) => {
+                AgentLog::warn(&format!("update: the new version's models were not asked for: {e}"));
+                None
+            }
+        };
+        {
+            let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.persisted.models_version = plan.as_ref().map(|p| p.version.clone());
+            rt.persisted.models_bytes = plan.as_ref().map(ModelPlan::bytes);
+            let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
+        }
+        let Some(plan) = plan else {
+            self.drop_staged_models();
+            return true;
+        };
+        let models_dir = self.models_dir();
+        let wait = Some(MODELS_LOCK_WAIT);
+        let lock = match ModelsDirLock::acquire(&models_dir, wait, &|| ct.is_cancelled()) {
+            Ok(l) => l,
+            Err(e) => {
+                AgentLog::warn(&format!("update: the new models are not loaded ahead: {e}"));
+                return !ct.is_cancelled();
+            }
+        };
+        let revoked = self.installed_key_revoked();
+        if revoked || new.metered || self.metered.is_metered() {
+            AgentLog::info(if revoked {
+                "update: it replaces a withdrawn signing key, so the new models are loaded after it"
+            } else {
+                "update: the new models wait for an unmetered connection"
+            });
+            if let Err(e) = br_fetch::stage_later(&models_dir, &plan, &lock) {
+                AgentLog::warn(&format!("update: the new models are not planned: {e}"));
+            }
+            return true;
+        }
+        if !self.told_about_models(&plan.version, rel.size, plan.bytes(), now, new) {
+            AgentLog::info("update: the new models wait until the notification can be shown");
+            return false;
+        }
+        AgentLog::info(&format!(
+            "update: loading {} new models ({} bytes) for {}",
+            plan.components.len(),
+            plan.bytes(),
+            plan.version
+        ));
+        let mut opts = plan.install_options();
+        opts = opts.with_downloader(make_installer_downloader(cfg.fast_retries));
+        let mut limit = br_fetch::STAGE_TIME_LIMIT;
+        if let Some(h) = self.model_hooks.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            opts.base_url.clone_from(&h.base_url);
+            limit = h.time_limit;
+        }
+        let limit = self.time_left_for_models(&plan.version, limit, now);
+        sink.start_models(plan.bytes());
+        let res = br_fetch::stage_within(limit, &models_dir, &plan, &opts, &lock, sink, &|| ct.is_cancelled());
+        let drop_them = match &res {
+            Ok(Staged::Ready) => {
+                AgentLog::info("update: the new models are ready");
+                false
+            }
+            Ok(Staged::TimeUp) => {
+                AgentLog::info("update: the new models load too slowly; the new version loads the rest");
+                false
+            }
+            Err(FetchError::Cancelled) => false,
+            Err(e) => !e.may_pass(),
+        };
+        if let Err(e) = &res
+            && !matches!(e, FetchError::Cancelled)
+        {
+            AgentLog::warn(&format!("update: the new models were not loaded, the old ones stay: {e}"));
+        }
+        if drop_them && let Err(e) = br_fetch::discard_staged(&models_dir, &lock) {
+            AgentLog::warn(&format!("update: the new models were not removed: {e}"));
+        }
+        !matches!(res, Err(FetchError::Cancelled))
     }
 
     pub fn installed_key_revoked(&self) -> bool {
@@ -666,25 +923,27 @@ impl UpdateManager {
             .effective_config()
             .now_override
             .unwrap_or_else(Utc::now);
-        self.download_at(now, emit, ct)
+        self.download_on(&NewModels { metered: false, by_user: true, tell: &|_, _, _| true }, now, emit, ct)
     }
 
+    #[doc(hidden)]
     pub fn download_at(
         &self,
         now: DateTime<Utc>,
         emit: &mut dyn FnMut(UpdateProgress),
         ct: &CancelToken,
     ) -> Result<(), AgentError> {
-        self.download_on(false, now, emit, ct)
+        self.download_on(&NewModels { metered: false, by_user: false, tell: &|_, _, _| true }, now, emit, ct)
     }
 
     fn download_on(
         &self,
-        metered: bool,
+        new: &NewModels<'_>,
         now: DateTime<Utc>,
         emit: &mut dyn FnMut(UpdateProgress),
         ct: &CancelToken,
     ) -> Result<(), AgentError> {
+        let metered = new.metered;
         let cfg = self.effective_config();
         if let Some(reason) = cfg.install_refusal() {
             return Err(AgentError::InvalidOperation(reason.to_string()));
@@ -901,9 +1160,15 @@ impl UpdateManager {
         if let Err(e) = save_part_meta(&meta_path, &part_meta) {
             AgentLog::warn(&format!("update download: could not save resume info: {e}"));
         }
-        let part_len = fs::metadata(&part_path)
-            .map(|m| m.len().min(rel.manifest.size))
-            .unwrap_or(0);
+        let have_installer = fs::metadata(&installer_path).is_ok_and(|m| m.is_file() && m.len() == rel.manifest.size)
+            && File::open(&installer_path)
+                .and_then(|mut f| hash_open_file(&mut f))
+                .is_ok_and(|h| ct_eq_str(&h, &rel.manifest.sha256));
+        let part_len = if have_installer {
+            rel.manifest.size
+        } else {
+            fs::metadata(&part_path).map_or(0, |m| m.len().min(rel.manifest.size))
+        };
 
         AgentLog::info(&format!(
             "update download start: version={ver_str}, size={}",
@@ -937,14 +1202,19 @@ impl UpdateManager {
         let max_received = rel.manifest.size.saturating_mul(MAX_METERED_LOADS);
         let cancel = || ct.is_cancelled() || (metered && sink.received() > max_received);
         let part_start = fs::metadata(&part_path).map_or(0, |m| m.len());
-        let result = match downloader.download_file(
-            &rel.installer_url,
-            &installer_path,
-            rel.manifest.size,
-            &rel.manifest.sha256,
-            &sink,
-            &cancel,
-        ) {
+        let loaded = if have_installer {
+            Ok(())
+        } else {
+            downloader.download_file(
+                &rel.installer_url,
+                &installer_path,
+                rel.manifest.size,
+                &rel.manifest.sha256,
+                &sink,
+                &cancel,
+            )
+        };
+        let result = match loaded {
             Err(FetchError::Cancelled) if !ct.is_cancelled() => Err(FetchError::Io {
                 context: format!("downloading {}", rel.installer_url),
                 source: io::Error::other("the same bytes were loaded again and again"),
@@ -964,15 +1234,22 @@ impl UpdateManager {
             rt.persisted.record_metered_failure(&ver_str);
             let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
         }
-        match result {
+        let result = match result {
             Ok(()) => {
-                let _ = fs::remove_file(&meta_path);
                 sink.emit_now(UpdateProgress {
                     phase: "verifying".to_string(),
                     done_bytes: rel.manifest.size,
                     total_bytes: rel.manifest.size,
                     error: None,
                 });
+                let go_on = self.load_new_models(&installer_path, &rel.manifest, now, new, &sink, ct);
+                if go_on { Ok(()) } else { Err(FetchError::Cancelled) }
+            }
+            r => r,
+        };
+        match result {
+            Ok(()) => {
+                let _ = fs::remove_file(&meta_path);
                 {
                     let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
                     rt.persisted.last_check = Some(now);
@@ -1335,13 +1612,25 @@ impl UpdateManager {
         self.auto_step_with(now, &|| (idle_ms, is_busy), auto_enabled, &|_, _| {}, ct)
     }
 
-    // PRIVACY: `idle_and_busy` is asked again right before the install, because a check or download before it can take minutes.
     pub fn auto_step_with(
         &self,
         now: DateTime<Utc>,
         idle_and_busy: &dyn Fn() -> (i64, bool),
         auto_enabled: bool,
         on_metered_download: &dyn Fn(&str, u64),
+        ct: &CancelToken,
+    ) -> AutoStepOutcome {
+        self.auto_step_telling(now, idle_and_busy, auto_enabled, on_metered_download, &|_, _, _| true, ct)
+    }
+
+    // PRIVACY: `idle_and_busy` is asked again right before the install, because a check or download before it can take minutes.
+    pub fn auto_step_telling(
+        &self,
+        now: DateTime<Utc>,
+        idle_and_busy: &dyn Fn() -> (i64, bool),
+        auto_enabled: bool,
+        on_metered_download: &dyn Fn(&str, u64),
+        on_new_models: &dyn Fn(&str, u64, u64) -> bool,
         ct: &CancelToken,
     ) -> AutoStepOutcome {
         if !auto_enabled || !self.can_install() || ct.is_cancelled() {
@@ -1397,7 +1686,14 @@ impl UpdateManager {
                 AgentLog::info("auto-update: the download waits for an unmetered connection");
                 return AutoStepOutcome::Deferred;
             }
+            if !metered
+                && !self.installed_key_revoked()
+                && latest_ver.as_deref().is_some_and(|v| self.is_model_notice_held(v, now, on_new_models))
+            {
+                return AutoStepOutcome::Deferred;
+            }
             let mut last_phase = String::new();
+            let notice_waits = Cell::new(false);
             let (res, stopped) = if metered {
                 let mut emit = |p: UpdateProgress| {
                     if p.phase == "downloading"
@@ -1408,10 +1704,17 @@ impl UpdateManager {
                     }
                     last_phase = p.phase;
                 };
-                (self.download_on(true, now, &mut emit, ct), false)
+                let new = NewModels { metered: true, by_user: false, tell: on_new_models };
+                (self.download_on(&new, now, &mut emit, ct), false)
             } else {
+                let tell = |v: &str, app: u64, models: u64| {
+                    let told = on_new_models(v, app, models);
+                    notice_waits.set(!told);
+                    told
+                };
+                let new = NewModels { metered: false, by_user: false, tell: &tell };
                 self.metered
-                    .run_unmetered("update", ct, |ct| self.download_at(now, &mut |p| last_phase = p.phase, ct))
+                    .run_unmetered("update", ct, |ct| self.download_on(&new, now, &mut |p| last_phase = p.phase, ct))
             };
             if let Err(e) = res {
                 AgentLog::warn(&format!("auto-update download refused: {e}"));
@@ -1419,8 +1722,18 @@ impl UpdateManager {
             }
             if stopped && last_phase == "cancelled" {
                 if self.installed_key_revoked() {
-                    return self.auto_step_with(now, idle_and_busy, auto_enabled, on_metered_download, ct);
+                    return self.auto_step_telling(
+                        now,
+                        idle_and_busy,
+                        auto_enabled,
+                        on_metered_download,
+                        on_new_models,
+                        ct,
+                    );
                 }
+                return AutoStepOutcome::Deferred;
+            }
+            if notice_waits.get() && last_phase == "cancelled" {
                 return AutoStepOutcome::Deferred;
             }
             if last_phase != "done" {
@@ -1617,6 +1930,10 @@ impl UpdateManager {
             latest_signed_by,
             waits_for_unmetered: false,
             metered_download: rt.metered_download,
+            model_bytes: rt
+                .persisted
+                .models_bytes
+                .filter(|_| available && rt.persisted.models_version == rt.persisted.latest.as_ref().map(|l| l.version.clone())),
         }
     }
 
@@ -2031,6 +2348,8 @@ struct UpdateProgressSink<'a> {
     received: Cell<u64>,
     total: RefCell<u64>,
     last_emit: RefCell<Option<Instant>>,
+    phase: Cell<&'static str>,
+    file_base: Cell<u64>,
 }
 
 impl<'a> UpdateProgressSink<'a> {
@@ -2042,7 +2361,20 @@ impl<'a> UpdateProgressSink<'a> {
             received: Cell::new(0),
             total: RefCell::new(0),
             last_emit: RefCell::new(None),
+            phase: Cell::new("downloading"),
+            file_base: Cell::new(0),
         }
+    }
+
+    fn start_models(&self, total: u64) {
+        self.phase.set("models");
+        self.init_progress(0, total);
+        self.emit_now(UpdateProgress {
+            phase: "models".to_string(),
+            done_bytes: 0,
+            total_bytes: total,
+            error: None,
+        });
     }
 
     fn init_progress(&self, done: u64, total: u64) {
@@ -2072,7 +2404,12 @@ impl FetchProgress for UpdateProgressSink<'_> {
         }
     }
 
+    fn file(&self, _rel_path: &str) {
+        self.file_base.set(*self.done.borrow());
+    }
+
     fn position(&self, offset: u64) {
+        let offset = self.file_base.get().saturating_add(offset);
         *self.actual.borrow_mut() = offset;
         let mut d = self.done.borrow_mut();
         *d = (*d).max(offset);
@@ -2094,7 +2431,7 @@ impl FetchProgress for UpdateProgressSink<'_> {
         if due {
             let total = *self.total.borrow();
             self.emit_now(UpdateProgress {
-                phase: "downloading".to_string(),
+                phase: self.phase.get().to_string(),
                 done_bytes: done.min(total),
                 total_bytes: total,
                 error: None,
@@ -2326,7 +2663,7 @@ fn sanitize_fetch_error(err: &FetchError) -> String {
     }
 }
 
-fn to_wide_nul(s: &str) -> Vec<u16> {
+pub(crate) fn to_wide_nul(s: &str) -> Vec<u16> {
     std::ffi::OsStr::new(s)
         .encode_wide()
         .chain(Some(0))
@@ -2365,13 +2702,27 @@ fn spawn_with_flags(
     dir_w: &[u16],
     flags: PROCESS_CREATION_FLAGS,
 ) -> io::Result<HANDLE> {
+    let pi = create_process(app_w, cmd_str, dir_w, flags)?;
+    // SAFETY: pi.hThread is an owned thread handle closed once here; the caller owns pi.hProcess.
+    unsafe {
+        let _ = CloseHandle(pi.hThread);
+    }
+    Ok(pi.hProcess)
+}
+
+pub(crate) fn create_process(
+    app_w: &[u16],
+    cmd_str: &str,
+    dir_w: &[u16],
+    flags: PROCESS_CREATION_FLAGS,
+) -> io::Result<PROCESS_INFORMATION> {
     let mut cmd_w = to_wide_nul(cmd_str);
     let si = STARTUPINFOW {
         cb: std::mem::size_of::<STARTUPINFOW>() as u32,
         ..Default::default()
     };
     let mut pi = PROCESS_INFORMATION::default();
-    // SAFETY: app_w, dir_w, and mutable cmd_w are NUL-terminated UTF-16 buffers alive for CreateProcessW; si.cb is set, pi.hThread is closed, and owned pi.hProcess is returned.
+    // SAFETY: app_w, dir_w, and mutable cmd_w are NUL-terminated UTF-16 buffers alive for CreateProcessW; si.cb is set, no handle is inherited, and the caller owns both handles in pi.
     unsafe {
         CreateProcessW(
             PCWSTR(app_w.as_ptr()),
@@ -2386,7 +2737,6 @@ fn spawn_with_flags(
             &mut pi,
         )
         .map_err(|e| io::Error::from_raw_os_error(win32_code_from_hresult(e.code().0)))?;
-        let _ = CloseHandle(pi.hThread);
-        Ok(pi.hProcess)
     }
+    Ok(pi)
 }

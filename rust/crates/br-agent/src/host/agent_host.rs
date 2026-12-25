@@ -439,6 +439,7 @@ pub struct AgentHost {
     retention_clock: Mutex<RetentionClock>,
     created_at: std::time::Instant,
     model_fetches_started: AtomicBool,
+    models_to_finish: Mutex<Option<br_fetch::ModelPlan>>,
     hotkeys_failed: Mutex<Option<Vec<String>>>,
     key_lost_detail: Mutex<Option<String>>,
     privacy_guard_notice: Mutex<Option<(bool, Vec<String>)>>,
@@ -815,7 +816,11 @@ impl AgentHost {
                 update_downloading.clone(),
                 models_downloading.clone(),
             )
-            .with_install_dir(opt.install_dir.clone()),
+            .with_install_dir(opt.install_dir.clone())
+            .with_models_dir({
+                let (settings, home) = (settings_store.clone(), opt.home.clone());
+                Arc::new(move || DataPaths::models_dir(&home, &settings.current()))
+            }),
         );
         let os_integrity = Arc::new(OsIntegrityService::windows(&opt.home));
         let mcp_identity = crate::host::mcp_approval::McpIdentity::new(
@@ -889,6 +894,7 @@ impl AgentHost {
             retention_clock: Mutex::new(RetentionClock::default()),
             created_at: std::time::Instant::now(),
             model_fetches_started: AtomicBool::new(false),
+            models_to_finish: Mutex::new(None),
             hotkeys_failed: Mutex::new(None),
             key_lost_detail: Mutex::new(None),
             privacy_guard_notice: Mutex::new(None),
@@ -1228,6 +1234,7 @@ impl AgentHost {
                 StartupRegistration::clear_setup_value(SETUP_THEME_VALUE);
             }
         }
+        self.settle_update_models();
         self.prune_stale_models();
         if s.security.memory_isolation && !self.early_isolation_done.swap(true, Ordering::AcqRel) {
             MemoryIsolation::apply_early(&self.opt.install_dir);
@@ -1910,6 +1917,24 @@ impl AgentHost {
 
     fn start_model_fetches(self: &Arc<Self>) {
         if self.model_fetches_started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let rest = self.models_to_finish.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(plan) = rest {
+            let me = Arc::clone(self);
+            let _ = thread::Builder::new()
+                .name("update-models".into())
+                .spawn(move || {
+                    me.finish_update_models(plan);
+                    me.start_other_model_fetches();
+                });
+            return;
+        }
+        self.start_other_model_fetches();
+    }
+
+    fn start_other_model_fetches(self: &Arc<Self>) {
+        if self.cts.token().is_cancelled() {
             return;
         }
         if let Some(target) = self.edition_download_target() {
@@ -3243,6 +3268,10 @@ impl AgentHost {
         }
         if old.inference.model_dir != s.inference.model_dir {
             self.refresh_ocr_installed();
+            let (me, old_dir) = (self.clone(), DataPaths::models_dir(&self.opt.home, &old));
+            let _ = thread::Builder::new()
+                .name("BetterRecall.OldModels".to_string())
+                .spawn(move || me.leave_models_dir(&old_dir));
         }
         if old.update.auto != s.update.auto {
             self.sync_auto_updater();
@@ -5463,11 +5492,12 @@ impl AgentHost {
                         continue;
                     }
                     let was_revoked = h.release_key_revoked();
-                    let _ = h.updater.auto_step_with(
+                    let _ = h.updater.auto_step_telling(
                         Utc::now(),
                         &|| h.idle_and_busy_for_auto_update(crate::native::idle_milliseconds()),
                         auto_on,
                         &|version, bytes| h.notify_security_update(version, bytes),
+                        &|version, app, models| h.notify_model_update(version, app, models),
                         &ct,
                     );
                     if h.release_key_revoked() != was_revoked {
@@ -5490,6 +5520,34 @@ impl AgentHost {
     pub fn notify_security_update(&self, version: &str, bytes: u64) {
         *self.security_notice.lock().unwrap_or_else(|e| e.into_inner()) = Some((version.to_string(), bytes));
         self.flush_security_notice();
+    }
+
+    fn notify_model_update(&self, version: &str, app: u64, models: u64) -> bool {
+        let page = balloon_click_page_for(Notification::ModelUpdate);
+        self.notify_model_update_with(version, app, models, &Self::fullscreen_now, &|title, body| {
+            self.show_balloon(title, body, page)
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn notify_model_update_with(
+        &self,
+        version: &str,
+        app: u64,
+        models: u64,
+        fullscreen: &dyn Fn() -> bool,
+        show: &dyn Fn(&str, &str) -> bool,
+    ) -> bool {
+        let kind = Notification::ModelUpdate;
+        let ns = self.settings().notifications;
+        match br_contracts::notifications::decide_for(&ns, kind, ns.quiet_fullscreen && ns.is_on(kind) && fullscreen()) {
+            NotifyDecision::Muted => {
+                AgentLog::info(&format!("notification muted: {}", kind.id()));
+                true
+            }
+            NotifyDecision::Held => false,
+            NotifyDecision::Show => show("New AI models", &model_update_text(version, app, models)),
+        }
     }
 
     fn flush_security_notice(&self) {
@@ -5884,6 +5942,143 @@ impl AgentHost {
             AgentLog::warn("UI restart: wait thread did not start");
         }
         true
+    }
+
+    fn edition_model_set(&self) -> br_fetch::ModelSet {
+        match br_contracts::Edition::parse(&self.core.settings().current().inference.edition) {
+            br_contracts::Edition::Lite => br_fetch::ModelSet::Lite,
+            br_contracts::Edition::Full => br_fetch::ModelSet::Full,
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn settle_update_models(&self) {
+        let Ok((catalog, _)) = self.effective_catalog() else {
+            return;
+        };
+        let models_dir = DataPaths::models_dir(&self.opt.home, &self.core.settings().current());
+        let running = self.updater.running_version();
+        match br_fetch::settle_staged(&models_dir, &catalog, self.edition_model_set(), &running, &|v| self.updater.is_offered(v)) {
+            Ok(br_fetch::Leftover::Nothing) => {}
+            Ok(br_fetch::Leftover::Switched(ids)) => {
+                AgentLog::info(&format!("models: new ones from the update are in place: {}", ids.join(", ")));
+            }
+            Ok(br_fetch::Leftover::Unfinished(plan)) => {
+                AgentLog::info("models: the update came without all of its new models; loading the rest");
+                *self.models_to_finish.lock().unwrap_or_else(|e| e.into_inner()) = Some(plan);
+            }
+            Ok(other) => AgentLog::info(&format!("models: staged for an update: {other:?}")),
+            Err(e) => AgentLog::warn(&format!("models: the new ones from the update were not switched in: {e}")),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn finish_update_models(&self, mut plan: br_fetch::ModelPlan) {
+        plan.install_bytes = 0;
+        let ct = self.cts.token();
+        let mut failures = 0;
+        loop {
+            let models_dir = DataPaths::models_dir(&self.opt.home, &self.core.settings().current());
+            if br_fetch::staged_plan(&models_dir).is_none_or(|(p, _)| p.version != plan.version) {
+                return;
+            }
+            let Ok((catalog, _)) = self.effective_catalog() else {
+                return;
+            };
+            let (set, selection) = (self.edition_model_set(), br_fetch::Selection::load(&models_dir));
+            plan.components.retain(|c| br_fetch::wants_staged(&catalog, set, &selection, &c.id));
+            let Some(first) = plan.components.first().map(|c| c.id.clone()) else {
+                self.drop_update_models(&models_dir);
+                return;
+            };
+            let metered = self.updater.metered();
+            if metered.holds(&first) {
+                if !metered.wait(&first, &ct) {
+                    return;
+                }
+                continue;
+            }
+            match self.load_update_models(&models_dir, &plan, &first) {
+                Ok(()) => return,
+                Err(br_fetch::FetchError::Cancelled) if ct.is_cancelled() => return,
+                Err(br_fetch::FetchError::Cancelled) => {}
+                Err(e) if e.may_pass() => {
+                    AgentLog::warn(&format!("models: the update's new models were not loaded, trying again later: {e}"));
+                    if !self.fetch_later(&first, &mut failures) {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    AgentLog::warn(&format!("models: the update's new models were not loaded, the old ones stay: {e}"));
+                    self.drop_update_models(&models_dir);
+                    return;
+                }
+            }
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn leave_models_dir(&self, old_dir: &std::path::Path) {
+        let is_current = || DataPaths::models_dir(&self.opt.home, &self.core.settings().current()) == old_dir;
+        if std::fs::symlink_metadata(old_dir.join(br_fetch::STAGED_DIR)).is_err() {
+            return;
+        }
+        let ct = self.cts.token();
+        let dropped = br_fetch::ModelsDirLock::acquire(old_dir, None, &|| ct.is_cancelled() || is_current())
+            .and_then(|lock| if is_current() { Ok(()) } else { br_fetch::discard_staged(old_dir, &lock) });
+        match dropped {
+            Ok(()) | Err(br_fetch::FetchError::Cancelled) => {}
+            Err(e) => AgentLog::warn(&format!("models: the old folder's staging folder was not removed: {e}")),
+        }
+    }
+
+    fn drop_update_models(&self, models_dir: &std::path::Path) {
+        let dropped = br_fetch::ModelsDirLock::try_acquire(models_dir)
+            .and_then(|l| l.map_or(Err(br_fetch::FetchError::InUse), |l| br_fetch::discard_staged(models_dir, &l)));
+        if let Err(e) = dropped {
+            AgentLog::warn(&format!("models: the staging folder was not removed: {e}"));
+        }
+    }
+
+    fn load_update_models(
+        &self,
+        models_dir: &std::path::Path,
+        plan: &br_fetch::ModelPlan,
+        target: &str,
+    ) -> Result<(), br_fetch::FetchError> {
+        use br_fetch::FetchError;
+        let (catalog, is_test) = self.effective_catalog().map_err(|e| FetchError::Catalog(e.to_string()))?;
+        let applying = || self.updater.is_applying();
+        let ctx = crate::host::models::DownloadContext {
+            models_dir,
+            catalog: &catalog,
+            fast_retries: is_test,
+            downloading_flag: &self.models_downloading,
+            update_downloading_flag: Some(&self.update_downloading),
+            update_applying: Some(&applying),
+            needed: None,
+            audio: &[],
+        };
+        let _claim = crate::host::models::claim_download(&ctx).map_err(|_| FetchError::InUse)?;
+        let mut opts = plan.install_options();
+        opts.base_url.clone_from(&catalog.base_url);
+        let lock = br_fetch::ModelsDirLock::try_acquire(models_dir)?.ok_or(FetchError::InUse)?;
+        let (res, _) = self.updater.metered().run_unmetered(target, &self.cts.token(), |ct| {
+            br_fetch::stage(models_dir, plan, &opts, &lock, &br_fetch::NoFetchProgress, &|| ct.is_cancelled())
+        });
+        res?;
+        let ids = {
+            let _hold = self.supervisor.hold_stopped();
+            let (set, selection) = (self.edition_model_set(), br_fetch::Selection::load(models_dir));
+            let wanted = |id: &str| br_fetch::wants_staged(&catalog, set, &selection, id);
+            br_fetch::switch_staged(models_dir, &catalog, &plan.version, &wanted, &lock)?
+        };
+        AgentLog::info(&format!("models: new ones from the update are in place: {}", ids.join(", ")));
+        self.updater.metered().models_changed();
+        self.settle_models_later(models_dir, &catalog);
+        self.audio_models_checked_at.store(i64::MIN, Ordering::Release);
+        self.refresh_ocr_installed();
+        Ok(())
     }
 
     fn models_download_to_end(&self, target: &str) -> Result<(), AgentError> {
@@ -8457,11 +8652,19 @@ fn security_update_text(version: &str, bytes: u64, done: bool) -> String {
     )
 }
 
+fn model_update_text(version: &str, app: u64, models: u64) -> String {
+    format!(
+        "BetterRecall {version} ({} MB) comes with new AI models ({} MB). They are downloading now, replace the old ones and are installed with the update.",
+        app.div_ceil(1_000_000),
+        models.div_ceil(1_000_000)
+    )
+}
+
 pub fn balloon_click_page_for(kind: Notification) -> &'static str {
     match kind {
         Notification::ReplaySaved | Notification::ReplayFailed => "replays",
         Notification::RecallGate => "gate",
-        Notification::SecurityUpdate => "settings:update",
+        Notification::SecurityUpdate | Notification::ModelUpdate => "settings:update",
         _ => "home",
     }
 }
