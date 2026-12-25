@@ -2344,7 +2344,7 @@ impl Render for MainShell {
                 let lost = reason == "keylost";
                 let newer = reason == br_contracts::PAUSE_HISTORY_NEWER;
                 let (title, message) = if newer {
-                    newer_history_texts()
+                    newer_history_texts(key_detail.as_deref())
                 } else {
                     key_lost_texts(lost, wrong_account, key_detail.as_deref(), recovery_set)
                 };
@@ -2361,11 +2361,16 @@ impl Render for MainShell {
                     cx.notify();
                 }));
                 if newer {
+                    let (label, page, section) = if key_detail.as_deref() == Some(br_contracts::HISTORY_UNREADABLE) {
+                        (tr("Restore a backup"), Page::Settings, Some("backup"))
+                    } else {
+                        (tr("Update"), Page::About, None)
+                    };
                     bar = bar
                         .action(
-                            tr("Update"),
-                            cx.listener(|this, _, window, cx| {
-                                this.navigate(Page::About, None, window, cx);
+                            label,
+                            cx.listener(move |this, _, window, cx| {
+                                this.navigate(page, section.map(str::to_string), window, cx);
                             }),
                         )
                         .secondary_action(
@@ -3343,7 +3348,13 @@ impl MainShell {
     }
 }
 
-fn newer_history_texts() -> (String, String) {
+fn newer_history_texts(detail: Option<&str>) -> (String, String) {
+    if detail == Some(br_contracts::HISTORY_UNREADABLE) {
+        return (
+            tr("The version of this history can't be read").to_string(),
+            tr("The history is damaged. Capture is paused, and nothing in the history is changed or deleted. An update does not help. Restore a backup, or delete everything to start over.").to_string(),
+        );
+    }
     (
         tr("This history was made by a newer version of BetterRecall").to_string(),
         tr("Capture is paused, and nothing in the history is changed or deleted. Update BetterRecall to use it again, or delete everything to start over.").to_string(),
@@ -3401,7 +3412,7 @@ pub fn is_informational_warning(code: &str) -> bool {
 }
 
 pub fn is_diagnostics_only_warning(code: &str) -> bool {
-    matches!(code, "capture-wgc" | br_contracts::SEARCH_MODEL_MISSING)
+    matches!(code, "capture-wgc" | br_contracts::SEARCH_MODEL_MISSING | br_contracts::SEARCH_MODEL_UNFIT)
 }
 
 fn border_switch(code: &str) -> Option<&'static str> {

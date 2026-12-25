@@ -2375,8 +2375,12 @@ impl AgentHost {
                     return;
                 }
                 // PRIVACY: nothing is tried again and nothing is touched; the history waits for a newer app or for "Delete everything".
-                Err(e @ StoreError::NewerIndex { .. }) => {
+                Err(e @ StoreError::NewerIndex { history, .. }) => {
                     AgentLog::error_err("store open failed", &e.to_string());
+                    *self
+                        .key_lost_detail
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = history.is_none().then(|| br_contracts::HISTORY_UNREADABLE.to_string());
                     self.pause.set(PAUSE_HISTORY_NEWER, None);
                     self.pause.clear("keylocked");
                     self.pause.clear("storeerror");
@@ -5118,6 +5122,9 @@ impl AgentHost {
             "keylocked" => "Locked: enter passphrase".to_string(),
             "keylost" => "Data key missing: purge all in Danger zone to start over".to_string(),
             "storeerror" => "Paused: storage could not be opened, retrying".to_string(),
+            PAUSE_HISTORY_NEWER if self.key_lost_detail.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(br_contracts::HISTORY_UNREADABLE) => {
+                "Paused: the history is damaged. Restore a backup".to_string()
+            }
             PAUSE_HISTORY_NEWER => "Paused: the history was made by a newer version. Update BetterRecall".to_string(),
             "lock" => "Paused: session locked".to_string(),
             "panic" => "Paused after panic: unlock to resume".to_string(),
@@ -5699,7 +5706,11 @@ impl AgentHost {
         } else if ocr_off_warning(&s) {
             list.push("ocr-off".to_string());
         }
-        match self.scheduler().map(|sc| sc.last_decision()).as_deref() {
+        let scheduler = self.scheduler();
+        if scheduler.as_ref().is_some_and(|sc| sc.search_model_unfit()) {
+            list.push(br_contracts::SEARCH_MODEL_UNFIT.to_string());
+        }
+        match scheduler.map(|sc| sc.last_decision()).as_deref() {
             Some("model-missing") => list.push(br_contracts::SEARCH_MODEL_MISSING.to_string()),
             Some(br_contracts::FILTER_MODEL_MISSING) => list.push(br_contracts::FILTER_MODEL_MISSING.to_string()),
             _ => {}
@@ -8120,7 +8131,7 @@ impl AgentControl for AgentHost {
             warnings,
             user_paused: self.pause.paused_by_request(),
             unlock_needs: None,
-            pause_detail: if self.pause.has("keylost") || self.pause.has("storeerror") {
+            pause_detail: if self.pause.has("keylost") || self.pause.has("storeerror") || self.pause.has(PAUSE_HISTORY_NEWER) {
                 self.key_lost_detail
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -9709,6 +9720,36 @@ mod gate_lock_tests {
         core.purge_all(&CancelToken::none());
         host.status_tick();
         assert!(!host.pause.has(PAUSE_HISTORY_NEWER) && host.store().is_some());
+        host.shutdown();
+        core.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_history_whose_version_cannot_be_read_names_the_damage() {
+        let _why = br_testwhy::why!("review of U2, 2: a history with neither a number nor a label that can be read told people to update, which never helps; it says that it is damaged and names a backup");
+        let home = std::env::var_os("BR_TEST_TMP")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("history-damaged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let settings = r#"{"security":{"keyProtection":"dpapi","requireUnlock":false},"capture":{"consented":true}}"#;
+        std::fs::write(br_contracts::DataPaths::settings_file(&home), settings).unwrap();
+        let options = || br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() };
+        let first = CoreHost::create_with_hello_probe(options(), false);
+        first.open_store(&CancelToken::none()).unwrap();
+        let space = format!("{}\nindex-x\n768", br_contracts::embedding_models::MODEL_ID_BETTERRECALL_1_0);
+        first.store().unwrap().set_meta("space", Some(&space)).unwrap();
+        first.shutdown();
+        drop(first);
+
+        let core = CoreHost::create_with_hello_probe(options(), false);
+        let host = AgentHost::new(core.clone(), AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false });
+        host.open_store_loop();
+        let st = host.get_status();
+        assert_eq!((Some(PAUSE_HISTORY_NEWER), Some(br_contracts::HISTORY_UNREADABLE)), (st.pause_reason.as_deref(), st.pause_detail.as_deref()));
+        assert!(host.status_line().contains("Restore a backup"));
         host.shutdown();
         core.shutdown();
         let _ = std::fs::remove_dir_all(&home);

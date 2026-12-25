@@ -460,7 +460,9 @@ pub struct IndexQueueStatus {
 
 pub const SEARCH_MODEL_MISSING: &str = "search-model-missing";
 pub const FILTER_MODEL_MISSING: &str = "filter-model-missing";
+pub const SEARCH_MODEL_UNFIT: &str = "search-model-unfit";
 pub const PAUSE_HISTORY_NEWER: &str = "historynewer";
+pub const HISTORY_UNREADABLE: &str = "index-unreadable";
 
 pub const INDEX_QUEUE_LONG_SECS: i64 = 600;
 pub const INDEX_QUEUE_CLEAR_SECS: i64 = 300;

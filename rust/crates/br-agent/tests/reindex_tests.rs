@@ -1395,6 +1395,7 @@ fn a_search_model_with_the_wrong_index_version_is_not_used() {
         run.sched.step(&ct);
         run.sched.step(&ct);
         assert_eq!("space-refused", run.sched.last_decision());
+        assert!(run.sched.search_model_unfit());
         assert_eq!((id, history), (run.store.space(), run.store.index_version().unwrap()));
         assert_eq!((0, before.vectors, before.rows), (run.sched.processed(), run.store.stats().unwrap().vectors, run.store.stats().unwrap().rows));
         assert_eq!(1, run.store.pending_new_count().unwrap(), "the new screen waits");
@@ -1404,6 +1405,29 @@ fn a_search_model_with_the_wrong_index_version_is_not_used() {
         run.sched.step(&ct);
         run.sched.step(&ct);
         assert_eq!(0, run.store.pending_new_count().unwrap());
+        assert!(!run.sched.search_model_unfit());
         run.end();
     }
+}
+
+#[test]
+fn after_delete_everything_the_right_model_ends_the_refusal_of_a_newer_one() {
+    let _why = br_testwhy::why!("review of U2, 1: after Delete everything a version 2 model still in the models folder was refused by the empty history, so every new screen stayed hidden and nothing said why; it is told, and the right model indexes the waiting screens without a restart");
+    let ct = CancelToken::none();
+    let rig = IndexRig { dir: common::TempDir::new("index-unfit"), app: 1, model: Arc::new(Mutex::new(("rev-2.0".to_string(), 2))) };
+    let run = rig.start(false);
+    run.add(3);
+    run.sched.step(&ct);
+    run.sched.step(&ct);
+    assert!(run.sched.search_model_unfit());
+    assert_eq!((0, 3), (run.store.stats().unwrap().vectors, run.store.pending_new_count().unwrap()));
+
+    *rig.model.lock().unwrap() = ("rev-1.2".to_string(), 1);
+    drop(run.sup.hold_stopped());
+    let _ = WorkerClient::new(run.sup.clone()).prewarm(&ct);
+    run.sched.step(&ct);
+    run.sched.step(&ct);
+    assert!(!run.sched.search_model_unfit());
+    assert_eq!((3, 0), (run.store.stats().unwrap().vectors, run.store.pending_new_count().unwrap()));
+    run.end();
 }

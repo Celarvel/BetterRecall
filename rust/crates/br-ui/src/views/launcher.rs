@@ -3225,17 +3225,17 @@ impl Render for LauncherView {
                 }
                 d.child(div().px(px(16.0)).pb(px(6.0)).child(bar))
             })
-            .when(
-                !is_offline && !locked && crate::mock::types::search_models_missing(&self.agent.models_list(), &self.agent.status()),
-                |d| {
+            .when_some(
+                (!is_offline && !locked).then(|| crate::mock::types::search_model_notice(&self.agent.models_list(), &self.agent.status())).flatten(),
+                |d, (title, text)| {
                     let show_main = self.show_main_cb.clone();
                     d.child(
                         div().px(px(16.0)).pb(px(6.0)).child(
                             FluentInfoBar::new(
                                 "launcher-models-bar",
                                 InfoBarSeverity::Warning,
-                                tr(crate::mock::SEARCH_MODELS_MISSING_TITLE),
-                                tr(crate::mock::SEARCH_MODELS_MISSING_TEXT),
+                                tr(title),
+                                tr(text),
                             )
                             .closable(false)
                             .available_width(bar_avail_w)

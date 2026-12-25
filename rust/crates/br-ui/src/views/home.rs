@@ -831,13 +831,13 @@ pub fn home_banners(
             .into_any_element(),
         );
     }
-    if crate::mock::types::search_models_missing(&agent.models_list(), &agent.status()) {
+    if let Some((title, text)) = crate::mock::types::search_model_notice(&agent.models_list(), &agent.status()) {
         bars.push(
             FluentInfoBar::new(
                 "home-models-bar",
                 InfoBarSeverity::Warning,
-                tr(crate::mock::SEARCH_MODELS_MISSING_TITLE),
-                tr(crate::mock::SEARCH_MODELS_MISSING_TEXT),
+                tr(title),
+                tr(text),
             )
             .closable(false)
             .available_width(bar_w)
