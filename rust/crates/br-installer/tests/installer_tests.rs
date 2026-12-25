@@ -5697,6 +5697,40 @@ fn u1_silent_setup_names_its_models_and_uses_the_ones_the_app_loaded() {
 }
 
 #[test]
+fn u1_the_filter_model_is_in_the_plan_only_where_its_level_uses_it() {
+    let _why = br_testwhy::why!("U1 with D-58/D-63 verified 2026-12-25: an upgrade loads the explicit-image filter model at High, Strictest and in Lite, not in Full at Normal or with the filter off");
+    let settings = |edition: &str, on: bool, level: &str| {
+        serde_json::json!({"inference": {"edition": edition}, "privacy": {"nsfwFilter": on, "nsfwLevel": level}}).to_string()
+    };
+    for (edition, on, level, wanted) in [
+        ("full", true, "fast", false),
+        ("full", true, "balanced", true),
+        ("full", true, "strongest", true),
+        ("full", false, "strongest", false),
+        ("lite", true, "fast", true),
+    ] {
+        let env = TestEnv::new(&format!("u1-filter-{edition}-{on}-{level}"));
+        u1_old_install(&env);
+        fs::write(DataPaths::settings_file(&env.ctx.home), settings(edition, on, level)).unwrap();
+        let v2 = env.build_installer("v2", b"MZ-STUB-V2", "0.8.0", &[(InstallLayout::AGENT_EXE, b"agent-v2")]);
+        let (mut cat, _) = tiny_catalog_data();
+        for c in &mut cat.components {
+            c.sets.push("lite".to_string());
+        }
+        let mut filter = cat.components[0].clone();
+        filter.id = br_contracts::nsfw::FILTER_COMPONENT.to_string();
+        cat.components.push(filter);
+        let cat = cat.with_base_url_for_test(format!("http://127.0.0.1:{}/", closed_loopback_port()));
+        let edition = br_contracts::Edition::parse(edition);
+        let opts = InstallOpts { model_mode: ModelMode::Full, edition: Some(edition), catalog: Some(cat), ..Default::default() };
+        install(&env.ctx, &v2, &opts).expect("upgrade");
+        let (plan, _) = br_fetch::staged_plan(&resolve_models_dir(&env.ctx.home)).expect("plan for the app");
+        let has = |id: &str| plan.components.iter().any(|c| c.id == id);
+        assert_eq!((true, wanted), (has("comp-min"), has(br_contracts::nsfw::FILTER_COMPONENT)), "{edition:?} on={on} {level}");
+    }
+}
+
+#[test]
 fn u1_model_plan_flags_need_each_other_and_a_silent_run() {
     let _why = br_testwhy::why!("U1 (D-52) verified 2026-12-25: --model-plan only answers in a silent run; a Setup that doesn't know the flag ends with a usage error, which the app reads as no models");
     assert!(parse_args(["/S", "--model-plan", "1", "--model-plan-out", "x.json"]).unwrap().model_plan.is_some());
