@@ -5,6 +5,7 @@
 
 const WORDS: &str = include_str!("feedback_words.txt");
 const MIN_TYPED: usize = 4;
+const MAX_MISSING: usize = 2;
 
 const PLAIN: &[(&str, char)] = &[
     ("àáâãäåāăạảấầẩẫậắằẳẵặ", 'a'),
@@ -41,7 +42,7 @@ pub fn feedback_section(query: &str) -> Option<&'static str> {
     if query.is_empty() {
         return None;
     }
-    let part = query.chars().count() >= MIN_TYPED;
+    let typed = query.chars().count();
     let mut started = None;
     for line in WORDS.lines() {
         let Some((head, phrases)) = line.split_once(':') else {
@@ -52,7 +53,8 @@ pub fn feedback_section(query: &str) -> Option<&'static str> {
             if phrase == query || (head.ends_with('+') && holds(&query, &phrase)) {
                 return Some(place);
             }
-            if part && phrase.starts_with(&query) {
+            let almost = !phrase.contains(' ') && phrase.starts_with(&query) && phrase.chars().count() <= typed + MAX_MISSING;
+            if typed >= MIN_TYPED && almost {
                 started = started.or(Some(place));
             }
         }
@@ -63,6 +65,19 @@ pub fn feedback_section(query: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn everyday_words_do_not_lead_to_the_feedback_page_u8() {
+        let _why = br_testwhy::why!("U8 review 2: the first letters of any feedback phrase won, so export, stop, copy, file, send, info and does opened with the feedback page; now only a single word that is almost complete counts");
+        for typed in ["export", "stop", "copy", "file", "send", "info", "does", "level", "work", "comp", "arch", "copi"] {
+            assert_eq!(None, feedback_section(typed), "{typed}");
+        }
+        for typed in ["cras", "crash", "bug", "error", "report", "contact", "email", "broken", "not working", "feedba"] {
+            assert_eq!(Some("feedback"), feedback_section(typed), "{typed}");
+        }
+        let export = crate::find("export").hits;
+        assert!(export.iter().take(3).all(|h| h.page != "feedback"), "{export:?}");
+    }
 
     #[test]
     fn trouble_words_lead_to_the_feedback_page_d76() {

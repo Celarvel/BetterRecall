@@ -1,11 +1,11 @@
 ---
 about: contents, search, command line
-full: 19c5c02945ab
+full: 853df573490c
 ---
 Built in, works offline and while locked. Settings > User guide.
 - Contents left; narrow window: "Contents" button. Arrow keys move, open, close; Home, End; Enter opens; typing searches.
-- Search box: all pages, also setting names in your language. Order: pages with all words, "What you might want" (up to 5 by meaning, needs the loaded search model), pages with some of the words.
+- Search box: all pages, also setting names in your language. Order: pages with all words, "What you might want" (up to 5 by meaning, needs the loaded search model), pages with some of the words (left out when the loaded model finds nothing near: "No results found").
 - "Learn more" on pages and settings opens the matching page.
 - "Set up BetterRecall again": first-start guide.
 
-Command line: `betterrecall wiki`, `betterrecall wiki shortcuts`, `betterrecall wiki --search panic`; works while BetterRecall isn't running. AI clients: tool `wiki`. Settings have own search box.
+Command line: `betterrecall wiki`, `betterrecall wiki shortcuts`, `betterrecall wiki --search panic`; works while BetterRecall isn't running. AI clients: tool `wiki`. Settings have own search box: by name, description and meaning (loaded search model); a result shows the present state (On, Off, value), none for lists, folders and own text.

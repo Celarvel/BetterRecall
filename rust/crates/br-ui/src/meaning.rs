@@ -22,6 +22,8 @@ const MARGIN: f32 = 0.03;
 const EXAMPLE_MARGIN: f32 = 0.05;
 const TYPING_ENDS: Duration = Duration::from_millis(200);
 const PATIENCE: Duration = Duration::from_secs(1);
+const LOOK_AGAIN: Duration = Duration::from_secs(2);
+const LOOK_FOR: Duration = Duration::from_secs(60);
 const MIN_CHARS: usize = 2;
 const MAX_CHARS: usize = 200;
 
@@ -164,6 +166,8 @@ pub struct MeaningBox {
     changed: Instant,
     found: Vec<Target>,
     answered: bool,
+    had_answer: bool,
+    looking: bool,
 }
 
 impl MeaningBox {
@@ -177,6 +181,8 @@ impl MeaningBox {
             changed: Instant::now(),
             found: Vec::new(),
             answered: true,
+            had_answer: false,
+            looking: false,
         }
     }
 
@@ -210,6 +216,33 @@ impl MeaningBox {
                     this.ready = ready;
                     cx.notify();
                 }
+                let unanswered = this.text.chars().count() >= MIN_CHARS && this.found.is_empty() && !this.had_answer;
+                if unanswered && !this.asking {
+                    if ready {
+                        this.answered = false;
+                        this.asking = true;
+                        cx.spawn(async move |weak, cx| while Self::ask(&weak, cx).await {}).detach();
+                    } else {
+                        this.look_again(cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn look_again(&mut self, cx: &mut Context<Self>) {
+        if self.looking || self.changed.elapsed() >= LOOK_FOR {
+            return;
+        }
+        self.looking = true;
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(LOOK_AGAIN).await;
+            let _ = weak.update(cx, |this, cx| {
+                this.looking = false;
+                if !this.ready && this.text.chars().count() >= MIN_CHARS {
+                    this.check(cx);
+                }
             });
         })
         .detach();
@@ -223,6 +256,7 @@ impl MeaningBox {
         self.text = text;
         self.changed = Instant::now();
         self.found.clear();
+        self.had_answer = false;
         let ask = self.text.chars().count() >= MIN_CHARS;
         self.answered = !ask || !self.ready;
         if !ask {
@@ -277,6 +311,10 @@ impl MeaningBox {
                 this.found = answer.map(|(_, found)| found).unwrap_or_default();
                 this.answered = true;
                 this.asking = false;
+                this.had_answer = this.ready;
+                if !this.ready && text.chars().count() >= MIN_CHARS {
+                    this.look_again(cx);
+                }
             }
             cx.notify();
             !current
@@ -337,6 +375,12 @@ pub fn feedback_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_vectors_fit_the_texts_u8() {
+        let _why = br_testwhy::why!("U8 review 3: an edited name, description or example question switched the search by meaning off and only the log said so. Rebuild: python Scripts/meaning.py build --model <folder of the search model>");
+        assert!(index().is_some(), "meaning.vec does not fit the texts; run: python Scripts/meaning.py build --model <folder of the search model>");
+    }
 
     #[test]
     #[ignore = "Scripts/meaning.py runs it: writes the texts to the file named in BR_MEANING_TEXTS"]

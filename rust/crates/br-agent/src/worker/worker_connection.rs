@@ -434,6 +434,7 @@ struct ConnInner {
     now: Arc<dyn Fn() -> i64 + Send + Sync>,
     // LOCK: Lock order when acquiring both maps is abandoned before pending; never hold either across pipe I/O or closed_cb.
     pending: Mutex<HashMap<i64, Arc<PendingSlot>>>,
+    no_activity: Mutex<std::collections::HashSet<i64>>,
     started: Mutex<HashMap<i64, StartedOp>>,
     abandoned: Mutex<HashMap<i64, StartedOp>>,
     next_id: AtomicI64,
@@ -599,6 +600,7 @@ impl ConnInner {
             write_gate: WriteGate::new(),
             now,
             pending: Mutex::new(HashMap::new()),
+            no_activity: Mutex::default(),
             started: Mutex::new(HashMap::new()),
             abandoned: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(0),
@@ -779,7 +781,12 @@ impl WorkerConnection {
             let mut p = self.inner.pending.lock().unwrap_or_else(|e| e.into_inner());
             p.insert(id, slot.clone());
         }
-        self.inner.touch();
+        let no_activity = request.only_asks_if_loaded();
+        if no_activity {
+            self.inner.no_activity.lock().unwrap_or_else(|e| e.into_inner()).insert(id);
+        } else {
+            self.inner.touch();
+        }
 
         let res = self.send_core(id, &slot, &request, payload, ct, lane);
 
@@ -883,7 +890,9 @@ impl WorkerConnection {
                 ab.insert(id, started);
             }
         })?;
-        self.inner.touch();
+        if !req.only_asks_if_loaded() {
+            self.inner.touch();
+        }
         Ok(reply)
     }
 
@@ -972,7 +981,9 @@ fn read_loop(inner: Arc<ConnInner>, worker_conn: u64) {
                         break;
                     }
                 };
-                inner.touch();
+                if !inner.no_activity.lock().unwrap_or_else(|e| e.into_inner()).remove(&header.id) {
+                    inner.touch();
+                }
                 crate::host::fallbacks::note_worker_from(worker_conn, header.fallbacks.as_ref());
                 let at = (inner.now)();
                 inner.note_reply(header.id, at);

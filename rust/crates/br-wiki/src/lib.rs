@@ -512,7 +512,6 @@ pub fn find(query: &str) -> WikiSearch {
     }
     found.sort_by_key(|(_, h)| std::cmp::Reverse(h.score));
     let whole = if all_words { found.len() } else { usize::from(feedback.is_some()) };
-    let all_words = whole > 0;
     if !all_words {
         found.truncate(NEAR_HITS);
     }
@@ -539,6 +538,16 @@ mod tests {
         assert!(got[1].body.contains("## not a heading") && got[1].body.contains("# 1. Check"));
         let (page, section) = target("shortcuts.md#the-panic-key").expect("the guide has the page");
         assert_eq!("The panic key", page.sections[section].heading);
+    }
+
+    #[test]
+    fn a_feedback_hit_does_not_hide_that_words_are_missing_u8() {
+        let _why = br_testwhy::why!("U8 review 4: with a feedback word in the question the command line and AI apps lost the line \"No section has all words\" although the other hits had only some of them");
+        let query = "bug zebra keyboard";
+        let found = find(query);
+        assert_eq!("feedback", found.hits[0].page);
+        assert!(found.whole == 1 && found.hits.len() > 1 && !found.all_words, "{}", found.whole);
+        assert!(ascii::search_text(query, 100).unwrap().contains("No section has all"));
     }
 
     #[test]
