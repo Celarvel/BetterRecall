@@ -59,6 +59,7 @@
  "Installs again and lets you choose the edition and the models. Your data and settings are kept.": "Installiert BetterRecall neu und lässt Sie Edition und Modelle wählen. Ihre Daten und Einstellungen bleiben erhalten.",
  "Instant replay": "Sofort-Replay",
  "Keep my data and models (they stay in {0} for a later install)": "Meine Daten und Modelle behalten (sie bleiben für eine spätere Installation in {0})",
+ "Keep my data and models for a later install (data in {0}, models in {1})": "Meine Daten und Modelle für eine spätere Installation behalten (Daten in {0}, Modelle in {1})",
  "Keeps your data, settings and models.": "Ihre Daten, Einstellungen und Modelle bleiben erhalten.",
  "Language": "Sprache",
  "Let Claude, Cursor and other AI tools search your history through MCP, only when you allow it. Off until you turn it on.": "Lassen Sie Claude, Cursor und andere KI-Tools Ihren Verlauf über MCP durchsuchen, nur mit Ihrer Erlaubnis. Aus, bis Sie es einschalten.",

@@ -141,7 +141,7 @@ pub(crate) fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
     unreachable!("RENAME_RETRIES > 0")
 }
 
-fn remove_with_retry(dir: &Path) -> io::Result<()> {
+pub(crate) fn remove_with_retry(dir: &Path) -> io::Result<()> {
     for attempt in 0..REMOVE_RETRIES {
         match fs::remove_dir_all(dir) {
             Ok(()) => return Ok(()),

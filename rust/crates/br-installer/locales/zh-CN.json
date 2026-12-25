@@ -59,6 +59,7 @@
  "Installs again and lets you choose the edition and the models. Your data and settings are kept.": "重新安装，并可选择版本和模型。你的数据和设置会保留。",
  "Instant replay": "即时回放",
  "Keep my data and models (they stay in {0} for a later install)": "保留我的数据和模型（留在 {0} 中，供以后安装使用）",
+ "Keep my data and models for a later install (data in {0}, models in {1})": "保留我的数据和模型，供以后安装使用（数据在 {0} 中，模型在 {1} 中）",
  "Keeps your data, settings and models.": "保留你的数据、设置和模型。",
  "Language": "语言",
  "Let Claude, Cursor and other AI tools search your history through MCP, only when you allow it. Off until you turn it on.": "仅在你允许时，Claude、Cursor 等 AI 工具才能通过 MCP 搜索你的历史记录。默认关闭，由你决定是否开启。",

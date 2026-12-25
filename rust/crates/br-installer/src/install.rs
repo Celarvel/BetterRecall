@@ -42,7 +42,7 @@ use crate::running::{
 };
 use crate::shims;
 use crate::shortcut;
-use crate::swap::{old_folder_path, old_folders, rename_with_retry, restore_interrupted_swap, swap_into_place, sweep_old_folders};
+use crate::swap::{old_folder_path, old_folders, remove_with_retry, rename_with_retry, restore_interrupted_swap, swap_into_place, sweep_old_folders};
 use crate::tpm::KeyDelete;
 
 pub const SETUP_EXE: &str = "BetterRecall-Setup.exe";
@@ -869,7 +869,8 @@ fn uninstall_with_progress_inner(
     }
 
     progress.step(Step::RemovingFiles);
-    let mut reboot_required = sweep_setup_leftovers(ctx);
+    let mut reboot_required = false;
+    sweep_setup_leftovers(ctx);
     let unregistered;
     if ctx.install_dir.exists() {
         if progress.cancelled() {
@@ -882,8 +883,7 @@ fn uninstall_with_progress_inner(
         });
 
         if self_inside {
-            schedule_or_delete_tree(ctx, &ctx.install_dir);
-            reboot_required |= ctx.install_dir.exists();
+            reboot_required = schedule_or_delete_tree(ctx, &ctx.install_dir);
             restart_on_exit.armed = false;
             progress.step(Step::Unregistering);
             unregistered = remove_registration(ctx);
@@ -913,11 +913,10 @@ fn uninstall_with_progress_inner(
                 log_line(
                     &ctx.home,
                     &format!(
-                        "uninstall: remove_dir_all failed on {}: {e}; scheduling on reboot",
+                        "uninstall: remove_dir_all failed on {}: {e}; trying again",
                         old_dir.display()
                     ),
                 );
-                reboot_required |= schedule_old_folder_cleanup(ctx, &old_dir);
             }
         }
     } else {
@@ -944,6 +943,8 @@ fn uninstall_with_progress_inner(
             &format!("uninstall: {n} shell trace entries removed"),
         );
     }
+
+    reboot_required |= remove_or_schedule_old_folders(ctx);
 
     let mut models_kept = None;
     let mut data_kept = None;
@@ -1002,15 +1003,17 @@ fn uninstall_with_progress_inner(
     })
 }
 
-fn sweep_setup_leftovers(ctx: &Ctx) -> bool {
-    let Some(parent) = ctx.install_dir.parent() else {
-        return false;
-    };
-    sweep_stale_staging(parent, &ctx.home);
-    sweep_old_folders(parent, &ctx.home);
+fn sweep_setup_leftovers(ctx: &Ctx) {
+    if let Some(parent) = ctx.install_dir.parent() {
+        sweep_stale_staging(parent, &ctx.home);
+        sweep_old_folders(parent, &ctx.home);
+    }
+}
+
+fn remove_or_schedule_old_folders(ctx: &Ctx) -> bool {
     let mut scheduled = false;
-    for dir in old_folders(parent) {
-        if fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+    for dir in ctx.install_dir.parent().map(old_folders).unwrap_or_default() {
+        if fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) && remove_with_retry(&dir).is_err() {
             scheduled |= schedule_old_folder_cleanup(ctx, &dir);
         }
     }
@@ -1610,7 +1613,14 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<(Option<PathBuf>, 
 
     let mut kept = None;
     if keep_models {
-        let models = custom_models_dir.unwrap_or(default_models_dir);
+        let models = custom_models_dir.unwrap_or_else(|| default_models_dir.clone());
+        if !trim_trailing_seps(&models).eq_ignore_ascii_case(&trim_trailing_seps(&default_models_dir))
+            && !is_link(&default_models_dir)
+            && !has_folders(&default_models_dir)
+            && let Ok(cat) = Catalog::embedded()
+        {
+            br_fetch::remove_from_shared_folder(&default_models_dir, &cat);
+        }
         kept = models.is_dir().then_some(models);
     } else {
         if let Some(custom_models) = custom_models_dir {
@@ -1725,6 +1735,10 @@ fn is_empty_dir(dir: &Path) -> bool {
 
 fn has_entries(dir: &Path) -> bool {
     fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+fn has_folders(dir: &Path) -> bool {
+    fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|e| !e.file_type().is_ok_and(|t| t.is_file())))
 }
 
 // PRIVACY: a link is removed itself; what it points to is never touched.
@@ -2262,14 +2276,15 @@ pub fn schedule_old_folder_cleanup(ctx: &Ctx, old_dir: &Path) -> bool {
     false
 }
 
-fn schedule_or_delete_tree(ctx: &Ctx, dir: &Path) {
+fn schedule_or_delete_tree(ctx: &Ctx, dir: &Path) -> bool {
     let mut dirs_postorder = Vec::new();
-    collect_and_delete(ctx, dir, &mut dirs_postorder);
+    let mut scheduled = collect_and_delete(ctx, dir, &mut dirs_postorder);
     for d in dirs_postorder {
         if fs::remove_dir(&d).is_err() {
-            schedule_delete_on_reboot(ctx, &d);
+            scheduled &= schedule_delete_on_reboot(ctx, &d);
         }
     }
+    scheduled && dir.exists()
 }
 
 fn collect_and_delete(ctx: &Ctx, dir: &Path, dirs_postorder: &mut Vec<PathBuf>) -> bool {

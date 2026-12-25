@@ -2168,8 +2168,12 @@ impl FluentApp {
         f_icons: windows::Win32::Graphics::Gdi::HFONT,
     ) {
         let mut y = top;
+        let elsewhere = self
+            .models_outside
+            .get_or_init(|| crate::install::models_outside(&self.ctx.home))
+            .clone();
         if !self.model.deletes_only_data() {
-            let keep_label = strings::uninstall_keep_label(&self.ctx.home);
+            let keep_label = strings::uninstall_keep_label(&self.ctx.home, elsewhere.as_deref());
             y = self.draw_radio_card(
                 dc,
                 ControlId::UninstallKeep,
@@ -2224,7 +2228,6 @@ impl FluentApp {
 
         if self.model.show_delete_warning() {
             y += self.px(14.0);
-            let elsewhere = self.models_outside.get_or_init(|| crate::install::models_outside(&self.ctx.home));
             let warn = &strings::uninstall_warning(self.model.keep_models, elsewhere.as_deref());
             let inner_w = (w - self.px(28.0)).max(1.0);
             let wh = measure_height(dc, f_body, warn, inner_w.round() as i32) as f32;
@@ -3661,6 +3664,21 @@ mod tests {
         assert_eq!([false, false, false], shown(PageId::Progress));
         assert_eq!([false, false, true], shown(PageId::Finish));
         assert_eq!([true, true, false], shown(PageId::Ready));
+    }
+
+    #[test]
+    fn the_keep_choice_names_a_models_folder_elsewhere() {
+        let _why = br_testwhy::why!("r5 uninstaller 3: the first choice said that data and models stay in the data folder although the models were in another folder; it names both folders");
+        for elsewhere in [None, Some(PathBuf::from(r"D:\models"))] {
+            let mut a = app(Action::Uninstall, PageId::UninstallConfirm);
+            a.models_outside = std::cell::OnceCell::from(elsewhere.clone());
+            let label = strings::uninstall_keep_label(&a.ctx.home, elsewhere.as_deref());
+            assert!(label.contains(&a.ctx.home.display().to_string()));
+            assert_eq!(elsewhere.is_some(), label.contains(r"D:\models"));
+            let mut painter = Painter::default();
+            a.build_scene(720, 540, &mut painter);
+            assert!(painter.text_rect(&wide(&label)).is_some(), "{label}");
+        }
     }
 
     #[test]
