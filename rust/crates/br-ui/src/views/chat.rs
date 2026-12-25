@@ -872,11 +872,11 @@ impl Render for ChatPageView {
             .min_w_0()
             .h_full()
             .child(
-                title(tr("AI Ask"))
-                    .text_color(t.text_primary)
-                    .mt(px(8.0))
-                    .mx(px(24.0))
-                    .min_h(px(38.0)),
+                div().flex_none().mt(px(8.0)).mx(px(24.0)).child(crate::wiki::titled(
+                    title(tr("AI Ask")).text_color(t.text_primary).min_h(px(38.0)),
+                    "chat",
+                    cx,
+                )),
             )
             .child(div().flex_1().min_w_0().min_h_0().child(self.chat_view.clone()));
 

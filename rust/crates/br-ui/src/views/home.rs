@@ -750,10 +750,10 @@ pub fn render_home_page(
             page_column()
                 .gap(px(16.0))
                 .child(
-                    title(tr("Home"))
+                    crate::wiki::titled(title(tr("Home"))
                         .text_color(t.text_primary)
                         .min_h(px(38.0))
-                        .mb(px(4.0)),
+                        .mb(px(4.0)), "home", cx),
                 )
                 .child(header)
                 .when_some(reindex_card, |d, card| d.child(card))

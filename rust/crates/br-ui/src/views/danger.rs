@@ -1330,10 +1330,10 @@ impl Render for DangerZoneView {
                             .pb(px(24.0))
                             .gap(px(12.0))
                             .child(
-                                title(tr("Danger zone"))
+                                crate::wiki::titled(title(tr("Danger zone"))
                                     .text_color(t.text_primary)
                                     .min_h(px(38.0))
-                                    .mb(px(12.0)),
+                                    .mb(px(12.0)), "danger", cx),
                             )
                             .when(self.export_cancel.is_some() && !self.shows_export_bar(), |col| {
                                 col.child(

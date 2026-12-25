@@ -21,6 +21,7 @@ mod program_ask;
 mod shot_prompt;
 mod theme;
 mod views;
+mod wiki;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

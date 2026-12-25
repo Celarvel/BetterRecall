@@ -1821,10 +1821,10 @@ impl Render for TimelineView {
                 .pb(px(24.0))
                 .track_focus(&self.focus_handle)
                 .child(
-                    title(tr("Timeline"))
+                    crate::wiki::titled(title(tr("Timeline"))
                         .text_color(t.text_primary)
                         .min_h(px(38.0))
-                        .mb(px(12.0)),
+                        .mb(px(12.0)), "timeline", cx),
                 )
                 .child(
                     v_flex()
@@ -2111,10 +2111,10 @@ impl Render for TimelineView {
             .pl(px(24.0))
             .gap(px(8.0))
             .child(
-                title(tr("Timeline"))
+                crate::wiki::titled(title(tr("Timeline"))
                     .text_color(t.text_primary)
                     .min_h(px(38.0))
-                    .mb(px(12.0)),
+                    .mb(px(12.0)), "timeline", cx),
             )
             .child(toolbar)
             .child(self.render_filter_row(window, cx))
