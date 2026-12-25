@@ -43,6 +43,7 @@
 "BetterRecall privacy changed",
 "BetterRecall privacy record changed",
 "BetterRecall privacy restored",
+"BetterRecall starts as soon as its previous process has ended. Until then nothing is recorded. If this takes long, restart the PC.",
 "BetterRecall stopped asking for 10 minutes",
 "BetterRecall tries again within the hour and at the next start.",
 "BetterRecall {0} ({1} MB) is downloading on a metered connection, because the key that signed the installed version has been withdrawn.",

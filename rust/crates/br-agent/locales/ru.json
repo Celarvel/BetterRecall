@@ -43,6 +43,7 @@
  "BetterRecall privacy changed": "Конфиденциальность BetterRecall изменена",
  "BetterRecall privacy record changed": "Запись о конфиденциальности BetterRecall изменена",
  "BetterRecall privacy restored": "Конфиденциальность BetterRecall восстановлена",
+ "BetterRecall starts as soon as its previous process has ended. Until then nothing is recorded. If this takes long, restart the PC.": "BetterRecall запустится, как только завершится его предыдущий процесс. До этого ничего не записывается. Если это длится долго, перезагрузите ПК.",
  "BetterRecall stopped asking for 10 minutes": "BetterRecall не будет спрашивать 10 минут",
  "BetterRecall tries again within the hour and at the next start.": "BetterRecall повторит попытку в течение часа и при следующем запуске.",
  "BetterRecall {0} ({1} MB) is downloading on a metered connection, because the key that signed the installed version has been withdrawn.": "BetterRecall {0} ({1} МБ) загружается через лимитное подключение, так как ключ подписи установленной версии отозван.",

@@ -43,6 +43,7 @@
  "BetterRecall privacy changed": "Quyền riêng tư của BetterRecall đã thay đổi",
  "BetterRecall privacy record changed": "Bản ghi quyền riêng tư của BetterRecall đã thay đổi",
  "BetterRecall privacy restored": "Đã khôi phục quyền riêng tư của BetterRecall",
+ "BetterRecall starts as soon as its previous process has ended. Until then nothing is recorded. If this takes long, restart the PC.": "BetterRecall khởi động ngay khi tiến trình trước đó kết thúc. Trước lúc đó không có gì được ghi lại. Nếu mất nhiều thời gian, hãy khởi động lại PC.",
  "BetterRecall stopped asking for 10 minutes": "BetterRecall ngừng hỏi trong 10 phút",
  "BetterRecall tries again within the hour and at the next start.": "BetterRecall sẽ thử lại trong vòng một giờ và ở lần khởi động tiếp theo.",
  "BetterRecall {0} ({1} MB) is downloading on a metered connection, because the key that signed the installed version has been withdrawn.": "BetterRecall {0} ({1} MB) đang được tải xuống qua kết nối giới hạn dung lượng, vì khóa ký phiên bản đang cài đã bị thu hồi.",

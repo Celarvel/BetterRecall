@@ -79,11 +79,11 @@ impl ReindexStore for EncryptedStore {
     }
 
     fn get_keyframe(&self, id: &str) -> Result<Option<ThumbData>, String> {
-        self.get_keyframe(id).map_err(|e| e.to_string())
+        self.get_keyframe_to_read(id).map_err(|e| e.to_string())
     }
 
     fn picture_damaged(&self, id: &str) -> bool {
-        match self.get_keyframe(id) {
+        match self.get_keyframe_to_read(id) {
             Ok(t) => {
                 // PRIVACY: only the error matters here, so the decrypted picture is wiped at once.
                 if let Some(mut t) = t {

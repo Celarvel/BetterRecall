@@ -43,6 +43,7 @@
  "BetterRecall privacy changed": "Confidentialité de BetterRecall modifiée",
  "BetterRecall privacy record changed": "Registre de confidentialité de BetterRecall modifié",
  "BetterRecall privacy restored": "Confidentialité de BetterRecall rétablie",
+ "BetterRecall starts as soon as its previous process has ended. Until then nothing is recorded. If this takes long, restart the PC.": "BetterRecall démarre dès que son processus précédent est terminé. D'ici là, rien n'est enregistré. Si cela dure longtemps, redémarrez le PC.",
  "BetterRecall stopped asking for 10 minutes": "BetterRecall ne demande plus pendant 10 minutes",
  "BetterRecall tries again within the hour and at the next start.": "BetterRecall réessaie dans l'heure et au prochain démarrage.",
  "BetterRecall {0} ({1} MB) is downloading on a metered connection, because the key that signed the installed version has been withdrawn.": "BetterRecall {0} ({1} Mo) est en cours de téléchargement sur une connexion limitée, car la clé qui a signé la version installée a été révoquée.",

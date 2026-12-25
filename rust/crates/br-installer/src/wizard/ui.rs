@@ -20,7 +20,7 @@ use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, 
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
     EndPaint, GetMonitorInfoW, HBRUSH, HMONITOR, InvalidateRect, MONITOR_DEFAULTTOPRIMARY,
-    MONITORINFO, MonitorFromPoint, MonitorFromWindow, PAINTSTRUCT, UpdateWindow,
+    MONITORINFO, MonitorFromPoint, MonitorFromRect, MonitorFromWindow, PAINTSTRUCT, UpdateWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -39,7 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, RegisterClassExW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
     SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetCursor, SetTimer,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WHEEL_DELTA, WINDOW_EX_STYLE,
-    WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE,
     WM_GETMINMAXINFO, WM_GETOBJECT, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_NCCREATE, WM_PAINT, WM_SETCURSOR, WM_SETFOCUS, WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WM_SYSKEYDOWN, WM_THEMECHANGED,
     WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW,
@@ -3455,6 +3455,11 @@ fn work_area(mon: HMONITOR) -> Option<RECT> {
     ok.then_some(mi.rcWork)
 }
 
+fn resized(size: (i32, i32), factor: f32) -> (i32, i32) {
+    let of = |v: i32| (v as f32 * factor).round() as i32;
+    (of(size.0), of(size.1))
+}
+
 fn wanted_text_scale(dpi: u32, room: Option<RECT>) -> f32 {
     let wanted = fluent::text_scale();
     let Some(room) = room else {
@@ -3594,10 +3599,13 @@ fn handle_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESU
                 let _ = unsafe {
                     AdjustWindowRectExForDpi(&mut rc, style, false, WINDOW_EX_STYLE(0), app.dpi)
                 };
+                // SAFETY: hwnd is the live Setup window; the call only looks up its monitor.
+                let room = work_area(unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY) });
+                let (w, h) = room.map_or((i32::MAX, i32::MAX), |r| (r.right - r.left, r.bottom - r.top));
                 // SAFETY: mmi points to a valid MINMAXINFO struct provided by Win32 for WM_GETMINMAXINFO.
                 unsafe {
-                    (*mmi).ptMinTrackSize.x = rc.right - rc.left;
-                    (*mmi).ptMinTrackSize.y = rc.bottom - rc.top;
+                    (*mmi).ptMinTrackSize.x = (rc.right - rc.left).min(w);
+                    (*mmi).ptMinTrackSize.y = (rc.bottom - rc.top).min(h);
                 }
             }
             LRESULT(0)
@@ -3605,12 +3613,19 @@ fn handle_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESU
         WM_DPICHANGED => {
             let new_dpi = u32::from(loword(wparam.0)).max(96);
             app.dpi = new_dpi;
+            let suggested = lparam.0 as *const RECT;
+            // SAFETY: Win32 passes a valid suggested window RECT in lparam for WM_DPICHANGED.
+            let suggested = (!suggested.is_null()).then(|| unsafe { *suggested });
+            let before = app.text_scale;
+            if let Some(r) = suggested {
+                // SAFETY: r is a live stack RECT; the call only looks up its monitor.
+                let room = work_area(unsafe { MonitorFromRect(&r, MONITOR_DEFAULTTOPRIMARY) });
+                app.text_scale = wanted_text_scale(new_dpi, room);
+            }
             app.rebuild_fonts();
             app.canvas = None;
-            let suggested = lparam.0 as *const RECT;
-            if !suggested.is_null() {
-                // SAFETY: Win32 passes a valid suggested window RECT in lparam for WM_DPICHANGED.
-                let r = unsafe { *suggested };
+            if let Some(r) = suggested {
+                let (w, h) = resized((r.right - r.left, r.bottom - r.top), app.text_scale / before);
                 // SAFETY: hwnd is live and resized per WM_DPICHANGED suggestion.
                 unsafe {
                     let _ = SetWindowPos(
@@ -3618,12 +3633,17 @@ fn handle_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESU
                         None,
                         r.left,
                         r.top,
-                        r.right - r.left,
-                        r.bottom - r.top,
+                        w,
+                        h,
                         SWP_NOZORDER | SWP_NOACTIVATE,
                     );
                 }
             }
+            app.invalidate();
+            LRESULT(0)
+        }
+        WM_EXITSIZEMOVE => {
+            app.refresh_text_scale();
             app.invalidate();
             LRESULT(0)
         }

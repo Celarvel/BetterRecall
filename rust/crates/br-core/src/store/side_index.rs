@@ -4,7 +4,7 @@
 //! Side table `vecidx` with the sign bits and filter fields of every vector, the partial indexes that go with it, and the clean-stop mark of the keyframe files.
 
 use br_contracts::EmbeddingInfo;
-use br_contracts::ocr_models::{UNREAD_OCR_REV, WINDOWS_OCR_REV, better_ocr_revs, never_read, unread_failed_rev};
+use br_contracts::ocr_models::{HELD_OCR_REV, UNREAD_OCR_REV, WINDOWS_OCR_REV, better_ocr_revs, never_read, unread_failed_rev};
 
 use crate::log::Log;
 use crate::sqlite::{Connection, Value};
@@ -298,6 +298,9 @@ impl EncryptedStore {
         let better = better_ocr_revs(cur);
         let (failed, failed_better) = (unread_failed_rev(cur), better.map(unread_failed_rev));
         let mut last = String::new();
+        let same_failure = |rev: &str| {
+            rev == failed || failed_better.as_deref().is_some_and(|b| rev.starts_with(b))
+        };
         loop {
             stmt.reset()?;
             stmt.bind_named("$last", Value::Text(&last))?;
@@ -307,9 +310,9 @@ impl EncryptedStore {
             let rev = stmt.get_string(0)?;
             if rev != cur
                 && rev != WINDOWS_OCR_REV
-                && rev != failed
+                && !same_failure(&rev)
+                && !rev.strip_prefix(HELD_OCR_REV).is_some_and(|r| same_failure(&format!("{UNREAD_OCR_REV}{r}")))
                 && !better.is_some_and(|b| rev.starts_with(b))
-                && !failed_better.as_deref().is_some_and(|b| rev.starts_with(b))
             {
                 out.push(Some(rev.clone()));
             }
@@ -319,17 +322,17 @@ impl EncryptedStore {
     }
 
     // PRIVACY: a replay frame that was never read stays out; its video cannot be redacted this way.
-    fn stale_ocr_where(rev: Option<&str>) -> String {
+    fn stale_ocr_where(rev: Option<&str>, not_aside: &str) -> String {
         let screens = if rev == Some(UNREAD_OCR_REV) { " AND kind = 0" } else { "" };
-        format!("{OCR_ROWS} AND ocr_rev IS $rev{screens}")
+        format!("{OCR_ROWS} AND ocr_rev IS $rev{screens}{not_aside}")
     }
 
-    pub(crate) fn count_stale_ocr_rows(r: &Connection, cur: &str) -> Result<i64, StoreError> {
+    pub(crate) fn count_stale_ocr_rows(r: &Connection, cur: &str, not_aside: &str) -> Result<i64, StoreError> {
         let mut n = 0;
         for rev in Self::stale_ocr_revs(r, cur)? {
             n += r
                 .query_scalar_i64(
-                    &format!("SELECT count(*) FROM {}", Self::stale_ocr_where(rev.as_deref())),
+                    &format!("SELECT count(*) FROM {}", Self::stale_ocr_where(rev.as_deref(), not_aside)),
                     &[("$rev", rev.as_deref().into())],
                 )?
                 .unwrap_or(0);
@@ -341,12 +344,13 @@ impl EncryptedStore {
         r: &Connection,
         cur: &str,
         limit: usize,
+        not_aside: &str,
     ) -> Result<Vec<StaleOcrRow>, StoreError> {
         let mut rids = Vec::new();
         for rev in Self::stale_ocr_revs(r, cur)? {
             let mut stmt = r.prepare(&format!(
                 "SELECT rid FROM {} ORDER BY rid LIMIT $limit",
-                Self::stale_ocr_where(rev.as_deref())
+                Self::stale_ocr_where(rev.as_deref(), not_aside)
             ))?;
             stmt.bind_all(&[
                 ("$rev", rev.as_deref().into()),

@@ -31,10 +31,10 @@ use br_contracts::{
     CoreHostOptions, DataPaths, InstallLayout, PipeNames, full_path, to_pretty_json_string,
 };
 use br_core::{AgentControl, CancelToken, CoreHost};
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_TIMEOUT};
 use windows::Win32::System::Com::{CO_MTA_USAGE_COOKIE, CoIncrementMTAUsage};
 use windows::Win32::System::Threading::{
-    CreateMutexW, OpenMutexW, OpenProcess, PROCESS_SYNCHRONIZE, ReleaseMutex, SYNCHRONIZATION_SYNCHRONIZE,
+    CreateMutexW, INFINITE, OpenMutexW, OpenProcess, PROCESS_SYNCHRONIZE, ReleaseMutex, SYNCHRONIZATION_SYNCHRONIZE,
     WaitForSingleObject,
 };
 use windows::core::PCWSTR;
@@ -101,15 +101,58 @@ fn start_next(install_dir: &Path, autostart: bool) {
 }
 
 // PRIVACY: a restore swaps the files of the store, which the old process may still hold when it had to be ended.
-fn wait_for_old_agent(pid: u32) {
-    // SAFETY: OpenProcess takes plain values; the handle is owned here and closed once below.
-    unsafe {
-        let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else {
-            return;
-        };
-        let _ = WaitForSingleObject(h, OLD_AGENT_WAIT_MS);
-        let _ = CloseHandle(h);
+struct OldAgent {
+    pid: u32,
+    handle: HANDLE,
+}
+
+impl OldAgent {
+    // LOCK: opened before anything else is waited for. From then on Windows does not give the number to another process; one that got it before that has another program or is younger than this process.
+    fn find(pid: u32, exe: &str) -> Option<Self> {
+        // SAFETY: OpenProcess takes plain values; the handle is owned by the result.
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }.ok()?;
+        let old = Self { pid, handle };
+        let (path, started) = crate::native::get_process_image_path_and_creation(pid)?;
+        let own = crate::native::get_process_creation_time(std::process::id())?;
+        let same = Path::new(&path).file_name().is_some_and(|n| n.eq_ignore_ascii_case(exe));
+        (same && started.is_some_and(|s| s <= own)).then_some(old)
     }
+}
+
+impl Drop for OldAgent {
+    fn drop(&mut self) {
+        // SAFETY: the handle is owned by self and closed once here.
+        unsafe {
+            let _ = CloseHandle(self.handle);
+        }
+    }
+}
+
+fn wait_for_old_agent(old: &OldAgent, tell_after_ms: u32, tell: impl FnOnce()) {
+    let (h, pid) = (old.handle, old.pid);
+    // SAFETY: old keeps the handle open during the waits.
+    unsafe {
+        if WaitForSingleObject(h, tell_after_ms) == WAIT_TIMEOUT {
+            AgentLog::warn(&format!("the previous agent (pid {pid}) has not ended yet; the store stays closed until it has"));
+            tell();
+            let _ = WaitForSingleObject(h, INFINITE);
+            AgentLog::info("the previous agent has ended");
+        }
+    }
+}
+
+const OLD_AGENT_NOTICE: &str = "BetterRecall starts as soon as its previous process has ended. Until then nothing is recorded. If this takes long, restart the PC.";
+
+fn tell_about_the_old_agent(home: &Path) {
+    let lang = Lang::of(&saved_language(home));
+    let _ = thread::Builder::new().name("BetterRecall.OldAgentNotice".to_string()).spawn(move || {
+        use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MessageBoxW};
+        let (text, title) = (to_wide_z(&lang.say(OLD_AGENT_NOTICE)), to_wide_z("BetterRecall"));
+        // SAFETY: both texts are NUL-terminated UTF-16 and live until the call returns; no owner window is given.
+        unsafe {
+            MessageBoxW(None, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+        }
+    });
 }
 
 struct MtaCookie(#[allow(dead_code)] CO_MTA_USAGE_COOKIE);
@@ -220,7 +263,7 @@ pub fn run_with_args(args: &[String]) -> i32 {
     let mut dev_bench: Option<String> = None;
     let mut allow_default_home = false;
     let mut from_setup = false;
-    let mut after: Option<u32> = None;
+    let mut after: Option<OldAgent> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -258,7 +301,7 @@ pub fn run_with_args(args: &[String]) -> i32 {
             }
             AFTER_FLAG if i + 1 < args.len() => {
                 i += 1;
-                after = args[i].parse().ok();
+                after = args[i].parse().ok().and_then(|pid| OldAgent::find(pid, InstallLayout::AGENT_EXE));
             }
             "--dev-export" if i + 1 < args.len() => {
                 i += 1;
@@ -297,10 +340,6 @@ pub fn run_with_args(args: &[String]) -> i32 {
 
     let _ = std::env::set_current_dir(DataPaths::ensure_run_dir(&home));
     let early_keys = crate::host::early_keys::EarlyKeys::start(&home);
-
-    if let Some(pid) = after {
-        wait_for_old_agent(pid);
-    }
 
     match setup_gate(from_setup, setup_running(&home)) {
         SetupGate::Start => {}
@@ -346,6 +385,10 @@ pub fn run_with_args(args: &[String]) -> i32 {
     AgentLog::init(DataPaths::logs_dir(&home), "info");
     AgentLog::info(&format!("agent start, pid {pid_str}"));
     keep_process_mta_alive();
+
+    if let Some(old) = after {
+        wait_for_old_agent(&old, OLD_AGENT_WAIT_MS, || tell_about_the_old_agent(&home));
+    }
 
     let mut finished = br_core::backup::restore::apply_at_start(&home, None);
     while let Err(e) = finished {
@@ -625,6 +668,27 @@ fn cleanup_pid_file(pid_file: &Path, own_pid: &str) {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn a_new_agent_waits_until_the_old_one_has_ended() {
+        use std::os::windows::process::CommandExt;
+        let _why = br_testwhy::why!("review of dc0248d9: after 15 seconds the new agent opened the store although the old one was still running; it logs, tells the user and goes on waiting");
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut old = std::process::Command::new("ping")
+            .args(["-n", "3", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        assert!(OldAgent::find(old.id(), InstallLayout::AGENT_EXE).is_none(), "re-check of 5650f887: a reused process number of another program would be waited for without an end");
+        assert!(OldAgent::find(old.id(), "ping.exe").is_none(), "younger than this process");
+        // SAFETY: OpenProcess takes plain values; the handle is owned by OldAgent.
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, old.id()) }.unwrap();
+        let mut told = 0;
+        wait_for_old_agent(&OldAgent { pid: old.id(), handle }, 50, || told += 1);
+        assert!(old.try_wait().unwrap().is_some());
+        assert_eq!(1, told);
+    }
 
     #[test]
     fn the_restore_question_names_its_buttons_in_every_language() {

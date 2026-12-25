@@ -43,6 +43,7 @@
  "BetterRecall privacy changed": "BetterRecall 개인정보 설정이 변경됨",
  "BetterRecall privacy record changed": "BetterRecall 개인정보 기록이 변경됨",
  "BetterRecall privacy restored": "BetterRecall 개인정보 설정이 복원됨",
+ "BetterRecall starts as soon as its previous process has ended. Until then nothing is recorded. If this takes long, restart the PC.": "이전 프로세스가 끝나면 BetterRecall이 시작됩니다. 그때까지 아무것도 기록되지 않습니다. 오래 걸리면 PC를 다시 시작하세요.",
  "BetterRecall stopped asking for 10 minutes": "BetterRecall이 10분 동안 묻지 않습니다",
  "BetterRecall tries again within the hour and at the next start.": "BetterRecall이 한 시간 안에, 그리고 다음 시작 시 다시 시도합니다.",
  "BetterRecall {0} ({1} MB) is downloading on a metered connection, because the key that signed the installed version has been withdrawn.": "설치된 버전에 서명한 키가 폐기되어 BetterRecall {0}({1}MB)을(를) 데이터 통신 연결로 다운로드하고 있습니다.",
