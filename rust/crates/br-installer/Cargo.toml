@@ -14,6 +14,8 @@ name = "br-installer"
 path = "src/main.rs"
 
 [dependencies]
+accesskit = "0.24.1"
+accesskit_windows = "0.34.0"
 br-contracts = { path = "../br-contracts" }
 br-fetch = { path = "../br-fetch" }
 br-integrity = { path = "../br-integrity" }
@@ -55,6 +57,14 @@ features = [
 [dev-dependencies]
 br-testwhy = { path = "../br-testwhy" }
 br-trust = { path = "../br-trust", features = ["testkit"] }
+windows-core = "0.62"
+
+[dev-dependencies.windows]
+version = "0.62"
+features = [
+  "Win32_System_Ole",
+  "Win32_System_Variant",
+]
 
 [lints]
 workspace = true
