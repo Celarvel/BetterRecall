@@ -26,7 +26,6 @@ use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, AgentError, UpdateStatus, format_date_time_g};
 use crate::views::presence::PresencePrompt;
-use crate::views::release_notes::{NotesLine, notes_lines};
 use crate::views::settings_schema::{format_decimal_size, transfer_text};
 use crate::views::templates::TransferRate;
 
@@ -58,7 +57,6 @@ pub struct UpdateView {
     embedded: bool,
     presence: PresencePrompt,
     _presence_enter: Subscription,
-    notes_dialog: Option<Vec<NotesLine>>,
 }
 
 const AUTO_KEY: &str = "update.auto";
@@ -97,7 +95,6 @@ impl UpdateView {
             embedded: false,
             presence,
             _presence_enter: presence_enter,
-            notes_dialog: None,
         }
     }
 
@@ -116,7 +113,7 @@ impl UpdateView {
     }
 
     pub fn has_dialog(&self) -> bool {
-        self.is_confirming_install() || self.notes_dialog.is_some() || self.presence.is_open()
+        self.is_confirming_install() || self.presence.is_open()
     }
 
     // PRIVACY: A check that is still running when the page is left or locked must not turn updates off.
@@ -128,7 +125,6 @@ impl UpdateView {
 
     pub fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_prompts(window, cx);
-        self.notes_dialog = None;
         self.cancel_install_confirm(cx);
     }
 
@@ -145,74 +141,6 @@ impl UpdateView {
                 cx,
             )
             .or_else(|| self.render_install_dialog(t, cx))
-            .or_else(|| self.render_notes_dialog(t, cx))
-    }
-
-    pub fn open_changelog(&mut self, cx: &mut Context<Self>) {
-        let dir = self.agent.ui_exe_dir();
-        self.notes_dialog = Some(notes_lines(
-            dir.as_deref(),
-            tr("Release notes are not included in this install."),
-        ));
-        cx.notify();
-    }
-
-    fn render_notes_dialog(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let lines = self.notes_dialog.as_ref()?;
-        let mut body_col = v_flex()
-            .id("update-release-notes-body")
-            .w_full()
-            .max_h(px(420.0))
-            .overflow_y_scroll()
-            .gap(px(4.0));
-        for line in lines {
-            body_col = match line {
-                NotesLine::Heading(text) => body_col.child(
-                    body_strong(text.clone())
-                        .text_color(t.text_primary)
-                        .mt(px(4.0)),
-                ),
-                NotesLine::Bullet { depth, text } => body_col.child(
-                    h_flex()
-                        .w_full()
-                        .items_start()
-                        .gap(px(6.0))
-                        .pl(px(8.0 + 16.0 * (*depth).min(4) as f32))
-                        .child(body("\u{2022}").text_color(t.text_primary))
-                        .child(body(text.clone()).text_color(t.text_primary).flex_1().min_w_0()),
-                ),
-                NotesLine::Text(text) => {
-                    body_col.child(body(text.clone()).text_color(t.text_primary))
-                }
-                NotesLine::Blank => body_col.child(div().h(px(4.0))),
-            };
-        }
-        Some(render_content_dialog(
-            "update-release-notes",
-            trf("What's new in {0}", &[&env!("CARGO_PKG_VERSION")]),
-            body_col.into_any_element(),
-            tr("View on GitHub"),
-            tr("Close"),
-            false,
-            false,
-            t,
-            cx.listener(|this, _, _, cx| {
-                let url = installed_notes_url();
-                if notes_url_allowed(&url)
-                    && let Err(e) = crate::links::open_url(&url, false) {
-                        this.result_banner = Some((
-                            InfoBarSeverity::Error,
-                            trf("Could not open the changelog: {0}", &[&e]),
-                        ));
-                    }
-                this.notes_dialog = None;
-                cx.notify();
-            }),
-            cx.listener(|this, _, _, cx| {
-                this.notes_dialog = None;
-                cx.notify();
-            }),
-        ))
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
@@ -709,9 +637,9 @@ impl Render for UpdateView {
                             })
                             .child(
                                 FluentButton::new("update-changelog-btn")
-                                    .label(tr("Changelog"))
+                                    .label(tr("What's new"))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_changelog(cx);
+                                        crate::views::whats_new::open(this.agent.clone(), cx);
                                     })),
                             ),
                 );
@@ -734,7 +662,7 @@ impl Render for UpdateView {
             )
             .child(
                 caption(tr(
-                    "When on, BetterRecall checks GitHub every 12 hours and installs signed updates while you are away from the PC. When off, it connects only when you select Check for updates. Revocations reach this PC only through update checks.",
+                    "When on, BetterRecall checks GitHub every 12 hours and installs signed updates while you are away from the PC. When off, it looks for updates only when you select Check for updates. Model downloads are separate. Revocations reach this PC only through update checks.",
                 ))
                 .w_full()
                 .min_w_0()
@@ -834,27 +762,9 @@ pub fn notes_url_allowed(url: &str) -> bool {
     url.starts_with(RELEASES_PREFIX) && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-pub fn installed_notes_url() -> String {
-    format!("{RELEASES_PREFIX}tag/v{}", env!("CARGO_PKG_VERSION"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn installed_notes_url_uses_tag_and_passes_prefix_check() {
-        let _why = br_testwhy::why!("documented: installed release notes URL uses Celarvel/BetterRecall tag format and passes the allowed-prefix security check (agents.md 1, 3.9)");
-        let url = installed_notes_url();
-        assert_eq!(
-            url,
-            format!(
-                "https://github.com/Celarvel/BetterRecall/releases/tag/v{}",
-                env!("CARGO_PKG_VERSION")
-            )
-        );
-        assert!(notes_url_allowed(&url));
-    }
 
     #[test]
     fn notes_url_allowed_rejects_other_hosts() {

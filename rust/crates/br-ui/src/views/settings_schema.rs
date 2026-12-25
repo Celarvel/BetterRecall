@@ -274,6 +274,7 @@ pub const PAGE_KEYS: &[(&str, &str)] = &[
 pub const HIDDEN_KEYS: &[&str] = &[
     "ui.onboarded",
     "ui.donateShown",
+    "ui.whatsNewSeen",
     "replay.notify",
     "ai.localCloudModel",
     "ai.localCheckedModel",
@@ -1487,7 +1488,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: AMD_EXPERIMENTAL_KEY, group: "inference", kind: SettingKind::Bool,
         label: "AMD NPU and GPU (Experimental)",
-        description: Some("Runs AI models on an AMD NPU or GPU through Windows ML on Windows 11 24H2 or later. Not yet tested on AMD hardware."),
+        description: Some("Runs AI models on an AMD NPU or GPU through Windows ML on Windows 11 24H2 or later. Not yet tested on AMD hardware. Windows may download AMD packages from Microsoft."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
@@ -1861,19 +1862,19 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "gate.writeFolders", group: "gate", kind: SettingKind::StringList,
         label: "Folders rules can write to",
-        description: None,
+        description: Some("For steps that write files. Programs and scripts that a rule runs are not limited by this list."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
         key: "gate.watchFolders", group: "gate", kind: SettingKind::StringList,
         label: "Folders rules can watch",
-        description: Some("File triggers can also watch folders rules can write to."),
+        description: Some("For file triggers. They can also watch folders rules can write to. Programs and scripts that a rule runs are not limited by this list."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
         key: "gate.allowHosts", group: "gate", kind: SettingKind::StringList,
         label: "Websites rules can call",
-        description: Some("localhost always works."),
+        description: Some("For steps that call a web address. localhost always works. Programs and scripts that a rule runs are not limited by this list."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {

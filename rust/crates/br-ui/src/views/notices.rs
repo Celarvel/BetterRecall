@@ -65,7 +65,7 @@ pub fn data_exits(s: &Settings, agent: AgentExits) -> Vec<DataExit> {
         (DataExit::Screenshots, screenshots_reach_network(s)),
         (DataExit::Mcp, s.mcp.enabled),
         (DataExit::Ipc, s.ipc.enabled),
-        (DataExit::GatePrograms, s.gate.enabled && agent.gate_programs),
+        (DataExit::GatePrograms, agent.gate_programs || agent.gate_program_ran),
         (DataExit::NetworkFolder, agent.network_folder.is_some()),
     ]
     .into_iter()
@@ -114,6 +114,9 @@ pub fn guarantee_status(s: &Settings, agent: AgentExits) -> GuaranteeStatus {
             DataExit::LocalApi => (tr("Off: the localhost API is on"), "integrations"),
             DataExit::Mcp => (tr("Off: AI assistants (MCP) are allowed"), "mcp.enabled"),
             DataExit::Ipc => (tr("Off: scripts (IPC) are allowed"), "ipc.enabled"),
+            DataExit::GatePrograms if !agent.gate_programs => {
+                (tr("Off until BetterRecall restarts: a Recall Gate rule started a program or script that may still be running"), "gate")
+            }
             DataExit::GatePrograms => (tr("Off: Recall Gate rules run programs or scripts"), "gate"),
             DataExit::NetworkFolder => {
                 (tr("Off: files can be saved to a network folder"), agent.network_folder.unwrap_or("gate.writeFolders"))
@@ -131,10 +134,11 @@ pub fn guarantee_status(s: &Settings, agent: AgentExits) -> GuaranteeStatus {
     if !off.is_empty() {
         return GuaranteeStatus { on: false, lines: off };
     }
-    let line = if s.update.auto {
-        tr("On, except updates and model downloads")
-    } else {
-        tr("On, except model downloads")
+    let line = match (s.update.auto, s.inference.amd_experimental) {
+        (true, true) => tr("On, except updates, model downloads and AMD packages"),
+        (true, false) => tr("On, except updates and model downloads"),
+        (false, true) => tr("On, except model downloads and AMD packages"),
+        (false, false) => tr("On, except model downloads"),
     };
     GuaranteeStatus { on: true, lines: vec![(line, "privacy")] }
 }
@@ -261,7 +265,11 @@ mod tests {
             assert!(!captures_stay_here(s, agent), "{key}");
             assert_eq!(None, guarantee_notice_id(s), "{key}");
         }
-        assert!(guarantee_status(&base, programs).on, "Recall Gate is off");
+        let ran = AgentExits { gate_program_ran: true, ..none };
+        for s in [&base, &gate] {
+            let st = guarantee_status(s, ran);
+            assert!(!st.on && st.lines.len() == 1 && st.lines[0].0.contains("started a program") && !captures_stay_here(s, ran), "r5 M1: also with Recall Gate off");
+        }
         assert!(guarantee_status(&gate, none).on);
         let mut all = mcp.clone();
         all.ipc.enabled = true;

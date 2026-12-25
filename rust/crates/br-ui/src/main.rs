@@ -21,6 +21,7 @@ mod program_ask;
 mod shot_prompt;
 mod theme;
 mod views;
+mod wiki;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -269,6 +270,7 @@ fn main() {
                     });
                 })
             };
+            cx.set_global(crate::views::whats_new::ShowMain(show_main_cb.clone()));
 
             let show_launcher = if is_mock {
                 args.mock_query.is_some()
@@ -391,6 +393,7 @@ fn main() {
                         platform::apply_display_affinity(hwnd, cap);
                     }
                     crate::views::gate_editor::apply_capturable(cap, cx);
+                    crate::views::whats_new::apply_capturable(cap, cx);
                     if !is_mock {
                         let settings = agent_s.settings();
                         br_core::Log::set_level(br_core::Log::parse_level(Some(
@@ -519,6 +522,9 @@ fn main() {
             if args.mock_gate_editor {
                 crate::views::gate_editor::open(agent.clone(), None, cx);
             }
+            if args.mock_whats_new {
+                crate::views::whats_new::open(agent.clone(), cx);
+            }
 
             if args.mock_capture_flip
                 && let Some(handle) = main_window
@@ -566,7 +572,7 @@ fn main() {
                                     });
                                 } else if parsed.page_explicit || parsed.replay_link.is_some() {
                                     let may_hide = parsed.may_hide();
-                                    let param = parsed.settings_group.or(parsed.replay_link);
+                                    let param = parsed.settings_group.or(parsed.replay_link).or(parsed.help_target);
                                     let hide = main_win
                                         .try_with(cx, |s, window, cx| {
                                             let same_page = may_hide && s.page() == parsed.page;
@@ -663,6 +669,7 @@ fn main() {
                                     crate::i18n::apply_language_setting(&theme_ui.language, cx);
                                     crate::motion::apply_setting(&theme_ui.motion, cx);
                                     crate::views::gate_editor::apply_capturable(cap, cx);
+                                    crate::views::whats_new::apply_capturable(cap, cx);
                                 });
                                 launcher.with(cx, |v, window, cx| launcher_settings_changed(v, cap, window, cx));
                                 main_win.with(cx, |s, window, cx| {

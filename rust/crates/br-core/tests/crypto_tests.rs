@@ -494,6 +494,29 @@ fn rate_limit_after_five_wrong_tries_survives_restart_and_doubles() {
 }
 
 #[test]
+fn a_clock_set_forward_does_not_end_the_wait_r5_10() {
+    let _why = br_testwhy::why!("0.8.0 r5 10: setting the Windows clock forward ended the wait after wrong passwords; the wait runs on the running time of Windows");
+    let h = new_home();
+    let wall = Arc::new(Mutex::new(Utc::now()));
+    let up = Arc::new(std::sync::atomic::AtomicI64::new(5_000));
+    let (w, u) = (wall.clone(), up.clone());
+    let clock = br_core::crypto::unlock_password::steady_clock(
+        move || *w.lock().unwrap(),
+        move || u.load(std::sync::atomic::Ordering::SeqCst),
+    );
+    let pw = UnlockPassword::with_options(h.path(), clock, 1024, 1, 1);
+    pw.set("secret-1").unwrap();
+    for _ in 0..5 {
+        assert_eq!(PasswordCheck::Wrong, pw.verify(Some("nope")));
+    }
+    *wall.lock().unwrap() += ChronoDuration::days(2);
+    assert_eq!(30, pw.retry_after_seconds());
+    assert_eq!(PasswordCheck::Throttled, pw.verify(Some("secret-1")));
+    up.fetch_add(31_000, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(PasswordCheck::Ok, pw.verify(Some("secret-1")));
+}
+
+#[test]
 fn damaged_file_counts_as_not_set() {
     let _why = br_testwhy::why!("8b24383: missing or damaged keys/unlock.bin must report NotSet so password unlock falls back cleanly to Windows Hello (agents.md 3.4, 5)");
     let h = new_home();

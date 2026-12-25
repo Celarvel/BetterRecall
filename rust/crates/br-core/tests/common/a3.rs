@@ -396,6 +396,7 @@ impl FakeAgent {
                 excluded_visible: false,
                 bypass: None, bypass_programs: None,
                 gate_programs: false,
+                gate_program_ran: false,
                 network_folder: None,
             }),
             replays: Mutex::new(Vec::new()),

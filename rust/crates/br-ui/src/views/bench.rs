@@ -226,6 +226,12 @@ impl BenchView {
         self.running
     }
 
+    pub fn drop_prompts(&mut self, cx: &mut Context<Self>) {
+        if self.reembed_dialog.take().is_some() {
+            cx.notify();
+        }
+    }
+
     pub fn cancel_run(&mut self, cx: &mut Context<Self>) {
         if let Some(src) = self.run_cancel.as_ref() {
             src.cancel();

@@ -87,9 +87,14 @@ struct Bridge {
     missed: Arc<dyn Fn(&str) + Send + Sync>,
     public: PublicSink,
     shots: ShotHooks,
+    program_ran: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl GateHost for Bridge {
+    fn program_starts(&self) {
+        self.program_ran.store(true, std::sync::atomic::Ordering::Release);
+    }
+
     fn ipc(&self, rule: &str, line: &str, relock_ok: bool, outside: bool) -> Result<String, String> {
         let verb = line.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
         if let Some(why) = refused_verb(&verb) {
@@ -400,6 +405,8 @@ pub struct GateRuntime {
     public: PublicSink,
     shots: ShotHooks,
     inner: Mutex<Inner>,
+    // PRIVACY: a started program can outlive its rule and Recall Gate, so it counts for the no-network guarantee until BetterRecall ends.
+    program_ran: Arc<std::sync::atomic::AtomicBool>,
     // LOCK: held from reading the rules to saving them, and while the watcher compares the file; always taken before `inner`, never while `inner` is held.
     rules_file: Mutex<()>,
     // LOCK: held while an engine starts from the saved variables or stops and saves them, and while a delete clears them, so no engine brings deleted ones back; taken after `rules_file` and before `inner`.
@@ -414,6 +421,7 @@ impl GateRuntime {
             notify,
             public: Arc::new(Mutex::new(None)),
             shots,
+            program_ran: Arc::default(),
             inner: Mutex::new(Inner::default()),
             rules_file: Mutex::new(()),
             vars_gate: Mutex::new(()),
@@ -513,6 +521,7 @@ impl GateRuntime {
         let bridge = Arc::new(Bridge {
             core: self.core.clone(),
             notify: self.notify.clone(),
+            program_ran: self.program_ran.clone(),
             missed: Arc::new(move |_rule: &str| {
                 if let Some(rt) = me_missed.upgrade() {
                     rt.on_missed();
@@ -1200,6 +1209,10 @@ impl GateRuntime {
     pub fn runs_programs(&self) -> bool {
         let g = self.lock();
         g.enabled && g.rules.as_ref().is_some_and(RuleSet::runs_programs)
+    }
+
+    pub fn program_ran(&self) -> bool {
+        self.program_ran.load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub fn settings_changed(&self, s: &Settings) {

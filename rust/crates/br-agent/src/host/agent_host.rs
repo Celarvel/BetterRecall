@@ -456,6 +456,7 @@ pub struct AgentHost {
     privacy_guard_notice: Mutex<Option<(bool, Vec<String>)>>,
     bypass_notice_shown: AtomicBool,
     bypass_balloon: AtomicBool,
+    names_ignore_over: AtomicBool,
     setup_lowered: AtomicBool,
     last_tpm_health_check: Mutex<Option<DateTime<Utc>>>,
     os_integrity: Arc<OsIntegrityService>,
@@ -571,15 +572,37 @@ impl AgentHost {
         self.check_capture_stall_balloon();
         self.check_fallbacks();
         self.flush_held_notifications();
-        if self.can_notify() && self.gate_stays_on_due.swap(false, Ordering::AcqRel) {
-            self.notify(
-                Notification::RecallGate,
-                "Recall Gate stays on",
-                "Recall Gate is now off by default, but it stays on because you have saved rules. Rules can run programs and reach the internet. Turn it off in Settings > Recall Gate.",
-                None,
-            );
-        }
+        self.flush_gate_stays_on(&Self::fullscreen_now, &|title, body| {
+            self.show_balloon(title, body, balloon_click_page_for(Notification::RecallGate))
+        });
         self.flush_security_notice();
+    }
+
+    fn flush_gate_stays_on(&self, fullscreen: &dyn Fn() -> bool, show: &dyn Fn(&str, &str) -> bool) {
+        if !self.gate_stays_on_due.load(Ordering::Acquire) {
+            return;
+        }
+        let s = self.settings();
+        let kind = Notification::RecallGate;
+        let fullscreen = s.notifications.quiet_fullscreen && s.notifications.is_on(kind) && fullscreen();
+        let told = !s.gate.enabled
+            || match br_contracts::notifications::decide_for(&s.notifications, kind, fullscreen) {
+                NotifyDecision::Muted => true,
+                NotifyDecision::Held => false,
+                NotifyDecision::Show => show(
+                    "Recall Gate stays on",
+                    "Recall Gate is now off by default, but it stays on because you have saved rules. Rules can run programs and reach the internet. Turn it off in Settings > Recall Gate.",
+                ),
+            };
+        if told {
+            self.gate_stays_on_due.store(false, Ordering::Release);
+            let notice = DataPaths::gate_stays_on_notice(&self.opt.home);
+            if notice.exists()
+                && let Err(e) = std::fs::remove_file(&notice)
+            {
+                AgentLog::warn_err("Recall Gate notice not removed", &e.to_string());
+            }
+        }
     }
 
     fn can_notify(&self) -> bool {
@@ -934,6 +957,7 @@ impl AgentHost {
             privacy_guard_notice: Mutex::new(None),
             bypass_notice_shown: AtomicBool::new(false),
             bypass_balloon: AtomicBool::new(false),
+            names_ignore_over: AtomicBool::new(false),
             setup_lowered: AtomicBool::new(false),
             last_tpm_health_check: Mutex::new(None),
             os_integrity,
@@ -2006,12 +2030,16 @@ impl AgentHost {
             .filter(|&p| p != 0)
     }
 
+    fn is_side_window(&self, pid: u32) -> bool {
+        self.side_windows.holds(pid) || br_contracts::process_args::is_side_window(pid)
+    }
+
     pub(crate) fn memory_report_ui_pids(&self) -> Vec<u32> {
         let ui = *self.hello_owner.lock().unwrap_or_else(|e| e.into_inner());
         let owner = ui
             .filter(|&(h, p)| p > 0 && window_pid(h) == Some(p as u32))
             .map(|(_, p)| p as u32)
-            .filter(|&p| !self.side_windows.holds(p));
+            .filter(|&p| !self.is_side_window(p));
         let last = self.last_ui_pid.load(Ordering::Acquire);
         owner
             .or_else(|| (last != 0 && is_ui_process(last)).then_some(last))
@@ -2473,7 +2501,7 @@ impl AgentHost {
     }
 
     fn audio_pause(&self, now_ms: i64) -> (bool, bool) {
-        Self::audio_pause_state(&self.audio_paused_at, self.pause.continuous_paused(true), now_ms)
+        Self::audio_pause_state(&self.audio_paused_at, self.pause.transcripts_paused(), now_ms)
     }
 
     // PRIVACY: a pause or lock that lasts closes the microphone and loopback streams and rests the session meter; the meter wakes before any stream opens again.
@@ -2529,7 +2557,8 @@ impl AgentHost {
         let want_mic = s.audio.mic && s.capture.consented;
         let now = tick_count64();
         let (paused, close) = self.audio_pause(now);
-        self.sync_audio_pause(paused, close, now);
+        let hub_paused = self.pause.continuous_paused(true);
+        self.sync_audio_pause(hub_paused, close && hub_paused, now);
 
         let mut to_stop = Vec::new();
         let mut to_finish = Vec::new();
@@ -2572,7 +2601,7 @@ impl AgentHost {
                 name,
                 loopback,
                 Arc::new(move || me_s.upgrade().map(|h| h.settings()).unwrap_or_default()),
-                Arc::new(move || pause_c.continuous_paused(true)),
+                Arc::new(move || pause_c.transcripts_paused()),
                 Arc::new(move || g_c.audio_now()),
             )
         };
@@ -2634,10 +2663,12 @@ impl AgentHost {
 
     fn audio_needs_sync_now(&self, s: &Settings) -> bool {
         let (paused, close) = self.audio_pause(tick_count64());
+        let hub_paused = self.pause.continuous_paused(true);
         let suspended = self.loopback.suspended();
         let st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
         if paused {
-            return close && (!suspended || st.system_audio.is_some() || st.mic_audio.is_some());
+            return (suspended && !hub_paused)
+                || close && ((hub_paused && !suspended) || st.system_audio.is_some() || st.mic_audio.is_some());
         }
         if suspended {
             return true;
@@ -2864,7 +2895,7 @@ impl AgentHost {
                 store_open,
                 st.capture.consented,
             );
-        let audio_on = (st.audio.system || st.audio.mic) && !pause.continuous_paused(true);
+        let audio_on = (st.audio.system || st.audio.mic) && !pause.transcripts_paused();
         screens_off && replay_off && !audio_on
     }
 
@@ -3262,6 +3293,9 @@ impl AgentHost {
         if let Some(kf) = self.keyframes() {
             kf.set_budget(&s.budget);
         }
+        if hiding_turned_on(&old_stored.privacy, &stored.privacy) {
+            self.names_ignore_over.store(true, Ordering::Release);
+        }
         if old_stored.ocr.model != stored.ocr.model
             || old_stored.ocr.precision != stored.ocr.precision
             || old_stored.ocr.device != stored.ocr.device
@@ -3307,9 +3341,11 @@ impl AgentHost {
         }
     }
 
-    fn at_storage_floor(&self) -> bool {
-        self.pause.has("storage")
-            && self.storage.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|g| g.at_floor())
+    fn storage_floor_detail(&self) -> Option<&'static str> {
+        if !self.pause.has("storage") {
+            return None;
+        }
+        self.storage.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|g| g.floor_detail())
     }
 
     fn backup_tick(&self) {
@@ -3446,7 +3482,7 @@ impl AgentHost {
                 }
             }
             "replay" => self.save_replay_from_hotkey(),
-            "panic" => self.panic_off_loop(format!("Press {}", self.settings().hotkeys.panic)),
+            "panic" => self.panic_off_loop(format!("Press {}", self.settings().hotkeys.panic), false),
             "timeline" => {
                 UiLauncher::start(&self.opt.install_dir, &["--page", "timeline"]);
             }
@@ -3477,20 +3513,20 @@ impl AgentHost {
             });
     }
 
-    fn panic_off_loop(self: &Arc<Self>, again: String) {
-        let act = self.panic_press(again);
+    fn panic_off_loop(self: &Arc<Self>, again: String, tray: bool) {
+        let act = self.panic_press(again, tray);
         let _ = thread::Builder::new().name("BetterRecall.Panic".to_string()).spawn(act);
     }
 
     // PRIVACY: hotkey, tray and Danger zone share these presses: the first locks at once, only a second one within the window deletes.
-    fn panic_press(self: &Arc<Self>, again: String) -> impl FnOnce() + Send + 'static {
+    fn panic_press(self: &Arc<Self>, again: String, tray: bool) -> impl FnOnce() + Send + 'static {
         let minutes = self.settings().privacy.panic_purge_minutes.max(0);
         let now = Instant::now();
-        let action = self
-            .panic_presses
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .press(now, minutes);
+        let (action, window) = {
+            let mut p = self.panic_presses.lock().unwrap_or_else(|e| e.into_inner());
+            let action = if tray { p.press_in_tray(now, minutes) } else { p.press(now, minutes) };
+            (action, p.window())
+        };
         AgentLog::info(&format!("panic press: {action:?}"));
         let me = self.clone();
         move || match action {
@@ -3503,11 +3539,11 @@ impl AgentHost {
                 me.panic_lock();
                 let text = format!(
                     "BetterRecall is locked. {again} again within {} seconds to delete the last {minutes} min.",
-                    PanicPresses::WINDOW.as_secs()
+                    window.as_secs()
                 );
                 me.panic_notify(&text);
                 me.panic_tip(&format!("BetterRecall: locked. {again} again to delete the last {minutes} min."));
-                me.panic_arm_timeout(now);
+                me.panic_arm_timeout(now, window);
             }
             PressAction::Purge => {
                 me.panic_lock();
@@ -3531,8 +3567,8 @@ impl AgentHost {
     }
 
     fn panic_armed(&self) -> bool {
-        let armed = self.panic_presses.lock().unwrap_or_else(|e| e.into_inner()).armed_at();
-        armed.is_some_and(|at| at.elapsed() <= PanicPresses::WINDOW)
+        let p = self.panic_presses.lock().unwrap_or_else(|e| e.into_inner());
+        p.armed_at().is_some_and(|at| at.elapsed() <= p.window())
     }
 
     fn tray_panic_text(&self) -> String {
@@ -3544,12 +3580,12 @@ impl AgentHost {
         }
     }
 
-    fn panic_arm_timeout(self: &Arc<Self>, armed: Instant) {
+    fn panic_arm_timeout(self: &Arc<Self>, armed: Instant, window: Duration) {
         let me = self.clone();
         let _ = thread::Builder::new()
             .name("BetterRecall.PanicWindow".to_string())
             .spawn(move || {
-                thread::sleep(PanicPresses::WINDOW);
+                thread::sleep(window);
                 let expired = me
                     .panic_presses
                     .lock()
@@ -3563,7 +3599,12 @@ impl AgentHost {
     }
 
     fn panic_notify(&self, text: &str) {
-        self.notify(Notification::Panic, "BetterRecall", text, None);
+        let text = if self.core.settings().bypass_end_unsaved() {
+            format!("{text} Bypass permissions are off, but this could not be saved yet and may not last after a restart.")
+        } else {
+            text.to_string()
+        };
+        self.notify(Notification::Panic, "BetterRecall", &text, None);
     }
 
     fn panic_tip(&self, tip: &str) {
@@ -3780,7 +3821,7 @@ impl AgentHost {
             TrayCommand::PauseUntilResume => self.pause(None, "user"),
             TrayCommand::Resume => self.resume("user"),
             TrayCommand::SaveReplay => self.save_replay_from_hotkey(),
-            TrayCommand::Panic => self.panic_off_loop("Choose Panic".to_string()),
+            TrayCommand::Panic => self.panic_off_loop("Choose Panic".to_string(), true),
             TrayCommand::Settings => {
                 UiLauncher::start(&self.opt.install_dir, &["--settings"]);
             }
@@ -4471,7 +4512,13 @@ impl AgentHost {
             }
         })));
         *self.gate_rt.lock().unwrap_or_else(|e| e.into_inner()) = Some(rt.clone());
+        let notice = DataPaths::gate_stays_on_notice(&self.opt.home);
         if SettingsStore::gate_auto_enabled() {
+            self.gate_stays_on_due.store(true, Ordering::Release);
+            if let Err(e) = std::fs::write(&notice, b"") {
+                AgentLog::warn_err("Recall Gate notice not kept for the next start", &e.to_string());
+            }
+        } else if notice.exists() {
             self.gate_stays_on_due.store(true, Ordering::Release);
         }
         let mut guards = Vec::new();
@@ -4619,6 +4666,7 @@ impl AgentHost {
         }
         self.gate_tick(&s, store_open);
         self.bypass_tick();
+        self.names_ignore_tick();
         self.raise_status(false);
         let check_lock = self.connect_checks_left.load(Ordering::Acquire) != 0;
         if let Some(win) = self
@@ -4689,6 +4737,21 @@ impl AgentHost {
                 ),
                 Some(&format!("{PROGRAM_ASK_CLICK}{}", ask.id)),
             );
+        }
+    }
+
+    // PRIVACY: "Ignore" holds for one outage. It ends when the detector has worked or when hiding names or addresses is switched on again.
+    fn names_ignore_tick(&self) {
+        let worked = self.keyframes().is_some_and(|k| k.take_entities_worked());
+        if !self.names_ignore_over.swap(false, Ordering::AcqRel) && !worked {
+            return;
+        }
+        let Some(left) = br_contracts::notices::without(&self.settings().ui.notices_hidden, br_contracts::notices::NAMES_READABLE) else {
+            return;
+        };
+        if let Some(err) = self.core.settings().try_update(&serde_json::json!({ "ui": { "noticesHidden": left } })) {
+            AgentLog::warn(&format!("notice about readable names not reset, tried again: {err}"));
+            self.names_ignore_over.store(true, Ordering::Release);
         }
     }
 
@@ -4815,7 +4878,7 @@ impl AgentHost {
             "panic" => "Paused after panic: unlock to resume".to_string(),
             "fullscreen" => "Paused: fullscreen".to_string(),
             "bench" => "Paused: testing this PC".to_string(),
-            "storage" if self.at_storage_floor() => "Paused: drive nearly full".to_string(),
+            "storage" if self.storage_floor_detail().is_some() => "Paused: drive nearly full".to_string(),
             "storage" => "Paused: storage limit".to_string(),
             "mcp" => {
                 let by = self
@@ -5382,11 +5445,16 @@ impl AgentHost {
             } else if self.keyframes().is_some_and(|k| k.ocr_failing()) {
                 list.push(ocr_failure_warning_code(&s).to_string());
             }
-            if self.keyframes().is_some_and(|k| k.entities_missing()) {
+            if (s.privacy.redact_names || s.privacy.redact_addresses) && self.keyframes().is_some_and(|k| k.entities_missing()) {
                 list.push("ner-unavailable".to_string());
             }
         } else if ocr_off_warning(&s) {
             list.push("ocr-off".to_string());
+        }
+        match self.scheduler().map(|sc| sc.last_decision()).as_deref() {
+            Some("model-missing") => list.push(br_contracts::SEARCH_MODEL_MISSING.to_string()),
+            Some(br_contracts::FILTER_MODEL_MISSING) => list.push(br_contracts::FILTER_MODEL_MISSING.to_string()),
+            _ => {}
         }
         if self.core.keys().tpm_key_at_risk() {
             list.push("tpm-key-at-risk".to_string());
@@ -5394,7 +5462,7 @@ impl AgentHost {
         if self.core.keys().dpapi_fallback_notice() {
             list.push("key-protection-dpapi".to_string());
         }
-        if self.settings().ui.bypass_notice {
+        if self.settings().ui.bypass_notice && self.core.settings().bypass().active().is_empty() {
             list.push(br_core::ipc::command_processor::BYPASS_REPLACED.to_string());
         }
         if self.settings().security.os_integrity && self.os_integrity.critical_open() {
@@ -7385,10 +7453,8 @@ impl AgentControl for AgentHost {
                     "Paused by {}",
                     self.mcp_paused_by.lock().unwrap_or_else(|e| e.into_inner())
                 ))
-            } else if self.at_storage_floor() {
-                Some(br_contracts::StorageSettings::FLOOR_PAUSE_DETAIL.to_string())
             } else {
-                None
+                self.storage_floor_detail().map(str::to_string)
             },
             wrong_account: self.pause.has("keylost") && self.core.keys().wrong_account(),
             developer_mode_used: {
@@ -7420,6 +7486,7 @@ impl AgentControl for AgentHost {
             bypass: Some(self.core.settings().bypass().active()).filter(|b| !b.is_empty()),
             bypass_programs: Some(self.core.settings().bypass().programs()).filter(|b| !b.is_empty()),
             gate_programs: self.gate_rt().is_some_and(|g| g.runs_programs()),
+            gate_program_ran: self.gate_rt().is_some_and(|g| g.program_ran()),
             network_folder: network_folder_key(&s)
                 .or_else(|| self.core.backup().uses_network_folder().then_some("backup.folder"))
                 .map(str::to_string),
@@ -7581,7 +7648,7 @@ impl AgentControl for AgentHost {
     }
 
     fn note_ui_pid(&self, pid: i32) {
-        if pid > 0 && !self.side_windows.holds(pid as u32) {
+        if pid > 0 && !self.is_side_window(pid as u32) {
             self.last_ui_pid.store(pid as u32, Ordering::Release);
         }
     }
@@ -7593,7 +7660,7 @@ impl AgentControl for AgentHost {
         if pid == 0
             || self.ui_tether.tracked() == pid
             || self.quit_requested_at.load(Ordering::Acquire) != 0
-            || self.side_windows.holds(pid)
+            || self.is_side_window(pid)
             || !is_ui_process(pid)
         {
             return;
@@ -8080,7 +8147,7 @@ impl AgentControl for AgentHost {
     fn panic(&self) {
         let me = self.weak_self.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
         match me {
-            Some(me) => me.panic_press("Choose Panic".to_string())(),
+            Some(me) => me.panic_press("Choose Panic".to_string(), false)(),
             None => self.panic_lock(),
         }
     }
@@ -8372,7 +8439,7 @@ impl AgentControl for AgentHost {
                 return;
             }
             if target.eq_ignore_ascii_case("needed") {
-                for id in &needed_ids {
+                for id in needed_ids.iter().filter(|id| !crate::host::models::put_off(&needed_list, id)) {
                     let files: Vec<String> = needed_list
                         .components
                         .get(id)
@@ -8389,7 +8456,9 @@ impl AgentControl for AgentHost {
             } else if catalog.component(target).is_some() {
                 sel.include(&catalog, target, None);
             }
-            if !target.eq_ignore_ascii_case("needed") {
+            if !target.eq_ignore_ascii_case("needed")
+                || needed_ids.iter().any(|id| crate::host::models::put_off(&needed_list, id))
+            {
                 self.keep_measured_files(sel, &models_dir, &catalog, &live_settings);
             }
         })
@@ -8836,6 +8905,10 @@ fn security_update_text(version: &str, bytes: u64, done: bool) -> String {
         "BetterRecall {version} ({} MB) {what} on a metered connection, because the key that signed the installed version has been withdrawn.",
         bytes.div_ceil(1_000_000)
     )
+}
+
+fn hiding_turned_on(old: &br_contracts::PrivacySettings, new: &br_contracts::PrivacySettings) -> bool {
+    (new.redact_names && !old.redact_names) || (new.redact_addresses && !old.redact_addresses)
 }
 
 const BYPASS_NOTICE_TEXT: &str = "Bypass permissions now has one switch for each feature, a time limit, and covers more questions. Turn it on again if you still want it.";
@@ -9546,12 +9619,14 @@ mod tray_text_tests {
         let heard = Arc::new(Mutex::new(Vec::new()));
         let told = heard.clone();
         let _listener = host.on_status_changed(Arc::new(move |s: &AgentStatus| told.lock().unwrap().push(s.pause_detail.clone())));
-        for (min_free_gb, detail, line) in [
-            (0, Some("drive-nearly-full"), "Paused: drive nearly full"),
-            (1, None, "Paused: storage limit"),
+        for (min_free_gb, overwrite, detail, line) in [
+            (0, true, Some("drive-nearly-full"), "Paused: drive nearly full"),
+            (1, true, Some("drive-nearly-full-overwrite"), "Paused: drive nearly full"),
+            (1, false, None, "Paused: storage limit"),
         ] {
             let mut s = Settings::default();
             s.storage.min_free_gb = min_free_gb;
+            s.storage.overwrite = overwrite;
             let guard = Arc::new(StorageGuard::new(|| Some(Arc::new(NoStore) as Arc<dyn StorageStore>), move || s.clone(), || Some(0)));
             assert!(guard.check().pause);
             *host.storage.lock().unwrap() = Some(guard);
@@ -9561,6 +9636,30 @@ mod tray_text_tests {
             assert_eq!(Some(&detail.map(str::to_string)), heard.lock().unwrap().last(), "the window hears of the new reason");
         }
         host.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn ignore_of_readable_names_ends_when_hiding_is_switched_on_again_d36() {
+        let _why = br_testwhy::why!("D-36 (0.8.0) verified 2026-12-25: Ignore on the banner about readable names stays over ticks and other settings, and ends when hiding names or addresses is switched on again; other hidden notices stay hidden");
+        let base = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let home = base.join(format!("names-ignore-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let core = CoreHost::create_with_hello_probe(
+            br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() },
+            false,
+        );
+        let host = AgentHost::new(core, AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false });
+        let set = |patch: serde_json::Value| {
+            assert_eq!(None, host.core.settings().try_update(&patch));
+            host.on_settings_changed(host.core.settings().current());
+            host.names_ignore_tick();
+            host.core.settings().current().ui.notices_hidden
+        };
+        assert_eq!("a,namesReadable", set(serde_json::json!({"ui": {"noticesHidden": "a,namesReadable"}})));
+        assert_eq!("a,namesReadable", set(serde_json::json!({"privacy": {"redactNames": false}})));
+        assert_eq!("a", set(serde_json::json!({"privacy": {"redactNames": true}})));
+        drop(host);
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -9618,6 +9717,44 @@ mod tray_text_tests {
         AgentControl::panic(&*host);
         assert!(host.gate.is_user_locked() && host.pause.has("panic"));
         assert_eq!(0, host.owed_purges.lock().unwrap().len(), "no second delete");
+        host.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_recall_gate_note_is_kept_until_it_was_shown_b11() {
+        let _why = br_testwhy::why!("B11 rest: the one-time note that Recall Gate stays on was lost when BetterRecall stopped before it, or when a full-screen app held it; it is due, also at the next start, until it was handed to Windows");
+        let base = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let home = base.join(format!("gate-note-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let core = CoreHost::create_with_hello_probe(
+            br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() },
+            false,
+        );
+        assert_eq!(None, core.settings().try_update(&serde_json::json!({"gate": {"enabled": true}, "notifications": {"quietFullscreen": true}})));
+        let host = AgentHost::new(
+            core,
+            AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false },
+        );
+        let notice = DataPaths::gate_stays_on_notice(&home);
+        std::fs::write(&notice, b"").unwrap();
+        host.gate_stays_on_due.store(true, Ordering::Release);
+        let shown = std::cell::Cell::new(0);
+        let show = |ok: bool| {
+            let shown = &shown;
+            move |_: &str, _: &str| {
+                shown.set(shown.get() + 1);
+                ok
+            }
+        };
+        host.flush_gate_stays_on(&|| true, &show(true));
+        assert!(notice.exists() && shown.get() == 0, "a full-screen app is open");
+        host.flush_gate_stays_on(&|| false, &show(false));
+        assert!(notice.exists() && shown.get() == 1, "no tray icon yet");
+        host.flush_gate_stays_on(&|| false, &show(true));
+        assert!(!notice.exists() && shown.get() == 2);
+        host.flush_gate_stays_on(&|| false, &show(true));
+        assert_eq!(2, shown.get(), "once");
         host.shutdown();
         let _ = std::fs::remove_dir_all(&home);
     }

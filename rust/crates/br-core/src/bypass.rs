@@ -222,6 +222,11 @@ impl Bypass {
         self.lock().unsaved_ends.clone()
     }
 
+    pub(crate) fn ends_only_in_memory(&self) -> bool {
+        let st = self.lock();
+        !st.unsaved_ends.is_empty() && !st.ends_wait_in_file
+    }
+
     // LOCK: the state lock is not held while the history or the file is written.
     pub(crate) fn save_ends(&self, home: &Path, db: Option<&EncryptedStore>) -> Saved {
         let ends = {

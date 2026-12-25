@@ -512,10 +512,15 @@ fn show_hwnd_as(hwnd: HWND, maximize: bool) {
 }
 
 const UI_KEY: windows::core::PCWSTR = windows::core::w!("Software\\BetterRecall\\UI");
+const TEST_UI_KEY: windows::core::PCWSTR = windows::core::w!("Software\\BetterRecallTests\\UI");
 const MAIN_MAXIMIZED: windows::core::PCWSTR = windows::core::w!("MainMaximized");
 const EDITOR_MAXIMIZED: windows::core::PCWSTR = windows::core::w!("EditorMaximized");
 static MAIN_MAXIMIZED_LAST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
 static EDITOR_MAXIMIZED_LAST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+
+fn ui_key(home: &std::path::Path) -> windows::core::PCWSTR {
+    if br_contracts::DataPaths::is_default_home(home) { UI_KEY } else { TEST_UI_KEY }
+}
 
 fn main_maximized_saved() -> bool {
     maximized_saved(MAIN_MAXIMIZED, &MAIN_MAXIMIZED_LAST)
@@ -533,7 +538,7 @@ fn maximized_saved(name: windows::core::PCWSTR, last: &std::sync::atomic::Atomic
     let r = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            UI_KEY,
+            ui_key(&br_contracts::DataPaths::home()),
             name,
             RRF_RT_REG_DWORD,
             None,
@@ -573,7 +578,7 @@ fn note_maximized(hwnd: HWND, name: windows::core::PCWSTR, last: &std::sync::ato
     let _ = unsafe {
         RegSetKeyValueW(
             HKEY_CURRENT_USER,
-            UI_KEY,
+            ui_key(&br_contracts::DataPaths::home()),
             name,
             REG_DWORD.0,
             Some(data.as_ptr() as *const c_void),
@@ -1009,6 +1014,16 @@ pub fn working_set_mb() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_test_install_keeps_its_own_window_state() {
+        let _why = br_testwhy::why!("0.8.0 round 5: a test install read and wrote MainMaximized of the real installation; every other data folder uses the key of the tests");
+        let real = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("BetterRecall");
+        // SAFETY: ui_key returns static NUL-terminated UTF-16 literals.
+        let key = |home: &std::path::Path| unsafe { ui_key(home).to_string().unwrap() };
+        assert_eq!(r"Software\BetterRecall\UI", key(&real));
+        assert_eq!(r"Software\BetterRecallTests\UI", key(&std::env::temp_dir().join("br-test-install")));
+    }
 
     #[test]
     fn first_existing_dir_skips_missing_and_empty() {

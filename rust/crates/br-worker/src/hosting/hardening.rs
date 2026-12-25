@@ -32,6 +32,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{BOOL, PCWSTR, PWSTR};
 
+use br_contracts::ActiveFallback;
+
 use crate::hosting::Log;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -103,6 +105,7 @@ impl ProcessHardening {
                 Ordering::Release,
             );
         }
+        *ALERTS.lock().unwrap_or_else(|e| e.into_inner()) = alerts_of(&r.failed);
         Log::info(&format!(
             "hardening applied=[{}] failed=[{}]",
             r.applied.join(","),
@@ -110,6 +113,31 @@ impl ProcessHardening {
         ));
         r
     }
+}
+
+static ALERTS: Mutex<Vec<ActiveFallback>> = Mutex::new(Vec::new());
+
+// PRIVACY: the agent and the window show these, like the same steps of the agent.
+pub fn failed_protections() -> Vec<ActiveFallback> {
+    ALERTS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn alerts_of(failed: &[String]) -> Vec<ActiveFallback> {
+    [
+        ("process-dacl", "isolation-process-dacl", "process memory is not locked down"),
+        ("wer-excluded", "isolation-wer", "crash reports are not opted out"),
+    ]
+    .into_iter()
+    .filter(|(step, ..)| failed.iter().any(|f| f.split(':').next() == Some(step)))
+    .map(|(_, component, what)| ActiveFallback {
+        id: format!("worker-{component}"),
+        component: component.to_string(),
+        fallback: what.to_string(),
+        device: None,
+        failures: 1,
+        since_unix_ms: chrono::Utc::now().timestamp_millis(),
+    })
+    .collect()
 }
 
 fn step<F>(r: &mut HardeningReport, name: &str, f: F)
@@ -373,6 +401,17 @@ fn win32_code_from_error(e: windows::core::Error) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_protections_of_the_worker_are_alerts() {
+        let _why = br_testwhy::why!("0.8.0 round 5: a protection step that failed in the worker was only in its log; the steps that the agent warns about are in the worker's list too");
+        let of = |failed: &[&str]| {
+            let failed: Vec<String> = failed.iter().map(|f| f.to_string()).collect();
+            alerts_of(&failed).into_iter().map(|a| a.component).collect::<Vec<_>>()
+        };
+        assert!(of(&["ecoqos:5", "idle:5"]).is_empty());
+        assert_eq!(vec!["isolation-process-dacl", "isolation-wer"], of(&["wer-excluded:5", "process-dacl:87"]));
+    }
 
     #[test]
     fn hardening_priority_follows_setting() {

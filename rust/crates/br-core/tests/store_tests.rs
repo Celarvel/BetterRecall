@@ -2651,3 +2651,23 @@ fn screens_saved_without_text_and_mark_count_as_never_read_g5() {
     };
     assert_eq!((true, false), (redact(&bare), redact(&read)));
 }
+
+#[test]
+fn day_counts_match_what_the_timeline_lists() {
+    let _why = br_testwhy::why!("0.8.0 calendar rings: each day counts exactly the captures the Timeline lists for it, with day borders that are not UTC midnight");
+    let t = TempStore::new();
+    let start = chrono::DateTime::parse_from_rfc3339("2026-12-01T00:00:00+05:30").unwrap().with_timezone(&Utc);
+    let starts: Vec<_> = (0..4).map(|d| start + ChronoDuration::days(d)).collect();
+    let ms = ChronoDuration::milliseconds(1);
+    for (i, ts) in [start - ms, start, starts[1] - ms, starts[1], starts[1] + ChronoDuration::minutes(7), starts[3]].into_iter().enumerate() {
+        let id = t.store().add_screen_capture(&screen(ts, "a.exe", &format!("Capture {i}"), true)).expect("add");
+        t.store().set_embedding(&id, &vec_seeded(3), &vec_info()).expect("embed");
+    }
+    let counts = t.store().timeline_counts(&starts).expect("counts");
+    let listed: Vec<i64> = starts
+        .windows(2)
+        .map(|d| t.store().timeline(d[0], d[1], 100).expect("timeline").len() as i64)
+        .collect();
+    assert_eq!(counts, listed);
+    assert_eq!(counts, [2, 2, 0]);
+}

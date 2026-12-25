@@ -58,6 +58,9 @@ impl AgentErrors {
     pub const EARLIER_RECOVERY_CODE: &'static str = CommandProcessor::ERR_EARLIER_RECOVERY_CODE;
     pub const KEY_FILE_WRITE: &'static str = CommandProcessor::ERR_KEY_FILE_WRITE;
     pub const RECOVERY_BUSY: &'static str = CommandProcessor::ERR_RECOVERY_BUSY;
+    pub const REPLAY_DRIVE_FULL: &'static str = CommandProcessor::ERR_REPLAY_DRIVE_FULL;
+    pub const SETTINGS_WRITE: &'static str = br_core::SettingsStore::ERR_WRITE;
+    pub const SETTINGS_WRITE_FULL: &'static str = br_core::SettingsStore::ERR_WRITE_FULL;
     pub const DRIVE_FULL: &'static str = CommandProcessor::ERR_DRIVE_FULL;
     pub const PURGED_DURING: &'static str = CommandProcessor::ERR_PURGED_DURING;
     pub const SETTINGS_UNREADABLE: &'static str = br_core::SettingsStore::ERR_UNREADABLE;
@@ -243,6 +246,15 @@ pub fn friendly_server_error(error: Option<&str>) -> String {
         Some(AgentErrors::KEY_FILE_WRITE) => tr("The key file could not be written.").to_string(),
         Some(AgentErrors::RECOVERY_BUSY) => {
             tr("A file of your history is in use. Try again.").to_string()
+        }
+        Some(AgentErrors::REPLAY_DRIVE_FULL) => {
+            tr("The drive is full, so the replay was not saved. Free up some space, then try again.").to_string()
+        }
+        Some(AgentErrors::SETTINGS_WRITE) => {
+            tr("The change was not saved because the settings file could not be written.").to_string()
+        }
+        Some(AgentErrors::SETTINGS_WRITE_FULL) => {
+            tr("The change was not saved because the drive is full. Free up some space, then try again.").to_string()
         }
         Some(AgentErrors::DRIVE_FULL) => {
             tr("The drive you are exporting to is full. Nothing was exported.").to_string()
@@ -496,6 +508,7 @@ pub trait AgentApi: Send + Sync {
         Ok(None)
     }
 
+    fn timeline_days(&self, starts: &[DateTime<Utc>]) -> Result<Vec<i64>, AgentError>;
     fn timeline(
         &self,
         from: DateTime<Utc>,

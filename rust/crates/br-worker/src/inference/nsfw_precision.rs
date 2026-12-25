@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Precision selection and `cache\nsfw.json` cache for Celarvel NSFW Filter 1.0 (X1c).
+//! Precision selection and `cache\nsfw.json` cache for the Celarvel NSFW Filter (X1c).
 
 use std::path::Path;
 
