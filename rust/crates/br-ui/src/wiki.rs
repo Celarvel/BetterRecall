@@ -12,7 +12,7 @@ use crate::fluent::controls::FluentHyperlinkButton;
 use crate::i18n::tr;
 use crate::views::settings_schema::{self, SettingsRoute};
 
-pub use br_wiki::{WikiHit, WikiPage, page, page_of_nav, page_of_settings, pages, target};
+pub use br_wiki::{WikiHit, WikiPage, page, page_of_nav, page_of_settings, target};
 
 pub fn search(query: &str, max: usize) -> Vec<WikiHit> {
     if query.trim().is_empty() {
