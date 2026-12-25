@@ -14,6 +14,7 @@ async-channel = "2"
 br-contracts = { path = "../br-contracts" }
 br-core = { path = "../br-core" }
 br-mcp-clients = { path = "../br-mcp-clients" }
+br-wiki = { path = "../br-wiki" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 gpui = { package = "gpui-ce", version = "=0.3.0" }
 gpui_component = { package = "gpui_ce_components", version = "=0.3.0", features = ["tree-sitter-toml"] }

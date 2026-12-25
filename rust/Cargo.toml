@@ -16,6 +16,7 @@ members = [
     "crates/br-ui",
     "crates/br-conformance",
     "crates/br-testwhy",
+    "crates/br-wiki",
 ]
 # Patched third-party crates (see each folder's PATCHES.md); not workspace members.
 exclude = ["vendor/gpui-ce", "vendor/gpui_ce_windows"]

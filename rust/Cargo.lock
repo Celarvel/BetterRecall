@@ -933,6 +933,7 @@ dependencies = [
  "br-core",
  "br-mcp-clients",
  "br-testwhy",
+ "br-wiki",
  "chrono",
  "gpui-ce",
  "gpui_ce_components",
@@ -948,6 +949,13 @@ dependencies = [
  "toml_edit 0.23.10+spec-1.0.0",
  "unicode-normalization",
  "windows 0.62.2",
+]
+
+[[package]]
+name = "br-wiki"
+version = "0.8.0-beta"
+dependencies = [
+ "br-testwhy",
 ]
 
 [[package]]

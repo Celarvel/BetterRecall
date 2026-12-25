@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-# User guide (docs/wiki): one Markdown file per page, built into the app by br-ui/build.rs and usable for a website.
+# User guide (docs/wiki): one Markdown file per page, built into the app and the command line by br-wiki/build.rs and usable
+# for a website. How to write a page: docs/wiki-writing.md. `check` and `text` need cargo: the ASCII text comes from br-wiki.
 #   python -I -X utf8 Scripts/wiki.py check        -> every setting, settings page and app page is covered, links work, README.md is current
 #   python -I -X utf8 Scripts/wiki.py write        -> writes the contents list docs/wiki/README.md
+#   python -I -X utf8 Scripts/wiki.py text PAGE    -> the page as `betterrecall wiki PAGE` shows it
 #   python -I -X utf8 Scripts/wiki.py index [OUT]  -> page, title, group, summary, headings, settings and app pages as JSON
 
 import json
 import os
 import re
+import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -14,6 +17,15 @@ WIKI = os.path.join(ROOT, "docs", "wiki")
 UI = os.path.join(ROOT, "rust", "crates", "br-ui", "src")
 FIELDS = {"title", "group", "order", "summary", "pages", "settings", "keys", "related", "source", "draft"}
 LISTS = ("pages", "settings", "keys", "related")
+NOT_ALLOWED = (
+    (r"^#{4,} ", "headings go down to ### only"),
+    (r"!\[[^\]]*\]\(", "pictures have no form on the command line"),
+    (r"</?[a-zA-Z!][^>]*>", "no HTML; put <placeholders> in `code`"),
+    (r"^\s*[*+] ", "list items start with '- '"),
+    (r"\*\*\*|__|~~", "only **bold**, *slanted* and `code`"),
+    (r"^(-{3,}|\*{3,}|={3,})$", "no lines between parts and no underlined headings"),
+    (r"^\[[^\]]+\]:", "links are written in place: [text](page.md)"),
+)
 
 
 def read(*parts):
@@ -55,6 +67,8 @@ def load():
         page["draft"] = page.get("draft") == "true"
         prose = re.sub(r"^```.*?^```", "", page["body"], flags=re.S | re.M)
         page["headings"] = re.findall(r"^## (.+)$", prose, re.M)
+        page["anchors"] = re.findall(r"^###? (.+)$", prose, re.M)
+        page["prose"] = prose
         page["links"] = re.findall(r"\]\(([^)\s]+)\)", prose)
         pages.append(page)
     pages.sort(key=lambda p: int(p["order"]))
@@ -118,6 +132,44 @@ def readme(pages):
     return "\n".join(out) + "\n"
 
 
+def ascii_text(*page):
+    """The text of the command line, from the same code as betterrecall.exe."""
+    cmd = ["cargo", "run", "-q", "-p", "br-wiki", "--example", "wiki_text", "--", *page]
+    try:
+        run = subprocess.run(cmd, cwd=os.path.join(ROOT, "rust"), capture_output=True, encoding="utf-8", errors="replace")
+    except OSError as e:
+        sys.exit(f"cargo did not start ({e}): the command line text of the user guide needs it")
+    if run.returncode:
+        sys.exit(run.stderr.strip() or "br-wiki failed")
+    return run.stdout
+
+
+def check_markdown(p, bad):
+    prose = re.sub(r"`[^`\n]*`", "`x`", p["prose"])
+    for rule, why in NOT_ALLOWED:
+        for m in re.finditer(rule, prose, re.M):
+            bad.append(f"{p['id']}.md: {m[0].strip()!r}: {why} (docs/wiki-writing.md)")
+
+
+def check_ascii(shown, bad):
+    parts = re.split(r"^@@ (\S+)\n", ascii_text(), flags=re.M)
+    texts = dict(zip(parts[1::2], parts[2::2]))
+    titles = {p["id"]: p["title"] for p in shown}
+    for p in shown:
+        text = texts.get(p["id"])
+        if text is None:
+            bad.append(f"{p['id']}.md: the command line has no such page")
+            continue
+        source = "".join([p["title"], p["summary"], p["body"], *(titles.get(r, "") for r in p["related"])])
+        if not text.isascii() or text.count("?") > source.count("?"):
+            odd = sorted({c for c in source if not c.isascii()})
+            bad.append(f"{p['id']}.md: a character has no ASCII form, one of {' '.join(odd)}: use another or add it to FOLDS in br-wiki/src/ascii.rs")
+        for line in text.split("\n"):
+            left = re.search(r"\*\*|`|\]\(|^#+ |^\|", line)
+            if left and not line.startswith("    "):
+                bad.append(f"{p['id']}.md: Markdown is left on the command line: {line.strip()!r}")
+
+
 def check(pages, bad):
     keys, groups, nav = app()
     shown = [p for p in pages if not p["draft"]]
@@ -150,9 +202,12 @@ def check(pages, bad):
                 bad.append(f"{p['id']}.md: the link {link} leads to no page")
             elif to is not p and to["id"] not in p["related"]:
                 bad.append(f"{p['id']}.md: add {to['id']} to 'related:': links in the text need the mouse, 'See also' works with the keyboard")
-            if to and part and part not in map(anchor, to["headings"]):
+            if to and part and part not in map(anchor, to["anchors"]):
                 bad.append(f"{p['id']}.md: the link {link} leads to no heading")
         bad += [f"{p['id']}.md: related page {r!r} does not exist" for r in p["related"] if r not in {q["id"] for q in pages}]
+    for p in shown:
+        check_markdown(p, bad)
+    check_ascii(shown, bad)
     path = os.path.join(WIKI, "README.md")
     if not os.path.exists(path) or read(path) != readme(pages):
         bad.append("docs/wiki/README.md is not current: run python Scripts/wiki.py write")
@@ -177,6 +232,8 @@ if __name__ == "__main__":
     elif cmd == "write":
         with open(os.path.join(WIKI, "README.md"), "w", encoding="utf-8", newline="\n") as f:
             f.write(readme(found))
+    elif cmd == "text" and len(sys.argv) == 3:
+        sys.stdout.write(ascii_text(sys.argv[2]))
     elif cmd == "index":
         text = json.dumps(index(found), ensure_ascii=False, indent=1)
         if len(sys.argv) > 2:
@@ -185,4 +242,4 @@ if __name__ == "__main__":
         else:
             print(text)
     else:
-        sys.exit("check | write | index [OUT]")
+        sys.exit("check | write | text PAGE | index [OUT]")
