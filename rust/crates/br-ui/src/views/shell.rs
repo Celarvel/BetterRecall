@@ -172,6 +172,7 @@ pub struct MainShell {
     gate_main: Entity<crate::views::gate_main::GateMainView>,
     onboarding_view: Entity<OnboardingView>,
     whats_new_checked: bool,
+    release_window_due: bool,
     donate_open: bool,
     dev_machine_flag: Arc<dyn crate::platform::dev_mode::DevModeMachineFlag>,
     donate_hide: bool,
@@ -651,6 +652,7 @@ impl MainShell {
             gate_main,
             onboarding_view,
             whats_new_checked: false,
+            release_window_due: false,
             donate_open: false,
             dev_machine_flag,
             donate_hide: false,
@@ -1230,9 +1232,9 @@ impl MainShell {
         cx.notify();
     }
 
-    fn open_whats_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.navigate(Page::Settings, Some("about".to_string()), window, cx);
-        self.about_view.update(cx, |v, cx| v.show_whats_new(cx));
+    fn open_whats_new(&mut self, cx: &mut Context<Self>) {
+        self.release_window_due = false;
+        crate::views::whats_new::open(self.agent.clone(), cx);
     }
 
     fn run_home_call(&mut self, call: HomeAgentCall, window: &mut Window, cx: &mut Context<Self>) {
@@ -1290,6 +1292,8 @@ impl MainShell {
             return;
         }
         self.whats_new_checked = true;
+        self.release_window_due =
+            crate::views::whats_new::due(&s.ui.whats_new_seen, &s.ui.onboarded, env!("CARGO_PKG_VERSION"));
         if let Some(mode) =
             crate::views::onboarding::start_mode(&s.ui.onboarded, env!("CARGO_PKG_VERSION"))
         {
@@ -1297,6 +1301,40 @@ impl MainShell {
         } else {
             self.maybe_show_donate(false, window, cx);
         }
+    }
+
+    fn maybe_open_release_window(&mut self, window: &Window, cx: &mut Context<Self>) {
+        use crate::fluent::controls::{modal_shown, question_shown};
+        if !self.release_window_due
+            || self.donate_open
+            || !window.is_window_active()
+            || modal_shown(window)
+            || question_shown(window)
+        {
+            return;
+        }
+        let locked = self.agent.status().locked;
+        let gate = DonateGate {
+            onboarding: self.show_intro_wizard,
+            locked,
+            unlock_shown: self.is_show_unlock(locked),
+            recovery_open: self.recovery_open,
+            reset_confirm_open: self.reset_confirm_open,
+            border_dialog_open: self.border_dialog.is_some(),
+            bench_running: self.bench_running(cx),
+        };
+        if !donate_prompt_allowed(gate) {
+            return;
+        }
+        self.release_window_due = false;
+        let agent = self.agent.clone();
+        cx.background_spawn(async move {
+            if let Err(e) = agent.set_string_setting(crate::views::whats_new::SEEN_KEY, env!("CARGO_PKG_VERSION").to_string()) {
+                br_core::Log::warn(&format!("what's new window: not noted as shown | {}", e.message));
+            }
+        })
+        .detach();
+        crate::views::whats_new::open(self.agent.clone(), cx);
     }
 
     fn is_show_unlock(&self, locked: bool) -> bool {
@@ -1883,6 +1921,9 @@ impl Render for MainShell {
         if had_modal || has_question || opened {
             window.rerender_retained_views();
         }
+        if self.release_window_due {
+            cx.defer_in(window, |this, window, cx| this.maybe_open_release_window(window, cx));
+        }
         if !window.is_window_hovered() {
             crate::platform::schedule_hover_check(window, cx);
         }
@@ -2099,9 +2140,9 @@ impl Render for MainShell {
                                 this.open_donate(false, window, cx);
                             });
                         }),
-                        on_whats_new: Rc::new(move |window, cx| {
+                        on_whats_new: Rc::new(move |_, cx| {
                             let _ = entity_news.update(cx, |this, cx| {
-                                this.open_whats_new(window, cx);
+                                this.open_whats_new(cx);
                             });
                         }),
                     };
