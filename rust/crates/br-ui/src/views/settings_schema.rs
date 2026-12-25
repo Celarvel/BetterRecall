@@ -522,6 +522,10 @@ fn has_word(text: &str, query: &str) -> bool {
     text.match_indices(query).any(|(at, _)| no_spaces || !text[..at].ends_with(char::is_alphanumeric))
 }
 
+pub fn is_whole_word(text: &str, word: &str) -> bool {
+    text.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| w == word)
+}
+
 fn search_score(query: &str, page: bool, labels: &[&str], extra: &[&str]) -> u8 {
     let name = |l: &&str| {
         let l = l.to_lowercase();
@@ -550,6 +554,15 @@ fn search_score(query: &str, page: bool, labels: &[&str], extra: &[&str]) -> u8 
 
 pub fn search_settings(query: &str, max: usize) -> Vec<SearchHit> {
     search_settings_in(query, max, &|en| tr(en))
+}
+
+pub fn search_whole_word(word: &str) -> Vec<SearchHit> {
+    let word = word.to_lowercase();
+    let targets = search_targets();
+    let named = |hit: &SearchHit| {
+        targets.iter().any(|t| t.route == hit.route && [tr(t.label), tr(t.words)].iter().any(|text| is_whole_word(text, &word)))
+    };
+    search_settings(&word, usize::MAX).into_iter().filter(named).collect()
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -651,7 +664,7 @@ pub fn state_text(route: SettingsRoute, saved: &Settings, in_force: impl Fn(&str
     }
 }
 
-fn search_settings_in(
+pub(crate) fn search_settings_in(
     query: &str,
     max: usize,
     tr: &dyn Fn(&'static str) -> &'static str,

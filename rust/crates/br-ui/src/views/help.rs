@@ -32,6 +32,7 @@ use crate::fluent::tokens::{FluentTheme, FillStyle as _};
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
 use crate::i18n::{tr, trf, trn};
 use crate::links;
+use crate::short_search::{self, ShortHint};
 use crate::meaning::{FEEDBACK_PAGE, feedback_line, MAX_NEAR, MeaningBox, Target, search_icon};
 use crate::mock::AgentApi;
 use crate::motion::{self, Tween};
@@ -103,6 +104,7 @@ pub struct HelpView {
     controls: Vec<(&'static str, gpui::AnyView)>,
     status_message: Option<(bool, String)>,
     query: Entity<InputState>,
+    hint: Entity<ShortHint>,
     hits: Vec<WikiHit>,
     near: Vec<WikiHit>,
     loose: Vec<WikiHit>,
@@ -244,7 +246,8 @@ impl HelpView {
             let busy = this.over.is_some() || this.top() > 0.0 || on_card;
             this.join_near_hits(busy, cx);
         });
-        let subs = vec![near, cx.subscribe_in(&query, window, |this, _, ev: &InputEvent, window, cx| match ev {
+        let hint = ShortHint::new(&query, |text| short_search::typed(text).guide().is_none(), window, cx);
+        let subs = vec![near, cx.observe(&hint, |_, _, cx| cx.notify()), cx.subscribe_in(&query, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => this.typed(cx),
             InputEvent::Focus => this.meaning.update(cx, |m, cx| m.check(cx)),
             InputEvent::PressEnter { .. } => {
@@ -264,6 +267,7 @@ impl HelpView {
             controls: Vec::new(),
             status_message: None,
             query,
+            hint,
             hits: Vec::new(),
             near: Vec::new(),
             loose: Vec::new(),
@@ -315,7 +319,7 @@ impl HelpView {
         self.typed(cx);
         match wiki::target(&param) {
             Some((page, section)) => self.go(Place::Page(page), section, cx),
-            None if !self.searching(cx) => self.go(Place::Contents, 0, cx),
+            None if !matches!(self.place, Place::Results) => self.go(Place::Contents, 0, cx),
             None => {}
         }
         self.back.clear();
@@ -359,11 +363,12 @@ impl HelpView {
     }
 
     fn typed(&mut self, cx: &mut Context<Self>) {
-        let query = self.query.read(cx).value().to_string();
+        let typed = short_search::typed(&self.query.read(cx).value());
         self.near.clear();
-        self.meaning.update(cx, |m, cx| m.typed(&query, cx));
-        let on = !query.trim().is_empty();
-        let found = wiki::search(&query);
+        self.meaning.update(cx, |m, cx| m.typed(typed.for_meaning(), cx));
+        let found = typed.guide();
+        let on = found.is_some();
+        let found = found.unwrap_or_default();
         (self.hits, self.loose) = (found.hits, found.loose);
         (self.loose_shown, self.near_last, self.over) = (false, false, None);
         self.tree.filter(on);
@@ -380,6 +385,9 @@ impl HelpView {
             self.place = place;
             self.scroll_to(Spot::Top(top));
             self.reveal = true;
+        }
+        if !on {
+            self.back.retain(|(place, _)| !matches!(place, Place::Results));
         }
         cx.notify();
     }
@@ -659,7 +667,8 @@ impl HelpView {
                         .pr(px(7.0))
                         .when(self.searching(cx), |d| d.pl(px(28.0)))
                         .child(search_icon("help-search-icon", self.meaning.read(cx).ready(), FluentTheme::of(cx).text_secondary)),
-                ),
+                )
+                .children(self.hint.read(cx).render(61.0, window, cx)),
             )
             .when(self.searching(cx), |d| {
                 d.child(

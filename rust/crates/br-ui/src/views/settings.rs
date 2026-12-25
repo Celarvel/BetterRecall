@@ -30,6 +30,7 @@ use crate::fluent::breadcrumb::FluentBreadcrumb;
 use crate::fluent::controls::FluentSettingsCard;
 use crate::fluent::controls::DropdownNav;
 use crate::meaning::{FEEDBACK_PAGE, feedback_line, MAX_NEAR, MeaningBox, Target, search_icon};
+use crate::short_search::{self, ShortHint};
 use crate::fluent::icons::{BACK, DOCUMENT, MORE, OPEN_IN_NEW, SEARCH, glyph_icon};
 use crate::fluent::page::{PAGE_PAD_BOTTOM, PAGE_PAD_TOP, PAGE_PAD_X, row_width};
 use crate::fluent::tokens::{FillStyle, FluentTheme, ThemeVariant};
@@ -52,7 +53,7 @@ use crate::views::settings_schema::{
     SETTINGS_CATEGORIES, SETTINGS_NAV_GROUPS, SearchHit, SettingDescriptor, SettingKind,
     SettingsEditor, SettingsRoute, SubTarget, adapter_choices, category_label, descriptors_in_group,
     find_descriptor, format_num, format_setting_for_input, get_bool, get_double, get_int,
-    dev_mode_locks, get_string, get_string_list, group_label, shown_bool, state_text, resolve_route, search_settings, sub_category,
+    dev_mode_locks, get_string, get_string_list, group_label, shown_bool, state_text, resolve_route, sub_category,
     subs_for,
 };
 use crate::views::backup_page::BackupView;
@@ -542,6 +543,7 @@ pub struct SettingsShellView {
     search_hits: Vec<SearchHit>,
     search_words: usize,
     meaning: Entity<MeaningBox>,
+    search_hint: Entity<ShortHint>,
     search_open: bool,
     search_sel: usize,
     search_scroll: gpui::ScrollHandle,
@@ -658,6 +660,7 @@ impl SettingsShellView {
         let meaning = cx.new(|_| MeaningBox::new(agent.clone()));
         let search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr("Find a setting")));
+        let search_hint = ShortHint::new(&search_input, |text| short_search::typed(text).settings().is_none(), window, cx);
         let models_view = cx.new(|cx| ModelsView::new(agent.clone(), window, cx));
         cx.observe_in(&models_view, window, |this: &mut Self, _, window, cx| this.level_download_ended(window, cx))
             .detach();
@@ -717,6 +720,7 @@ impl SettingsShellView {
             search_hits: Vec::new(),
             search_words: 0,
             meaning,
+            search_hint,
             search_open: false,
             search_sel: 0,
             search_scroll: gpui::ScrollHandle::new(),
@@ -886,12 +890,13 @@ impl SettingsShellView {
             window,
             |this, state, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Change => {
-                    let q = state.read(cx).value().to_string();
-                    this.search_hits = search_settings(&q, crate::meaning::MAX_WORD_HITS);
+                    let typed = short_search::typed(&state.read(cx).value());
+                    let hits = typed.settings();
+                    this.search_open = hits.is_some();
+                    this.search_hits = hits.unwrap_or_default();
                     this.search_words = this.search_hits.len();
-                    this.search_open = !q.trim().is_empty();
                     this.search_sel = 0;
-                    this.meaning.update(cx, |m, cx| m.typed(&q, cx));
+                    this.meaning.update(cx, |m, cx| m.typed(typed.for_meaning(), cx));
                     this.join_near_hits(cx);
                 }
                 InputEvent::Focus => this.meaning.update(cx, |m, cx| m.check(cx)),
@@ -902,6 +907,8 @@ impl SettingsShellView {
         view._subscriptions.push(search);
         let near = cx.observe_in(&view.meaning, window, |this, _, window, cx| this.near_hits_came(window, cx));
         view._subscriptions.push(near);
+        let hint = cx.observe(&view.search_hint, |_, _, cx| cx.notify());
+        view._subscriptions.push(hint);
         view.meaning.update(cx, |m, cx| m.check(cx));
         view
     }
@@ -929,6 +936,7 @@ impl SettingsShellView {
         self.search_sel = 0;
         self.search_input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
         self.meaning.update(cx, |m, cx| m.typed("", cx));
+        self.search_hint.update(cx, |h, cx| h.stop(cx));
     }
 
     fn leave_search_for(&mut self, target: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -6292,7 +6300,8 @@ impl SettingsShellView {
                             .flex_none()
                             .pr(px(7.0))
                             .child(search_icon("settings-search-icon", self.meaning.read(cx).ready(), t.text_secondary)),
-                    ),
+                    )
+                    .children(self.search_hint.read(cx).render(33.0, window, cx)),
             )
             .child(
                 gpui::canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})

@@ -19,6 +19,7 @@ mod platform;
 mod presence;
 mod prompt_guard;
 mod program_ask;
+mod short_search;
 mod shot_prompt;
 mod theme;
 mod views;

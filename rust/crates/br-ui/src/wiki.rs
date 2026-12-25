@@ -31,7 +31,23 @@ pub fn search(query: &str) -> Found {
     }
     let br_wiki::WikiSearch { mut hits, whole, .. } = br_wiki::find(query);
     let mut loose = hits.split_off(whole);
-    for hit in settings_schema::search_settings(&query.trim().to_lowercase(), usize::MAX) {
+    add_settings(&mut hits, settings_schema::search_settings(&query.trim().to_lowercase(), usize::MAX));
+    once_per_page(&mut hits);
+    once_per_page(&mut loose);
+    loose.retain(|l| !hits.iter().any(|h| h.page == l.page));
+    Found { hits, loose }
+}
+
+pub fn search_whole_word(word: &str) -> Found {
+    let mut hits = br_wiki::find(word).hits;
+    hits.retain(|h| page(h.page).is_some_and(|p| settings_schema::is_whole_word(p.title, &word.to_lowercase())));
+    add_settings(&mut hits, settings_schema::search_whole_word(word));
+    once_per_page(&mut hits);
+    Found { hits, loose: Vec::new() }
+}
+
+fn add_settings(hits: &mut Vec<WikiHit>, found: Vec<settings_schema::SearchHit>) {
+    for hit in found {
         let found = match hit.route {
             SettingsRoute::Setting { key, .. } => br_wiki::page_of_key(key),
             SettingsRoute::Sub(sub) => page_of_settings(sub),
@@ -42,10 +58,6 @@ pub fn search(query: &str) -> Found {
         }
     }
     hits.sort_by_key(|h| std::cmp::Reverse(h.score));
-    once_per_page(&mut hits);
-    once_per_page(&mut loose);
-    loose.retain(|l| !hits.iter().any(|h| h.page == l.page));
-    Found { hits, loose }
 }
 
 pub fn place_hit(page: &'static str, section: usize) -> Option<WikiHit> {

@@ -31,7 +31,7 @@ CONTRACTS = os.path.join(ROOT, "rust", "crates", "br-contracts", "src")
 SETUP = os.path.join(ROOT, "rust", "crates", "br-installer")
 AGENT = os.path.join(ROOT, "rust", "crates", "br-agent")
 CODES = ["ja", "ko", "de", "zh-CN", "es", "fr", "pt-BR", "vi", "ru"]
-SKIP_FILES = {os.path.join("mock", "access.rs"), os.path.join("mock", "agent.rs"), os.path.join("mock", "mod.rs")}
+SKIP_FILES = {os.path.join("mock", "access.rs"), os.path.join("mock", "agent.rs"), os.path.join("mock", "mod.rs"), "short_search.rs"}
 SKIP_CALLS = ("assert", "assert_eq", "assert_ne", "eprintln", "panic", "unreachable", "env", "w", "json",
               "matches", "writeln", "write", "debug_assert", "include_str")
 
