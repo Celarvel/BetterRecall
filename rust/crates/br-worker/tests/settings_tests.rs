@@ -46,6 +46,23 @@ fn cosine_and_nan() {
 }
 
 #[test]
+fn unreadable_settings_check_images_at_the_strongest_level() {
+    let _why = br_testwhy::why!("U6 review 8: with an unreadable settings file, or one without the level, the worker used the weaker default of a new install");
+    assert_eq!("strongest", WorkerSettings::parse("{}").unwrap().privacy.nsfw_level);
+    assert_eq!("strongest", WorkerSettings::parse(r#"{"privacy":{"nsfwLevel":7}}"#).unwrap().privacy.nsfw_level);
+    assert_eq!("fast", WorkerSettings::parse(r#"{"privacy":{"nsfwLevel":"fast"}}"#).unwrap().privacy.nsfw_level);
+    let home = std::env::var_os("BR_TEST_TMP")
+        .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
+        .join(format!("br-worker-level-{}", std::process::id()));
+    let file = br_contracts::DataPaths::settings_file(&home);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "not json").unwrap();
+    assert_eq!("strongest", WorkerSettings::load(&home).nsfw_level);
+    std::fs::remove_dir_all(&home).unwrap();
+    assert_eq!("fast", WorkerSettings::load(&home).nsfw_level);
+}
+
+#[test]
 fn worker_settings_fall_back_on_bad_and_out_of_range_values() {
     let _why = br_testwhy::why!("documented: WorkerSettings defaults and validation fall back on invalid nsfw/device/dim/imageTokens/language/adapter values (agents.md 3.3)");
     let home = Path::new(r"Z:\no-such-dir");
