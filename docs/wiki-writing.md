@@ -133,6 +133,14 @@ A new rule needs a new row in the table above and in the test `each_element_has_
 - No list of pages at the end. The tool adds sections, previous, next and related pages.
 - The header names the full page's state (a hash), so the check finds an AI text that is older than its page.
 
+## Translations
+
+There are none yet. The place for them is `docs/wiki/<language>/<page>.md`, with the language names of the app, such as `docs/wiki/de/shortcuts.md`. Only the window will show them. The command line and the MCP server stay English.
+
+- The file name is the English one. Translate the headings, but keep their number, order and level. The page name and the heading names in links always come from the English page, so write links as there: `[Tastenkürzel](shortcuts.md#the-panic-key)`.
+- The header needs only `title` and `summary`. The rest comes from the English page.
+- A missing translation, or one with other headings than the English page, shows the English page.
+
 ## Check
 
 ```

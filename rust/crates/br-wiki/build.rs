@@ -1,4 +1,4 @@
-//! Lists the pages of `docs\wiki` and their short versions in `docs\wiki\ai` for `src\lib.rs`.
+//! Lists the pages of `docs\wiki` and their short versions in `docs\wiki\ai` and translations in `docs\wiki\<language>` for `src\lib.rs`.
 
 use std::path::{Path, PathBuf};
 
@@ -34,9 +34,31 @@ fn main() {
     }
     pages.push(']');
     short.push(']');
+    let mut translated = String::from("&[\n");
+    for lang in languages(&dir) {
+        for file in markdown_files(&dir.join(&lang)) {
+            println!("cargo:rerun-if-changed={}", file.display());
+            let id = file.file_stem().unwrap().to_string_lossy().into_owned();
+            translated.push_str(&format!("({lang:?}, {id:?}, {}),\n", include(&file)));
+        }
+    }
+    translated.push(']');
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     std::fs::write(out.join("wiki_pages.rs"), pages).unwrap();
     std::fs::write(out.join("wiki_short.rs"), short).unwrap();
+    std::fs::write(out.join("wiki_translated.rs"), translated).unwrap();
+}
+
+fn languages(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n != "ai")
+        .collect();
+    names.sort();
+    names
 }
 
 fn markdown_files(dir: &Path) -> Vec<PathBuf> {

@@ -12,6 +12,8 @@ use markdown::{Block, Node};
 
 const SOURCES: &[(&str, &str, Option<&str>)] = include!(concat!(env!("OUT_DIR"), "/wiki_pages.rs"));
 
+static TRANSLATED: &[(&str, &str, &str)] = include!(concat!(env!("OUT_DIR"), "/wiki_translated.rs"));
+
 static SHORT: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/wiki_short.rs"));
 
 #[derive(Debug, Clone)]
@@ -64,6 +66,10 @@ static PAGES: LazyLock<Vec<WikiPage>> = LazyLock::new(|| {
     pages
 });
 
+static LOCAL: LazyLock<Vec<(&'static str, WikiPage)>> = LazyLock::new(|| {
+    TRANSLATED.iter().filter_map(|(lang, id, text)| Some((*lang, translate(page(id)?, text)?))).collect()
+});
+
 static GROUPS: LazyLock<Vec<WikiGroup>> = LazyLock::new(|| {
     let mut out: Vec<WikiGroup> = Vec::new();
     for page in pages() {
@@ -85,6 +91,29 @@ pub fn groups() -> &'static [WikiGroup] {
 
 pub fn page(id: &str) -> Option<&'static WikiPage> {
     pages().iter().find(|p| p.id == id)
+}
+
+pub fn page_in(id: &str, lang: &str) -> Option<&'static WikiPage> {
+    LOCAL.iter().find(|(l, p)| *l == lang && p.id == id).map(|(_, p)| p).or_else(|| page(id))
+}
+
+fn translate(english: &WikiPage, text: &'static str) -> Option<WikiPage> {
+    let local = parse(english.id, text, None);
+    let levels = |p: &WikiPage| p.sections.iter().map(|s| s.level).collect::<Vec<_>>();
+    if levels(&local) != levels(english) {
+        return None;
+    }
+    let mut out = english.clone();
+    if local.title != english.id {
+        out.title = local.title;
+    }
+    if !local.summary.is_empty() {
+        out.summary = local.summary;
+    }
+    for (to, from) in out.sections.iter_mut().zip(local.sections) {
+        *to = WikiSection { anchor: std::mem::take(&mut to.anchor), ..from };
+    }
+    Some(out)
 }
 
 pub fn page_of_nav(nav: &str) -> Option<&'static WikiPage> {
@@ -432,5 +461,17 @@ mod tests {
         assert_eq!(page.section("panic"), page.section("the-panic-key"));
         assert!(page.section("panic").is_some() && page.section("nothing like it").is_none());
         assert_eq!(pages().len(), groups().iter().map(|g| g.pages.len()).sum::<usize>());
+    }
+
+    #[test]
+    fn translations_keep_the_english_anchors_u7() {
+        let _why = br_testwhy::why!("verified behavior: a translated guide page keeps the page name and the English anchors, and one with other headings is not used, so links work in every language (U7)");
+        let head = "---\ntitle: Seite\nsummary: Kurz.\n---\n\nText\n\n";
+        let english = parse("page", "---\ntitle: Page\nrelated: search\n---\n\nText\n\n## One thing\n\nA\n", None);
+        let local = translate(&english, format!("{head}## Eine Sache\n\nB\n").leak()).expect("same headings");
+        assert_eq!(("page", "Seite", "Kurz.", vec!["search"]), (local.id, local.title, local.summary, local.related));
+        assert_eq!(("one-thing", "Eine Sache", "B"), (&*local.sections[1].anchor, &*local.sections[1].heading, &*local.sections[1].body));
+        assert!(translate(&english, head).is_none());
+        assert_eq!("shortcuts", page_in("shortcuts", "xx").expect("English instead").id);
     }
 }
