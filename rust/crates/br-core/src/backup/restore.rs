@@ -38,6 +38,10 @@ const NOT_OPENED: &str = "The restored history did not open, so your history is 
 const GAVE_UP: &str = "The restore could not be finished, so your history is as it was before.";
 const UNLOCK_FILE: &str = "keys/unlock.bin";
 pub const CHANGED: &str = "Settings, rules or the unlock password were changed after the backup was read, so nothing was replaced. Restore the backup again.";
+pub const CHANGED_SINCE: &str = "Settings, rules or the unlock password were changed at the last moment, so the restored history stays. Go back again.";
+pub const NOT_BACK: &str = "The earlier history could not be brought back, so the restored history stays.";
+pub const EARLIER_BROKEN: &str = "The earlier history cannot be opened, so the restored history stays.";
+pub const PASSPHRASE_FIRST: &str = "The earlier history is not protected by a passphrase. Turn the passphrase off first, then go back.";
 const MOVE_TRIES: usize = 50;
 const MOVE_WAIT: Duration = Duration::from_millis(100);
 
@@ -75,7 +79,15 @@ fn state_file(home: &Path) -> PathBuf {
 }
 
 pub fn state(home: &Path) -> Option<RestoreState> {
-    serde_json::from_slice(&fs::read(state_file(home)).ok()?).ok()
+    read_state(home).ok().flatten()
+}
+
+fn read_state(home: &Path) -> io::Result<Option<RestoreState>> {
+    match fs::read(state_file(home)) {
+        Ok(b) => serde_json::from_slice(&b).map(Some).map_err(io::Error::other),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 fn save_state(home: &Path, s: &RestoreState) -> io::Result<()> {
@@ -158,7 +170,7 @@ pub fn build(
         Some(RestorePhase::Swapping | RestorePhase::Undo | RestorePhase::Undoing) => {
             return Err(BackupError::Refused("Restart BetterRecall first."));
         }
-        _ if earlier_kept(req.home) => {
+        _ if earlier_kept(req.home) && read_state(req.home)?.is_none_or(|s| !s.closed) => {
             return Err(BackupError::Refused("Go back to the earlier history or delete it first."));
         }
         _ => {}
@@ -357,13 +369,11 @@ fn for_this_pc(backup: Settings, here: &Settings) -> (Settings, Vec<String>) {
 }
 
 // PRIVACY: a backup or an earlier history never turns a recording on that is off on this PC now.
-fn keep_off(s: &mut Settings, here: &Settings) -> bool {
-    let before = (s.capture.enabled, s.replay.enabled, s.audio.mic, s.audio.system);
+fn keep_off(s: &mut Settings, here: &Settings) {
     s.capture.enabled &= here.capture.enabled;
     s.replay.enabled &= here.replay.enabled;
     s.audio.mic &= here.audio.mic;
     s.audio.system &= here.audio.system;
-    before != (s.capture.enabled, s.replay.enabled, s.audio.mic, s.audio.system)
 }
 
 fn password_gone(home: &Path, had: bool, backup: &Settings, here: &Settings) -> (bool, bool) {
@@ -378,7 +388,10 @@ fn passphrase_off(backup: &Settings, here: &Settings) -> bool {
 
 // PRIVACY: the swap puts settings, rules and unlock password away. A change made after the backup was read would be gone without a word, so the state at that moment is kept as a hash and compared before the swap. The look of the window is left out: it comes from the backup in any case.
 pub fn fingerprint(home: &Path) -> String {
-    let mut s = SettingsStore::read_only(home);
+    fingerprint_of(home, SettingsStore::read_only(home))
+}
+
+fn fingerprint_of(home: &Path, mut s: Settings) -> String {
     s.security.bypass = Default::default();
     s.ui = Default::default();
     let mut h = Sha256::new();
@@ -544,17 +557,16 @@ fn note(aside: &Path, name: &str) -> io::Result<()> {
 
 // LOCK: runs before anything opens the data folder, with the lock that allows one agent per folder. A swap that was cut off by a crash or a power loss is finished first.
 pub fn apply_at_start(home: &Path, prepare: Option<&dyn Fn(&KeyVault)>) -> io::Result<()> {
-    let Some(mut s) = state(home) else {
-        if !state_file(home).exists() && dir(home).exists() && home.join("store.db").exists() {
-            remove_tree(&dir(home))?;
+    let Some(mut s) = read_state(home)? else {
+        if dir(home).exists() && home.join("store.db").exists() {
+            drop_folder(home);
         }
         return Ok(());
     };
     match s.phase {
         RestorePhase::Ready if s.before != fingerprint(home) => {
             Log::warn("restore: settings, rules or the unlock password changed after the backup was read; nothing is replaced");
-            s.phase = RestorePhase::Failed;
-            s.why = Some(CHANGED.to_string());
+            failed(&mut s, CHANGED);
             save_state(home, &s)?;
             clean(home);
             Ok(())
@@ -580,11 +592,14 @@ pub fn apply_at_start(home: &Path, prepare: Option<&dyn Fn(&KeyVault)>) -> io::R
             Log::error("restore: not done; the earlier history comes back");
             put_all_back(home, s, NOT_OPENED)
         }
+        RestorePhase::Undo if s.before != fingerprint(home) => {
+            Log::warn("restore: settings, rules or the unlock password changed after going back was asked for; the restored history stays");
+            stay(home, s, CHANGED_SINCE)
+        }
         RestorePhase::Undo | RestorePhase::Undoing => {
             s.phase = RestorePhase::Undoing;
             save_state(home, &s)?;
-            let then = if s.why.is_some() { RestorePhase::Failed } else { RestorePhase::Undo };
-            undo(home, &mut s, then)
+            undo(home, &mut s)
         }
         RestorePhase::Restored => {
             if let Err(e) = expire(home) {
@@ -603,38 +618,75 @@ fn put_all_back(home: &Path, mut s: RestoreState, why: &str) -> io::Result<()> {
     s.phase = RestorePhase::Undoing;
     s.why = Some(why.to_string());
     save_state(home, &s)?;
-    undo(home, &mut s, RestorePhase::Failed)
+    undo(home, &mut s)
+}
+
+fn failed(s: &mut RestoreState, why: &str) {
+    s.phase = RestorePhase::Failed;
+    s.why = Some(why.to_string());
+    (s.earlier_kept, s.rules_off, s.no_password, s.password_was_asked, s.passphrase_off) = (false, false, false, false, false);
+}
+
+fn stay(home: &Path, mut s: RestoreState, why: &str) -> io::Result<()> {
+    s.phase = RestorePhase::Restored;
+    s.why = Some(why.to_string());
+    save_state(home, &s)
 }
 
 // LOCK: only for a swap that ended with an error, before the app opens anything. The history of before the restore comes back.
 pub fn give_up(home: &Path) -> io::Result<()> {
-    match state(home) {
+    match read_state(home)? {
+        Some(s) if s.phase == RestorePhase::Undo => stay(home, s, NOT_BACK),
         Some(s) => put_all_back(home, s, GAVE_UP),
         None => Ok(()),
     }
 }
 
-// PRIVACY: after going back the lock, the pauses, the unlock password and every recording that is off now stay as they are now, not as they were on the day of the restore.
-fn keep_present(home: &Path) -> io::Result<()> {
-    let now = dropped_dir(home);
-    let password = DataPaths::unlock_password_file(&now);
+// PRIVACY: a swap in either direction never makes a protection weaker than it is now. This is written into the earlier history, and signed with its key, while the app still runs and knows its own settings. The key protection is the one the earlier key file really has.
+fn tighten_earlier(home: &Path, present: &Settings, prepare: Option<&dyn Fn(&KeyVault)>) -> Result<(), BackupError> {
+    let aside = old_dir(home);
+    let settings = SettingsStore::load(&aside);
+    let mut s = settings.current();
+    let key_protection = s.security.key_protection.clone();
+    let passphrase = |m: &str| m == KeyVault::MODE_PASSPHRASE;
+    if passphrase(&present.security.key_protection) && !passphrase(&key_protection) {
+        return Err(BackupError::Refused(PASSPHRASE_FIRST));
+    }
+    if restore_weakened_keys(&extract_guarded_values(present), &mut s).iter().any(|k| k.starts_with("ai.")) {
+        s.ai = present.ai.clone();
+    }
+    keep_off(&mut s, present);
+    s.security.key_protection = key_protection;
+    if let Some(why) = settings.replace(s)? {
+        return Err(BackupError::Internal(format!("earlier settings: {why}")));
+    }
+    let password = DataPaths::unlock_password_file(home);
     if password.exists() {
-        let to = DataPaths::unlock_password_file(home);
-        if let Some(p) = to.parent() {
-            fs::create_dir_all(p)?;
-        }
-        fs::copy(&password, &to)?;
+        fs::copy(&password, DataPaths::unlock_password_file(&aside))?;
     }
-    if now.join("settings.json").exists() {
-        let store = SettingsStore::load(home);
-        let mut s = store.current();
-        if keep_off(&mut s, &SettingsStore::read_only(&now))
-            && let Some(why) = store.replace(s)?
-        {
-            return Err(io::Error::other(why));
-        }
+
+    let merged = settings.current();
+    let keys = Arc::new(KeyVault::new(&aside, move || merged.clone(), None, false));
+    if let Some(prepare) = prepare {
+        prepare(&keys);
     }
-    Ok(())
+    let opened = match keys.try_load_silent() {
+        Ok(true) => EncryptedStore::open_with_vault(&aside, keys.clone(), None).map_err(|e| e.to_string()),
+        Ok(false) => {
+            Log::warn("restore: the earlier history asks for its passphrase, so it is not opened before the way back");
+            return Ok(());
+        }
+        Err(e) => Err(e.to_string()),
+    };
+    let signed = opened.and_then(|store| {
+        let res = store.stats().map_err(|e| e.to_string()).and_then(|_| SettingsGuard::write(&aside, &keys, Some(&store), &settings.current()));
+        store.close();
+        res
+    });
+    signed.map_err(|e| {
+        Log::error_err("restore: the earlier history did not open", &e);
+        BackupError::Refused(EARLIER_BROKEN)
+    })
 }
 
 fn owed_again(home: &Path) -> io::Result<()> {
@@ -660,23 +712,29 @@ fn owed_again(home: &Path) -> io::Result<()> {
     atomic_file::write(&file, &serde_json::to_vec_pretty(&now).map_err(io::Error::other)?)
 }
 
-fn undo(home: &Path, s: &mut RestoreState, then: RestorePhase) -> io::Result<()> {
+fn undo(home: &Path, s: &mut RestoreState) -> io::Result<()> {
     put_back(home)?;
     owed_again(home)?;
-    if then != RestorePhase::Failed {
-        keep_present(home)?;
-    }
-    if then == RestorePhase::Failed {
-        s.phase = then;
-        s.earlier_kept = false;
+    if let Some(why) = s.why.clone() {
+        failed(s, &why);
         save_state(home, s)?;
         clean(home);
         return Ok(());
     }
     Log::info("restore: the earlier history is back");
-    clean(home);
-    fs::remove_file(state_file(home))?;
-    remove_tree(&dir(home))
+    drop_folder(home);
+    Ok(())
+}
+
+// PRIVACY: the state goes first. Without it nothing can go back to a history that is half deleted, and the next start deletes what is left.
+fn drop_folder(home: &Path) {
+    let res = match fs::remove_file(state_file(home)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => remove_tree(&dir(home)),
+    };
+    if let Err(e) = res {
+        Log::warn_err("restore: left over files could not be deleted, tried again at the next start", &e.to_string());
+    }
 }
 
 fn clean(home: &Path) {
@@ -711,8 +769,14 @@ fn opens(home: &Path, captures: i64, prepare: Option<&dyn Fn(&KeyVault)>) -> boo
 
 pub fn expire(home: &Path) -> io::Result<()> {
     let kept = EARLIER_HISTORY_DAYS * 24 * 60 * 60 * 1000;
-    match state(home) {
-        Some(s) if s.phase == RestorePhase::Restored && !s.closed && s.restored_ms.is_none_or(|t| Utc::now().timestamp_millis() - t >= kept) => {
+    match read_state(home)? {
+        Some(s) if s.phase == RestorePhase::Restored && s.closed => {
+            if [dropped_dir(home), new_dir(home), old_dir(home)].iter().any(|d| d.exists()) {
+                clean(home);
+            }
+            Ok(())
+        }
+        Some(s) if s.phase == RestorePhase::Restored && s.restored_ms.is_none_or(|t| Utc::now().timestamp_millis() - t >= kept) => {
             Log::info("restore: the earlier history is deleted, the time to go back is over");
             close(home)
         }
@@ -720,36 +784,50 @@ pub fn expire(home: &Path) -> io::Result<()> {
     }
 }
 
-// PRIVACY: the way back ends here, but what the user still has to know, a missing password or rules that are off, stays until it is settled.
+// PRIVACY: the earlier history counts as gone before the first file of it is deleted.
 pub fn close(home: &Path) -> io::Result<()> {
-    match state(home) {
+    match read_state(home)? {
         Some(mut s) if s.phase == RestorePhase::Restored && (s.no_password || s.rules_off) => {
+            s.earlier_kept = false;
+            s.closed = true;
+            save_state(home, &s)?;
             for d in [dropped_dir(home), new_dir(home), old_dir(home)] {
                 remove_tree(&d)?;
             }
-            s.earlier_kept = false;
-            s.closed = true;
-            save_state(home, &s)
+            Ok(())
         }
         _ => discard(home),
     }
 }
 
 pub fn password_noted(home: &Path) -> io::Result<()> {
-    match state(home) {
-        Some(mut s) if s.no_password => {
-            s.no_password = false;
-            save_state(home, &s)
-        }
-        _ => Ok(()),
-    }
+    noted(home, |s| s.no_password = false)
 }
 
-pub fn ask_undo(home: &Path) -> Result<(), BackupError> {
-    let mut s = state(home)
-        .filter(|s| s.phase == RestorePhase::Restored && earlier_kept(home))
+pub fn rules_noted(home: &Path) -> io::Result<()> {
+    noted(home, |s| s.rules_off = false)
+}
+
+fn noted(home: &Path, clear: fn(&mut RestoreState)) -> io::Result<()> {
+    let Some(mut s) = read_state(home)? else {
+        return Ok(());
+    };
+    clear(&mut s);
+    if s.closed && !s.no_password && !s.rules_off {
+        return discard(home);
+    }
+    save_state(home, &s)
+}
+
+pub fn ask_undo(home: &Path, present: &Settings, prepare: Option<&dyn Fn(&KeyVault)>) -> Result<(), BackupError> {
+    let mut s = read_state(home)?
+        .filter(|s| s.phase == RestorePhase::Restored && s.earlier_kept && !s.closed && earlier_kept(home))
         .ok_or(BackupError::Refused("There is no earlier history to go back to."))?;
+    let before = fingerprint_of(home, present.clone());
+    tighten_earlier(home, present, prepare)?;
     s.phase = RestorePhase::Undo;
+    s.why = None;
+    s.before = before;
     Ok(save_state(home, &s)?)
 }
 
@@ -757,6 +835,10 @@ pub fn ask_undo(home: &Path) -> Result<(), BackupError> {
 pub fn discard(home: &Path) -> io::Result<()> {
     if matches!(state(home), Some(s) if matches!(s.phase, RestorePhase::Swapping | RestorePhase::Undoing)) {
         return Err(io::Error::other("a swap is not finished"));
+    }
+    match fs::remove_file(state_file(home)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
     }
     remove_tree(&dir(home))
 }

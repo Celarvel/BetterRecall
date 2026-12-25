@@ -6,11 +6,13 @@
 mod common;
 
 use std::fs;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use br_contracts::backup::{BackupMade, RestorePhase};
+use br_contracts::privacy_guard::{apply_guarded_key, extract_guarded_values, guarded_keys, weakened_keys};
 use br_contracts::{DataPaths, PurgeScope, SearchMode, Settings};
 use br_core::backup::container::{ArchiveReader, MasterKey, Secret};
 use br_core::backup::restore::{self, Request};
@@ -18,7 +20,7 @@ use br_core::backup::service::{BackupEvent, BackupService};
 use br_core::backup::state::BackupState;
 use br_core::backup::{BackupError, Job, Made, Step, create};
 use br_core::crypto::{BlobCipher, DpapiProvider, KeyVault, TpmProvider};
-use br_core::{EncryptedStore, SettingsStore};
+use br_core::{EncryptedStore, GuardCheckOutcome, SettingsGuard, SettingsStore};
 use chrono::{Duration, Utc};
 use common::{TempHome, find, screen, test_tmp_root};
 
@@ -160,6 +162,10 @@ fn stage(home: &Path, file: &Path, password: &str, pc: u8) -> Result<(), BackupE
     .map(drop)
 }
 
+fn ask_undo(home: &Path) -> Result<(), BackupError> {
+    restore::ask_undo(home, &SettingsStore::read_only(home), Some(&on_pc(2)))
+}
+
 fn open(home: &Path, pc: u8) -> EncryptedStore {
     EncryptedStore::open_with_vault(home, vault(home, pc), None).unwrap()
 }
@@ -217,7 +223,7 @@ fn a_backup_opens_on_another_pc_with_a_new_key_wrap() {
     assert!(fs::read_to_string(DataPaths::gate_rules_file(b.path())).unwrap().contains("enabled = false"));
     s.close();
 
-    restore::ask_undo(b.path()).unwrap();
+    ask_undo(b.path()).unwrap();
     restore::apply_at_start(b.path(), Some(&on_pc(2))).unwrap();
     assert_eq!(open(b.path(), 2).stats().unwrap().rows, 0, "the earlier history is back");
     assert!(!b.path().join("restore").exists());
@@ -334,7 +340,7 @@ fn a_swap_cut_off_at_any_step_ends_with_one_whole_history() {
         }
         restore::apply_at_start(&home, Some(&on_pc(2))).unwrap();
         assert_eq!(open(&home, 2).stats().unwrap().rows, 20, "cut at {cut}");
-        restore::ask_undo(&home).unwrap();
+        ask_undo(&home).unwrap();
         restore::apply_at_start(&home, Some(&on_pc(2))).unwrap();
         assert_eq!(open(&home, 2).stats().unwrap().rows, 7, "back after cut at {cut}");
     }
@@ -1040,7 +1046,7 @@ fn the_unlock_password_of_a_backup_is_not_taken_over() {
     let s = restore::state(home).unwrap();
     assert!(s.no_password && s.closed && !restore::earlier_kept(home), "the message outlives the way back");
     restore::password_noted(home).unwrap();
-    assert!(!restore::state(home).unwrap().no_password);
+    assert!(restore::state(home).is_none(), "nothing is left to say");
 
     let b = history(2, "own.exe", 2);
     let home = b.home.path();
@@ -1088,7 +1094,7 @@ fn lock_pauses_and_switched_off_recording_of_now_win_after_a_restore_and_after_g
         assert_eq!(read(home), with_owed, "after the restore");
 
         fs::write(holds(home), now.to_string()).unwrap();
-        restore::ask_undo(home).unwrap();
+        ask_undo(home).unwrap();
         restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
         assert_eq!(open(home, 2).stats().unwrap().rows, 2);
         assert_eq!(read(home), with_owed, "now, and what the earlier history still owes");
@@ -1113,7 +1119,7 @@ fn lock_pauses_and_switched_off_recording_of_now_win_after_a_restore_and_after_g
     assert!(SettingsStore::read_only(home).capture.enabled);
     set_switches(home, false);
     fs::write(DataPaths::unlock_password_file(home), b"made-up, new").unwrap();
-    restore::ask_undo(home).unwrap();
+    ask_undo(home).unwrap();
     restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
     let s = SettingsStore::read_only(home);
     assert!(!s.capture.enabled && !s.replay.enabled, "switched off after the restore stays off");
@@ -1140,4 +1146,222 @@ fn a_restore_that_cannot_finish_can_be_given_up() {
     let s = restore::state(home).unwrap();
     assert!(s.phase == RestorePhase::Failed && s.why.is_some());
     assert_eq!(open(home, 2).stats().unwrap().rows, 2);
+}
+
+fn protections() -> Vec<(&'static str, serde_json::Value, serde_json::Value)> {
+    use serde_json::json;
+    let on = |k| (k, json!(true), json!(false));
+    let off = |k| (k, json!(false), json!(true));
+    let mut all: Vec<_> = [
+        "security.excludeOwnWindows", "security.requireUnlock", "security.memoryIsolation", "security.lockOnSessionLock", "security.osIntegrity",
+        "privacy.honorDisplayAffinity", "privacy.pauseOnLock", "privacy.browserBadgeDetection", "privacy.nsfwFilter", "privacy.redactPasswords",
+        "privacy.redactCards", "privacy.redactIds", "privacy.redactBirthDates", "privacy.redactEmails", "privacy.redactPhones", "privacy.redactNames",
+        "privacy.redactAddresses", "privacy.requireTextRecognition", "ocr.enabled", "replay.encryptExports", "ai.rulePlaceholders",
+        "gate.protectSystem", "gate.screenshotsOutConfirm", "update.auto",
+    ]
+    .map(on)
+    .to_vec();
+    all.extend(
+        [
+            "privacy.recordSite", "privacy.searchHistory", "capture.consented", "audio.system", "audio.mic", "ai.enabled", "ai.fullImages",
+            "ai.localVision", "ipc.enabled", "ipc.allowControl", "ipc.allowPurge", "ipc.allowThumbnails", "ipc.workWhileLocked", "gate.enabled",
+            "gate.allowOutsideTrigger", "gate.screenshotsOut", "integrations.http", "integrations.webhooks", "integrations.homeAssistant",
+            "integrations.localApi", "mcp.enabled", "mcp.fullImages", "developer.mode",
+        ]
+        .map(off),
+    );
+    let bypass = json!({ "programs": { "from": "2026-01-01T00:00:00.000Z", "until": "forever" } });
+    all.extend([
+        ("security.unlockTimeoutMin", json!(5), json!(60)),
+        ("security.foregroundRelockMin", json!(15), json!(60)),
+        ("security.backgroundRelockMin", json!(15), json!(60)),
+        ("security.unlockMethod", json!("password"), json!("hello")),
+        ("security.bypass", json!({}), bypass),
+        ("privacy.denyProcesses", json!(["a.exe", "b.exe"]), json!(["a.exe"])),
+        ("privacy.denyPathPrefixes", json!([r"C:\secret"]), json!([])),
+        ("privacy.denyTitlePatterns", json!(["*bank*"]), json!([])),
+        ("privacy.nsfwLevel", json!("strongest"), json!("fast")),
+        ("privacy.nsfwPrecision", json!("fp16"), json!("int8")),
+        ("privacy.nsfwThreshold", json!(0.3), json!(0.9)),
+        ("privacy.panicPurgeMinutes", json!(60), json!(5)),
+        ("inference.edition", json!("full"), json!("lite")),
+        ("ai.share", json!("text"), json!("textImages")),
+        ("ai.endpoint", json!("http://127.0.0.1:1111/v1"), json!("http://127.0.0.1:2222/v1")),
+        ("ai.provider", json!("local"), json!("gemini")),
+        ("ai.localCheckedModel", json!(""), json!("made-up|http://127.0.0.1:2222/v1")),
+        ("ipc.allowClients", json!([r"C:\a.exe"]), json!([])),
+        ("ipc.readClients", json!([]), json!([{ "key": "k1", "name": "One" }])),
+        ("ipc.readBlocked", json!([{ "key": "k2", "name": "Two" }]), json!([])),
+        ("gate.writeFolders", json!([]), json!([r"C:\out"])),
+        ("gate.watchFolders", json!([]), json!([r"C:\in"])),
+        ("gate.allowHosts", json!([]), json!(["example.com"])),
+        ("gate.outsideClients", json!([]), json!([r"C:\b.exe"])),
+        ("integrations.homeAssistantUrl", json!(""), json!("http://127.0.0.1:8123")),
+        ("mcp.tools", json!({ "search_history": false }), json!({ "search_history": true })),
+        ("log.level", json!("warn"), json!("debug")),
+        ("notifications.muted", json!([]), json!(["privacy", "recallGate"])),
+    ]);
+    all
+}
+
+fn protected(strong: bool) -> Settings {
+    let mut s = Settings::default();
+    s.ai.model = "made-up".to_string();
+    for (key, high, low) in protections() {
+        assert!(apply_guarded_key(&mut s, key, if strong { &high } else { &low }), "{key}");
+    }
+    (s.capture.enabled, s.replay.enabled) = (!strong, !strong);
+    s
+}
+
+fn put_settings(home: &Path, s: &Settings) {
+    let store = SettingsStore::load(home);
+    assert_eq!(store.replace(s.clone()).unwrap(), None);
+    let (put, read) = (extract_guarded_values(s), extract_guarded_values(&SettingsStore::read_only(home)));
+    let changed: Vec<_> = put.iter().filter(|(k, v)| *k != "security.bypass" && read.get(*k) != Some(v)).map(|(k, _)| (k, read.get(k))).collect();
+    assert!(changed.is_empty(), "changed on the way to the file: {changed:?}");
+}
+
+fn not_weaker(home: &Path, now: &Settings, when: &str) {
+    let after = SettingsStore::read_only(home);
+    assert_eq!(weakened_keys(now, &after), Vec::<&str>::new(), "{when}");
+    for (name, was, is) in [
+        ("capture", now.capture.enabled, after.capture.enabled),
+        ("replay", now.replay.enabled, after.replay.enabled),
+        ("microphone", now.audio.mic, after.audio.mic),
+        ("PC sound", now.audio.system, after.audio.system),
+        ("consent", now.capture.consented, after.capture.consented),
+    ] {
+        assert!(was || !is, "{when}: {name} was off and is on");
+    }
+    let keys = vault(home, 2);
+    let store = EncryptedStore::open_with_vault(home, keys.clone(), None).unwrap();
+    let outcome = SettingsGuard::check_and_reconcile(home, &keys, &SettingsStore::load(home), Some(&store));
+    assert!(matches!(outcome, GuardCheckOutcome::Unchanged), "{when}: {outcome:?}");
+    store.close();
+    assert_eq!(SettingsStore::read_only(home), after, "{when}: the start changes nothing of it");
+}
+
+#[test]
+fn a_swap_in_either_direction_never_makes_a_protection_weaker() {
+    let _why = br_testwhy::why!("review C1, C3: going back, and No in the message box during it, brought the weaker settings of the day of the restore back: recording on, no lock, old unlock method");
+    let (strong, weak) = (protected(true), protected(false));
+    let unmarked = {
+        let mut s = Settings::default();
+        s.ai.provider = "local".to_string();
+        s.ai.model = "made-up".to_string();
+        s
+    };
+    let mut marked = unmarked.clone();
+    marked.ai.local_cloud_model = "made-up".to_string();
+    let mut weaker = weakened_keys(&strong, &weak);
+    weaker.extend(weakened_keys(&marked, &unmarked));
+    let mut left: Vec<&str> = guarded_keys().filter(|k| !weaker.contains(k)).collect();
+    left.sort_unstable();
+    assert_eq!(left, ["security.keyProtection"], "a new protection must be added to this test");
+
+    let folders = [Folder::new("protections-1"), Folder::new("protections-2")];
+    let of = |s: &Settings, folder: &Folder| {
+        let a = history(1, "alpha.exe", 3);
+        put_settings(a.home.path(), s);
+        (a.back_up(&folder.0, &mut |_, _, _| {}).unwrap().path, a)
+    };
+    let (weak_backup, _a) = of(&weak, &folders[0]);
+    let (strong_backup, _b) = of(&strong, &folders[1]);
+
+    for (backup, here, later) in [
+        (&weak_backup, &strong, &strong),
+        (&weak_backup, &weak, &strong),
+        (&strong_backup, &weak, &weak),
+        (&strong_backup, &strong, &weak),
+        (&strong_backup, &weak, &strong),
+        (&weak_backup, &unmarked, &marked),
+    ] {
+        for how in ["back", "no before the way back", "no on the way back"] {
+            let b = history(2, "own.exe", 2);
+            let home = b.home.path();
+            put_settings(home, here);
+            stage(home, backup, PASSWORD, 2).unwrap();
+            b.store.close();
+            restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+            assert_eq!(restore::state(home).unwrap().phase, RestorePhase::Restored);
+            not_weaker(home, here, "after the restore");
+
+            put_settings(home, later);
+            fs::write(DataPaths::unlock_password_file(home), b"made-up, new").unwrap();
+            {
+                let keys = vault(home, 2);
+                let store = EncryptedStore::open_with_vault(home, keys.clone(), None).unwrap();
+                SettingsGuard::write(home, &keys, Some(&store), &SettingsStore::read_only(home)).unwrap();
+                store.close();
+            }
+            ask_undo(home).unwrap();
+            let rows = match how {
+                "back" => {
+                    restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+                    2
+                }
+                "no before the way back" => {
+                    restore::give_up(home).unwrap();
+                    assert!(restore::state(home).unwrap().why.is_some());
+                    3
+                }
+                _ => {
+                    let held = home.join("restore").join("dropped");
+                    fs::write(&held, b"a file where the folder must be").unwrap();
+                    assert!(restore::apply_at_start(home, Some(&on_pc(2))).is_err());
+                    fs::remove_file(&held).unwrap();
+                    restore::give_up(home).unwrap();
+                    2
+                }
+            };
+            not_weaker(home, later, how);
+            assert_eq!(open(home, 2).stats().unwrap().rows, rows, "{how}");
+            assert_eq!(fs::read(DataPaths::unlock_password_file(home)).unwrap(), b"made-up, new", "{how}");
+        }
+    }
+}
+
+#[test]
+fn an_earlier_history_that_is_deleted_or_broken_is_never_gone_back_to() {
+    let _why = br_testwhy::why!("review C2: a deletion cut off half way still offered to go back, and the restored history was deleted before the earlier one was opened");
+    let a = history(1, "alpha.exe", 3);
+    let folder = Folder::new("gone");
+    let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap().path;
+    let restored = || {
+        let b = history(2, "own.exe", 2);
+        stage(b.home.path(), &made, PASSWORD, 2).unwrap();
+        b.store.close();
+        restore::apply_at_start(b.home.path(), Some(&on_pc(2))).unwrap();
+        b
+    };
+    let b = restored();
+    let home = b.home.path();
+    let old = home.join("restore").join("earlier");
+    let held = fs::File::options().read(true).share_mode(0).open(old.join("store.db")).unwrap();
+    assert!(restore::close(home).is_err(), "a file in use");
+    drop(held);
+    assert!(old.join("store.db").exists());
+    assert!(ask_undo(home).is_err(), "half deleted");
+    restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+    assert!(!home.join("restore").exists() || !old.exists(), "deleted at the next start");
+    assert_eq!(open(home, 2).stats().unwrap().rows, 3);
+
+    let b = restored();
+    let home = b.home.path();
+    let db = home.join("restore").join("earlier").join("store.db");
+    let len = fs::metadata(&db).unwrap().len();
+    fs::write(&db, vec![7u8; len as usize]).unwrap();
+    assert!(ask_undo(home).is_err(), "broken");
+    assert_eq!(restore::state(home).unwrap().phase, RestorePhase::Restored);
+    restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+    assert_eq!(open(home, 2).stats().unwrap().rows, 3);
+
+    let b = restored();
+    let home = b.home.path();
+    ask_undo(home).unwrap();
+    set_switches(home, true);
+    restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+    let s = restore::state(home).unwrap();
+    assert!(s.phase == RestorePhase::Restored && s.earlier_kept && s.why.is_some(), "changed after it was asked for");
 }

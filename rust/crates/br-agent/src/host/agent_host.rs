@@ -3331,13 +3331,14 @@ impl AgentHost {
     // PRIVACY: said as long as every rule of the backup is still off, so nobody relies on a rule that does not run.
     fn note_restored(&self) {
         let home = self.core.home();
-        let state = br_core::backup::restore::state(home);
+        let state = br_core::backup::restore::state(home)
+            .filter(|s| !matches!(s.phase, br_contracts::backup::RestorePhase::Ready | br_contracts::backup::RestorePhase::Failed));
         match state.as_ref().filter(|s| s.no_password && !DataPaths::unlock_password_file(home).exists()) {
             Some(s) => super::fallbacks::set(NO_PASSWORD, if s.password_was_asked { "asked" } else { "" }, None, 1),
             None => super::fallbacks::clear(NO_PASSWORD),
         }
         let waiting = state
-            .is_some_and(|s| s.rules_off && s.phase == br_contracts::backup::RestorePhase::Restored)
+            .is_some_and(|s| s.rules_off)
             && std::fs::read_to_string(DataPaths::gate_rules_file(home))
                 .is_ok_and(|t| t.contains("[[rule]]") && super::gate::model::all_rules_off(&t).is_some_and(|off| off == t));
         if waiting {

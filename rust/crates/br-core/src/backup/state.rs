@@ -93,6 +93,7 @@ impl BackupState {
             self.every_days = 0;
         }
         self.failed = None;
+        self.stopped = 0;
         self.try_after_ms = 0;
     }
 
@@ -102,6 +103,7 @@ impl BackupState {
         }
         self.folder = folder.to_string();
         self.failed = None;
+        self.stopped = 0;
         self.try_after_ms = 0;
     }
 

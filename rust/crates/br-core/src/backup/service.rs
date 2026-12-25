@@ -524,7 +524,7 @@ impl BackupService {
     }
 
     pub fn undo_restore(&self) -> Result<(), BackupError> {
-        restore::ask_undo(&self.home)
+        restore::ask_undo(&self.home, &self.settings.current(), None)
     }
 
     pub fn forget_restore(&self) -> Result<(), BackupError> {
@@ -536,6 +536,12 @@ impl BackupService {
 
     pub fn password_noted(&self) -> Result<(), BackupError> {
         restore::password_noted(&self.home)?;
+        self.tell(BackupEvent::Noted);
+        Ok(())
+    }
+
+    pub fn rules_noted(&self) -> Result<(), BackupError> {
+        restore::rules_noted(&self.home)?;
         self.tell(BackupEvent::Noted);
         Ok(())
     }
