@@ -309,7 +309,7 @@
  "Benchmark": "Benchmark",
  "Benchmark cancelled.": "Benchmark cancelado.",
  "BetterRecall Diagnostics\nVersion: {0}\nWindows: {1}\nTheme: {2}\nMotion: {3}\n": "BetterRecall Diagnostics\nVersion: {0}\nWindows: {1}\nTheme: {2}\nMotion: {3}\n",
- "BetterRecall Embedding 1.1": "BetterRecall Embedding 1.1",
+ "BetterRecall Embedding 1.2": "BetterRecall Embedding 1.2",
  "BetterRecall Embedding is too slow on this PC; SigLIP 2 embeds an image in {1} ms on {0}. Switching re-indexes your history.": "BetterRecall Embedding es demasiado lento en este PC; SigLIP 2 procesa una imagen en {1} ms en {0}. Al cambiar, se vuelve a indexar el historial.",
  "BetterRecall Embedding keeps up on this PC: {1} ms per image on {0}.": "BetterRecall Embedding va al ritmo en este PC: {1} ms por imagen en {0}.",
  "BetterRecall OCR": "BetterRecall OCR",

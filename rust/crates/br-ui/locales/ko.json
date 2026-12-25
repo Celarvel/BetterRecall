@@ -309,7 +309,7 @@
  "Benchmark": "벤치마크",
  "Benchmark cancelled.": "벤치마크가 취소되었습니다.",
  "BetterRecall Diagnostics\nVersion: {0}\nWindows: {1}\nTheme: {2}\nMotion: {3}\n": "BetterRecall Diagnostics\nVersion: {0}\nWindows: {1}\nTheme: {2}\nMotion: {3}\n",
- "BetterRecall Embedding 1.1": "BetterRecall Embedding 1.1",
+ "BetterRecall Embedding 1.2": "BetterRecall Embedding 1.2",
  "BetterRecall Embedding is too slow on this PC; SigLIP 2 embeds an image in {1} ms on {0}. Switching re-indexes your history.": "이 PC에서는 BetterRecall Embedding이 너무 느립니다. SigLIP 2는 {0}에서 이미지 한 장을 {1}ms에 처리합니다. 전환하면 기록 색인이 다시 만들어집니다.",
  "BetterRecall Embedding keeps up on this PC: {1} ms per image on {0}.": "이 PC에서는 BetterRecall Embedding으로 충분합니다: {0}에서 이미지당 {1}ms.",
  "BetterRecall OCR": "BetterRecall OCR",

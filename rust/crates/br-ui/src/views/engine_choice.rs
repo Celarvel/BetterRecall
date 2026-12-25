@@ -110,7 +110,7 @@ pub fn fastest_nsfw_row(rows: &[br_contracts::NsfwBenchRow]) -> Option<usize> {
 
 pub const CHOICES_EMBEDDING_MODEL: &[SettingChoice] = &[
     SettingChoice { value: "auto", label: "Automatic" },
-    SettingChoice { value: "betterrecall", label: "BetterRecall Embedding 1.1" },
+    SettingChoice { value: "betterrecall", label: "BetterRecall Embedding 1.2" },
     SettingChoice { value: "siglip2", label: "SigLIP 2" },
     SettingChoice { value: "text", label: "Text only" },
 ];

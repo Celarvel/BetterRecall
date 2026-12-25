@@ -23,10 +23,10 @@ use crate::util::AgentLog;
 use crate::worker::WorkerSupervisor;
 
 const COMPONENT_META: [(&str, &str, &str); 10] = [
-    ("embeddinggemma-2", "BetterRecall Embedding 1.1", "Search"),
+    ("embeddinggemma-2", "BetterRecall Embedding 1.2", "Search"),
     (
         "embeddinggemma-2-lite",
-        "BetterRecall Embedding 1.1 Lite",
+        "BetterRecall Embedding 1.0 Lite",
         "Text search (BetterRecall Lite)",
     ),
     ("nsfw-filter", "Celarvel NSFW Filter 1.1", "Explicit-image filter"),
@@ -1182,11 +1182,11 @@ mod tests {
         std::fs::write(comp_dir.join("model.onnx.part"), [0u8; 10]).unwrap();
         let none = ModelFileList::default();
 
-        let new = br#"{"id":"celarvel/betterrecall-embedding-1.0","release":"1.1"}"#;
+        let new = br#"{"id":"celarvel/betterrecall-embedding-1.0","release":"1.2"}"#;
         let list = list_models(&base, &embedding_catalog(new), false, &none);
         let c = &list.components[0];
         assert_eq!("partial", c.state);
-        assert_eq!("BetterRecall Embedding 1.1", c.title);
+        assert_eq!("BetterRecall Embedding 1.2", c.title);
         assert!(c.update_pending);
 
         std::fs::write(comp_dir.join("model.onnx"), [0u8; 64]).unwrap();
@@ -1200,7 +1200,7 @@ mod tests {
         let list = list_models(&base, &embedding_catalog(new), false, &none);
         let c = &list.components[0];
         assert_eq!("partial", c.state);
-        assert_eq!("BetterRecall Embedding 1.1", c.title);
+        assert_eq!("BetterRecall Embedding 1.2", c.title);
         assert!(!c.update_pending);
         let _ = std::fs::remove_dir_all(&base);
     }
