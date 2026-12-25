@@ -71,6 +71,13 @@ pub trait IWorkerEngine: Sync {
 
     fn embed_text(&self, text: &str, kind: TextKind) -> Result<Vec<f32>, WorkerError>;
 
+    fn embed_words_if_loaded(&self, text: &str) -> Result<Option<Vec<f32>>, WorkerError> {
+        if text.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        self.embed_text(text, TextKind::Query).map(Some)
+    }
+
     fn transcribe(
         &self,
         pcm_16k_mono: &[f32],

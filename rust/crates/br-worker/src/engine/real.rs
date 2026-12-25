@@ -5149,6 +5149,22 @@ impl IWorkerEngine for RealEngine {
         self.run_embedder(st, false, |emb| emb.embed_text(text, kind)).1
     }
 
+    fn embed_words_if_loaded(&self, text: &str) -> Result<Option<Vec<f32>>, WorkerError> {
+        let st = self.state.lock().expect("real engine lock");
+        if st.preload.embedder {
+            return Ok(None);
+        }
+        let st = self.wait_slot_back(st, Slot::TextTower);
+        if st.embedder.is_none() {
+            return Ok(None);
+        }
+        if text.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let _req = self.idle.begin_request();
+        self.run_embedder(st, false, |emb| emb.embed_text(text, TextKind::Query)).1.map(Some)
+    }
+
     fn transcribe(
         &self,
         pcm_16k_mono: &[f32],

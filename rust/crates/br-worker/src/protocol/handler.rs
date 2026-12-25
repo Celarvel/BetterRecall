@@ -226,6 +226,23 @@ impl<'a> RequestHandler<'a> {
                     .text
                     .as_deref()
                     .ok_or_else(|| WorkerError::bad_request("text missing"))?;
+                if r.kind.as_deref() == Some(br_contracts::KIND_QUERY_IF_LOADED) {
+                    let mut resp = WorkerResponse::ok(r.id);
+                    let v = match self.engine.embed_words_if_loaded(text)? {
+                        Some(full) if full.is_empty() => full,
+                        Some(full) => finish(&full, s.dim)?,
+                        None => {
+                            resp.dropped = Some(br_contracts::DROPPED_NOT_LOADED.to_string());
+                            Vec::new()
+                        }
+                    };
+                    resp.ms = Some(ms(sw));
+                    return Ok(WorkerReply {
+                        header: self.served(resp),
+                        payload: BinaryFrame::floats_to_bytes(&v),
+                        shutdown: false,
+                    });
+                }
                 let kind = match r.kind.as_deref() {
                     Some("query") => TextKind::Query,
                     Some("document") => TextKind::Document,
