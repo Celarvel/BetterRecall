@@ -247,7 +247,7 @@ impl WizardModel {
             StartChoice::Upgrade | StartChoice::Full => Action::Install,
         };
         if self.deletes_only_data() {
-            self.choose_uninstall(true, false);
+            self.choose_uninstall(true, true);
         }
     }
 
@@ -853,7 +853,7 @@ mod tests {
             vec![PageId::Language, PageId::Choose, PageId::UninstallConfirm, PageId::Progress, PageId::Finish],
             m.pages_from_start(false)
         );
-        assert!(m.delete_data && !m.keep_models);
+        assert!(m.delete_data && m.keep_models, "r5 uninstaller 4: Delete everything was selected first, so the models went too");
         let b = m.buttons_for(PageId::UninstallConfirm);
         assert!(!b.next && b.next_label == Some(strings::BTN_DELETE));
         m.delete_understood = true;
