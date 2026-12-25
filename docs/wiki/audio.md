@@ -1,0 +1,22 @@
+---
+title: Speech and sound
+group: Capture and search
+order: 420
+summary: Turn what is said into text you can search.
+settings: audio
+keys: audio.system, audio.mic, audio.language, audio.maxSegmentS, audio.whisperModel
+related: privacy, search, models
+---
+Both kinds are off until you turn them on. Speech is turned into text on this PC. Audio is not part of BetterRecall Lite and needs the speech models.
+
+- **Transcribe system audio**: what the PC plays, for example calls and videos.
+- **Transcribe microphone**: what you say.
+- **Language**: "auto", or a code such as en, vi or ja. A fixed language helps when automatic detection is wrong.
+- **Maximum segment (seconds)**: how long a piece of speech can be before it is turned into text.
+- **Speech model**: larger models make fewer mistakes and need more time. Automatic uses the result of the benchmark.
+
+Other people in a call are recorded as text too. Ask them first. In many places the law asks for that.
+
+The sound of excluded apps is left out. When BetterRecall is paused or locked for 10 seconds, it closes the microphone, so Windows no longer shows it as in use.
+
+If the PC is too slow, parts of the sound are dropped, and the settings say so. Use a smaller speech model then.

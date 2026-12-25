@@ -112,7 +112,10 @@ pub struct LaunchArgs {
     pub mock_build: Option<u32>,
     pub mock_query: Option<String>,
     pub mock_menu: bool,
+    pub mock_calendar: bool,
+    pub mock_dialog: bool,
     pub mock_gate_editor: bool,
+    pub mock_whats_new: bool,
     pub mock_now: Option<DateTime<Utc>>,
     pub hidden: bool,
     pub show: bool,
@@ -120,6 +123,7 @@ pub struct LaunchArgs {
     pub page_explicit: bool,
     pub settings_group: Option<String>,
     pub replay_link: Option<String>,
+    pub help_target: Option<String>,
     pub stats: bool,
     pub video: Option<PathBuf>,
     pub offset_ms: u64,
@@ -165,7 +169,10 @@ impl Default for LaunchArgs {
             mock_build: None,
             mock_query: None,
             mock_menu: false,
+            mock_calendar: false,
+            mock_dialog: false,
             mock_gate_editor: false,
+            mock_whats_new: false,
             mock_now: None,
             hidden: false,
             show: false,
@@ -173,6 +180,7 @@ impl Default for LaunchArgs {
             page_explicit: false,
             settings_group: None,
             replay_link: None,
+            help_target: None,
             stats: false,
             video: None,
             offset_ms: 0,
@@ -227,7 +235,7 @@ pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|
     [--replays] [--settings] [--hidden] [--mock-capturable] [--mock-locked] [--mock-password] [--mock-passphrase] \
     [--mock-firstrun] [--mock-storage] [--mock-reindex] [--mock-index-queue] [--mock-bench-running] [--mock-gate-rejected] [--mock-gate-callers] [--mock-access] [--mock-bypass] [--mock-program-ask a1|a2|over] [--mock-approval-prompt hello|password] 
 [--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-ocr failing|no-models|ner|behind|starting] [--mock-capture-border allowed|off-device|off-user|off-desktop|off-policy]
- [--mock-onboarding 1-9|new] [--mock-page <route>] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-gate-editor] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
+ [--mock-onboarding 1-9|new] [--mock-page <route>] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-gate-editor] [--mock-calendar] [--mock-dialog] [--mock-whats-new] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
     [--motion system|full|limited] [--assets <abs-path>] [--stats] [--mock-mcp-home <abs-path>] \
     [--mock-no-shell] [--mock-days-used <n>] [--mock-tips] [--mock-theme <ui.theme>] [--mock-accent <name>] [--mock-lang <code>]";
 
@@ -268,7 +276,7 @@ pub fn stats_enabled() -> bool {
 
 impl LaunchArgs {
     pub fn may_hide(&self) -> bool {
-        !self.show && self.settings_group.is_none() && self.replay_link.is_none()
+        !self.show && self.settings_group.is_none() && self.replay_link.is_none() && self.help_target.is_none()
     }
 
     pub fn parse_from_env() -> Self {
@@ -456,9 +464,22 @@ impl LaunchArgs {
                     args.mock = true;
                     args.mock_menu = true;
                 }
+                "--mock-dialog" => {
+                    args.mock = true;
+                    args.mock_dialog = true;
+                }
+                "--mock-calendar" => {
+                    args.mock = true;
+                    args.mock_calendar = true;
+                    args.page = Page::Timeline;
+                }
                 "--mock-gate-editor" => {
                     args.mock = true;
                     args.mock_gate_editor = true;
+                }
+                "--mock-whats-new" => {
+                    args.mock = true;
+                    args.mock_whats_new = true;
                 }
                 "--mock-now" => {
                     args.mock = true;
@@ -510,6 +531,7 @@ impl LaunchArgs {
                     args.page_explicit = true;
                     args.settings_group = if page == Page::Settings { param } else { None };
                     args.replay_link = None;
+                    args.help_target = None;
                 }
                 "--page" => {
                     let val = next_value("--page", &mut it)?;
@@ -521,6 +543,7 @@ impl LaunchArgs {
                     } else {
                         None
                     };
+                    args.help_target = if page == Page::Help { group.clone() } else { None };
                     args.replay_link = if page == Page::Replays { group } else { None };
                 }
                 "--mock-mcp-home" => {
@@ -766,5 +789,13 @@ mod tests {
             let args = parse_slice(&["--page", &format!("settings:{section}")]).unwrap();
             assert_eq!((Page::Settings, Some(section)), (args.page, args.settings_group.as_deref()));
         }
+    }
+    #[test]
+    fn a_help_page_and_heading_are_kept_at_start_r5() {
+        let _why = br_testwhy::why!("0.8.0 round 5: --page help:<page>#<heading> opened only the overview at start; the target is kept and given to the Help page");
+        let args = parse_slice(&["--page", "help:network#when-it-connects"]).unwrap();
+        assert_eq!((Page::Help, Some("network#when-it-connects")), (args.page, args.help_target.as_deref()));
+        assert!(!args.may_hide());
+        assert_eq!(None, parse_slice(&["--page", "help"]).unwrap().help_target);
     }
 }

@@ -26,6 +26,7 @@ pub mod log;
 pub mod logfiles;
 pub mod mcp_prompt;
 pub mod mcp_tools;
+pub mod notices;
 pub mod model_files;
 pub mod model_pick;
 pub mod models;
@@ -37,6 +38,7 @@ pub mod ocr_models;
 pub mod performance;
 pub mod pipe_open;
 pub mod privacy_guard;
+pub mod process_args;
 pub mod replay_folders;
 pub mod settings;
 pub mod text;
@@ -70,6 +72,7 @@ pub use layout::{
 pub use local_time::{first_valid_local, local_range_end, local_range_start};
 pub use model_files::ModelFileList;
 pub use models::{
+    FILTER_MODEL_MISSING, SEARCH_MODEL_MISSING,
     AMD_EP_DOWNLOADED, AMD_EP_DOWNLOADING, AMD_EP_FAILED, AMD_EP_READY, AMD_EP_UNAVAILABLE,
     AMD_EP_UNSUPPORTED, ActiveFallback, WorkerFallbacks, AgentStatus, AiStatus, AmdEpStatus, AiUsage, AudioState, AuditEntry, BenchDevice, BenchReport, BenchResult,
     CaptureBench, CaptureDetail, CaptureDrops, CaptureInfo, INDEX_QUEUE_CLEAR_SECS, INDEX_QUEUE_LONG_COUNT, INDEX_QUEUE_LONG_SECS, IndexQueueStatus, index_queue_long, CaptureKind, CaptureMeta, CaptureRecheck, ChatApprovalItem, ChatDetail, ChatEvent,

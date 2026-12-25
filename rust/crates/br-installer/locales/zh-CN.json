@@ -125,6 +125,7 @@
  "System Check": "系统检查",
  "Text recognition (OCR) and text search: everything BetterRecall Lite needs.": "文本识别 (OCR) 和文本搜索：BetterRecall Lite 所需的全部模型。",
  "The BetterRecall data has been deleted.": "BetterRecall 数据已删除。",
+ "The BetterRecall models in {0} are deleted too. Other files in that folder stay.": "{0} 中的 BetterRecall 模型也会被删除。该文件夹中的其他文件会保留。",
  "The downloaded models were kept in {0}.": "已下载的模型保留在 {0} 中。",
  "The full edition needs Windows 11 or later.": "完整版需要 Windows 11 或更高版本。",
  "The installer file may be incomplete or damaged. Download BetterRecall Setup again.": "安装文件可能不完整或已损坏。请重新下载 BetterRecall 安装程序。",

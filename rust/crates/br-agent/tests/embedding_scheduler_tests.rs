@@ -361,7 +361,7 @@ fn rejected_jobs_settle_and_missing_models_wait_with_the_image_intact() {
     );
 
     assert_eq!(Duration::from_secs(600), sched.step(&CancelToken::none()));
-    assert_eq!("model-missing", sched.last_decision());
+    assert_eq!(br_contracts::FILTER_MODEL_MISSING, sched.last_decision());
     assert_eq!(1, sched.queued());
     assert!(store.inner.lock().unwrap().failed.is_empty());
 
@@ -476,6 +476,47 @@ fn lite_check_model_missing_keeps_job() {
     let wait = sched.step(&CancelToken::none());
     assert_eq!(Duration::from_secs(600), wait);
     assert_eq!("model-missing", sched.last_decision());
+    let g = store.inner.lock().unwrap();
+    assert!(g.dropped.is_empty());
+    assert!(g.failed.is_empty());
+    assert!(!g.vectors.contains_key(&cap));
+    assert!(g.screens.contains_key(&cap), "fail closed: capture stays pending");
+    assert_eq!(0, launcher.seen_count("embed_text", None));
+    drop(g);
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
+fn a_missing_picture_filter_is_not_called_a_search_model() {
+    let _why = br_testwhy::why!("0.8.0 r5 review 1: indexing that waits for the picture filter model was reported as a missing search model; the reason names the filter");
+    let store = FakeStore::new();
+    let mut settings = Settings::default();
+    settings.inference.edition = "lite".to_string();
+    let settings = br_contracts::edition::effective_settings(&settings, 26100);
+    let mut cap = new_screen_capture(vec![1, 2, 3]);
+    cap.text = Some("invoice 42".to_string());
+    let cap = store.add_screen(cap);
+    let launcher = FakeWorker::new();
+    launcher.set_handler(|req, _| {
+        if req.op == "nsfw_check" {
+            return Some((resp_err(req.id, &format!("Model not installed: {}.", br_contracts::nsfw::FILTER_COMPONENT)), Vec::new()));
+        }
+        None
+    });
+    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
+    let st_cb = store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(move || settings.clone()),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(|| gov_in(5.0, Some(0.0), false, UserNotificationState::AcceptsNotifications, 0)),
+        Arc::new(|| false),
+        None,
+    );
+    let wait = sched.step(&CancelToken::none());
+    assert_eq!(Duration::from_secs(600), wait);
+    assert_eq!(br_contracts::FILTER_MODEL_MISSING, sched.last_decision());
     let g = store.inner.lock().unwrap();
     assert!(g.dropped.is_empty());
     assert!(g.failed.is_empty());

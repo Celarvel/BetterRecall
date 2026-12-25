@@ -1,0 +1,31 @@
+---
+title: Search
+group: Every day
+order: 120
+summary: Find a screen or something that was said, in your own words.
+related: timeline, ai-ask, search-index, text-recognition, privacy
+---
+Press Ctrl+Shift+Space to open the search window. Type what you remember: words on the screen, an app, or something that was said. The arrow keys move through the results and Esc hides the window.
+
+## What it finds
+
+- Text on the screen, and window titles
+- Pictures that fit your words, even when the words are not on the screen (full edition)
+- Speech, when you turned on audio
+- Moments in saved replays
+
+New captures can be missing for a short time, because BetterRecall reads them in the background. On battery or on a busy PC this takes longer. The window says when many captures are waiting.
+
+When the search by meaning is not ready or not available, the window says that it shows text matches only.
+
+## Filter
+
+You can limit the results by time, app, website and kind.
+
+## Use a result
+
+Open the menu of a result to copy its text or picture, save the picture, describe it with AI, or delete it. You can also delete everything from the same app. A saved picture is a normal file and is not encrypted. What you copy stays out of the Windows clipboard history.
+
+## Recent searches
+
+The window shows your recent searches while the box is empty. They are kept encrypted. You can turn this off with **Search history** in the [privacy settings](privacy.md).

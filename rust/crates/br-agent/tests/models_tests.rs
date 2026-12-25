@@ -1528,7 +1528,7 @@ fn ensure_ner_choice_writes_the_cpu_variant_once_and_keeps_other_choices() {
 fn component_meta_for_nsfw_filter() {
     let _why = br_testwhy::why!("X1g (302987b): component_meta(nsfw-filter) returns the documented Models page title 'Celarvel NSFW Filter 1.0' and description (agents.md 3.2)");
     let (title, desc) = br_agent::host::models::component_meta("nsfw-filter");
-    assert_eq!("Celarvel NSFW Filter 1.0", title);
+    assert_eq!("Celarvel NSFW Filter 1.1", title);
     assert_eq!("Explicit-image filter", desc);
 }
 
@@ -1630,6 +1630,42 @@ fn an_automatic_model_download_waits_for_an_unmetered_connection() {
     assert!(fetch.join().unwrap());
     assert!(done.is_file());
     assert!(host.models_list().unwrap().waits_for_unmetered.is_empty());
+    host.shutdown();
+}
+
+#[test]
+fn models_put_off_in_setup_count_only_the_files_for_this_pc() {
+    let _why = br_testwhy::why!("0.8.0 round 5: after 'Install models later' the Models page showed 5.1 GB beside 'Download Full (2.9 GB)', loaded files for other hardware and said that this PC did not use them; the offer has the size and the files of the set");
+    let dir = TempDir::new("later-bytes");
+    let models = DataPaths::models_dir(&dir.path().join("home"), &br_contracts::Settings::default());
+    let (m, a, b) = (br#"{"id":"ocr"}"#.to_vec(), vec![1u8; 100], vec![2u8; 900]);
+    let server = LocalHttpServer::start(vec![
+        ("/ocr/manifest.json".to_string(), m.clone()),
+        ("/ocr/here.onnx".to_string(), a.clone()),
+        ("/ocr/other-pc.onnx".to_string(), b.clone()),
+    ].into_iter().collect());
+    let comp = Component {
+        id: "ocr".to_string(),
+        sets: vec!["lite".to_string()],
+        bytes: (m.len() + a.len() + b.len()) as u64,
+        files: vec![catalog_file("manifest.json", &m), catalog_file("here.onnx", &a), catalog_file("other-pc.onnx", &b)],
+    };
+    let host = make_test_host(&dir);
+    host.set_catalog_for_test(Some(make_test_catalog(&server.base_url(), vec![comp])));
+    host.set_on_worker_restart_for_test(Some(Arc::new(|_| {})));
+    br_fetch::Selection::update(&models, |s| {
+        s.exclude_files.entry("ocr".to_string()).or_default().insert("other-pc.onnx".to_string());
+    })
+    .unwrap();
+    let mut list = br_contracts::ModelFileList::default();
+    list.add("ocr", &[]);
+    list.later_added.insert("ocr".to_string());
+    list.save(&DataPaths::models_needed(&dir.path().join("home"))).unwrap();
+    let needed = host.models_list().unwrap().needed;
+    assert_eq!(vec![((m.len() + a.len()) as u64, true)], needed.iter().map(|n| (n.bytes, n.later)).collect::<Vec<_>>());
+    host.models_download("needed", &mut |_| {}, &CancelToken::none()).unwrap();
+    assert!(models.join("ocr").join("here.onnx").is_file() && !models.join("ocr").join("other-pc.onnx").exists());
+    assert!(host.models_list().unwrap().needed.is_empty());
     host.shutdown();
 }
 

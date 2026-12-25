@@ -340,6 +340,9 @@ fn for_this_pc(backup: Settings, here: &Settings) -> (Settings, Vec<String>) {
     s.security.key_protection = "auto".to_string();
     s.ui.notices_hidden = here.ui.notices_hidden.clone();
     s.ui.notices_snoozed = here.ui.notices_snoozed.clone();
+    if !here.ui.whats_new_seen.is_empty() {
+        s.ui.whats_new_seen = here.ui.whats_new_seen.clone();
+    }
     if s.hotkeys.panic.trim().is_empty() {
         s.hotkeys.panic = here.hotkeys.panic.clone();
     }

@@ -1151,3 +1151,114 @@ fn guard_reason_names_are_kebab_and_unique() {
     }
     assert_eq!(seen.len(), GuardReason::COUNT);
 }
+
+struct HiddenDesktop {
+    desktop: isize,
+    page: isize,
+    popup: isize,
+    pump: u32,
+}
+
+fn popup_over_password_page(tx: std::sync::mpsc::Sender<HiddenDesktop>) {
+    use windows::Win32::System::StationsAndDesktops::{
+        CreateDesktopW, DESKTOP_CONTROL_FLAGS, SetThreadDesktop,
+    };
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DispatchMessageW, ES_PASSWORD, GetMessageW, MSG, WINDOW_EX_STYLE,
+        WINDOW_STYLE, WS_CHILD, WS_POPUP, WS_VISIBLE,
+    };
+    use windows::core::{PCWSTR, w};
+
+    let name: Vec<u16> = format!("br-test-{}\0", std::process::id()).encode_utf16().collect();
+    // SAFETY: the desktop name is NUL-terminated and outlives the call; the thread owns no windows yet when it moves there.
+    let desktop = unsafe {
+        let d = CreateDesktopW(
+            PCWSTR(name.as_ptr()),
+            PCWSTR::null(),
+            None,
+            DESKTOP_CONTROL_FLAGS(0),
+            0x1000_0000,
+            None,
+        )
+        .expect("CreateDesktopW");
+        SetThreadDesktop(d).expect("SetThreadDesktop");
+        d
+    };
+    let make = |class, title, style, r: (i32, i32, i32, i32), parent| {
+        // SAFETY: predefined window classes, static strings and a parent created on this thread.
+        unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                class,
+                title,
+                style | WS_VISIBLE,
+                r.0,
+                r.1,
+                r.2,
+                r.3,
+                parent,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("CreateWindowExW")
+    };
+    let page = make(w!("STATIC"), w!("Sign in"), WS_POPUP, (100, 100, 600, 400), None);
+    let password = WS_CHILD | WINDOW_STYLE(ES_PASSWORD as u32);
+    make(w!("EDIT"), w!(""), password, (40, 200, 200, 30), Some(page));
+    let popup = make(w!("STATIC"), w!("Restore pages?"), WS_POPUP, (500, 120, 180, 90), Some(page));
+    tx.send(HiddenDesktop {
+        desktop: desktop.0 as isize,
+        page: page.0 as isize,
+        popup: popup.0 as isize,
+        // SAFETY: GetCurrentThreadId has no preconditions.
+        pump: unsafe { GetCurrentThreadId() },
+    })
+    .ok();
+    let mut msg = MSG::default();
+    // SAFETY: `msg` is a valid stack out-pointer; the loop ends with WM_QUIT.
+    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+        // SAFETY: `msg` was filled by GetMessageW.
+        unsafe { DispatchMessageW(&msg) };
+    }
+}
+
+#[test]
+fn a_password_box_behind_a_popup_is_found() {
+    let _why = br_testwhy::why!("R5 capture 1: the password box in a browser window was not covered while a bubble such as Restore pages? was in front; the window that owns the popup is searched too");
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+    use windows::Win32::System::StationsAndDesktops::{CloseDesktop, HDESK, SetThreadDesktop};
+    use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let pump = thread::spawn(move || popup_over_password_page(tx));
+    let HiddenDesktop { desktop, page, popup, pump: pump_id } =
+        rx.recv().expect("windows on the hidden desktop");
+    let found = thread::spawn(move || {
+        // SAFETY: this new thread owns no windows; `desktop` stays open until both threads have ended.
+        unsafe { SetThreadDesktop(HDESK(desktop as *mut _)) }.expect("SetThreadDesktop");
+        // SAFETY: initializes COM as MTA on this spawned test thread for UI Automation.
+        let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+        let mut p = PasswordFieldProbe::new().expect("PasswordFieldProbe::new");
+        let direct = p.find_for(page, "Sign in");
+        let behind = p.find_for(popup, "Restore pages?");
+        drop(p);
+        if com {
+            // SAFETY: paired with CoInitializeEx on this thread after `p` is dropped.
+            unsafe { CoUninitialize() };
+        }
+        (direct, behind)
+    })
+    .join();
+    // SAFETY: the pump thread has a message queue, because it created windows.
+    unsafe { PostThreadMessageW(pump_id, WM_QUIT, Default::default(), Default::default()) }.ok();
+    pump.join().expect("pump thread");
+    // SAFETY: both threads that used the desktop have ended.
+    unsafe { CloseDesktop(HDESK(desktop as *mut _)) }.ok();
+    let (direct, behind) = found.expect("probe thread");
+    let direct = direct.expect("search of the page itself");
+    assert_eq!(direct.len(), 1);
+    assert_eq!(behind, Some(direct));
+}

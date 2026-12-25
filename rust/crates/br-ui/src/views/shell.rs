@@ -38,6 +38,7 @@ use crate::mock::{
 };
 use crate::views::about::{AboutEvent, AboutView};
 use crate::views::notices::{hide_notice, notice_is_hidden};
+use br_contracts::notices::NAMES_READABLE;
 use crate::views::presence::PresencePrompt;
 use crate::views::donate::DonateFocus;
 use crate::views::audit::AuditView;
@@ -164,6 +165,7 @@ pub struct MainShell {
     consent_view: Entity<ConsentView>,
     unlock_view: Entity<UnlockPanelView>,
     about_view: Entity<AboutView>,
+    help_view: Entity<HelpView>,
     player_view: Entity<PlayerView>,
     mcp_view: Entity<McpView>,
     mcp_settings_view: Entity<McpView>,
@@ -172,6 +174,7 @@ pub struct MainShell {
     gate_main: Entity<crate::views::gate_main::GateMainView>,
     onboarding_view: Entity<OnboardingView>,
     whats_new_checked: bool,
+    release_window_due: bool,
     donate_open: bool,
     dev_machine_flag: Arc<dyn crate::platform::dev_mode::DevModeMachineFlag>,
     donate_hide: bool,
@@ -315,7 +318,10 @@ impl MainShell {
         });
 
         let weak_timeline_unlock = cx.entity().downgrade();
-        timeline_view.update(cx, |v, _| {
+        timeline_view.update(cx, |v, cx| {
+            if args.mock_calendar {
+                v.toggle_calendar(cx);
+            }
             v.set_on_unlock(Rc::new(move |window, cx| {
                 let _ = weak_timeline_unlock
                     .update(cx, |this, cx| this.show_unlock_overlay(window, cx));
@@ -418,7 +424,16 @@ impl MainShell {
         });
         let diagnostics_view =
             cx.new(|_| crate::views::diagnostics::DiagnosticsView::new(no_shell, agent.clone()));
-        let help_view = cx.new(|_| HelpView::new(no_shell));
+        let help_view = cx.new(|cx| HelpView::new(no_shell, window, cx));
+        let wiki_shell = cx.entity().downgrade();
+        cx.set_global(crate::wiki::WikiOpener(Rc::new(move |id, window, cx| {
+            let _ = wiki_shell.update(cx, |this, cx| {
+                if in_settings(this.active_page) {
+                    this.settings_view.update(cx, |v, _| v.remember_page("help"));
+                }
+                this.navigate(Page::Help, Some(id.to_string()), window, cx);
+            });
+        })));
         let bypass_view = cx.new(|cx| BypassView::new(agent.clone(), window, cx));
         let program_access_view = cx.new(|cx| ProgramAccessView::new(agent.clone(), window, cx));
         settings_view.update(cx, |v, _| {
@@ -562,6 +577,10 @@ impl MainShell {
             nav_toggle_focus.clone()
         };
         window.focus(&initial_focus, cx);
+        if initial_page == Page::Help && args.help_target.is_some() {
+            let target = args.help_target.clone();
+            help_view.update(cx, |v, cx| v.arrive(target, window, cx));
+        }
 
         let initial_pane_open = !in_settings(initial_page);
         if let Some(g) = crate::views::settings_schema::group_of_page(initial_page) {
@@ -643,6 +662,7 @@ impl MainShell {
             consent_view,
             unlock_view,
             about_view,
+            help_view,
             player_view,
             mcp_view,
             mcp_settings_view,
@@ -651,7 +671,8 @@ impl MainShell {
             gate_main,
             onboarding_view,
             whats_new_checked: false,
-            donate_open: false,
+            release_window_due: false,
+            donate_open: args.mock_dialog,
             dev_machine_flag,
             donate_hide: false,
             donate_focus: DonateFocus::new(cx),
@@ -793,7 +814,7 @@ impl MainShell {
             }
             Page::Replays => self.replays_view.update(cx, |r, cx| r.on_leave(cx)),
             Page::Chat => self.chat_view.update(cx, |c, cx| c.on_leave(window, cx)),
-            Page::Danger => self.danger_view.update(cx, |d, cx| d.on_leave(cx)),
+            Page::Danger => self.danger_view.update(cx, |d, cx| d.on_leave(window, cx)),
             _ => {}
         }
         self.settings_view.update(cx, |v, _| v.stop_status_retry());
@@ -1230,9 +1251,9 @@ impl MainShell {
         cx.notify();
     }
 
-    fn open_whats_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.navigate(Page::Settings, Some("about".to_string()), window, cx);
-        self.about_view.update(cx, |v, cx| v.show_whats_new(cx));
+    fn open_whats_new(&mut self, cx: &mut Context<Self>) {
+        self.release_window_due = false;
+        crate::views::whats_new::open(self.agent.clone(), cx);
     }
 
     fn run_home_call(&mut self, call: HomeAgentCall, window: &mut Window, cx: &mut Context<Self>) {
@@ -1290,6 +1311,8 @@ impl MainShell {
             return;
         }
         self.whats_new_checked = true;
+        self.release_window_due =
+            crate::views::whats_new::due(&s.ui.whats_new_seen, &s.ui.onboarded, env!("CARGO_PKG_VERSION"));
         if let Some(mode) =
             crate::views::onboarding::start_mode(&s.ui.onboarded, env!("CARGO_PKG_VERSION"))
         {
@@ -1297,6 +1320,40 @@ impl MainShell {
         } else {
             self.maybe_show_donate(false, window, cx);
         }
+    }
+
+    fn maybe_open_release_window(&mut self, window: &Window, cx: &mut Context<Self>) {
+        use crate::fluent::controls::{modal_shown, question_shown};
+        if !self.release_window_due
+            || self.donate_open
+            || !window.is_window_active()
+            || modal_shown(window)
+            || question_shown(window)
+        {
+            return;
+        }
+        let locked = self.agent.status().locked;
+        let gate = DonateGate {
+            onboarding: self.show_intro_wizard,
+            locked,
+            unlock_shown: self.is_show_unlock(locked),
+            recovery_open: self.recovery_open,
+            reset_confirm_open: self.reset_confirm_open,
+            border_dialog_open: self.border_dialog.is_some(),
+            bench_running: self.bench_running(cx),
+        };
+        if !donate_prompt_allowed(gate) {
+            return;
+        }
+        self.release_window_due = false;
+        let agent = self.agent.clone();
+        cx.background_spawn(async move {
+            if let Err(e) = agent.set_string_setting(crate::views::whats_new::SEEN_KEY, env!("CARGO_PKG_VERSION").to_string()) {
+                br_core::Log::warn(&format!("what's new window: not noted as shown | {}", e.message));
+            }
+        })
+        .detach();
+        crate::views::whats_new::open(self.agent.clone(), cx);
     }
 
     fn is_show_unlock(&self, locked: bool) -> bool {
@@ -1395,6 +1452,20 @@ impl MainShell {
         })
         .detach();
         cx.notify();
+    }
+
+    fn ignore_readable_names(&mut self, cx: &mut Context<Self>) {
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx.background_spawn(async move { hide_notice(&*agent, NAMES_READABLE) }).await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Err(e) = res {
+                    this.action_bar = Some((InfoBarSeverity::Warning, friendly_error_text(e.kind, Some(&e.message))));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn cancel_bench(&mut self, cx: &mut Context<Self>) {
@@ -1507,6 +1578,15 @@ impl MainShell {
         if !in_settings(page) || self.settings_view.read(cx).route().sub() != Some("ipc") {
             self.program_access_view.update(cx, |v, cx| v.drop_prompts(window, cx));
         }
+        if page != Page::Gate && (!in_settings(page) || self.settings_view.read(cx).route().sub() != Some("gate")) {
+            self.settings_view.read(cx).gate_view().update(cx, |v, cx| v.drop_prompts(window, cx));
+        }
+        if page != Page::Bench {
+            self.bench_view.update(cx, |v, cx| v.drop_prompts(cx));
+        }
+        if page != Page::Shortcuts {
+            self.shortcuts_view.update(cx, |v, cx| v.drop_prompts(cx));
+        }
         if page != Page::Mcp {
             self.mcp_view.update(cx, |v, cx| v.drop_prompts(window, cx));
         }
@@ -1601,7 +1681,7 @@ impl MainShell {
         } else if prev == Page::Chat && page != Page::Chat {
             self.chat_view.update(cx, |c, cx| c.on_leave(window, cx));
         } else if prev == Page::Danger && page != Page::Danger {
-            self.danger_view.update(cx, |d, cx| d.on_leave(cx));
+            self.danger_view.update(cx, |d, cx| d.on_leave(window, cx));
         }
 
         self.active_page = page;
@@ -1698,6 +1778,9 @@ impl MainShell {
             }
             Page::About => {
                 self.about_view.update(cx, |v, cx| v.reload(cx));
+            }
+            Page::Help => {
+                self.help_view.update(cx, |v, cx| v.arrive(param, window, cx));
             }
             Page::Consent => {
                 self.consent_view.update(cx, |v, cx| v.reset(cx));
@@ -1883,6 +1966,9 @@ impl Render for MainShell {
         if had_modal || has_question || opened {
             window.rerender_retained_views();
         }
+        if self.release_window_due {
+            cx.defer_in(window, |this, window, cx| this.maybe_open_release_window(window, cx));
+        }
         if !window.is_window_hovered() {
             crate::platform::schedule_hover_check(window, cx);
         }
@@ -2013,6 +2099,7 @@ impl Render for MainShell {
             warning_banners(&st.warnings, win_build)
                 .into_iter()
                 .map(|w| if lite { without_replays(w) } else { w })
+                .filter_map(|w| names_banner(w, &st.warnings, &self.agent.settings()))
                 .filter(|w| !self.closed_warnings.iter().any(|(c, _)| *c == w.code))
                 .chain(fallback_banners(&st.fallbacks))
                 .collect()
@@ -2099,9 +2186,9 @@ impl Render for MainShell {
                                 this.open_donate(false, window, cx);
                             });
                         }),
-                        on_whats_new: Rc::new(move |window, cx| {
+                        on_whats_new: Rc::new(move |_, cx| {
                             let _ = entity_news.update(cx, |this, cx| {
-                                this.open_whats_new(window, cx);
+                                this.open_whats_new(cx);
                             });
                         }),
                     };
@@ -2462,13 +2549,29 @@ impl Render for MainShell {
                             }),
                         );
                     }
-                    if w.code.starts_with("ocr-missing") {
+                    if w.code.starts_with("ocr-missing") || w.code == br_contracts::FILTER_MODEL_MISSING {
                         bar = bar.action(
                             tr("Open Models"),
                             cx.listener(|this, _, window, cx| {
                                 this.navigate(Page::Settings, Some("models".to_string()), window, cx);
                             }),
                         );
+                    }
+                    if w.code == "ner-unavailable" {
+                        bar = if names_model_installed(&self.agent.models_list()) {
+                            bar.action(
+                                if ocr_retry_busy { tr("Retrying...") } else { tr("Retry") },
+                                cx.listener(|this, _, _window, cx| this.retry_text_recognition(cx)),
+                            )
+                        } else {
+                            bar.action(
+                                tr("Open Models"),
+                                cx.listener(|this, _, window, cx| {
+                                    this.navigate(Page::Settings, Some("models".to_string()), window, cx);
+                                }),
+                            )
+                        };
+                        bar = bar.secondary_action(tr("Ignore"), cx.listener(|this, _, _, cx| this.ignore_readable_names(cx)));
                     }
                     if w.code.starts_with("ocr-windows-language") {
                         bar = bar.action(
@@ -3249,7 +3352,7 @@ fn key_lost_texts(
 pub fn is_text_recognition_warning(code: &str) -> bool {
     matches!(
         code,
-        "replay-text-unchecked" | "ocr-failing" | "ocr-failing-dropping" | "ner-unavailable"
+        "replay-text-unchecked" | "ocr-failing" | "ocr-failing-dropping"
     )
 }
 
@@ -3258,7 +3361,7 @@ pub fn is_informational_warning(code: &str) -> bool {
 }
 
 pub fn is_diagnostics_only_warning(code: &str) -> bool {
-    code == "capture-wgc"
+    matches!(code, "capture-wgc" | br_contracts::SEARCH_MODEL_MISSING)
 }
 
 fn border_switch(code: &str) -> Option<&'static str> {
@@ -3499,6 +3602,44 @@ pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningB
         .collect()
 }
 
+// PRIVACY: Ignore hides only this banner; the list of protections still leaves out names and addresses.
+fn names_model_installed(list: &crate::mock::ModelsList) -> bool {
+    list.components.iter().any(|c| c.id == "ner" && c.state == "complete")
+}
+
+fn names_banner(mut w: WarningBanner, codes: &[String], s: &crate::mock::Settings) -> Option<WarningBanner> {
+    if w.code != "ner-unavailable" {
+        return Some(w);
+    }
+    let (names, addresses) = (s.privacy.redact_names, s.privacy.redact_addresses);
+    if !(names || addresses) || codes.iter().any(|c| c.starts_with("ocr-")) || notice_is_hidden(&s.ui.notices_hidden, NAMES_READABLE) {
+        return None;
+    }
+    let (title, what) = match (names, addresses) {
+        (true, false) => (tr("Names are saved readable"), tr("Names stay readable in saved screens and text, because the model that finds them is not installed or does not load.")),
+        (false, true) => (tr("Addresses are saved readable"), tr("Addresses stay readable in saved screens and text, because the model that finds them is not installed or does not load.")),
+        _ => (tr("Names and addresses are saved readable"), tr("Names and addresses stay readable in saved screens and text, because the model that finds them is not installed or does not load.")),
+    };
+    let still: Vec<&str> = [
+        (s.privacy.redact_emails, tr("email addresses")),
+        (s.privacy.redact_phones, tr("phone numbers")),
+        (s.privacy.redact_cards, tr("card numbers")),
+        (s.privacy.redact_ids, tr("IBANs and ID numbers")),
+        (s.privacy.redact_birth_dates, tr("birth dates")),
+        (s.privacy.redact_passwords, tr("passwords next to a label such as \"Password:\"")),
+    ]
+    .into_iter()
+    .filter_map(|(on, name)| on.then_some(name))
+    .collect();
+    w.title = title.to_string();
+    w.message = if still.is_empty() {
+        what.to_string()
+    } else {
+        format!("{what} {}", trf("BetterRecall still hides what it finds without that model: {0}.", &[&still.join(", ")]))
+    };
+    Some(w)
+}
+
 fn without_replays(mut w: WarningBanner) -> WarningBanner {
     if w.code == "ocr-missing" {
         w.message = tr("Text recognition cannot run: its model (OCR) is not installed. Download it in Settings > Inference & Performance > Models.").to_string();
@@ -3528,10 +3669,16 @@ pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
                 true,
                 true,
             ),
+            br_contracts::FILTER_MODEL_MISSING => (
+                tr("The picture filter model is not installed").to_string(),
+                tr("\"Filter explicit images\" is on, so new screens do not show in Timeline and Search until its model is installed. Download it in Settings > Inference & Performance > Models.").to_string(),
+                false,
+                false,
+            ),
             "ner-unavailable" => (
-                tr("Names and addresses are not redacted").to_string(),
-                tr("Name or address redaction is on, but its detector model is missing or broken, so names and addresses on screen are stored as they are. Reinstall the models, or turn these options off in Settings > Privacy & Security > Redaction.").to_string(),
-                true,
+                tr("Names and addresses are saved readable").to_string(),
+                tr("Names and addresses stay readable in saved screens and text, because the model that finds them is not installed or does not load.").to_string(),
+                false,
                 false,
             ),
             "files-damaged" => (
@@ -3732,7 +3879,8 @@ pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
         };
         let closable = !matches!(
             c,
-            "ocr-failing-dropping"
+            "ner-unavailable"
+                | "ocr-failing-dropping"
                 | "ocr-missing"
                 | "ocr-missing-saving"
                 | "ocr-windows-language"
@@ -3872,6 +4020,39 @@ mod warning_banner_tests {
     }
 
     #[test]
+    fn a_missing_index_model_never_shows_a_bare_code() {
+        let _why = br_testwhy::why!("0.8.0 r5 review 1: the main window showed 'Warning code: search-model-missing' beside the bar that Home already has, and a missing picture filter model was called a search model; the first has no banner here, the second its own text");
+        let shown = |c: &str| warning_banners(&[c.to_string()], 26100);
+        assert!(shown(br_contracts::SEARCH_MODEL_MISSING).is_empty());
+        let b = shown(br_contracts::FILTER_MODEL_MISSING);
+        assert_eq!("The picture filter model is not installed", b[0].title);
+        assert!(!b[0].message.contains("Warning code"));
+    }
+
+    #[test]
+    fn readable_names_banner_says_what_is_on_and_can_be_ignored_d36() {
+        let _why = br_testwhy::why!("D-36 (0.8.0) verified 2026-12-25: with the name detector missing, the banner names only the kinds that are switched on, waits while text recognition itself has a warning, and Ignore hides the banner but leaves the warning for the list of protections");
+        let codes = |c: &[&str]| c.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let only = codes(&["ner-unavailable"]);
+        let banner = |codes: &[String], s: &crate::mock::Settings| {
+            warning_banners(codes, 26100).into_iter().find(|w| w.code == "ner-unavailable").and_then(|w| names_banner(w, codes, s))
+        };
+        let mut s = crate::mock::Settings::default();
+        (s.privacy.redact_names, s.privacy.redact_addresses) = (true, false);
+        (s.privacy.redact_emails, s.privacy.redact_phones, s.privacy.redact_cards, s.privacy.redact_passwords) = (true, false, true, false);
+        let b = banner(&only, &s).unwrap();
+        assert!(!b.closable && b.title == "Names are saved readable");
+        assert!(b.message.ends_with("without that model: email addresses, card numbers, IBANs and ID numbers, birth dates."), "{}", b.message);
+        assert!(!b.message.to_lowercase().contains("addresses stay"), "{}", b.message);
+        assert!(banner(&codes(&["ocr-failing", "ner-unavailable"]), &s).is_none());
+        s.ui.notices_hidden = format!("captureBorder,{NAMES_READABLE}");
+        assert!(banner(&only, &s).is_none() && crate::views::protections::names_missing(&only));
+        s.ui.notices_hidden.clear();
+        s.privacy.redact_names = false;
+        assert!(banner(&only, &s).is_none(), "nothing asked for");
+    }
+
+    #[test]
     fn closed_warning_survives_a_status_without_it_and_expires_after_grace() {
         let _why = br_testwhy::why!("86e9aac: closed warning banners reappeared on page changes; closed warnings must survive brief status gaps and expire only after grace");
         let t0 = std::time::Instant::now();
@@ -3921,10 +4102,10 @@ mod warning_banner_tests {
     #[test]
     fn text_recognition_codes_get_retry_and_retry_results_read_right() {
         let _why = br_testwhy::why!("documented: text-recognition warning codes offer OCR retry and report missing OCR/NER models with Settings path (agents.md 3.12)");
-        for c in ["replay-text-unchecked", "ocr-failing", "ocr-failing-dropping", "ner-unavailable"] {
+        for c in ["replay-text-unchecked", "ocr-failing", "ocr-failing-dropping"] {
             assert!(is_text_recognition_warning(c), "{c}");
         }
-        for c in ["settings-unreadable", "tpm-key-at-risk", "os-integrity", ""] {
+        for c in ["settings-unreadable", "tpm-key-at-risk", "os-integrity", "ner-unavailable", ""] {
             assert!(!is_text_recognition_warning(c), "{c}");
         }
         let ok = br_contracts::OcrRetry { retried: true, models_missing: Vec::new() };

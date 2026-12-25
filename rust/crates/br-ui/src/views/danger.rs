@@ -741,9 +741,13 @@ impl DangerZoneView {
         cx.notify();
     }
 
-    pub fn on_leave(&mut self, cx: &mut Context<Self>) {
+    pub fn on_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.visit += 1;
         self.open_picker = None;
+        self.dialog = None;
+        if self.all_confirm_open && !self.wipe_only {
+            self.cancel_all_confirm(window, cx);
+        }
         cx.notify();
     }
 
@@ -945,6 +949,7 @@ impl DangerZoneView {
                     cm,
                     self.selection(slot).date,
                     today,
+                    None,
                     t,
                     cx.listener(move |this, _, _, cx| {
                         this.cal_year = prev_ym.0;
@@ -1325,10 +1330,10 @@ impl Render for DangerZoneView {
                             .pb(px(24.0))
                             .gap(px(12.0))
                             .child(
-                                title(tr("Danger zone"))
+                                crate::wiki::titled(title(tr("Danger zone"))
                                     .text_color(t.text_primary)
                                     .min_h(px(38.0))
-                                    .mb(px(12.0)),
+                                    .mb(px(12.0)), "danger", cx),
                             )
                             .when(self.export_cancel.is_some() && !self.shows_export_bar(), |col| {
                                 col.child(

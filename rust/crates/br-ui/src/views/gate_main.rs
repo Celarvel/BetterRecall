@@ -155,7 +155,7 @@ impl Render for GateMainView {
                     .child(
                         page_column()
                             .gap(px(12.0))
-                            .child(title(tr("Recall Gate")).text_color(t.text_primary).min_h(px(38.0)))
+                            .child(crate::wiki::titled(title(tr("Recall Gate")).text_color(t.text_primary).min_h(px(38.0)), "gate", cx))
                             .child(
                                 v_flex()
                                     .w_full()

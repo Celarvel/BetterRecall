@@ -2235,7 +2235,7 @@ impl GateEditor {
                         },
                         shown,
                     )
-                    .style(docs_text_style())
+                    .style(docs_text_style(t))
                     .table_actions(table_scrollbar(t.control_strong_fill_default))
                     .selectable(true)
                     .scrollable(true),
@@ -2531,7 +2531,7 @@ fn refreshed_lines(errors: &[String], shown: &[String], now: Vec<String>) -> Opt
     (!shown.is_empty() && errors == shown && now != shown).then_some(now)
 }
 
-fn table_scrollbar(thumb: gpui::Hsla) -> impl Fn(&TableData, &mut Window, &mut App) -> AnyElement + Send + Sync + 'static {
+pub fn table_scrollbar(thumb: gpui::Hsla) -> impl Fn(&TableData, &mut Window, &mut App) -> AnyElement + Send + Sync + 'static {
     move |table, window, cx| {
         let Some(span) = table.span.as_ref() else {
             return div().into_any_element();
@@ -2543,22 +2543,28 @@ fn table_scrollbar(thumb: gpui::Hsla) -> impl Fn(&TableData, &mut Window, &mut A
         div()
             .relative()
             .w_full()
-            .h(Scrollbar::width())
+            .h_0()
             .child(
-                Scrollbar::horizontal(&handle)
-                    .id("gate-docs-table-scrollbar")
-                    .viewport_from_layout()
-                    .mode(ScrollbarMode::Always)
-                    .styles(move |s| s.thumb(move |b| b.bg(thumb))),
+                div().absolute().top_0().left_0().right_0().h(Scrollbar::width()).child(
+                    Scrollbar::horizontal(&handle)
+                        .id("gate-docs-table-scrollbar")
+                        .viewport_from_layout()
+                        .mode(ScrollbarMode::Always)
+                        .styles(move |s| s.thumb(move |b| b.bg(thumb))),
+                ),
             )
             .into_any_element()
     }
 }
 
-fn docs_text_style() -> TextViewStyle {
+pub fn docs_text_style(t: &FluentTheme) -> TextViewStyle {
     let mut table = gpui::StyleRefinement::default();
     table.overflow.x = Some(gpui::Overflow::Scroll);
-    TextViewStyle { table, ..TextViewStyle::default() }
+    let mut style = TextViewStyle { table, ..TextViewStyle::default() };
+    if t.is_high_contrast() {
+        style.inline_code.background_color = Some(t.solid_bg_secondary);
+    }
+    style
 }
 
 #[cfg(test)]

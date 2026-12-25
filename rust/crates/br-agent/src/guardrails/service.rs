@@ -746,7 +746,7 @@ fn run_guardrails(inner: Arc<GuardInner>) {
                             "its password fields are not masked"
                         };
                         AgentLog::warn(&format!(
-                            "password field search failed for the window in front (UI Automation); {masked} ({count} failures so far)"
+                            "password field search failed for the window in front or the one behind it (UI Automation); {masked} ({count} failures so far)"
                         ));
                     }
                 }

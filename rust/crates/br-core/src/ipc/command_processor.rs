@@ -510,7 +510,7 @@ impl CommandProcessor {
     pub const USAGE_THUMB: &'static str = "Usage: thumb <id> [width]";
     pub const USAGE_KEYFRAME: &'static str = "Usage: keyframe <id>";
     pub const USAGE_INFO: &'static str = "Usage: info <id>";
-    pub const USAGE_TIMELINE: &'static str = "Usage: timeline <from> <to> [limit]";
+    pub const USAGE_TIMELINE: &'static str = "Usage: timeline <from> <to> [limit] | timeline days <start> <start> ...";
     pub const USAGE_SETTINGS: &'static str =
         "Usage: settings get | settings effective | settings set <json> | settings reset";
     pub const ERR_NOTHING_TO_RESET: &'static str =
@@ -527,6 +527,7 @@ impl CommandProcessor {
     pub const ERR_RESUME_LOCKED: &'static str = "Still paused after the panic key. Unlock BetterRecall to resume.";
     pub const ERR_NOT_FOUND: &'static str = "Not found.";
     pub const ERR_INTERNAL: &'static str = "Internal error.";
+    pub const ERR_REPLAY_DRIVE_FULL: &'static str = "The drive is full, so the replay was not saved. Free up some space, then try again.";
     pub const ERR_DRIVE_FULL: &'static str = "Export failed: the drive is full.";
     pub const ERR_RATE: &'static str = "Rate limit exceeded.";
     pub const ERR_TOKEN: &'static str = "Invalid or expired token.";
@@ -2743,7 +2744,28 @@ impl CommandProcessor {
         }
     }
 
+    fn timeline_days(&self, s: &ClientSession, starts: &[&str]) -> Reply {
+        let parsed: Option<Vec<_>> = starts.iter().map(|a| Self::try_iso(a)).collect();
+        let Some(starts) = parsed.filter(|v| (2..=32).contains(&v.len()) && v.is_sorted_by(|a, b| a < b)) else {
+            return Reply::err(Self::USAGE_TIMELINE);
+        };
+        if let Some(locked) = self.lock_error_for(s) {
+            return Reply::err(locked);
+        }
+        let Some(store) = (self.d.store)() else {
+            return Reply::err(self.not_open_error());
+        };
+        let Ok(items) = store.timeline_counts(&starts) else {
+            return Reply::err(Self::ERR_INTERNAL);
+        };
+        self.audit(s, "timeline", items.iter().sum::<i64>().min(i64::from(i32::MAX)) as i32, "");
+        Reply::ok(CoreJson::to_string(&ItemsReply { items }).unwrap())
+    }
+
     fn timeline(&self, s: &ClientSession, args: &[&str]) -> Reply {
+        if let Some((&"days", starts)) = args.split_first() {
+            return self.timeline_days(s, starts);
+        }
         if !(2..=3).contains(&args.len()) {
             return Reply::err(Self::USAGE_TIMELINE);
         }
@@ -4276,7 +4298,12 @@ impl CommandProcessor {
             let of_server = AiDefaults::checked_mark("", &p.endpoint);
             let mut proven = self.proven_local.lock().unwrap_or_else(|e| e.into_inner());
             proven.retain(|m| !m.ends_with(&of_server));
-            proven.extend(p.models.iter().filter(|m| m.runs_here).map(|m| AiDefaults::checked_mark(&m.id, &p.endpoint)));
+            for m in p.models.iter().filter(|m| m.runs_here) {
+                proven.insert(AiDefaults::checked_mark(&m.id, &p.endpoint));
+                if let Some(short) = m.id.strip_suffix(":latest").filter(|s| p.listed(s).is_some_and(|l| l.id == m.id)) {
+                    proven.insert(AiDefaults::checked_mark(short, &p.endpoint));
+                }
+            }
         }
         let ai = self.d.settings.current().ai.clone();
         let mark = AiDefaults::checked_mark(&ai.model, &p.endpoint);
@@ -4286,7 +4313,7 @@ impl CommandProcessor {
         {
             return;
         }
-        let mark = match p.models.iter().find(|m| m.id == ai.model.trim()) {
+        let mark = match p.listed(&ai.model) {
             Some(m) if m.leaves_pc => String::new(),
             Some(m) if m.runs_here => mark,
             _ => AiDefaults::unconfirmed_mark(&ai.model, &p.endpoint),
@@ -5346,6 +5373,10 @@ impl CommandProcessor {
             }
             Err(AgentError::InvalidOperation(ref m)) if m == Self::ERR_NOT_IN_LITE => {
                 Reply::err(Self::ERR_NOT_IN_LITE)
+            }
+            Err(AgentError::InvalidOperation(ref m)) if m == Self::ERR_REPLAY_DRIVE_FULL => {
+                Log::warn("replay not saved: the drive is full");
+                Reply::err(Self::ERR_REPLAY_DRIVE_FULL)
             }
             Err(AgentError::NotFound) => Reply::err(Self::ERR_NOT_FOUND),
             Err(e) => {

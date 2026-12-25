@@ -19,6 +19,7 @@ use chrono::{DateTime, Utc};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::atomic_file;
+use crate::crypto::unlock_password::{ClockFn, steady_clock};
 use crate::crypto::{
     CryptoError, HelloInterop, HelloVerifyResult, SecureKey, UnlockPassword, tpm_seal,
 };
@@ -31,7 +32,6 @@ const ARGON_MOST_KIB: i32 = 1 << 20;
 pub(crate) const STORE_LABEL: &str = "betterrecall-sqlite";
 
 type SettingsFn = Arc<dyn Fn() -> Settings + Send + Sync>;
-type ClockFn = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 type SidFn = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
 pub trait TpmProvider: Send + Sync {
@@ -277,7 +277,7 @@ impl KeyVault {
                 pass_locked_until_ms,
                 tpm_transient_attempts: 0,
                 doomed: false,
-                now: Arc::new(Utc::now),
+                now: steady_clock(Utc::now, win32::tick_count64),
             }),
             loaded_cv: Condvar::new(),
             hello_available,

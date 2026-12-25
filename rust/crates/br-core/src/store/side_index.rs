@@ -27,8 +27,12 @@ const FILL_SIDE_ROWS: &str = "INSERT OR IGNORE INTO vecspaces(model_id, revision
 pub(crate) const OCR_ROWS: &str =
     "captures INDEXED BY ix_captures_ocr WHERE kind IN (0, 2) AND state = 1 AND has_keyframe = 1";
 
+const FACETS_INDEX: &str =
+    "CREATE INDEX ix_captures_facets ON captures(ts, app_lc, app, site, kind) WHERE state = 1";
+
 // PRIVACY: vecidx holds sign bits, app and site names. The triggers live in the file, so every delete in vectors, also one by an older version, removes the row here in the same transaction.
 const SIDE_SCHEMA: &str = "
+    DROP INDEX IF EXISTS ix_captures_facets;
     DROP TRIGGER IF EXISTS vectors_side_changed;
     DROP TABLE IF EXISTS purge_left;
     CREATE TABLE IF NOT EXISTS vecspaces(
@@ -44,7 +48,6 @@ const SIDE_SCHEMA: &str = "
       bin BLOB NOT NULL);
     CREATE INDEX IF NOT EXISTS ix_vecidx_space ON vecidx(space);
     CREATE INDEX IF NOT EXISTS ix_captures_ocr ON captures(ocr_rev) WHERE kind IN (0, 2) AND state = 1 AND has_keyframe = 1;
-    CREATE INDEX IF NOT EXISTS ix_captures_facets ON captures(ts, app_lc, app, site) WHERE state = 1;
     CREATE INDEX IF NOT EXISTS ix_captures_fg_app ON captures(fg_app) WHERE kind = 1 AND fg_app <> '';
     CREATE TRIGGER IF NOT EXISTS vectors_side_added AFTER INSERT ON vectors BEGIN
       INSERT INTO vecspaces(model_id, revision) SELECT new.model_id, new.revision
@@ -88,6 +91,9 @@ impl EncryptedStore {
             if let Err(e) = Self::repair_side_rows(w) {
                 Log::warn_err("vector side table not repaired", &e.to_string());
             }
+            if let Err(e) = Self::renew_facets_index(w) {
+                Log::warn_err("index of apps and days not renewed", &e.to_string());
+            }
             return Ok(());
         }
         let count = |sql: &str| w.query_scalar_i64(sql, &[]).map(|n| n.unwrap_or(0));
@@ -116,6 +122,7 @@ impl EncryptedStore {
     fn fill_side_index(w: &Connection) -> Result<(), StoreError> {
         let tx = Self::begin_write(w)?;
         w.exec_batch(SIDE_SCHEMA)?;
+        w.exec_batch(FACETS_INDEX)?;
         w.exec_batch("DELETE FROM vecidx")?;
         w.exec_batch(FILL_SIDE_ROWS)?;
         w.execute(
@@ -123,6 +130,19 @@ impl EncryptedStore {
             &[("$v", Value::Text(SIDE_VERSION))],
         )?;
         tx.commit()?;
+        Ok(())
+    }
+
+    fn renew_facets_index(w: &Connection) -> Result<(), StoreError> {
+        let sql = w.query_scalar_string("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'ix_captures_facets'", &[])?;
+        if sql.is_some_and(|s| s.contains("kind")) {
+            return Ok(());
+        }
+        let tx = Self::begin_write(w)?;
+        w.exec_batch("DROP INDEX IF EXISTS ix_captures_facets")?;
+        w.exec_batch(FACETS_INDEX)?;
+        tx.commit()?;
+        Log::info("index of apps and days renewed");
         Ok(())
     }
 

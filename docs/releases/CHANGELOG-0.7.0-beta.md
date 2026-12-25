@@ -139,7 +139,7 @@ Status is "fixed" unless an entry says otherwise. Plan section numbers are shown
 - **B4** `97ea0b9`: The log clean-up never deletes privacy.log or integrity.log. integrity.log moves to integrity.1.log at 2 MB.
 - **A4** `657b817`: The text update sets a screenshot aside after 3 worker crashes or 5 worker errors blamed on that request.
 - **F11** `657b817`: replace_capture_text and mark_ocr_rev check rid and id, so a reused row number is never written to.
-- **G1** `5342ef7`: Agent part: update checks and model downloads wait for consent and the first-run pages.
+- **G1** `5342ef7`: Agent part: update checks and model downloads wait for consent and the first-run pages, or for 24 hours of use after consent.
 - **B7** `7aeb3dc`: The request body is sent through a reader that ends once the request is cancelled, and the token is checked again before connect.
 - **G16** `43602a9`: Presence, recent unlock, purge tokens and describe tokens age by the monotonic clock.
 - **B17** `cb9dbdc`: Deleting a chat cancels its running answer, and a save that already happened is deleted again.

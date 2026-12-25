@@ -25,7 +25,7 @@ use crate::mock::{AgentErrorKind, AgentErrors, friendly_error_text};
 use crate::motion;
 use crate::prompt_guard::{self, AllowDelay, Prompt, PromptWindow, answer};
 
-pub const FLAG: &str = "--approval-prompt";
+pub const FLAG: &str = br_contracts::InstallLayout::UI_APPROVAL_FLAG;
 
 pub const ANSWER_IDS: [&str; 4] = ["once", "always", "15min", "deny"];
 
@@ -350,6 +350,18 @@ impl Render for PromptView {
             (None, buttons.into_any_element())
         };
         let question = password.is_none();
+        let (spoken, details) = if question {
+            let mut d = paragraphs.clone();
+            if keep_hello {
+                d.push(tr("Always allow needs Windows Hello.").to_string());
+            }
+            d.push(self.spec.footer.clone());
+            (trf("{0}.", &[&self.spec.main]).to_string(), d)
+        } else {
+            let mut d = vec![tr("Always allow needs your unlock password.").to_string()];
+            d.extend(self.pass_error.iter().map(|e| e.to_string()));
+            (tr("Confirm it is you").to_string(), d)
+        };
         v_flex()
             .id("approval-root")
             .size_full()
@@ -368,8 +380,7 @@ impl Render for PromptView {
             }))
             .child(FluentTitleBar::new("BetterRecall"))
             .child(motion::rise_in(
-                v_flex()
-                    .id("approval-body")
+                prompt_guard::spoken(v_flex().id("approval-body"), spoken, &details)
                     .flex_1()
                     .min_h_0()
                     .w_full()

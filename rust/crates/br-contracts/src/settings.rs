@@ -389,6 +389,14 @@ impl AiDefaults {
         !Self::is_local(a) || (!m.is_empty() && m == a.local_cloud_model.trim()) || Self::local_model_leaves_pc(m, "")
     }
 
+    pub fn listed_model<'a>(server: &str, mut ids: impl Iterator<Item = &'a str> + Clone, model: &str) -> Option<usize> {
+        let model = model.trim();
+        let tagged = model.rsplit('/').next().is_some_and(|n| n.is_empty() || n.contains(':'));
+        ids.clone().position(|id| id == model).or_else(|| {
+            (server == "Ollama" && !tagged).then(|| ids.position(|id| id.strip_suffix(":latest") == Some(model))).flatten()
+        })
+    }
+
     // PRIVACY: Local servers can forward to a cloud; vendor prefixes count unless the name is an open-weight model a local server really runs.
     pub fn local_model_leaves_pc(model: &str, owned_by: &str) -> bool {
         let m = model.trim().to_ascii_lowercase();
@@ -462,6 +470,8 @@ pub struct UiSettings {
     pub onboarded: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub donate_shown: String,
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub whats_new_seen: String,
     pub donate_hidden: bool,
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub settings_collapsed: String,
@@ -483,6 +493,7 @@ impl Default for UiSettings {
             motion: "system".to_string(),
             onboarded: String::new(),
             donate_shown: String::new(),
+            whats_new_seen: String::new(),
             donate_hidden: false,
             settings_collapsed: String::new(),
             notices_hidden: String::new(),
@@ -669,6 +680,7 @@ impl StorageSettings {
     pub const FLOOR_MB: i64 = 100;
     pub const FLOOR_RESUME_MB: i64 = 200;
     pub const FLOOR_PAUSE_DETAIL: &'static str = "drive-nearly-full";
+    pub const FLOOR_OVERWRITE_DETAIL: &'static str = "drive-nearly-full-overwrite";
 }
 
 impl Default for StorageSettings {
@@ -1631,6 +1643,11 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
             "ui.donateShown",
             s.ui.donate_shown.len() <= 32
                 && s.ui.donate_shown.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'),
+        ),
+        (
+            "ui.whatsNewSeen",
+            s.ui.whats_new_seen.len() <= 32
+                && s.ui.whats_new_seen.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'),
         ),
         (
             "ui.settingsCollapsed",

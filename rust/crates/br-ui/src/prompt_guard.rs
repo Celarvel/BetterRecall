@@ -7,7 +7,8 @@ use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, FocusHandle, QuitMode, Render, Window, WindowBounds,
+    App, AppContext as _, Bounds, Context, Div, FocusHandle, QuitMode, Render, SharedString,
+    Stateful, StatefulInteractiveElement as _, Window, WindowBounds,
     WindowDecorations, WindowOptions, WindowsWindowBackground, px, size,
 };
 use gpui_component::Root;
@@ -15,6 +16,13 @@ use gpui_component::Root;
 use crate::{motion, platform, theme};
 
 const ALLOW_DELAY: Duration = Duration::from_millis(500);
+
+// PRIVACY: a screen reader says the question and its details when the focus comes to an answer.
+pub fn spoken(el: Stateful<Div>, question: impl Into<SharedString>, details: &[String]) -> Stateful<Div> {
+    el.role(gpui::Role::AlertDialog)
+        .aria_label(question)
+        .aria_description(details.join("\n"))
+}
 
 #[derive(Default)]
 pub struct AllowDelay {

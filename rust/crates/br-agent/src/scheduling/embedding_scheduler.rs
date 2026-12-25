@@ -809,6 +809,7 @@ impl EmbeddingScheduler {
                 | "gpu"
                 | "gpu-wait"
                 | "model-missing"
+                | br_contracts::FILTER_MODEL_MISSING
                 | "space-refused"
                 | "worker-error"
                 | "poison-job"
@@ -1028,7 +1029,11 @@ impl EmbeddingScheduler {
                     let msg = e.message().to_string();
                     let _ = self.requeue(job);
                     AgentLog::warn(&format!("indexing waits: {msg} (retry in 10 min)"));
-                    self.set_decision("model-missing");
+                    self.set_decision(if msg.contains(br_contracts::nsfw::FILTER_COMPONENT) {
+                        br_contracts::FILTER_MODEL_MISSING
+                    } else {
+                        "model-missing"
+                    });
                     return Duration::from_secs(600);
                 }
                 Err(JobErr::Worker(ref e)) if e.model_loading() => {

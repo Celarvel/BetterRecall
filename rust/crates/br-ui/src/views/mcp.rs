@@ -1153,9 +1153,9 @@ impl Render for McpView {
                         )
                     }))
                     .child(
-                        title(tr("MCP"))
+                        crate::wiki::titled(title(tr("MCP"))
                             .text_color(t.text_primary)
-                            .min_h(px(38.0)),
+                            .min_h(px(38.0)), "mcp", cx),
                     )
                     .child(
                         fluent_card(&t).p(px(16.0)).child(

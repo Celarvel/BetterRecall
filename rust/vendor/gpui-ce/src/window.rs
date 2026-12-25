@@ -5323,6 +5323,22 @@ impl Window {
         }
     }
 
+    /// Runs `f` with the content mask set to the whole window, ignoring every enclosing mask.
+    ///
+    /// Use it for a dialog card that reaches out of the area its parents clip to. Call it with the
+    /// same content during prepaint and paint, so that hitboxes and pixels agree.
+    pub fn with_window_content_mask<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.invalidator.debug_assert_paint_or_prepaint();
+        let bounds = Bounds::new(Point::default(), self.viewport_size());
+        self.content_mask_stack.push(ContentMask {
+            bounds,
+            fade_out: Edges::default(),
+        });
+        let result = f(self);
+        self.content_mask_stack.pop();
+        result
+    }
+
     /// Runs `f` with `offset` added to the current element offset, then restores it.
     ///
     /// Bounds that elements compute inside `f` are shifted by `offset`, which is how scroll

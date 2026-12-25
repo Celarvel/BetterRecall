@@ -242,7 +242,7 @@ where
          "required":["minutes"],"additionalProperties":false},
        "outputSchema":{"type":"object"},
        "annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}},
-      {"name":"resume_capture","title":"Resume capture","description":"Resumes capture after a pause.",
+      {"name":"resume_capture","title":"Resume capture","description":"Ends a pause that an AI app set. A pause that the user or another program set stays on; paused in the answer says so.",
        "inputSchema":{"type":"object","additionalProperties":false},
        "outputSchema":{"type":"object"},
        "annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}},
