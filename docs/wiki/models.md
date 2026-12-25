@@ -5,7 +5,7 @@ order: 520
 summary: Download, change and remove the AI models.
 settings: models
 keys: inference.nerPrecision
-related: redaction, editions, benchmark, text-recognition, network
+related: redaction, editions, benchmark, text-recognition, network, updates
 ---
 The models read text, search by meaning, filter images, find names and turn speech into text. They run on this PC. Downloads come from Hugging Face, and each file is checked before it is used.
 
@@ -28,3 +28,5 @@ Without internet, use "Install manually": copy a model folder with its manifest.
 ## Downloads that wait
 
 On a metered connection, automatic downloads wait. Downloads you start yourself still run. A download that stops keeps the part it has.
+
+New models of a new version come with the update. See [Updates and About](updates.md).

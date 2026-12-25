@@ -18,7 +18,7 @@ use br_contracts::{
     AgentStatus, AudioState, BenchReport, BenchResult, CaptureDrops, CaptureMeta, DataPaths,
     Hotkey, HotkeySettings, InstallLayout, ModelsList, ModelsProgress, OsIntegrityState, PerfMode,
     PAUSE_HISTORY_NEWER, PipeNames, PrivacySettings, PurgeNotice, PurgeScope, QueueState, ReplayClip,
-    ReplayTextStatus, Settings, StorageSettings, StoreStats, UpdateProgress, UpdateStatus,
+    ReplayTextStatus, Settings, StorageSettings, StoreStats, UpdateOffer, UpdateProgress, UpdateStatus,
 };
 use br_contracts::notifications::{Notification, NotifyDecision};
 use br_core::{
@@ -56,7 +56,8 @@ use crate::host::retention_clock::{RETENTION_CLOCK_META_KEY, RetentionClock};
 use crate::host::shell::{StartupRegistration, UiLauncher};
 use crate::host::storage_guard::{StorageGuard, StorageStore};
 use crate::host::update::{
-    AUTO_INITIAL_DELAY, AUTO_WAKE_INTERVAL, UpdateManager, UpdateTestConfig,
+    AUTO_INITIAL_DELAY, AUTO_WAKE_INTERVAL, AutoStep, AutoStepOutcome, URGENT_WAKE_INTERVAL, UpdateManager,
+    UpdateTestConfig, UrgentInstall,
 };
 use crate::native::{
     WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT,
@@ -453,12 +454,16 @@ pub struct AgentHost {
     retention_clock: Mutex<RetentionClock>,
     created_at: std::time::Instant,
     model_fetches_started: AtomicBool,
+    models_to_finish: Mutex<Option<br_fetch::ModelPlan>>,
     hotkeys_failed: Mutex<Option<Vec<String>>>,
     key_lost_detail: Mutex<Option<String>>,
     // LOCK: held during the whole store-open step list so two threads never run it together; taken before every other lock.
     store_open_done: Mutex<Weak<EncryptedStore>>,
     privacy_guard_notice: Mutex<Option<(bool, Vec<String>)>>,
     bypass_notice_shown: AtomicBool,
+    update_notice: Mutex<UpdateNotice>,
+    held_ticks: AtomicU32,
+    is_update_step: AtomicBool,
     bypass_balloon: AtomicBool,
     names_ignore_over: AtomicBool,
     setup_lowered: AtomicBool,
@@ -893,7 +898,11 @@ impl AgentHost {
                 update_downloading.clone(),
                 models_downloading.clone(),
             )
-            .with_install_dir(opt.install_dir.clone()),
+            .with_install_dir(opt.install_dir.clone())
+            .with_models_dir({
+                let (settings, home) = (settings_store.clone(), opt.home.clone());
+                Arc::new(move || DataPaths::models_dir(&home, &settings.current()))
+            }),
         );
         let os_integrity = Arc::new(OsIntegrityService::windows(&opt.home));
         let mcp_identity = crate::host::mcp_approval::McpIdentity::new(
@@ -971,11 +980,15 @@ impl AgentHost {
             retention_clock: Mutex::new(RetentionClock::default()),
             created_at: std::time::Instant::now(),
             model_fetches_started: AtomicBool::new(false),
+            models_to_finish: Mutex::new(None),
             hotkeys_failed: Mutex::new(None),
             key_lost_detail: Mutex::new(None),
             store_open_done: Mutex::new(Weak::new()),
             privacy_guard_notice: Mutex::new(None),
             bypass_notice_shown: AtomicBool::new(false),
+            update_notice: Mutex::new(UpdateNotice::default()),
+            held_ticks: AtomicU32::new(0),
+            is_update_step: AtomicBool::new(false),
             bypass_balloon: AtomicBool::new(false),
             names_ignore_over: AtomicBool::new(false),
             setup_lowered: AtomicBool::new(false),
@@ -1342,7 +1355,9 @@ impl AgentHost {
                 StartupRegistration::clear_setup_value(SETUP_THEME_VALUE);
             }
         }
-        self.finish_model_updates();
+        if self.settle_update_models() {
+            self.finish_model_updates();
+        }
         self.prune_stale_models();
         if s.security.memory_isolation && !self.early_isolation_done.swap(true, Ordering::AcqRel) {
             MemoryIsolation::apply_early(&self.opt.install_dir);
@@ -2089,6 +2104,25 @@ impl AgentHost {
 
     fn start_model_fetches(self: &Arc<Self>) {
         if self.model_fetches_started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let rest = self.models_to_finish.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(plan) = rest {
+            let me = Arc::clone(self);
+            let _ = thread::Builder::new()
+                .name("update-models".into())
+                .spawn(move || {
+                    if me.finish_update_models(plan) {
+                        me.start_other_model_fetches();
+                    }
+                });
+            return;
+        }
+        self.start_other_model_fetches();
+    }
+
+    fn start_other_model_fetches(self: &Arc<Self>) {
+        if self.cts.token().is_cancelled() {
             return;
         }
         if let Some(target) = self.edition_download_target() {
@@ -3470,6 +3504,10 @@ impl AgentHost {
         }
         if old.inference.model_dir != s.inference.model_dir {
             self.refresh_ocr_installed();
+            let (me, old_dir) = (self.clone(), DataPaths::models_dir(&self.opt.home, &old));
+            let _ = thread::Builder::new()
+                .name("BetterRecall.OldModels".to_string())
+                .spawn(move || me.leave_models_dir(&old_dir));
         }
         if old.update.auto != s.update.auto {
             self.sync_auto_updater();
@@ -3518,7 +3556,9 @@ impl AgentHost {
         if HardwareProbe::battery_saver() {
             backup.cancel_automatic();
         } else {
-            backup.run_if_due();
+            if !self.core.is_work_held() {
+                backup.run_if_due();
+            }
         }
     }
 
@@ -4917,6 +4957,9 @@ impl AgentHost {
         self.gate_tick(&s, store_open);
         self.bypass_tick();
         self.names_ignore_tick();
+        let offer = self.updater.offer(s.update.auto);
+        self.urgent_tick();
+        self.update_notice_tick(offer.as_ref());
         self.raise_status(false);
         let check_lock = self.connect_checks_left.load(Ordering::Acquire) != 0;
         if let Some(win) = self
@@ -4941,9 +4984,61 @@ impl AgentHost {
                     }
                 });
             }
-            if let Some(tip) = self.status_tip() {
-                let win_cb = win.clone();
-                win.invoke(move || win_cb.update_tip(&tip));
+            let tip = self.status_tip();
+            let win_cb = win.clone();
+            win.invoke(move || {
+                win_cb.set_update_dot(offer.is_some());
+                if let Some(tip) = tip {
+                    win_cb.update_tip(&tip);
+                }
+            });
+        }
+    }
+
+    fn update_notice_tick(&self, offer: Option<&UpdateOffer>) {
+        let page = balloon_click_page_for(Notification::UpdateAvailable);
+        self.update_notice_tick_with(offer, &Self::fullscreen_now, &|title, body| self.say_balloon(title, body, page));
+    }
+
+    #[doc(hidden)]
+    pub fn update_notice_tick_with(
+        &self,
+        offer: Option<&UpdateOffer>,
+        fullscreen: &dyn Fn() -> bool,
+        show: &dyn Fn(&str, &str) -> bool,
+    ) {
+        let version = offer.map(|o| o.version.clone());
+        let is_due = {
+            let mut st = self.update_notice.lock().unwrap_or_else(|e| e.into_inner());
+            let is_same = st.seen == version;
+            st.seen = version;
+            is_same && !st.is_told
+        };
+        let Some(offer) = offer.filter(|o| is_due && o.urgent.is_none() && !self.updater.is_loading() && self.is_first_run_done()) else {
+            return;
+        };
+        let told = self.told(Notification::UpdateAvailable, fullscreen, &|| {
+            show("Update available", &format!("BetterRecall {} is available. Click to open the update page.", offer.version))
+        });
+        if told {
+            self.update_notice.lock().unwrap_or_else(|e| e.into_inner()).is_told = true;
+        }
+    }
+
+    fn told(&self, kind: Notification, fullscreen: &dyn Fn() -> bool, show: &dyn Fn() -> bool) -> bool {
+        let ns = self.settings().notifications;
+        match br_contracts::notifications::decide_for(&ns, kind, ns.quiet_fullscreen && ns.is_on(kind) && fullscreen()) {
+            NotifyDecision::Muted => {
+                AgentLog::info(&format!("notification muted: {}", kind.id()));
+                true
+            }
+            NotifyDecision::Held => false,
+            NotifyDecision::Show => {
+                let is_shown = show();
+                if is_shown {
+                    self.update_notice.lock().unwrap_or_else(|e| e.into_inner()).is_told = true;
+                }
+                is_shown
             }
         }
     }
@@ -5049,9 +5144,10 @@ impl AgentHost {
             return None;
         }
         let bypass = bypass_until(&self.bypass_ends(), Local::now());
+        let name = if self.updater.offer(false).is_some() { "BetterRecall (update available)" } else { "BetterRecall" };
         Some(match bypass {
-            Some(until) => format!("BetterRecall: {until}. {}", self.status_line()),
-            None => format!("BetterRecall: {}", self.status_line()),
+            Some(until) => format!("{name}: {until}. {}", self.status_line()),
+            None => format!("{name}: {}", self.status_line()),
         })
     }
 
@@ -5217,7 +5313,7 @@ impl AgentHost {
             })
             .unwrap_or_default();
         let key = format!(
-            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}|{gpu_key}|{:?}|{:?}|{}|{}|{:?}|{:?}|{:?}",
+            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}|{gpu_key}|{:?}|{:?}|{}|{}|{:?}|{:?}|{:?}|{:?}",
             st.capturing,
             st.paused,
             st.pause_reason,
@@ -5233,7 +5329,8 @@ impl AgentHost {
             st.excluded_visible,
             st.bypass,
             st.bypass_programs,
-            st.pause_detail
+            st.pause_detail,
+            st.update_offer
         );
         {
             let mut last = self
@@ -5962,6 +6059,77 @@ impl AgentHost {
             || crate::util::try_lock_recover(&self.bench_lock, "bench_lock").is_none()
     }
 
+    // PRIVACY: an urgent update interrupts nothing that writes or deletes the user's data: new work is refused first, then it goes on only if none runs. Pause, lock and panic are kept in holds.json over the restart.
+    #[doc(hidden)]
+    pub fn hold_work_for_update(&self) -> bool {
+        self.core.hold_work(true);
+        let is_saving = crate::util::try_lock_recover(&self.save_lock, "save_lock").is_none();
+        let is_acting = self.last_acts.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|a| !a.is_finished());
+        let is_loading = self.models_downloading.load(Ordering::Acquire) || self.update_downloading.load(Ordering::Acquire);
+        let is_free = !(is_saving || is_acting || is_loading || self.core.is_work_running());
+        if is_free {
+            self.save_holds();
+        } else {
+            AgentLog::info("auto-update: the urgent update waits for work that must not be cut off");
+            self.core.hold_work(false);
+        }
+        is_free
+    }
+
+    #[doc(hidden)]
+    pub fn urgent_tick(&self) {
+        self.updater.settle_install(Utc::now());
+        if !self.core.is_work_held() || self.updater.is_applying() || self.is_update_step.load(Ordering::Acquire) {
+            self.held_ticks.store(0, Ordering::Release);
+        } else if self.held_ticks.fetch_add(1, Ordering::AcqRel) > 0 {
+            self.core.hold_work(false);
+        }
+        self.urgent_told_tick_with(&Self::fullscreen_now, &|title, body| {
+            self.say_balloon(title, body, balloon_click_page_for(Notification::UpdateAvailable))
+        });
+    }
+
+    #[doc(hidden)]
+    pub fn urgent_told_tick_with(&self, fullscreen: &dyn Fn() -> bool, show: &dyn Fn(&str, &str) -> bool) {
+        let (done, failed) = (self.updater.urgent_install_to_tell(), self.updater.urgent_failure_to_tell());
+        if (done.is_none() && failed.is_none()) || (self.settings().notifications.quiet_fullscreen && fullscreen()) {
+            return;
+        }
+        if done.is_some_and(|d| show("Urgent update installed", &urgent_done_text(&d))) {
+            self.updater.note_urgent_install(None);
+        }
+        if failed.is_some_and(|f| show("Urgent update not installed", &urgent_failed_text(&f.version))) {
+            self.updater.note_urgent_failure_told();
+        }
+    }
+
+    // LOCK: new work stays refused from `may_cut_in` until the step has ended, whatever the status tick sees; then only a started Setup keeps the hold.
+    #[doc(hidden)]
+    pub fn run_update_step(&self, step: impl FnOnce() -> AutoStepOutcome) -> AutoStepOutcome {
+        struct Hold<'a>(&'a AgentHost, Option<AutoStepOutcome>);
+        impl Drop for Hold<'_> {
+            fn drop(&mut self) {
+                if self.1 != Some(AutoStepOutcome::Applied) {
+                    self.0.core.hold_work(false);
+                }
+                self.0.is_update_step.store(false, Ordering::Release);
+            }
+        }
+        self.is_update_step.store(true, Ordering::Release);
+        let mut hold = Hold(self, None);
+        let out = step();
+        hold.1 = Some(out);
+        out
+    }
+
+    fn tell_urgent_update(&self, version: &str, reason: &str) -> bool {
+        self.say_balloon(
+            "Urgent update",
+            &format!("BetterRecall {version} repairs a critical problem and is installed now. BetterRecall restarts. Reason: {reason}"),
+            balloon_click_page_for(Notification::UpdateAvailable),
+        )
+    }
+
     // PRIVACY: An install restarts the agent, so it waits while the user paused, locked or used panic.
     #[doc(hidden)]
     pub fn idle_and_busy_for_auto_update(&self, idle_ms: i64) -> (i64, bool) {
@@ -6025,17 +6193,18 @@ impl AgentHost {
                         continue;
                     }
                     let was_revoked = h.release_key_revoked();
-                    let _ = h.updater.auto_step_with(
-                        Utc::now(),
-                        &|| h.idle_and_busy_for_auto_update(crate::native::idle_milliseconds()),
-                        auto_on,
-                        &|version, bytes| h.notify_security_update(version, bytes),
-                        &ct,
-                    );
+                    let step = AutoStep {
+                        idle_and_busy: &|| h.idle_and_busy_for_auto_update(crate::native::idle_milliseconds()),
+                        on_metered_download: &|version, bytes| h.notify_security_update(version, bytes),
+                        on_new_models: &|version, app, models| h.notify_model_update(version, app, models),
+                        may_cut_in: &|| h.hold_work_for_update(),
+                        tell_urgent: &|version, reason| h.tell_urgent_update(version, reason),
+                    };
+                    let out = h.run_update_step(|| h.updater.auto_step_as(Utc::now(), auto_on, &step, &ct));
                     if h.release_key_revoked() != was_revoked {
                         h.raise_status(true);
                     }
-                    wait = AUTO_WAKE_INTERVAL;
+                    wait = if out == AutoStepOutcome::WaitsForWork { URGENT_WAKE_INTERVAL } else { AUTO_WAKE_INTERVAL };
                 }
             })
             .ok();
@@ -6054,6 +6223,27 @@ impl AgentHost {
         self.flush_security_notice();
     }
 
+    fn notify_model_update(&self, version: &str, app: u64, models: u64) -> bool {
+        let page = balloon_click_page_for(Notification::ModelUpdate);
+        self.notify_model_update_with(version, app, models, &Self::fullscreen_now, &|title, body| {
+            self.say_balloon(title, body, page)
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn notify_model_update_with(
+        &self,
+        version: &str,
+        app: u64,
+        models: u64,
+        fullscreen: &dyn Fn() -> bool,
+        show: &dyn Fn(&str, &str) -> bool,
+    ) -> bool {
+        self.told(Notification::ModelUpdate, fullscreen, &|| {
+            show("New AI models", &model_update_text(version, app, models))
+        })
+    }
+
     fn flush_security_notice(&self) {
         let page = balloon_click_page_for(Notification::SecurityUpdate);
         self.flush_security_notice_with(&Self::fullscreen_now, &|title, body| self.say_balloon(title, body, page));
@@ -6068,17 +6258,9 @@ impl AgentHost {
         let Some(done) = self.updater.is_downloaded(version) else {
             return;
         };
-        let kind = Notification::SecurityUpdate;
-        let ns = self.settings().notifications;
-        let fullscreen = ns.quiet_fullscreen && ns.is_on(kind) && fullscreen();
-        let told = match br_contracts::notifications::decide_for(&ns, kind, fullscreen) {
-            NotifyDecision::Muted => {
-                AgentLog::info(&format!("notification muted: {}", kind.id()));
-                true
-            }
-            NotifyDecision::Held => false,
-            NotifyDecision::Show => show("Security update", &security_update_text(version, *bytes, done)),
-        };
+        let told = self.told(Notification::SecurityUpdate, fullscreen, &|| {
+            show("Security update", &security_update_text(version, *bytes, done))
+        });
         if told {
             self.updater.metered_notice_told(version);
             *slot = None;
@@ -6476,6 +6658,163 @@ impl AgentHost {
             AgentLog::warn("UI restart: wait thread did not start");
         }
         true
+    }
+
+    fn edition_model_set(&self) -> br_fetch::ModelSet {
+        match br_contracts::Edition::parse(&self.core.settings().current().inference.edition) {
+            br_contracts::Edition::Lite => br_fetch::ModelSet::Lite,
+            br_contracts::Edition::Full => br_fetch::ModelSet::Full,
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn settle_update_models(&self) -> bool {
+        let Ok((catalog, _)) = self.effective_catalog() else {
+            return true;
+        };
+        let models_dir = DataPaths::models_dir(&self.opt.home, &self.core.settings().current());
+        let running = self.updater.running_version();
+        match br_fetch::settle_staged(&models_dir, &catalog, self.edition_model_set(), &running, &|v| self.updater.is_offered(v)) {
+            Ok(br_fetch::Leftover::Nothing) => {}
+            Ok(br_fetch::Leftover::Switched(ids)) => {
+                AgentLog::info(&format!("models: new ones from the update are in place: {}", ids.join(", ")));
+            }
+            Ok(br_fetch::Leftover::Unfinished(plan)) => {
+                AgentLog::info("models: the update came without all of its new models; loading the rest");
+                *self.models_to_finish.lock().unwrap_or_else(|e| e.into_inner()) = Some(plan);
+            }
+            Ok(other) => AgentLog::info(&format!("models: staged for an update: {other:?}")),
+            Err(e) => {
+                AgentLog::warn(&format!("models: the new ones from the update were not switched in: {e}"));
+                return !models_dir.join(br_fetch::STAGED_DIR).exists();
+            }
+        }
+        true
+    }
+
+    #[doc(hidden)]
+    pub fn start_model_fetches_for_test(self: &Arc<Self>) {
+        self.start_model_fetches();
+    }
+
+    #[doc(hidden)]
+    pub fn finish_update_models(&self, mut plan: br_fetch::ModelPlan) -> bool {
+        plan.install_bytes = 0;
+        let ct = self.cts.token();
+        let mut failures = 0;
+        loop {
+            let models_dir = DataPaths::models_dir(&self.opt.home, &self.core.settings().current());
+            if br_fetch::staged_plan(&models_dir).is_none_or(|(p, _)| p.version != plan.version) {
+                return true;
+            }
+            let Ok((catalog, _)) = self.effective_catalog() else {
+                return true;
+            };
+            let (set, selection) = (self.edition_model_set(), br_fetch::Selection::load(&models_dir));
+            plan.components.retain(|c| br_fetch::wants_staged(&catalog, set, &selection, &c.id));
+            let Some(first) = plan.components.first().map(|c| c.id.clone()) else {
+                self.drop_update_models(&models_dir);
+                return true;
+            };
+            let metered = self.updater.metered();
+            if metered.holds(&first) {
+                if !metered.wait(&first, &ct) {
+                    return true;
+                }
+                continue;
+            }
+            match self.load_update_models(&models_dir, &plan, &first) {
+                Ok(loaded) => return loaded,
+                Err(br_fetch::FetchError::Cancelled) if ct.is_cancelled() => return true,
+                Err(br_fetch::FetchError::Cancelled) => {}
+                Err(e) if e.may_pass() => {
+                    AgentLog::warn(&format!("models: the update's new models were not loaded, trying again later: {e}"));
+                    if !self.fetch_later(&first, &mut failures) {
+                        return true;
+                    }
+                }
+                Err(e) => {
+                    AgentLog::warn(&format!("models: the update's new models were not loaded, the old ones stay: {e}"));
+                    self.drop_update_models(&models_dir);
+                    return true;
+                }
+            }
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn leave_models_dir(&self, old_dir: &std::path::Path) {
+        let is_current = || DataPaths::models_dir(&self.opt.home, &self.core.settings().current()) == old_dir;
+        if std::fs::symlink_metadata(old_dir.join(br_fetch::STAGED_DIR)).is_err() {
+            return;
+        }
+        let ct = self.cts.token();
+        let dropped = br_fetch::ModelsDirLock::acquire(old_dir, None, &|| ct.is_cancelled() || is_current())
+            .and_then(|lock| if is_current() { Ok(()) } else { br_fetch::discard_staged(old_dir, &lock) });
+        match dropped {
+            Ok(()) | Err(br_fetch::FetchError::Cancelled) => {}
+            Err(e) => AgentLog::warn(&format!("models: the old folder's staging folder was not removed: {e}")),
+        }
+    }
+
+    fn drop_update_models(&self, models_dir: &std::path::Path) {
+        let dropped = br_fetch::ModelsDirLock::try_acquire(models_dir)
+            .and_then(|l| l.map_or(Err(br_fetch::FetchError::InUse), |l| br_fetch::discard_staged(models_dir, &l)));
+        if let Err(e) = dropped {
+            AgentLog::warn(&format!("models: the staging folder was not removed: {e}"));
+        }
+    }
+
+    fn load_update_models(
+        &self,
+        models_dir: &std::path::Path,
+        plan: &br_fetch::ModelPlan,
+        target: &str,
+    ) -> Result<bool, br_fetch::FetchError> {
+        use br_fetch::FetchError;
+        let (catalog, is_test) = self.effective_catalog().map_err(|e| FetchError::Catalog(e.to_string()))?;
+        let applying = || self.updater.is_applying();
+        let ctx = crate::host::models::DownloadContext {
+            models_dir,
+            catalog: &catalog,
+            fast_retries: is_test,
+            downloading_flag: &self.models_downloading,
+            update_downloading_flag: Some(&self.update_downloading),
+            update_applying: Some(&applying),
+            needed: None,
+            audio: &[],
+            worker: None,
+        };
+        let _claim = crate::host::models::claim_download(&ctx).map_err(|_| FetchError::InUse)?;
+        let mut opts = plan.install_options();
+        opts.base_url.clone_from(&catalog.base_url);
+        let lock = br_fetch::ModelsDirLock::try_acquire(models_dir)?.ok_or(FetchError::InUse)?;
+        let (res, stop) = self.run_agent_download(target, |note, ct| {
+            let mut emit = |p: ModelsProgress| note(&p);
+            let sink = crate::host::models::ThrottledSink::new(&mut emit);
+            br_fetch::stage(models_dir, plan, &opts, &lock, &sink, &|| ct.is_cancelled())
+        });
+        if stop == AgentStop::User && res.is_err() {
+            AgentLog::info("models: the user stopped the update's new models; the next start loads the rest");
+            self.updater.metered().set_user_started(target, false);
+            let edition = br_contracts::Edition::parse(&self.core.settings().current().inference.edition);
+            *self.edition_fetch_cancelled.lock().unwrap_or_else(|e| e.into_inner()) = Some(edition.as_str());
+            self.filter_download_cancelled.store(true, Ordering::Release);
+            return Ok(false);
+        }
+        res?;
+        let ids = {
+            let _hold = self.supervisor.hold_stopped();
+            let (set, selection) = (self.edition_model_set(), br_fetch::Selection::load(models_dir));
+            let wanted = |id: &str| br_fetch::wants_staged(&catalog, set, &selection, id);
+            br_fetch::switch_staged(models_dir, &catalog, &plan.version, &wanted, &lock)?
+        };
+        AgentLog::info(&format!("models: new ones from the update are in place: {}", ids.join(", ")));
+        self.updater.metered().models_changed();
+        self.settle_models_later(models_dir, &catalog);
+        self.audio_models_checked_at.store(i64::MIN, Ordering::Release);
+        self.refresh_ocr_installed();
+        Ok(true)
     }
 
     fn run_agent_download<T>(
@@ -8218,6 +8557,7 @@ impl AgentControl for AgentHost {
             excluded_visible: self.capture().is_some_and(|c| c.excluded_visible()),
             bypass: Some(self.core.settings().bypass().active()).filter(|b| !b.is_empty()),
             bypass_programs: Some(self.core.settings().bypass().programs()).filter(|b| !b.is_empty()),
+            update_offer: self.updater.offer(s.update.auto),
             gate_programs: self.gate_rt().is_some_and(|g| g.runs_programs()),
             gate_program_ran: self.gate_rt().is_some_and(|g| g.program_ran()),
             network_folder: network_folder_key(&s)
@@ -8818,6 +9158,9 @@ impl AgentControl for AgentHost {
         let capture = self
             .capture()
             .ok_or_else(|| AgentError::InvalidOperation("Replay is not running.".to_string()))?;
+        if self.core.is_work_held() {
+            return Err(AgentError::InvalidOperation(br_core::CommandProcessor::ERR_UPDATE_INSTALLING.to_string()));
+        }
         // LOCK: Serialize replay saves via save_lock so concurrent saves do not collide on export scratch or clip IDs.
         let guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
         let sw = Instant::now();
@@ -9475,11 +9818,35 @@ fn bypass_line(active: &[BypassEnd], now: DateTime<Local>) -> Option<String> {
     bypass_until(active, now).map(|until| format!("{until} ({})", names.join(", ")))
 }
 
+fn urgent_done_text(done: &UrgentInstall) -> String {
+    format!("BetterRecall {} was installed because it repairs a critical problem. Reason: {}", done.version, done.reason)
+}
+
+fn urgent_failed_text(version: &str) -> String {
+    format!(
+        "BetterRecall {version} repairs a critical problem, but it could not be installed. Click to open the update page and install it yourself. BetterRecall now tries again only while you are away."
+    )
+}
+
+#[derive(Default)]
+struct UpdateNotice {
+    is_told: bool,
+    seen: Option<String>,
+}
+
+fn model_update_text(version: &str, app: u64, models: u64) -> String {
+    format!(
+        "BetterRecall {version} ({} MB) comes with new AI models ({} MB). They are downloading now, replace the old ones and are installed with the update.",
+        app.div_ceil(1_000_000),
+        models.div_ceil(1_000_000)
+    )
+}
+
 pub fn balloon_click_page_for(kind: Notification) -> &'static str {
     match kind {
         Notification::ReplaySaved | Notification::ReplayFailed => "replays",
         Notification::RecallGate => "gate",
-        Notification::SecurityUpdate => "settings:update",
+        Notification::SecurityUpdate | Notification::ModelUpdate | Notification::UpdateAvailable => "settings:update",
         _ => "home",
     }
 }

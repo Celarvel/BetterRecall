@@ -283,7 +283,7 @@ pub const PAGES: &[OnboardingPage] = &[
             ),
             card(
                 "Automatic updates",
-                "BetterRecall checks for signed updates every 12 hours and installs them when your PC is idle. You can turn this off here or in Settings.",
+                "BetterRecall checks for signed updates every 4 hours and installs them when your PC is idle, or at once if they repair a critical problem. You can turn this off here or in Settings.",
                 "",
                 Ctl::Toggle("update.auto"),
             ),

@@ -54,6 +54,7 @@ pub struct CliArgs {
     pub dev_models_url: Option<String>,
     pub dev_windows_build: Option<u32>,
     pub relaunched: bool,
+    pub model_plan: Option<(u32, PathBuf)>,
 }
 
 pub const RELAUNCHED_FLAG: &str = "--relaunched";
@@ -77,6 +78,8 @@ where
     let mut dev_models_catalog: Option<PathBuf> = None;
     let mut dev_models_url: Option<String> = None;
     let mut relaunched = false;
+    let mut plan_format: Option<u32> = None;
+    let mut plan_out: Option<PathBuf> = None;
 
     let mut iter = args.into_iter();
     while let Some(raw) = iter.next() {
@@ -142,6 +145,18 @@ where
             "deletedata" => delete_data = true,
             "keepmodels" => keep_models = true,
             "relaunched" => relaunched = true,
+            "model-plan" => {
+                let val = iter.next().and_then(|v| v.as_ref().parse::<u32>().ok()).filter(|n| *n > 0);
+                plan_format = Some(val.ok_or_else(|| {
+                    InstallError::Usage("--model-plan requires the plan format number".to_string())
+                })?);
+            }
+            "model-plan-out" => {
+                let val = iter.next().ok_or_else(|| {
+                    InstallError::Usage("--model-plan-out requires a file path".to_string())
+                })?;
+                plan_out = Some(PathBuf::from(val.as_ref()));
+            }
             "dev-root" => {
                 let val = iter.next().ok_or_else(|| {
                     InstallError::Usage("--dev-root requires a directory path".to_string())
@@ -218,6 +233,16 @@ where
         ));
     }
 
+    let model_plan = match (plan_format, plan_out) {
+        (None, None) => None,
+        (Some(format), Some(out)) if silent && action.is_none() => Some((format, out)),
+        _ => {
+            return Err(InstallError::Usage(
+                "--model-plan and --model-plan-out must be used together, with /S only".to_string(),
+            ));
+        }
+    };
+
     Ok(CliArgs {
         silent,
         action: resolved_action,
@@ -233,6 +258,7 @@ where
         dev_models_url,
         dev_windows_build,
         relaunched,
+        model_plan,
     })
 }
 
@@ -283,6 +309,19 @@ pub fn run_main() -> i32 {
     };
 
     let exe = std::env::current_exe().ok();
+    if let Some((_, out)) = &args.model_plan {
+        let written = exe
+            .as_deref()
+            .ok_or_else(|| InstallError::Other("resolving current executable path".to_string()))
+            .and_then(|exe| load_dev_catalog(&args).and_then(|cat| crate::install::write_model_plan(&ctx, exe, cat.as_ref(), out)));
+        return match written {
+            Ok(()) => exit_code::OK,
+            Err(e) => {
+                log_line(&ctx.home, &format!("model plan not written: {e}"));
+                e.exit_code()
+            }
+        };
+    }
     let mut install_dirs = crate::registry::registered_install_dirs(&ctx);
     install_dirs.push(ctx.install_dir.clone());
     let args = installed_copy_modifies(args, exe.as_deref(), &install_dirs);
@@ -500,6 +539,10 @@ pub fn dispatch_silent_for_exe(
     match &outcome {
         Outcome::Installed { models, .. } | Outcome::Modified { models, .. } => match models {
             ModelsResult::Complete | ModelsResult::Skipped => Ok(outcome),
+            ModelsResult::LoadsLater => {
+                log_line(&ctx.home, "silent run finished; the new models are fetched later (exit 0)");
+                Ok(outcome)
+            }
             ModelsResult::Offline => {
                 log_line(&ctx.home, "silent run finished with models offline (exit 0)");
                 Ok(outcome)

@@ -1,6 +1,6 @@
 ---
 about: needs, Setup choices, upgrade, leftover data
-full: 183b938aa79a
+full: 6ef07f913331
 ---
 Per Windows account. No administrator rights.
 
@@ -17,7 +17,7 @@ Per Windows account. No administrator rights.
 Starts after install and at each sign-in; off: Task Manager > Startup apps. Icon in notification area. Setup and uninstaller: keyboard and screen reader work. Nothing recorded before consent (page first-start).
 
 ## Upgrade
-- Run newer Setup: upgrade, full setup again, or uninstall. Keeps history, settings, rules, model choice. Downloads only missing or changed model files.
+- Run newer Setup: upgrade, full setup again, or uninstall. Keeps history, settings, rules, model choice. Downloads only missing or changed model files; shows size first, app runs on meanwhile. Works offline, models follow later or from a `models` folder next to Setup (page updates).
 - Older Setup over newer version: refused. Use newer Setup, or uninstall and keep data.
 - Self-update: page updates.
 

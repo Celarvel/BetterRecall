@@ -394,7 +394,7 @@ impl FakeAgent {
                 amd_ep: None,
                 fallbacks: None,
                 excluded_visible: false,
-                bypass: None, bypass_programs: None,
+                bypass: None, bypass_programs: None, update_offer: None,
                 gate_programs: false,
                 gate_program_ran: false,
                 network_folder: None,

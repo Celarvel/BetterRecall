@@ -11,7 +11,7 @@ use std::time::SystemTime;
 
 use br_installer::{SETUP_EXE, SETUP_JSON, SetupManifest, append_payload};
 use br_integrity::{
-    EVAL_OWNER, INTEGRITY_JSON, INTEGRITY_SIG_JSON, Purpose, UPDATE_JSON, UPDATE_PQ_SIG_JSON, UPDATE_SIG_JSON,
+    EMERGENCY_JSON, EMERGENCY_PQ_SIG_JSON, EMERGENCY_SIG_JSON, EVAL_OWNER, EmergencyManifest, INTEGRITY_JSON, INTEGRITY_SIG_JSON, Purpose, UPDATE_JSON, UPDATE_PQ_SIG_JSON, UPDATE_SIG_JSON,
     TrustRoot, UpdateManifest, build_manifest, check_dir, is_trust_file_name, load_trust_dir,
     parse_trust_filename,
 };
@@ -47,6 +47,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "verify" => cmd_verify(&args[1..]),
         "pack" => cmd_pack(&args[1..]),
         "update" => cmd_update(&args[1..]),
+        "emergency" => cmd_emergency(&args[1..]),
         "sign-file" => cmd_sign_file(&args[1..]),
         "verify-file" => cmd_verify_file(&args[1..]),
         "trust" => cmd_trust(&args[1..]),
@@ -69,7 +70,8 @@ fn usage() -> &'static str {
      br-sign pack --stub <br-installer.exe> --layout <dir> [--trust <trust dir>] --version <v> --out <file>\n  \
      br-sign update --installer <path> --version <v> --key <private.pem> --trust <trust dir> [--classic-trust <dir>] --out <dir>\n  \
      br-sign update --installer <path> --version <v> --out <dir> --unsigned   (writes update.json only)\n  \
-     br-sign sign-file <integrity.json|update.json> --kind integrity|update --key <private.pem> --trust <trust dir> --version <v> [--classic-trust <dir>] [--out <dir>]\n  \
+     br-sign emergency --update <update.json> --class privacy|data-loss|security|other-critical --reason <text> --since <v> --out <dir>\n  \
+     br-sign sign-file <integrity.json|update.json|emergency.json> --kind integrity|update|emergency --key <private.pem> --trust <trust dir> --version <v> [--classic-trust <dir>] [--out <dir>]\n  \
      br-sign verify-file <integrity.json|update.json> --kind integrity|update --trust <trust dir> [--classic-trust <dir>]\n  \
      br-sign trust init [--pq] --root <pub.pem>... --threshold <n> --release <pub.pem> --owner \"<name (@handle)>\" [--channels dev|dev,stable] --expires <RFC3339> --out <dir>\n  \
      br-sign trust init --eval [--pq] --root <pub.pem> --threshold 1 --release <pub.pem> --expires <RFC3339> --out <dir>   (hand-check builds)\n  \
@@ -1529,17 +1531,74 @@ fn cmd_update(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn cmd_emergency(args: &[String]) -> Result<(), String> {
+    let mut given: BTreeMap<&str, &str> = BTreeMap::new();
+    for pair in args.chunks(2) {
+        match pair {
+            [name, value] if ["--update", "--class", "--reason", "--since", "--out"].contains(&name.as_str()) => {
+                given.insert(name, value);
+            }
+            _ => return Err(format!("unexpected argument '{}'", pair[0])),
+        }
+    }
+    let need = |name: &str| given.get(name).copied().ok_or(format!("emergency requires {name}"));
+    let update = Path::new(need("--update")?);
+    let made = EmergencyManifest::from_update(update, need("--class")?, need("--reason")?, need("--since")?)
+        .map_err(|e| format!("emergency mark: {e}"))?;
+    let out = Path::new(need("--out")?);
+    fs::create_dir_all(out).map_err(|e| format!("creating '{}': {e}", out.display()))?;
+    for name in [EMERGENCY_SIG_JSON, EMERGENCY_PQ_SIG_JSON] {
+        let p = out.join(name);
+        if p.exists() {
+            fs::remove_file(&p).map_err(|e| format!("removing stale '{}': {e}", p.display()))?;
+        }
+    }
+    let p = out.join(EMERGENCY_JSON);
+    let bytes = made.to_bytes().map_err(|e| format!("emergency mark: {e}"))?;
+    fs::write(&p, bytes).map_err(|e| format!("writing '{}': {e}", p.display()))?;
+    println!(
+        "emergency mark for {} since {} ({}: {}, unsigned) -> {}",
+        made.version,
+        made.emergency_since,
+        made.class,
+        made.reason,
+        p.display()
+    );
+    Ok(())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FileKind {
     Integrity,
     Update,
+    Emergency,
+}
+
+impl FileKind {
+    fn signed_bytes(self, bytes: &[u8]) -> Vec<u8> {
+        match self {
+            Self::Emergency => br_integrity::emergency_signed_bytes(bytes),
+            Self::Integrity | Self::Update => bytes.to_vec(),
+        }
+    }
+
+    // PRIVACY: a mark is only signed or accepted next to the update.json it names, so it cannot be moved to another release.
+    fn check_beside(self, file: &Path, bytes: &[u8]) -> Result<(), String> {
+        if self != Self::Emergency {
+            return Ok(());
+        }
+        let update = file.with_file_name(UPDATE_JSON);
+        let of = fs::read(&update).map_err(|e| format!("reading '{}': {e}", update.display()))?;
+        EmergencyManifest::from_bytes(bytes).and_then(|m| m.is_for(&of)).map_err(|e| e.to_string())
+    }
 }
 
 fn parse_kind(s: &str) -> Result<FileKind, String> {
     match s {
         "integrity" => Ok(FileKind::Integrity),
         "update" => Ok(FileKind::Update),
-        other => Err(format!("--kind must be integrity or update (got '{other}')")),
+        "emergency" => Ok(FileKind::Emergency),
+        other => Err(format!("--kind must be integrity, update or emergency (got '{other}')")),
     }
 }
 
@@ -1551,6 +1610,9 @@ fn file_version(kind: FileKind, bytes: &[u8]) -> Result<String, String> {
         FileKind::Update => UpdateManifest::from_bytes(bytes)
             .map(|m| m.version)
             .map_err(|e| format!("not a valid update.json: {e}")),
+        FileKind::Emergency => EmergencyManifest::from_bytes(bytes)
+            .map(|m| m.version)
+            .map_err(|e| format!("not a valid emergency.json: {e}")),
     }
 }
 
@@ -1607,7 +1669,7 @@ fn parse_file_args(args: &[String], cmd: &str) -> Result<FileArgs, String> {
     }
     Ok(FileArgs {
         file: file.ok_or(format!("{cmd} requires <file>"))?,
-        kind: kind.ok_or(format!("{cmd} requires --kind integrity|update"))?,
+        kind: kind.ok_or(format!("{cmd} requires --kind integrity|update|emergency"))?,
         key,
         trust: trust.ok_or(format!("{cmd} requires --trust <trust dir>"))?,
         classic,
@@ -1622,6 +1684,9 @@ fn sig_names(kind: FileKind, pq: bool, classic: bool) -> Vec<(&'static str, bool
         (FileKind::Update, true) if classic => vec![(UPDATE_PQ_SIG_JSON, true), (UPDATE_SIG_JSON, false)],
         (FileKind::Update, true) => vec![(UPDATE_PQ_SIG_JSON, true)],
         (FileKind::Update, false) => vec![(UPDATE_SIG_JSON, false)],
+        (FileKind::Emergency, true) if classic => vec![(EMERGENCY_PQ_SIG_JSON, true), (EMERGENCY_SIG_JSON, false)],
+        (FileKind::Emergency, true) => vec![(EMERGENCY_PQ_SIG_JSON, true)],
+        (FileKind::Emergency, false) => vec![(EMERGENCY_SIG_JSON, false)],
     }
 }
 
@@ -1634,14 +1699,15 @@ fn cmd_sign_file(args: &[String]) -> Result<(), String> {
     if listed != ver {
         return Err(format!("refusing to sign: the file is for version {listed}, not {ver}"));
     }
-    if a.kind == FileKind::Update && trust_dir_is_eval(&a.trust)? {
+    a.kind.check_beside(&a.file, &bytes)?;
+    if a.kind != FileKind::Integrity && trust_dir_is_eval(&a.trust)? {
         return Err(NO_EVAL_UPDATE.to_string());
     }
     let priv_pem = read_private_pem(&key_p)?;
     let (_key_id, owner) = require_active_release_key(&priv_pem, &a.trust, Some(ver.as_str()))?;
     let pq = trust_dir_is_pq(&a.trust)?;
     if a.kind == FileKind::Integrity && a.classic.is_some() {
-        return Err("--classic-trust only applies to --kind update".to_string());
+        return Err("--classic-trust only applies to --kind update and emergency".to_string());
     }
     if let Some(classic) = &a.classic {
         if !pq {
@@ -1659,7 +1725,7 @@ fn cmd_sign_file(args: &[String]) -> Result<(), String> {
     fs::create_dir_all(&out).map_err(|e| format!("creating '{}': {e}", out.display()))?;
     let mut written = Vec::new();
     for (name, hybrid) in sig_names(a.kind, pq, a.classic.is_some()) {
-        let sig = release_sig_bytes(&bytes, &priv_pem, &key_p, hybrid)?;
+        let sig = release_sig_bytes(&a.kind.signed_bytes(&bytes), &priv_pem, &key_p, hybrid)?;
         let p = out.join(name);
         fs::write(&p, &sig).map_err(|e| format!("writing '{}': {e}", p.display()))?;
         written.push(p.display().to_string());
@@ -1684,6 +1750,7 @@ fn cmd_verify_file(args: &[String]) -> Result<(), String> {
     {
         return Err(format!("the file is for version {ver}, not {v}"));
     }
+    a.kind.check_beside(&a.file, &bytes)?;
     let dir = a.file.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut chains = vec![(a.trust.clone(), trust_dir_is_pq(&a.trust)?)];
     if let Some(c) = &a.classic {
@@ -1696,13 +1763,15 @@ fn cmd_verify_file(args: &[String]) -> Result<(), String> {
             (FileKind::Integrity, _) => INTEGRITY_SIG_JSON,
             (FileKind::Update, true) => UPDATE_PQ_SIG_JSON,
             (FileKind::Update, false) => UPDATE_SIG_JSON,
+            (FileKind::Emergency, true) => EMERGENCY_PQ_SIG_JSON,
+            (FileKind::Emergency, false) => EMERGENCY_SIG_JSON,
         };
         let sig_p = dir.join(name);
         let sig = fs::read(&sig_p).map_err(|e| format!("reading '{}': {e}", sig_p.display()))?;
         let purpose = Purpose::Update {
             channel: channel_of(&ver).to_string(),
         };
-        let by = br_integrity::verify_manifest_signature(&bytes, &sig, &trust, purpose)
+        let by = br_integrity::verify_manifest_signature(&a.kind.signed_bytes(&bytes), &sig, &trust, purpose)
             .map_err(|e| format!("{}: {e}", sig_p.display()))?;
         println!("ok: {} signed by {} (trust v{})", sig_p.display(), by.keyid, trust.trust.version);
     }

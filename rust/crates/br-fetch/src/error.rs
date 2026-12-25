@@ -41,6 +41,14 @@ pub enum FetchError {
 }
 
 impl FetchError {
+    pub fn may_pass(&self) -> bool {
+        match self {
+            Self::Offline | Self::InUse | Self::FileOpen { .. } | Self::Io { .. } | Self::NotEnoughSpace { .. } => true,
+            Self::Http { status, .. } => matches!(status, 408 | 429 | 500..),
+            Self::Verify { .. } | Self::Cancelled | Self::Catalog(_) => false,
+        }
+    }
+
     pub(crate) fn io(context: impl Into<String>, source: io::Error) -> Self {
         Self::Io {
             context: context.into(),

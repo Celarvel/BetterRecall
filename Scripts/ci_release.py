@@ -22,6 +22,7 @@ seal       runs on OUT\layout and OUT\tools from `build_installer.py --ci-stage 
 pack       copies the release-key signature in, checks it and the layout against the trust chain, packs the
            installer, writes its notices and notes the CRC, size and PDB of every packed exe in build-info.json.
 update     writes the unsigned update.json for the packed installer.
+emergency  writes the unsigned emergency.json for a release that must install at once, or for one after it.
 release-flags  runs COMMAND with the compiler flags of a release build (build_env.shipped_env), so the conformance
            layout and its tests reuse the crates of the release build instead of compiling them all again.
 """
@@ -243,6 +244,24 @@ def cmd_update(a: argparse.Namespace) -> None:
     print(f"ci_release: update.json for {setup.name} ({info['installerSha256']})")
 
 
+def cmd_emergency(a: argparse.Namespace) -> None:
+    import release_emergency as em
+    out = Path(a.out).resolve()
+    sign, _ = tools_of(out)
+    info = json.loads((out / "build-info.json").read_text(encoding="utf-8"))
+    env = os.environ
+    mark = em.planned(info["version"], env.get("EMERGENCY") == "true", env.get("EMERGENCY_CLASS", ""),
+                      env.get("EMERGENCY_REASON", ""), lambda: sign)
+    if mark is None:
+        print("ci_release: normal release, no emergency.json")
+        return
+    run(em.make_command(sign, out / "update.json", mark))
+    if env.get("GITHUB_OUTPUT"):
+        with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+            f.write("made=true\n")
+    print(f"ci_release: emergency.json since {mark['emergencySince']} ({mark['class']}: {mark['reason']})")
+
+
 def check_request(req: dict, parent: str) -> dict:
     if set(req) != REQUEST_KEYS or req.get("format") != 1:
         raise SystemExit(f"ci_release: ci-request.json keys {sorted(req)} != {sorted(REQUEST_KEYS)}")
@@ -337,6 +356,8 @@ def main() -> None:
     u.add_argument("--out", required=True)
     u.add_argument("--require-authenticode", action="store_true",
                    help="refuse unless the installer is Authenticode-signed (after SignPath)")
+    e = sub.add_parser("emergency", help="reads EMERGENCY, EMERGENCY_CLASS and EMERGENCY_REASON from the environment")
+    e.add_argument("--out", required=True)
     c = sub.add_parser("check-request")
     c.add_argument("--file", required=True)
     c.add_argument("--parent", required=True)
@@ -347,7 +368,7 @@ def main() -> None:
         _self_test()
         return
     handlers = {"trust": cmd_trust, "test-dlls": cmd_test_dlls, "seal": cmd_seal, "pack": cmd_pack,
-                "update": cmd_update, "check-request": cmd_check_request, "release-flags": cmd_release_flags}
+                "update": cmd_update, "emergency": cmd_emergency, "check-request": cmd_check_request, "release-flags": cmd_release_flags}
     if a.cmd not in handlers:
         ap.error("missing command")
     try:

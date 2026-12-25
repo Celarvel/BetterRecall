@@ -849,6 +849,7 @@ dependencies = [
  "br-contracts",
  "br-testwhy",
  "br-trust",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.11.1",

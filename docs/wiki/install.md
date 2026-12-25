@@ -29,7 +29,7 @@ Nothing is recorded until you agree on the first page. See [First start](first-s
 
 ## Upgrade
 
-Run a newer Setup over the installed version. It offers three choices: upgrade, run the full setup again, or uninstall. Your history, settings, rules and model choice are kept. Only model files that are missing or changed are downloaded.
+Run a newer Setup over the installed version. It offers three choices: upgrade, run the full setup again, or uninstall. Your history, settings, rules and model choice are kept. Only model files that are missing or changed are downloaded. Setup shows their size first, and BetterRecall keeps running while they download. Without internet, Setup still upgrades; BetterRecall downloads the new models when the PC is online. You can also bring them on a USB drive: see [Updates and About](updates.md).
 
 An older Setup does not install over a newer version. Use the newer Setup, or uninstall first and keep your data.
 

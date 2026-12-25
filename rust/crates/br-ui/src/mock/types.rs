@@ -591,6 +591,7 @@ pub struct AgentStatus {
     pub excluded_visible: bool,
     pub bypass: Vec<br_contracts::bypass::BypassActive>,
     pub bypass_programs: Vec<br_contracts::bypass::ProgramBypass>,
+    pub update_offer: Option<br_contracts::UpdateOffer>,
     pub exits: AgentExits,
 }
 
@@ -1030,6 +1031,7 @@ pub struct UpdateStatus {
     pub latest_signed_by: Option<String>,
     pub waits_for_unmetered: bool,
     pub metered_download: bool,
+    pub model_bytes: Option<i64>,
 }
 
 pub fn resolve_ui_image_tokens(settings: &Settings, report: Option<&BenchReport>) -> i32 {

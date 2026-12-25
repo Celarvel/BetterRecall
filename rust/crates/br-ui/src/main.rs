@@ -624,6 +624,7 @@ fn main() {
                             PipeUiEvent::StatusChanged => {
                                 launcher.with(cx, |v, window, cx| v.on_status_changed(window, cx));
                                 main_win.with(cx, |s, window, cx| s.on_status_changed(window, cx));
+                                follow_update_offer(&agent_ev, cx);
                             }
                             PipeUiEvent::StoreRetry => {
                                 cx.update(crate::views::gate_editor::on_store_retry);
@@ -633,6 +634,7 @@ fn main() {
                             PipeUiEvent::ConnectionChanged => {
                                 launcher.with(cx, |v, _, cx| v.on_connection_changed(cx));
                                 main_win.with(cx, |s, _, cx| s.on_connection_changed(cx));
+                                follow_update_offer(&agent_ev, cx);
                             }
                             PipeUiEvent::Reconnected => {
                                 cx.update(crate::views::gate_editor::on_reconnected);
@@ -706,6 +708,41 @@ fn main() {
                 .detach();
             }
         });
+}
+
+fn follow_update_offer(agent: &Arc<dyn AgentApi>, cx: &gpui::AsyncApp) {
+    thread_local! {
+        static FOLLOWS: Cell<bool> = const { Cell::new(false) };
+    }
+    if FOLLOWS.get() {
+        platform::update_dot::wake();
+        return;
+    }
+    if agent.status().update_offer.is_none() {
+        return;
+    }
+    FOLLOWS.set(true);
+    let agent = agent.clone();
+    let changed = platform::update_dot::watch();
+    cx.spawn(async move |cx| {
+        loop {
+            let is_offered = agent.status().update_offer.is_some();
+            platform::update_dot::apply(is_offered, i18n::tr("Update available"));
+            if !is_offered {
+                break;
+            }
+            let mut change = std::pin::pin!(changed.recv());
+            let mut pin_check = std::pin::pin!(cx.background_executor().timer(platform::update_dot::PIN_CHECK_EVERY));
+            std::future::poll_fn(|cx| {
+                let is_due = change.as_mut().poll(cx).is_ready() || pin_check.as_mut().poll(cx).is_ready();
+                if is_due { std::task::Poll::Ready(()) } else { std::task::Poll::Pending }
+            })
+            .await;
+        }
+        platform::update_dot::unwatch();
+        FOLLOWS.set(false);
+    })
+    .detach();
 }
 
 fn spawn_usage_thread() {
