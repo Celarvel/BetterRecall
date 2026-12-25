@@ -499,7 +499,7 @@ fn a_missing_picture_filter_is_not_called_a_search_model() {
     let settings = br_contracts::edition::effective_settings(&settings, 26100);
     let mut cap = new_screen_capture(vec![1, 2, 3]);
     cap.text = Some("invoice 42".to_string());
-    let cap = store.add_screen(cap);
+    let cap = store.add_fresh_screen(cap);
     let launcher = FakeWorker::new();
     launcher.set_handler(|req, _| {
         if req.op == "nsfw_check" {
