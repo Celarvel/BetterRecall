@@ -1533,6 +1533,12 @@ pub struct WorkerRequest {
     pub entities: Option<bool>,
 }
 
+impl WorkerRequest {
+    pub fn only_asks_if_loaded(&self) -> bool {
+        self.kind.as_deref() == Some(KIND_QUERY_IF_LOADED) && self.text.as_deref() == Some("")
+    }
+}
+
 pub const KIND_QUERY_IF_LOADED: &str = "query-if-loaded";
 pub const DROPPED_NOT_LOADED: &str = "not-loaded";
 

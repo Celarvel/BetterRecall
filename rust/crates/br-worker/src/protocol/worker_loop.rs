@@ -225,6 +225,12 @@ fn exec_lane(header: &[u8]) -> ExecLane {
     serde_json::from_slice::<OpOnly>(header).map_or(ExecLane::Exclusive, |h| ExecLane::of(&h.op))
 }
 
+// PRIVACY: looks at the raw header instead of reading the text into a string that nobody wipes.
+fn only_asks_if_loaded(header: &[u8]) -> bool {
+    let has = |part: String| header.windows(part.len()).any(|w| w == part.as_bytes());
+    has("\"text\":\"\"".to_string()) && has(format!("\"kind\":\"{}\"", br_contracts::KIND_QUERY_IF_LOADED))
+}
+
 fn lane_index(lane: ExecLane) -> Option<usize> {
     match lane {
         ExecLane::Ocr => Some(0),
@@ -330,14 +336,17 @@ impl WorkerLoop {
                     .expect("spawn worker lane");
             }
 
+            let mut last_use = Instant::now();
             loop {
                 if let Some(exit) = shared.lanes().failed {
                     return exit;
                 }
-                let (req_header, req_payload) = match pipe.read_frame_idle(idle_exit) {
+                let left = idle_exit.saturating_sub(last_use.elapsed()).max(Duration::from_millis(1));
+                let (req_header, req_payload) = match pipe.read_frame_idle(left) {
                     Ok(FrameRead::Frame(h, p)) => (h, p),
                     Ok(FrameRead::Eof) => return LoopExit::PipeClosed,
                     Ok(FrameRead::TimedOut) => {
+                        last_use = Instant::now();
                         if pipe.has_pending_input() {
                             Log::info("idle exit skipped: a request arrived");
                             continue;
@@ -369,6 +378,9 @@ impl WorkerLoop {
                     }
                 };
 
+                if !only_asks_if_loaded(&req_header) {
+                    last_use = Instant::now();
+                }
                 if let Some(index) = lane_index(exec_lane(&req_header)) {
                     let mut st = shared.lanes();
                     if let Some(exit) = st.failed {

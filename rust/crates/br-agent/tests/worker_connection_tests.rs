@@ -16,6 +16,21 @@ use br_agent::worker::{CRASHED_ELSEWHERE_MESSAGE, WorkerClient, WorkerConnection
 use common::{FakeWorker, GatedDuplexStream, cancel_after, resp_ok, until};
 
 #[test]
+fn a_question_whether_the_model_is_loaded_is_no_activity() {
+    let _why = br_testwhy::why!("U8 review 8: the settings search asks with an empty text whether the search model is loaded, and each question restarted the idle time of the worker");
+    let sup = WorkerSupervisor::new(FakeWorker::new(), PathBuf::from("x"), || 120);
+    let client = WorkerClient::new(sup.clone());
+    let ct = cancel_after(Duration::from_secs(30));
+    let conn = sup.ensure(&ct.token()).unwrap();
+    thread::sleep(Duration::from_millis(400));
+    client.embed_words_if_loaded("", &ct.token());
+    let idle = conn.idle_ms();
+    assert!(idle >= 300, "the question counts as activity: idle {idle} ms");
+    client.embed_words_if_loaded("dark mode", &ct.token());
+    assert!(conn.idle_ms() < idle, "a real search is activity");
+}
+
+#[test]
 fn query_embed_is_written_before_waiting_background_requests() {
     let _why = br_testwhy::why!("62f7d8f: interactive search waited behind queued background embeds; priority write gate must send query embeds before waiting background requests");
     let launcher = FakeWorker::new();

@@ -591,6 +591,32 @@ fn exits_when_idle() {
 }
 
 #[test]
+fn a_question_whether_the_model_is_loaded_does_not_keep_the_worker_running() {
+    let _why = br_testwhy::why!("U8 review 8: the settings search asks with an empty text whether the search model is loaded, and each question restarted the idle time, so the worker kept its memory");
+    use br_worker::protocol::worker_loop::{FrameRead, PipeIo};
+    let mut h = PipeHarness::fake(768, Duration::from_millis(1500));
+    let started = Instant::now();
+    for id in 1.. {
+        assert!(started.elapsed() < Duration::from_secs(10), "the questions keep the worker running");
+        let probe = WorkerRequest {
+            id,
+            op: "embed_text".into(),
+            text: Some(String::new()),
+            kind: Some(br_contracts::KIND_QUERY_IF_LOADED.into()),
+            ..Default::default()
+        };
+        if h.server().write_frame(&serde_json::to_vec(&probe).unwrap(), &[]).is_err()
+            || !matches!(h.server().read_frame_idle(Duration::from_secs(5)), Ok(FrameRead::Frame(..)))
+        {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(started.elapsed() >= Duration::from_millis(1400), "it still waits the whole idle time");
+    assert_eq!(LoopExit::Idle, h.join_loop());
+}
+
+#[test]
 fn oversized_header_is_a_protocol_error() {
     let _why = br_testwhy::why!("documented: header length exceeding BinaryFrame::MAX_HEADER_BYTES terminates WorkerLoop with LoopExit::ProtocolError (agents.md 2.3)");
     let mut h = PipeHarness::fake(768, Duration::from_secs(60));
