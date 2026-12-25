@@ -20,6 +20,13 @@ pub const EMERGENCY_PQ_SIG_JSON: &str = "emergency.pq.sig.json";
 pub const EMERGENCY_CLASSES: &[&str] = &["privacy", "data-loss", "security", "other-critical"];
 pub const MAX_EMERGENCY_REASON: usize = 120;
 
+const HIDDEN: &[(u32, u32)] = &[
+    (0x00, 0x1F), (0x7F, 0x9F), (0xAD, 0xAD), (0x600, 0x605), (0x61C, 0x61C), (0x6DD, 0x6DD), (0x70F, 0x70F),
+    (0x890, 0x891), (0x8E2, 0x8E2), (0x180E, 0x180E), (0x200B, 0x200F), (0x2028, 0x202E), (0x2060, 0x206F),
+    (0xFEFF, 0xFEFF), (0xFFF0, 0xFFFB), (0x110BD, 0x110BD), (0x110CD, 0x110CD), (0x13430, 0x1343F),
+    (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF),
+];
+
 const DOMAIN: &[u8] = b"BetterRecall emergency.json v1\0";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,15 +67,16 @@ impl EmergencyManifest {
         if !EMERGENCY_CLASSES.contains(&self.class.as_str()) {
             return bad("unknown emergency class");
         }
-        let hidden = |c: char| {
-            c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
-        };
+        let hidden = |c: char| HIDDEN.iter().any(|&(lo, hi)| (lo..=hi).contains(&u32::from(c)));
         if self.reason.trim() != self.reason
             || self.reason.is_empty()
-            || self.reason.chars().count() > MAX_EMERGENCY_REASON
+            || self.reason.encode_utf16().count() > MAX_EMERGENCY_REASON
             || self.reason.chars().any(hidden)
         {
-            return bad("the emergency reason must be one plain line of 1 to 120 characters");
+            return bad("the emergency reason must be one plain line of 1 to 120 characters (an emoji counts as 2 or more)");
+        }
+        if self.reason.contains("://") || self.reason.to_lowercase().contains("www.") {
+            return bad("the emergency reason must not hold a web address");
         }
         let (Ok(version), Ok(since)) = (Version::parse(&self.version), Version::parse(&self.emergency_since)) else {
             return bad("an emergency version is not valid semver");
@@ -83,7 +91,7 @@ impl EmergencyManifest {
         let (Ok(version), Ok(since)) = (Version::parse(&self.version), Version::parse(&self.emergency_since)) else {
             return false;
         };
-        same_line(installed, &version) && same_line(&since, &version) && *installed < since && since <= version
+        same_line(installed, &version) && same_line(&since, &version) && installed.patch < since.patch && since <= version
     }
 
     pub fn is_for(&self, update_json: &[u8]) -> Result<(), IntegrityError> {

@@ -771,3 +771,49 @@ fn a_release_refuses_the_evaluation_chain_and_keeps_its_own_trust_state() {
     let trust = load_trust_from_dir(&release_root, Some(&shared), now, &mut |_, r| panic!("{r}")).unwrap();
     assert_eq!(trust.trust.keys[&release.id].status, Some(KeyStatus::Revoked));
 }
+
+fn urgent_mark(version: &str, since: &str, reason: &str) -> br_integrity::EmergencyManifest {
+    br_integrity::EmergencyManifest {
+        format: MANIFEST_FORMAT,
+        version: version.to_string(),
+        update_sha256: "0".repeat(64),
+        class: "privacy".to_string(),
+        reason: reason.to_string(),
+        emergency_since: since.to_string(),
+    }
+}
+
+#[test]
+fn u4_an_emergency_reason_holds_no_address_and_nothing_invisible_and_fits_the_notification() {
+    let _why = br_testwhy::why!("U4 review 10: web addresses, most invisible characters and 120 emoji (240 UTF-16 units, cut off in a notification) passed the reason check; Rust and Scripts/release_emergency.py now refuse the same examples");
+    let ok = |reason: &str| urgent_mark("0.8.1", "0.8.1", reason).validate().is_ok();
+    let (x121, locks) = ("x".repeat(121), "\u{1F512}".repeat(61));
+    for bad in [
+        "", " x", "a\nb", &x121, &locks, "See https://example.com", "Go to WWW.example.com", "a\u{200b}b", "a\u{202e}b",
+        "a\u{2060}b", "a\u{ad}b", "a\u{61c}b", "a\u{E0041}b", "a\u{7f}b", "a\u{fff9}b",
+    ] {
+        assert!(!ok(bad), "{bad:?}");
+    }
+    for good in ["x".repeat(120), "\u{1F512}".repeat(60), "Größe, 日本語, e.g. a \"quoted\" word".to_string()] {
+        assert!(ok(&good), "{good:?}");
+    }
+}
+
+#[test]
+fn u4_only_a_higher_patch_number_is_urgent() {
+    let _why = br_testwhy::why!("U4 review 6: 0.8.0-beta took a marked 0.8.0 as urgent although no patch number was raised; the patch number of the repair must be higher than the installed one");
+    let applies = |installed: &str, version: &str, since: &str| {
+        urgent_mark(version, since, "Why").applies_to(&semver::Version::parse(installed).unwrap())
+    };
+    for (installed, version, since, want) in [
+        ("0.8.0-beta", "0.8.0", "0.8.0", false),
+        ("0.8.1-beta", "0.8.1", "0.8.1", false),
+        ("0.8.1-beta", "0.8.2", "0.8.1", false),
+        ("0.8.0-beta", "0.8.1-beta", "0.8.1-beta", true),
+        ("0.8.0", "0.8.2", "0.8.1-beta", true),
+        ("0.8.1", "0.8.2", "0.8.1", false),
+        ("0.7.1", "0.8.1", "0.8.1", false),
+    ] {
+        assert_eq!(applies(installed, version, since), want, "{installed} -> {version} since {since}");
+    }
+}
