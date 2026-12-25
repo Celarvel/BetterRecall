@@ -28,6 +28,7 @@ use crate::core_json::CoreJson;
 use crate::crypto::KeyVault;
 use crate::log::Log;
 use crate::sqlite::{Connection, SqliteError, Statement, Transaction, Value};
+use crate::store::schema_guard::is_month;
 use crate::store::ids::Ids;
 use crate::store::set_aside::is_unreadable;
 use crate::store::side_index::OCR_ROWS;
@@ -686,6 +687,9 @@ impl EncryptedStore {
         month: &str,
         create: bool,
     ) -> Result<Option<&'a Connection>, StoreError> {
+        if !is_month(month) {
+            return if create { Err(StoreError::InvalidArgument("not a month".to_string())) } else { Ok(None) };
+        }
         if !st.kf.contains_key(month) {
             let path = self.kf_path(month);
             let exists = path.exists();
@@ -753,8 +757,9 @@ impl EncryptedStore {
         res
     }
 
+    // PRIVACY: the month comes from a row, and a restored row from outside; a path or a server name in it must never be opened.
     pub(crate) fn kf_path(&self, month: &str) -> PathBuf {
-        self.kf_dir.join(format!("{month}.db"))
+        self.kf_dir.join(format!("{}.db", if is_month(month) { month } else { "0000-00" }))
     }
 
     pub(crate) fn month_str(ts_ms: i64) -> String {

@@ -29,6 +29,7 @@ use crate::store::snapshot::WAL_LIMIT;
 use crate::win32;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const STUCK: Duration = Duration::from_millis(500);
 const NO_ANSWER_AFTER: Duration = Duration::from_secs(10 * 60);
 const MIN_BETWEEN_AUTOMATIC: Duration = Duration::from_secs(60 * 60);
 
@@ -277,7 +278,7 @@ impl BackupService {
         }
         if self.io.waiting().is_some_and(|d| d >= NO_ANSWER_AFTER) {
             self.end_because(BackupError::NoAnswer);
-        } else if self.cancel.load(Ordering::Acquire) {
+        } else if self.cancel.load(Ordering::Acquire) && self.io.waiting().is_some_and(|d| d >= STUCK) {
             self.io.cancel();
         }
         if let Some(store) = (self.store)()
@@ -294,7 +295,9 @@ impl BackupService {
         let until = Instant::now() + wait;
         while locked(&self.work).running.is_some() && Instant::now() < until {
             thread::sleep(Duration::from_millis(20));
-            self.io.cancel();
+            if self.io.waiting().is_some_and(|d| d >= STUCK) {
+                self.io.cancel();
+            }
         }
     }
 

@@ -32,11 +32,10 @@ use crate::store::set_aside::key_fits;
 use crate::win32;
 
 const SCHEMA: i32 = 2;
-const CHANGED: &str = "Settings, rules or the unlock password were changed after the backup was read, so nothing was replaced. Restore the backup again.";
+pub const CHANGED: &str = "Settings, rules or the unlock password were changed after the backup was read, so nothing was replaced. Restore the backup again.";
 const MOVE_TRIES: usize = 50;
 const MOVE_WAIT: Duration = Duration::from_millis(100);
 
-// Everything that belongs to one history. Models, logs, updates and the app itself stay where they are.
 const PARTS: [&str; 11] = [
     "keys",
     "settings.json",
@@ -307,6 +306,11 @@ fn for_this_pc(backup: Settings, here: &Settings) -> (Settings, Vec<String>) {
     let present = extract_guarded_values(here);
     restore_weakened_keys(&present, &mut s);
     s.security.key_protection = "auto".to_string();
+    s.ui.notices_hidden = here.ui.notices_hidden.clone();
+    s.ui.notices_snoozed = here.ui.notices_snoozed.clone();
+    if s.hotkeys.panic.trim().is_empty() {
+        s.hotkeys.panic = here.hotkeys.panic.clone();
+    }
     let r = &mut s.retention;
     r.days = r.days.max(here.retention.days);
     r.progressive_after_days = match (r.progressive_after_days, here.retention.progressive_after_days) {
@@ -345,7 +349,7 @@ pub fn fingerprint(home: &Path) -> String {
     s.security.bypass = Default::default();
     s.ui = Default::default();
     let mut h = Sha256::new();
-    let files = [DataPaths::gate_rules_file(home), DataPaths::unlock_password_file(home)].map(|p| fs::read(p).unwrap_or_default());
+    let files = [DataPaths::gate_rules_file(home), DataPaths::unlock_password_file(home), small_file(home, "keys/recovery.bin")].map(|p| fs::read(p).unwrap_or_default());
     for part in [serde_json::to_vec(&s).unwrap_or_default()].iter().chain(&files) {
         h.update((part.len() as u64).to_le_bytes());
         h.update(part);
@@ -439,7 +443,7 @@ fn move_part(from: &Path, to: &Path) -> io::Result<()> {
     Err(last.unwrap_or_else(|| io::Error::other("not moved")))
 }
 
-// Each step can be repeated: a part that is already in `aside` was moved out of home, a part that has left `from` was moved in.
+// LOCK: each step can be repeated after a crash: a part that is already in `aside` was moved out of home, a part that has left `from` was moved in.
 fn exchange(home: &Path) -> io::Result<()> {
     let (from, aside) = (&new_dir(home), &old_dir(home));
     for name in PARTS {

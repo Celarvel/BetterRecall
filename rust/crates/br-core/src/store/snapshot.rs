@@ -17,7 +17,7 @@ use windows::Win32::Storage::FileSystem::{
 };
 
 use crate::log::Log;
-use crate::sqlite::Connection;
+use crate::sqlite::{Connection, Value};
 use crate::store::StoreError;
 use crate::store::schema_guard::{self, Holds};
 use crate::store::encrypted_store::{EncryptedStore, wal_path};
@@ -87,7 +87,7 @@ impl SnapshotGate {
     fn tidy(&self) {
         let Some(held) = ({
             let mut now = self.now();
-            now.tidying = now.held.is_some();
+            now.tidying |= now.held.is_some();
             now.held.take()
         }) else {
             return;
@@ -112,6 +112,12 @@ impl SnapshotGate {
         self.now().tidying = false;
         self.tidied.notify_all();
     }
+}
+
+fn sound_space(v: &str) -> bool {
+    let parts: Vec<&str> = v.split('\n').collect();
+    let plain = |s: &str| s.len() <= 256 && s.bytes().all(|c| (b' '..=b'~').contains(&c));
+    (3..=4).contains(&parts.len()) && parts.iter().all(|p| plain(p)) && parts[2].parse::<i32>().is_ok_and(|d| (1..=8192).contains(&d))
 }
 
 fn wal_bytes(held: &Held) -> u64 {
@@ -239,14 +245,25 @@ impl EncryptedStore {
         Ok(snap)
     }
 
-    // PRIVACY: only what the store itself needs stays; signed settings, rules, their variables and the backup key come from a file from outside.
+    // PRIVACY: only these rows are taken over, and only in the form that this app writes. Signed settings, rules, their variables, the backup key and lists of files come from outside and go.
     pub(crate) fn forget_outside_state(&self) -> Result<(), StoreError> {
         let st = self.wl.lock();
         let w = st.w()?;
-        w.exec_batch(
-            "DELETE FROM meta WHERE k NOT IN ('schema', 'space', 'fts_split', 'fts_secure_delete', 'replay_ocr_rev', 'vecidx',
-             'chat_cite_sweep', 'kf_clean', 'set_aside_left', 'thin_done')",
-        )?;
+        let short = |v: &str| (1..=16).contains(&v.len()) && v.bytes().all(|c| c.is_ascii_alphanumeric());
+        let mut kept: Vec<(&str, String)> = Vec::new();
+        for key in ["schema", "fts_split", "fts_secure_delete", "replay_ocr_rev", "vecidx", "space"] {
+            if let Some(v) = w.query_scalar_string("SELECT v FROM meta WHERE k=$k", &[("$k", Value::Text(key))])?
+                && if key == "space" { sound_space(&v) } else { short(&v) }
+            {
+                kept.push((key, v));
+            }
+        }
+        let tx = Self::begin_write(w)?;
+        w.exec_batch("DELETE FROM meta")?;
+        for (k, v) in &kept {
+            w.execute("INSERT INTO meta(k, v) VALUES($k, $v)", &[("$k", Value::Text(k)), ("$v", Value::Text(v))])?;
+        }
+        tx.commit()?;
         Ok(())
     }
 

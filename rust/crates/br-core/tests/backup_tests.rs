@@ -356,7 +356,6 @@ fn a_restored_history_that_does_not_open_gives_the_earlier_one_back() {
     assert_eq!(open(&home, 2).stats().unwrap().rows, 7);
 }
 
-// Numbers for the plan, not a check: BR_BACKUP_MB (default 2048) of made-up history, with and without capture beside it.
 #[test]
 #[ignore = "measurement"]
 fn measure_backup_and_restore() {
@@ -796,17 +795,19 @@ fn altered(made: &Path, change: &dyn Fn(&str, &mut Vec<u8>)) -> PathBuf {
     path
 }
 
+fn raw(a: &History, path: &Path, sql: &str) {
+    let c = br_core::sqlite::Connection::open(path).unwrap();
+    let key: String = a.keys.derive("betterrecall-sqlite").unwrap().iter().map(|b| format!("{b:02X}")).collect();
+    c.exec_batch(&format!("PRAGMA cipher='sqlcipher'; PRAGMA legacy=4; PRAGMA key=\"x'{key}'\";")).unwrap();
+    c.exec_batch(sql).unwrap();
+    c.exec_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+}
+
 fn in_database(a: &History, data: &mut Vec<u8>, sql: &str) {
     let dir = Folder::new("sql");
     let path = dir.0.join("x.db");
     fs::write(&path, &data).unwrap();
-    {
-        let c = br_core::sqlite::Connection::open(&path).unwrap();
-        let key: String = a.keys.derive("betterrecall-sqlite").unwrap().iter().map(|b| format!("{b:02X}")).collect();
-        c.exec_batch(&format!("PRAGMA cipher='sqlcipher'; PRAGMA legacy=4; PRAGMA key=\"x'{key}'\";")).unwrap();
-        c.exec_batch(sql).unwrap();
-        c.exec_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
-    }
+    raw(a, &path, sql);
     *data = fs::read(&path).unwrap();
 }
 
@@ -917,4 +918,78 @@ fn a_change_after_the_backup_was_read_stops_the_swap() {
     assert_eq!(s.replace(next).unwrap(), None);
     restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
     assert_eq!(restore::state(home).unwrap().phase, RestorePhase::Restored, "the look of the window does not matter");
+}
+
+#[test]
+fn values_of_a_backup_never_become_paths_or_sizes() {
+    let _why = br_testwhy::why!("review N2: a month in a row of a backup became a path, so opening one capture could reach a server or another file; every such value has a fixed form");
+    let a = history(1, "alpha.exe", 5);
+    let folder = Folder::new("values");
+    let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap().path;
+    let row = "WHERE rid = (SELECT min(rid) FROM captures)";
+    for (name, sql) in [
+        ("store.db", format!(r"UPDATE captures SET kf_month = '\\server\share\x' {row}")),
+        ("store.db", format!(r"UPDATE captures SET kf_month = 'C:\Users\me\x' {row}")),
+        ("store.db", format!(r"UPDATE captures SET kf_month = '..\..\x' {row}")),
+        ("store.db", format!("UPDATE captures SET kf_month = CAST('2026-12' AS BLOB) {row}")),
+        ("store.db", format!(r"UPDATE captures SET id = '..\x' {row}")),
+        ("store.db", format!("UPDATE captures SET ts = 9223372036854775807 {row}")),
+        ("store.db", format!("UPDATE captures SET kind = 300 {row}")),
+        ("store.db", r"INSERT INTO replay_frames VALUES(1, '\\server\share\x', 0)".to_string()),
+        ("store.db", "INSERT OR REPLACE INTO vectors(rid, model_id, revision, dim, vec, bin) VALUES(1, 'm', 'r', 2000000000, x'00', x'00')".to_string()),
+        ("store.db", "INSERT OR REPLACE INTO vectors(rid, model_id, revision, dim, vec, bin) VALUES(1, 'm', 'r', 384, x'00', x'00')".to_string()),
+        ("keyframes", "UPDATE kf SET width = 2000000000".to_string()),
+        ("keyframes", "UPDATE kf SET mime = 'file:x'".to_string()),
+    ] {
+        let bad = altered(&made, &|n, d| if n.starts_with(name) { in_database(&a, d, &sql) });
+        let b = TempHome::new(None);
+        let res = stage(b.path(), &bad, PASSWORD, 2);
+        assert!(matches!(res, Err(BackupError::Foreign)), "{sql}: {res:?}");
+        assert!(!b.path().join("restore").exists());
+    }
+
+    let id: String = find(&a.store, "needle0", &[], SearchMode::Text, 5, 1 << 20).results[0].id.clone();
+    assert!(a.store.get_keyframe(&id).unwrap().is_some());
+    let outside = Folder::new("outside");
+    let month = fs::read_dir(a.home.path().join("keyframes")).unwrap().flatten().find(|e| e.path().extension().is_some_and(|x| x == "db")).unwrap().path();
+    a.store.checkpoint().unwrap();
+    fs::copy(month, outside.0.join("x.db")).unwrap();
+    raw(&a, &a.home.path().join("store.db"), &format!("UPDATE captures SET kf_month = '{}'", outside.0.join("x").display()));
+    assert!(a.store.get_keyframe(&id).unwrap().is_none(), "also for a row that is there already");
+}
+
+#[test]
+fn only_known_rows_of_the_store_come_with_a_backup() {
+    let _why = br_testwhy::why!("review N1: the list of set-aside files came with a backup and the maintenance deletes what it names, so a backup could delete any file of the user");
+    let a = history(1, "alpha.exe", 3);
+    a.store.ensure_embedding_space(&common::vec_info()).unwrap();
+    let space = a.store.get_meta("space").unwrap();
+    assert!(space.is_some());
+    let mine = Folder::new("mine");
+    let precious = mine.0.join("taxes.xlsx");
+    fs::write(&precious, b"mine").unwrap();
+    let up = a.home.path().parent().unwrap().join(format!("up-{}.txt", std::process::id()));
+    fs::write(&up, b"mine").unwrap();
+    let names = serde_json::to_string(&[precious.to_string_lossy().into_owned(), format!("..\\..\\{}", up.file_name().unwrap().to_string_lossy()), r"\\server\share\x.db".to_string()]).unwrap();
+    for (k, v) in [("set_aside_left", names.as_str()), ("some_later_row", "x"), ("retention_clock", "{}"), ("shorten_to", "1"), ("settings_guard", "{}"), ("recall_gate_rules", "x")] {
+        a.store.set_meta(k, Some(v)).unwrap();
+    }
+    let folder = Folder::new("rows");
+    let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap().path;
+    let b = TempHome::new(None);
+    stage(b.path(), &made, PASSWORD, 2).unwrap();
+    restore::apply_at_start(b.path(), Some(&on_pc(2))).unwrap();
+    let s = open(b.path(), 2);
+    for k in ["set_aside_left", "some_later_row", "retention_clock", "shorten_to", "backup_state"] {
+        assert_eq!(s.get_meta(k).unwrap(), None, "{k}");
+    }
+    assert_ne!(s.get_meta("recall_gate_rules").unwrap().as_deref(), Some("x"));
+    assert_eq!(s.get_meta("space").unwrap(), space, "the search vectors stay usable");
+
+    s.set_meta("set_aside_left", Some(&names)).unwrap();
+    s.run_maintenance(&Settings::default(), true).unwrap();
+    let scope = PurgeScope { kind: "app".into(), from: None, to: None, app: Some("alpha.exe".into()), site: None, id: None };
+    s.purge(&scope).unwrap();
+    assert!(precious.exists() && up.exists(), "also when the row is there");
+    fs::remove_file(up).unwrap();
 }

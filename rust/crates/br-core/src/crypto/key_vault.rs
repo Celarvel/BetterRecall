@@ -27,6 +27,7 @@ use crate::settings_guard::ct_eq;
 use crate::store::set_aside::key_fits;
 use crate::win32;
 
+const ARGON_MOST_KIB: i32 = 1 << 20;
 pub(crate) const STORE_LABEL: &str = "betterrecall-sqlite";
 
 type SettingsFn = Arc<dyn Fn() -> Settings + Send + Sync>;
@@ -1482,6 +1483,10 @@ impl KeyVault {
         passes: i32,
         lanes: i32,
     ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+        // PRIVACY: the values stand in key files, and a restored key file comes from outside; they are limited before memory is taken.
+        if !(8..=ARGON_MOST_KIB).contains(&mem_kib) || !(1..=64).contains(&passes) || !(1..=16).contains(&lanes) {
+            return Err(CryptoError::Cryptographic("Argon2 params out of range".to_string()));
+        }
         let params = Params::new(mem_kib as u32, passes as u32, lanes as u32, Some(32))
             .map_err(|e| CryptoError::Cryptographic(format!("Argon2 params invalid: {e}")))?;
         let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);

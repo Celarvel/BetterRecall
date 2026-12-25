@@ -14,6 +14,7 @@ use zeroize::Zeroizing;
 
 use crate::log::Log;
 use crate::sqlite::Value;
+use crate::store::schema_guard::is_month;
 use crate::store::StoreError;
 use crate::store::encrypted_store::{EncryptedStore, WriteState, db_trio, in_list, wal_path};
 
@@ -263,13 +264,11 @@ impl EncryptedStore {
             .filter_map(|e| {
                 let file = e.file_name().into_string().ok()?;
                 let name = file.strip_suffix("-wal").or(file.strip_suffix("-shm")).unwrap_or(&file);
-                let month = name.strip_suffix(".db")?;
-                let (month, rest) = month.split_once(DAMAGED).or_else(|| month.split_once(UNREADABLE))?;
-                let (last, at_ms) = rest.split_once('-')?;
+                let (month, last, at_ms) = set_aside_name(name)?;
                 Some(SetAside {
-                    month: month.to_string(),
-                    last: last.parse().ok()?,
-                    at_ms: at_ms.parse().ok()?,
+                    month,
+                    last,
+                    at_ms,
                     path: self.kf_dir.join(name),
                 })
             })
@@ -340,6 +339,8 @@ impl EncryptedStore {
             .query_scalar_string("SELECT v FROM meta WHERE k=$k", &[("$k", Value::Text(LEFT_KEY))])?
             .and_then(|j| serde_json::from_str(&j).ok())
             .unwrap_or_default();
+        // PRIVACY: a name from the store is deleted as a file, so only the names that this app gives are accepted, never a path.
+        names.retain(|n| set_aside_name(n).is_some());
         let known = names.len();
         let mut kept = Vec::new();
         if paths.iter().any(|p| is_unreadable(p)) {
@@ -404,6 +405,13 @@ impl EncryptedStore {
         )?;
         Ok(row.is_some())
     }
+}
+
+fn set_aside_name(name: &str) -> Option<(String, i64, i64)> {
+    let month = name.strip_suffix(".db")?;
+    let (month, rest) = month.split_once(DAMAGED).or_else(|| month.split_once(UNREADABLE))?;
+    let (last, at_ms) = rest.split_once('-')?;
+    is_month(month).then_some((month.to_string(), last.parse().ok()?, at_ms.parse().ok()?))
 }
 
 fn delete_set_aside(path: &Path) -> std::io::Result<()> {
