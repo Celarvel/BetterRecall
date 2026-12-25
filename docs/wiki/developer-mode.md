@@ -1,6 +1,6 @@
 ---
 title: Developer Mode
-group: Help
+group: Problems and updates
 order: 840
 summary: For testing only. It turns protections off.
 keys: developer.mode, inference.fake

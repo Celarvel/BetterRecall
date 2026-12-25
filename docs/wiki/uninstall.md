@@ -1,7 +1,7 @@
 ---
 title: Uninstall
-group: Help
-order: 850
+group: Problems and updates
+order: 830
 summary: Remove BetterRecall, with or without your data.
 related: delete, install
 ---

@@ -1,7 +1,7 @@
 ---
-title: Help and this guide
-group: Help
-order: 820
+title: Using this guide
+group: Problems and updates
+order: 850
 summary: How to find something in the user guide.
 pages: help, settings
 settings: help

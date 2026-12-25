@@ -1,6 +1,6 @@
 ---
-about: using this guide
-full: 0de41dcb6d67
+about: contents, search, command line
+full: 85c4849c0534
 ---
 Built in, works offline and while locked. Settings > Diagnostic & Feedback > Help.
 - Contents left; narrow window: "Contents" button. Arrow keys move, open, close; Home, End; Enter opens; typing searches.

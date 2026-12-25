@@ -1,7 +1,7 @@
 ---
 title: Updates and About
-group: Help
-order: 810
+group: Problems and updates
+order: 820
 summary: How BetterRecall updates itself, and what the About page shows.
 pages: about
 settings: about

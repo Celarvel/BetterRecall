@@ -134,7 +134,7 @@ fn page_glyph(page: &WikiPage) -> &'static str {
         "Speed and models" => LIGHTNING,
         "AI" => ROBOT,
         "Recall Gate" => CODE_PROMPT,
-        "Help" => HELP,
+        "Problems and updates" => HELP,
         _ => HELP,
     }
 }

@@ -64,10 +64,10 @@ The same pages are built into BetterRecall: Settings > Diagnostic & Feedback > H
 - [Integrations](integrations.md): Connect rules with web addresses, Home Assistant and your own tools.
 - [Localhost API](../recall-gate/localhost-api.md): Addresses, security rules and examples for scripts.
 
-## Help
+## Problems and updates
 
-- [Updates and About](updates.md): How BetterRecall updates itself, and what the About page shows.
-- [Help and this guide](help.md): How to find something in the user guide.
 - [Something does not work](troubleshooting.md): Common problems, logs, and how to report a problem.
-- [Developer Mode](developer-mode.md): For testing only. It turns protections off.
+- [Updates and About](updates.md): How BetterRecall updates itself, and what the About page shows.
 - [Uninstall](uninstall.md): Remove BetterRecall, with or without your data.
+- [Developer Mode](developer-mode.md): For testing only. It turns protections off.
+- [Using this guide](help.md): How to find something in the user guide.
