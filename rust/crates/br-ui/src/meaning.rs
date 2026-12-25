@@ -84,7 +84,7 @@ fn load(rows: &[(Target, String)]) -> Option<Index> {
     let own = FILE.starts_with(MAGIC) && number(4)? as i32 == br_contracts::embedding_models::INDEX_VERSION;
     let hashes = FILE.get(48..48 + count * 8)?;
     let vectors = FILE.get(48 + count * 8..)?;
-    let fits = rows.iter().map(|(_, text)| hash(text).to_le_bytes()).eq(hashes.chunks_exact(8).map(|h| <[u8; 8]>::try_from(h).unwrap_or_default()));
+    let fits = rows.iter().map(|(_, text)| hash(text).to_le_bytes()).eq(hashes.as_chunks::<8>().0.iter().copied());
     if !own || !fits || vectors.len() != count * dim {
         return None;
     }

@@ -932,33 +932,39 @@ impl SettingsShellView {
         cx.notify();
     }
 
-    fn search_tab(&mut self, ev: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let m = &ev.keystroke.modifiers;
-        if ev.keystroke.key != "tab" || m.control || m.alt || !self.search_shown(cx) {
-            return;
+    fn with_search_tab<E: gpui::InteractiveElement>(el: E, cx: &mut Context<Self>) -> E {
+        let weak = cx.entity().downgrade();
+        crate::fluent::controls::trap_tab(el, cx, move |back, window, cx| {
+            if !weak.update(cx, |this, cx| this.search_tab(back, window, cx)).unwrap_or(false) {
+                cx.propagate();
+            }
+        })
+    }
+
+    fn search_tab(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.search_shown(cx) {
+            return false;
         }
         let input = input_of(&self.search_input, cx);
         let (guide, feedback) = (self.search_guide_focus.clone(), self.search_feedback_focus.clone());
         let next = if guide.is_focused(window) {
-            if m.shift { Some(input) } else { self.search_hits.is_empty().then_some(feedback) }
+            if back { Some(input) } else { self.search_hits.is_empty().then_some(feedback) }
         } else if feedback.is_focused(window) {
-            m.shift.then_some(guide)
-        } else if m.shift {
+            back.then_some(guide)
+        } else if back {
             None
         } else {
             Some(guide)
         };
-        match next {
-            Some(next) => {
-                window.focus(&next, cx);
-                cx.stop_propagation();
-            }
+        match &next {
+            Some(next) => window.focus(next, cx),
             None => {
                 window.focus(&input_of(&self.search_input, cx), cx);
                 self.search_open = false;
             }
         }
         cx.notify();
+        next.is_some()
     }
 
     fn search_shown(&self, cx: &App) -> bool {
@@ -6274,11 +6280,10 @@ impl SettingsShellView {
 
     fn render_search_box(&self, window: &Window, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         let bounds = self.search_bounds.clone();
-        div()
+        Self::with_search_tab(div(), cx)
             .relative()
             .w_full()
             .min_w_0()
-            .on_key_down(cx.listener(Self::search_tab))
             .child(
                 render_fluent_text_box("settings-search", &self.search_input, false, false, None, window, cx)
                     .w_full()
@@ -6447,7 +6452,7 @@ impl SettingsShellView {
                     cx.listener(|this, _, window, cx| this.leave_search_for(FEEDBACK_PAGE.to_string(), window, cx)),
                 )))
             });
-        let list = v_flex()
+        let list = Self::with_search_tab(v_flex(), cx)
             .w(px(width))
             .bg(surface_bg)
             .border_1()
@@ -6455,7 +6460,6 @@ impl SettingsShellView {
             .rounded(px(8.0))
             .shadow(crate::fluent::controls::flyout_shadows(t))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_key_down(cx.listener(Self::search_tab))
             .child(list)
             .child(more);
         let list = crate::motion::enter(

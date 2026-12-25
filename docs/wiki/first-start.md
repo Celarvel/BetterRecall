@@ -19,7 +19,7 @@ The guide shows the most important choices: language and look, capture, instant 
 
 One page asks for an unlock password when Windows Hello is not set up. Don't skip it on a PC that others use: until a password is set, anyone who uses your Windows account can set one and open your history.
 
-To see the guide again, open Help and select "Set up BetterRecall again".
+To see the guide again, open Settings > User guide and select "Set up BetterRecall again".
 
 ## Test the PC
 

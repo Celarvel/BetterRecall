@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! The Help page: the user guide with its contents tree, search and reading view, and the introduction.
+//! The user guide page: the guide with its contents tree, search and reading view, and the introduction.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -198,18 +198,22 @@ fn turning_chevron(turn: f32, color: gpui::Hsla) -> impl IntoElement {
 }
 
 fn copy_button(code: SharedString, at: usize, window: &mut Window, cx: &mut App) -> AnyElement {
-    copy_text_button(code, tr("Copy code"), at, window, cx)
+    copy_text_button(code, tr("Copy code"), None, at, window, cx)
 }
 
-fn copy_text_button(code: SharedString, name: &'static str, at: usize, window: &mut Window, cx: &mut App) -> AnyElement {
+fn copy_text_button(code: SharedString, name: &'static str, label: Option<&'static str>, at: usize, window: &mut Window, cx: &mut App) -> AnyElement {
     let copied = window.use_keyed_state(("help-code-copied", at), cx, |_, _| false);
     let done = *copied.read(cx);
     FluentButton::new(("help-code-copy", at))
-        .subtle()
         .accessible_name(if done { tr("Copied") } else { name })
-        .content(glyph_icon(if done { CHECKMARK_GLYPH } else { COPY }, 14.0))
-        .size(px(32.0), px(28.0))
-        .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+        .map(|b| match label {
+            Some(label) => b.label(if done { tr("Copied") } else { label }),
+            None => b
+                .subtle()
+                .content(glyph_icon(if done { CHECKMARK_GLYPH } else { COPY }, 14.0))
+                .size(px(32.0), px(28.0))
+                .padding(px(0.0), px(0.0), px(0.0), px(0.0)),
+        })
         .on_click(move |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
             copied.update(cx, |c, cx| {
@@ -1079,11 +1083,14 @@ impl HelpView {
                         .px(px(16.0))
                         .child(caption(tr("No email app? Copy the address:")).text_color(t.text_secondary))
                         .child(
-                            div().text_color(t.text_primary).child(
-                                TextView::markdown("help-mail-address", format!("`{address}`")).style(docs_text_style(t)).selectable(true),
-                            ),
-                        )
-                        .child(copy_text_button(address.into(), tr("Copy the address"), usize::MAX, window, cx)),
+                            h_flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(div().text_color(t.text_primary).child(
+                                    TextView::markdown("help-mail-address", format!("`{address}`")).style(docs_text_style(t)).selectable(true),
+                                ))
+                                .child(copy_text_button(address.into(), tr("Copy the address"), Some(tr("Copy")), usize::MAX, window, cx)),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -1247,7 +1254,7 @@ impl HelpView {
                 }
             }))
             .map(|d| {
-                let last = items.len() - 1;
+                let last = items.len().saturating_sub(1);
                 d.children(items.into_iter().enumerate().map(|(i, item)| {
                     page_column()
                         .flex_shrink_0()
