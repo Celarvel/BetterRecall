@@ -748,8 +748,13 @@ impl EmbeddingScheduler {
             .contains(id)
     }
 
-    fn needs_check(job: &PendingJob, s: &Settings) -> bool {
-        s.privacy.nsfw_filter && job.kind != CaptureKind::Audio
+    // PRIVACY: only a hidden screen is checked. One the user can already see gets a new vector without the filter, so another edition, model or start never deletes history; a hidden one never gets visible without its check.
+    fn needs_check(&self, job: &PendingJob, s: &Settings) -> bool {
+        s.privacy.nsfw_filter && job.kind != CaptureKind::Audio && self.is_hidden(job)
+    }
+
+    fn is_hidden(&self, job: &PendingJob) -> bool {
+        job.fresh || self.aside().ids.contains(&job.id)
     }
 
     // PRIVACY: a capture whose AI step failed becomes visible only after the sensitive-image check alone passed it, or with the filter off; without a check it stays hidden and is tried again later.
@@ -760,14 +765,13 @@ impl EmbeddingScheduler {
         s: &Settings,
         why: &str,
     ) -> Option<Duration> {
-        let hidden = job.fresh || self.aside().ids.contains(&job.id);
-        if !hidden {
+        if !self.is_hidden(&job) {
             self.settled(&job.id);
             let _ = store.fail_embedding(&job.id, why);
             self.finish_in_flight(&mut job, false);
             return None;
         }
-        let unchecked = Self::needs_check(&job, s);
+        let unchecked = self.needs_check(&job, s);
         if unchecked && !self.is_check_only(&job.id) {
             self.inner
                 .check_only
@@ -1278,7 +1282,7 @@ impl EmbeddingScheduler {
         s: &Settings,
         ct: &CancelToken,
     ) -> Result<bool, JobErr> {
-        if !Self::needs_check(job, s) {
+        if !self.needs_check(job, s) {
             return Ok(false);
         }
         let (Some(img), Some(mime)) = (job.image.as_deref(), job.image_mime.as_deref()) else {
@@ -1321,7 +1325,7 @@ impl EmbeddingScheduler {
                 let _ = store.fail_embedding(&job.id, "no image");
                 return Ok(());
             };
-            let nsfw = s.privacy.nsfw_filter.then_some(s.privacy.nsfw_threshold);
+            let nsfw = self.needs_check(job, s).then_some(s.privacy.nsfw_threshold);
             let r = if commonly_decodable(mime) {
                 self.inner
                     .worker
