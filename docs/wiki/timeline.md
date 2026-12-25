@@ -3,6 +3,7 @@ title: Timeline
 group: Every day
 order: 130
 summary: Go through a day hour by hour.
+asks: see everything from one day | #when-it-is-empty why is there a gap in my day | #look-at-a-capture make a screenshot bigger
 pages: timeline
 related: search, ai-features, delete, capture, replays
 ---

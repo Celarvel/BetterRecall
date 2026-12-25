@@ -279,7 +279,7 @@ pub fn page_text(page: &WikiPage, section: Option<usize>, width: usize) -> Strin
 
 pub fn search_text(query: &str, width: usize) -> Option<String> {
     let width = width.max(MIN_WIDTH);
-    let WikiSearch { hits, all_words } = find(query);
+    let WikiSearch { hits, all_words, .. } = find(query);
     if hits.is_empty() {
         return None;
     }

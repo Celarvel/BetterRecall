@@ -3,6 +3,7 @@ title: What BetterRecall never captures
 group: Privacy and security
 order: 210
 summary: Pause, excluded apps, private browser windows and the panic key.
+asks: #excluded-apps don't record my password manager | #private-browser-windows does it see my incognito tabs | hide my online banking | #panic somebody walks in, hide everything at once | #websites-and-searches forget what I searched for
 settings: privacy
 keys: privacy.denyProcesses, privacy.denyPathPrefixes, privacy.denyTitlePatterns, privacy.browserBadgeDetection, privacy.honorDisplayAffinity, privacy.pauseOnLock, privacy.panicPurgeMinutes, privacy.recordSite, privacy.searchHistory, privacy.searchHistoryMax
 related: redaction, explicit-images, delete, shortcuts, capture, troubleshooting

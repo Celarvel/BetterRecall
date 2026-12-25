@@ -3,6 +3,7 @@ title: Lock, password and encryption
 group: Privacy and security
 order: 240
 summary: How your history is protected, what the protection can't do, and how to get back in.
+asks: can someone else on this PC see my history | #when-it-locks-again it locks too often | #what-this-does-and-does-not-protect what if my laptop gets stolen | #unlock open it without Windows Hello | #the-encryption-key what is the TPM for | how safe is my data
 settings: security
 keys: security.excludeOwnWindows, security.requireUnlock, security.foregroundRelockMin, security.backgroundRelockMin, security.unlockTimeoutMin, security.lockOnSessionLock, security.memoryIsolation, security.keyProtection, security.unlockMethod
 related: recovery, bypass, programs, os-integrity, delete

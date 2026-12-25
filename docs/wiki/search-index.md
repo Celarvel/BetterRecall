@@ -3,6 +3,7 @@ title: Search by meaning
 group: Capture and search
 order: 450
 summary: The model that finds pictures and text by what they mean.
+asks: it reads my whole history again | #after-an-update why is it busy after the update | the results have nothing to do with what I typed
 settings: index
 keys: inference.embeddingModel, inference.runtime, index.dim, index.weakMatchBelow, inference.embeddingPrecision
 related: search, models, benchmark, troubleshooting

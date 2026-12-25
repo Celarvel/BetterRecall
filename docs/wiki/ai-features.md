@@ -3,6 +3,7 @@ title: AI Features
 group: AI
 order: 610
 summary: Use a cloud provider or an AI server on this PC for AI Ask, Describe and rules.
+asks: how do I set up Gemini or Claude with my key | #local-ai use Ollama instead of the cloud | #limits-and-history the AI stopped, it says limit reached | #what-is-sent what does the AI provider get to see | how much do the AI features cost
 settings: ai
 keys: ai.enabled, ai.askEnabled, ai.ruleAssist, ai.provider, ai.model, ai.endpoint, ai.localApi, ai.localVision, ai.rulePlaceholders, ai.share, ai.chatMaxHits, ai.chatMaxImages, ai.dailyRequests, ai.dailyTokens, ai.chatHistory, ai.fullImages
 related: ai-ask, network, mcp, recall-gate

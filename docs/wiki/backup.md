@@ -3,6 +3,7 @@ title: Backup
 group: Privacy and security
 order: 330
 summary: Keep a copy of your history that only your password opens.
+asks: copy everything to a USB stick | #automatic-backups the automatic backup did not run | #restore how do I bring a backup back | #restore the restore failed | #good-to-know is the backup file safe in my cloud drive
 settings: backup
 related: recovery, storage, delete
 ---

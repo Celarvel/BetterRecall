@@ -3,6 +3,7 @@ title: AI clients (MCP)
 group: Privacy and security
 order: 280
 summary: Let Claude, Cursor and other AI apps search your history.
+asks: #connect-an-app how do I let Cursor or VS Code read my history | #approvals the AI app is not allowed to read | #tools stop the AI from seeing my screenshots | can ChatGPT or Claude find things I saw
 pages: mcp
 settings: mcpTools, mcpClients
 keys: mcp.tools, mcp.fullImages

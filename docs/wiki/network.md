@@ -3,6 +3,7 @@ title: What goes online
 group: Privacy and security
 order: 320
 summary: When BetterRecall uses the internet, and what the no-network guarantee means.
+asks: why does it connect to GitHub and Hugging Face | #the-no-network-guarantee why is the no-network guarantee off | does it spy on me | block all internet access
 related: updates, models, ai-features, integrations, programs
 ---
 On its own, BetterRecall connects to two places:

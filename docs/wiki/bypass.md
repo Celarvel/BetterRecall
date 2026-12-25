@@ -3,6 +3,7 @@ title: Bypass permissions
 group: Privacy and security
 order: 260
 summary: Stop the questions for a time you choose.
+asks: it asks me for permission again and again | allow everything for an hour | how do I get rid of the red banner
 keys: security.bypass
 related: programs, mcp, ai-ask, recall-gate, audit-log
 ---

@@ -3,6 +3,7 @@ title: Recall Gate
 group: Recall Gate
 order: 710
 summary: Rules that do something when something happens on your PC.
+asks: do something automatically when a word shows up on the screen | #rules-are-not-instant my rule starts too late | my rule does nothing | #rules-from-others is it safe to use a rule from the internet
 pages: gate
 settings: gate, gateRules
 keys: gate.enabled, gate.protectSystem, gate.allowOutsideTrigger, gate.writeFolders, gate.watchFolders, gate.allowHosts, gate.screenshotsOut, gate.screenshotsOutConfirm, gate.outsideClients, gate.outsideBlocked

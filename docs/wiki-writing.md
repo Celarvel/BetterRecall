@@ -20,6 +20,7 @@ title: Keyboard shortcuts
 group: Every day
 order: 160
 summary: The keys that work in every app, and how to change them.
+asks: which keys can I press | the shortcut is already used by another program | #the-panic-key what does the panic key do
 pages: shortcuts
 settings: shortcuts
 keys: hotkeys.search, hotkeys.timeline
@@ -33,12 +34,21 @@ related: search, privacy
 | `group` | yes | Branch of the contents. Use an existing one unless there are three pages for a new one. A new group also needs its name in all languages (`Scripts/i18n_catalog.py extract`, then `delta` and `merge`). |
 | `order` | yes | Place in the contents. The pages of a group stand together. |
 | `summary` | yes | One sentence, shown below the title and in the contents. |
+| `asks` | yes | 3 to 10 example questions for the search, see below. |
 | `pages` | if there is one | Pages of the app that this page explains ("Learn more" there opens it). |
 | `settings` | if there is one | Settings pages that this page explains. |
 | `keys` | if there is one | Settings that this page explains. Each key is in one page only. |
 | `related` | if there is one | Pages for "See also". Every page that the text links to must be here. |
 | `source` | no | Text comes from this file instead, such as `../recall-gate/code.md`. |
 | `draft` | no | `true` keeps the page out of the app. |
+
+`asks` helps the search by meaning find the page. The app, the command line, the AI text and the search results never show these questions. They can be read in the source file.
+
+- Write what people type when something annoys them: "it fills up my drive", not "How do I configure storage limits?". English is enough: the search model compares other languages with it.
+- Ask only what the page answers.
+- Put ` | ` between two questions. `#section-name` in front of a question opens that section.
+- Don't use sayings or words with a second meaning: "does it phone home" also matched a question about the inventor of the telephone.
+- After a change, rebuild the vectors: `python Scripts/meaning.py build --model <folder>`.
 
 Every page has its own icon in `page_glyph` (`rust/crates/br-ui/src/views/help.rs`), and no icon stands twice in a group. A page about a page or section of the app has the icon the app shows there. For others choose a glyph that is in both Segoe Fluent Icons and Segoe MDL2 Assets, the icon font of Windows 10.
 

@@ -3,6 +3,7 @@ title: Diagnostics & feedback
 group: Problems and updates
 order: 815
 summary: Save logs, report a problem or send an idea, and what to leave out.
+asks: it crashed, who do I tell | #logs-and-diagnostics where are the log files | I found a bug | how do I contact the makers | I have an idea for a new feature
 settings: log, feedback
 keys: log.level
 related: troubleshooting

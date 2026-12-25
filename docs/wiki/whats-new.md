@@ -3,6 +3,7 @@ title: What's new
 group: Every day
 order: 190
 summary: Read what changed in each version.
+asks: where can I read the list of changes | this window opened after the update | show me the release notes | close the What's new window for ever
 related: updates, home
 ---
 After an update, a window named "What's new in BetterRecall" shows what changed. It opens once, when you use the main window and your history is unlocked.

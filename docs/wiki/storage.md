@@ -3,6 +3,7 @@ title: Storage and how long history is kept
 group: Capture and search
 order: 430
 summary: Limits for size and age, and what happens when the drive is full.
+asks: it fills up my drive | #by-age delete old captures by itself | #by-age why are my old pictures gone | #by-size it stopped because the disk is full | use less space
 settings: storage
 keys: storage.minFreeGb, storage.maxGb, storage.overwrite, retention.days, retention.progressiveAfterDays, retention.progressiveOverDays
 related: capture, delete, replays

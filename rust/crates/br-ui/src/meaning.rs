@@ -19,6 +19,7 @@ pub const MAX_WORD_HITS: usize = usize::MAX;
 const FILE: &[u8] = include_bytes!("meaning.vec");
 const MAGIC: &[u8; 4] = b"BRMV";
 const MARGIN: f32 = 0.03;
+const EXAMPLE_MARGIN: f32 = 0.05;
 const TYPING_ENDS: Duration = Duration::from_millis(200);
 const PATIENCE: Duration = Duration::from_secs(1);
 const MIN_CHARS: usize = 2;
@@ -38,8 +39,15 @@ fn joined(parts: &[&str]) -> String {
     parts.join(". ")
 }
 
-fn rows() -> Vec<(Target, String)> {
+struct Row {
+    target: Target,
+    text: String,
+    margin: f32,
+}
+
+fn rows() -> Vec<Row> {
     let mut out = Vec::new();
+    let row = |target, text| Row { target, text, margin: MARGIN };
     for t in settings_schema::search_targets() {
         let target = Target::Setting(t.route);
         let extra = match t.route {
@@ -52,16 +60,21 @@ fn rows() -> Vec<(Target, String)> {
             _ => String::new(),
         };
         let path = settings_schema::search_path(t.route, &|en| en);
-        out.push((target, t.label.to_string()));
-        out.push((target, joined(&[&path, t.label, t.description, &extra])));
+        out.push(row(target, t.label.to_string()));
+        out.push(row(target, joined(&[&path, t.label, t.description, &extra])));
     }
     for p in br_wiki::pages() {
         for (section, s) in p.sections.iter().enumerate() {
             let about = if s.heading.is_empty() { p.summary } else { &s.heading };
-            out.push((Target::Guide { page: p.id, section }, joined(&[p.title, about])));
+            out.push(row(Target::Guide { page: p.id, section }, joined(&[p.title, about])));
         }
+        out.extend(p.asks.iter().map(|(section, question)| Row {
+            target: Target::Guide { page: p.id, section: *section },
+            text: question.to_string(),
+            margin: EXAMPLE_MARGIN,
+        }));
     }
-    out.extend(OFF_TOPIC.lines().map(|t| (Target::OffTopic, t.to_string())));
+    out.extend(OFF_TOPIC.lines().map(|t| row(Target::OffTopic, t.to_string())));
     out
 }
 
@@ -71,7 +84,7 @@ fn hash(text: &str) -> u64 {
 
 struct Index {
     dim: usize,
-    targets: Vec<Target>,
+    targets: Vec<(Target, f32)>,
     vectors: &'static [i8],
 }
 
@@ -79,18 +92,18 @@ fn number(at: usize) -> Option<usize> {
     Some(u32::from_le_bytes(FILE.get(at..at + 4)?.try_into().ok()?) as usize)
 }
 
-fn load(rows: &[(Target, String)]) -> Option<Index> {
+fn load(rows: &[Row]) -> Option<Index> {
     let (dim, count) = (number(8)?, number(12)?);
     let own = FILE.starts_with(MAGIC) && number(4)? as i32 == br_contracts::embedding_models::INDEX_VERSION;
     let hashes = FILE.get(48..48 + count * 8)?;
     let vectors = FILE.get(48 + count * 8..)?;
-    let fits = rows.iter().map(|(_, text)| hash(text).to_le_bytes()).eq(hashes.as_chunks::<8>().0.iter().copied());
+    let fits = rows.iter().map(|r| hash(&r.text).to_le_bytes()).eq(hashes.as_chunks::<8>().0.iter().copied());
     if !own || !fits || vectors.len() != count * dim {
         return None;
     }
     // SAFETY: i8 and u8 have the same size and alignment, and every bit pattern is a valid i8.
     let vectors = unsafe { std::slice::from_raw_parts(vectors.as_ptr().cast::<i8>(), vectors.len()) };
-    Some(Index { dim, targets: rows.iter().map(|(t, _)| *t).collect(), vectors })
+    Some(Index { dim, targets: rows.iter().map(|r| (r.target, r.margin)).collect(), vectors })
 }
 
 fn index() -> Option<&'static Index> {
@@ -117,20 +130,27 @@ fn near(typed: &[i8]) -> Vec<Target> {
     if own == 0.0 {
         return Vec::new();
     }
-    let mut limit = f32::MIN;
+    let scored: Vec<(f32, Target, f32)> = index
+        .vectors
+        .chunks_exact(index.dim)
+        .zip(&index.targets)
+        .map(|(row, (target, margin))| {
+            let row = &row[..dim];
+            let score = row.iter().zip(typed).map(|(a, b)| f32::from(*a) * f32::from(*b)).sum::<f32>() / (own * length(row)).max(1.0);
+            (score, *target, *margin)
+        })
+        .collect();
+    let limit = scored.iter().filter(|(_, t, _)| *t == Target::OffTopic).map(|(s, ..)| *s).fold(f32::MIN, f32::max);
     let mut found: Vec<(f32, Target)> = Vec::new();
-    for (row, target) in index.vectors.chunks_exact(index.dim).zip(&index.targets) {
-        let row = &row[..dim];
-        let score = row.iter().zip(typed).map(|(a, b)| f32::from(*a) * f32::from(*b)).sum::<f32>() / (own * length(row)).max(1.0);
-        if *target == Target::OffTopic {
-            limit = limit.max(score + MARGIN);
-        } else if let Some(same) = found.iter_mut().find(|(_, t)| t == target) {
-            same.0 = same.0.max(score);
-        } else {
-            found.push((score, *target));
+    for (score, target, margin) in scored {
+        if target == Target::OffTopic || score <= limit + margin {
+            continue;
+        }
+        match found.iter_mut().find(|(_, t)| *t == target) {
+            Some(same) => same.0 = same.0.max(score),
+            None => found.push((score, target)),
         }
     }
-    found.retain(|(score, _)| *score > limit);
     found.sort_by(|a, b| b.0.total_cmp(&a.0));
     found.into_iter().map(|(_, t)| t).collect()
 }
@@ -323,7 +343,7 @@ mod tests {
     fn write_texts() {
         let rows: Vec<_> = rows()
             .into_iter()
-            .map(|(t, text)| serde_json::json!({ "hash": format!("{:016x}", hash(&text)), "text": text, "target": format!("{t:?}") }))
+            .map(|r| serde_json::json!({ "hash": format!("{:016x}", hash(&r.text)), "text": r.text, "target": format!("{:?}", r.target) }))
             .collect();
         let out = serde_json::json!({ "indexVersion": br_contracts::embedding_models::INDEX_VERSION, "rows": rows });
         std::fs::write(std::env::var("BR_MEANING_TEXTS").unwrap(), serde_json::to_string_pretty(&out).unwrap()).unwrap();

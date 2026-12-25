@@ -3,6 +3,7 @@ title: Something does not work
 group: Problems and updates
 order: 810
 summary: Common problems and what to do.
+asks: it does not work | #this-history-was-made-by-a-newer-version-of-betterrecall it says my history is from a newer version | #the-version-of-this-history-cant-be-read BetterRecall can't open my history file any more | #the-installed-search-model-does-not-fit it says the installed search model does not fit | #a-replay-is-black my replay shows only black at the start
 related: redaction, performance, recovery, models, backup, feedback
 ---
 ## Nothing is saved

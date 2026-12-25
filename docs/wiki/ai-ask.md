@@ -3,6 +3,7 @@ title: AI Ask
 group: Every day
 order: 140
 summary: Ask questions about your captures, with your own AI provider.
+asks: can I just ask a question about what I saw | #sources how do I know the AI didn't make this up | #what-leaves-betterrecall does it send my screens to the AI company | #saved-chats delete my old chats with the AI
 pages: chat
 related: ai-features, bypass, search, audit-log
 ---

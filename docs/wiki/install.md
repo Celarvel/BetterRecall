@@ -3,6 +3,7 @@ title: Install and upgrade
 group: Start
 order: 10
 summary: What Setup asks, what the PC needs, and how an upgrade works.
+asks: #what-the-pc-needs will it run on my computer | do I need to be administrator to install it | does it work on Windows 10 | #upgrade do I keep my data when I install the new version
 related: editions, first-start, models, updates, uninstall
 ---
 BetterRecall installs for your Windows account only. It needs no administrator rights.

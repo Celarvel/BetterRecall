@@ -3,6 +3,7 @@ title: Recovery code and forgotten passwords
 group: Privacy and security
 order: 250
 summary: Get back into your history, and what to prepare for that.
+asks: I am locked out | #create-a-recovery-code where do I find my recovery code | #the-tpm-stopped-working Windows was installed again and the history does not open
 related: security, delete, troubleshooting
 ---
 ## Create a recovery code

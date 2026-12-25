@@ -19,7 +19,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WIKI = os.path.join(ROOT, "docs", "wiki")
 AI = os.path.join(WIKI, "ai")
 UI = os.path.join(ROOT, "rust", "crates", "br-ui", "src")
-FIELDS = {"title", "group", "order", "summary", "pages", "settings", "keys", "related", "source", "draft"}
+FIELDS = {"title", "group", "order", "summary", "pages", "settings", "keys", "related", "source", "draft", "asks"}
 MAIL = "mailto:br-feedback@celarvel.com"
 CONTROLS = r"^<!-- controls: ([a-z-]+(?:, [a-z-]+)*) -->$"
 LISTS = ("pages", "settings", "keys", "related")
@@ -265,9 +265,25 @@ def check_controls(p, bad):
             bad.append(f"{p['id']}.md: numbered steps must stand directly below {line!r}: other readers see them instead of the controls")
 
 
+def check_asks(p, bad):
+    """Example questions for the search by meaning: 3 to 10, each once, with the name of a section that exists."""
+    asks = [q.strip() for q in p.get("asks", "").split("|") if q.strip()]
+    if not 3 <= len(asks) <= 10:
+        bad.append(f"{p['id']}.md: {len(asks)} example questions in 'asks:', 3 to 10 are needed (docs/wiki-writing.md)")
+    known, seen = {anchor(h) for h in p["anchors"]}, set()
+    for ask in asks:
+        section, question = re.match(r"(?:#(\S+)\s+)?(.*)", ask).groups()
+        if section and section not in known:
+            bad.append(f"{p['id']}.md: 'asks:' names the section #{section}, which the page does not have")
+        if question.lower() in seen:
+            bad.append(f"{p['id']}.md: 'asks:' has {question!r} twice")
+        seen.add(question.lower())
+
+
 def check_markdown(p, bad):
     check_structure(p["id"] + ".md", p["body"], bad)
     check_controls(p, bad)
+    check_asks(p, bad)
     prose = re.sub(r"`[^`\n]*`", "`x`", re.sub(CONTROLS, "", p["prose"], flags=re.M))
     for rule, why in NOT_ALLOWED:
         for m in re.finditer(rule, prose, re.M):

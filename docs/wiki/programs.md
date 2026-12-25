@@ -3,6 +3,7 @@ title: Scripts and other programs
 group: Privacy and security
 order: 270
 summary: Let your own scripts read or control BetterRecall, and see who may do so.
+asks: #a-program-asks-to-read a window asks if a program may read my history | #a-program-asks-to-read block a program for good | #the-command-line use it from PowerShell | the script can't connect
 settings: ipc
 keys: ipc.enabled, mcp.enabled, ipc.pipeName, ipc.allowClients, ipc.allowControl, ipc.allowPurge, ipc.maxPauseS, ipc.allowThumbnails, ipc.workWhileLocked, ipc.maxResults, ipc.defaultResults, ipc.maxResponseBytes, ipc.maxSearchPerMinute, ipc.idleTimeoutS, ipc.readClients, ipc.readBlocked
 related: mcp, bypass, integrations, audit-log, security

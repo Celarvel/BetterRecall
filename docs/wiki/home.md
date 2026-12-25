@@ -3,6 +3,7 @@ title: Home
 group: Every day
 order: 110
 summary: What is running now, with the most used switches.
+asks: #the-tray-icon I closed the window, is it still running | #the-tray-icon where did the icon next to the clock go | how do I quit it completely | #fallbacks it says something runs on a fallback
 pages: home
 related: capture, privacy, shortcuts, updates
 ---

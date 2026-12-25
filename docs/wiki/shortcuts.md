@@ -3,6 +3,7 @@ title: Keyboard shortcuts
 group: Every day
 order: 160
 summary: The keys that work in every app, and how to change them.
+asks: which keys can I press | the shortcut is already used by another program | #the-panic-key what does the panic key do | #the-panic-key I pressed the panic key by mistake
 pages: shortcuts
 settings: shortcuts
 keys: hotkeys.search, hotkeys.timeline, hotkeys.home, hotkeys.pause, hotkeys.replay, hotkeys.lock, hotkeys.panic

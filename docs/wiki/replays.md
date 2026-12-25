@@ -3,6 +3,7 @@ title: Instant replay
 group: Every day
 order: 150
 summary: Keep the last minutes of the screen in memory and save them when you need them.
+asks: save what just happened on my screen | #settings-for-recording the replay is too short | #watch-and-export send a replay to a friend | the replay has no sound | #private-text-in-replays the replay is black at the beginning | #settings-for-saved-replays where are my replay files
 pages: replays, player
 settings: replay
 keys: replay.enabled, replay.seconds, replay.fps, replay.layout, replay.resolution, replay.scalePercent, replay.encoder, replay.encoderAdapter, replay.bitrateKbps, replay.audio, replay.duringFullscreen, replay.encryptExports, replay.exportDir, replay.searchable, replay.sampleSeconds

@@ -3,6 +3,7 @@ title: Speech and sound
 group: Capture and search
 order: 420
 summary: Turn what is said into text you can search.
+asks: write down what they say in my video calls | the transcript is full of wrong words | it understands the wrong language when I talk | record only my voice, not the PC sound | is it legal to record a call
 settings: audio
 keys: audio.system, audio.mic, audio.language, audio.maxSegmentS, audio.whisperModel
 related: privacy, search, models

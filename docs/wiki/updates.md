@@ -3,6 +3,7 @@ title: Updates and About
 group: Problems and updates
 order: 820
 summary: How BetterRecall updates itself, and what the About page shows.
+asks: how do I get the newest version | don't update by itself | the update does not install | #the-about-page which version do I have | is the update real or a virus
 pages: about
 settings: about
 keys: update.auto

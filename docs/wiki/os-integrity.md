@@ -3,6 +3,7 @@ title: OS Integrity
 group: Privacy and security
 order: 300
 summary: Check Windows for common backdoors and weak settings.
+asks: has my PC been hacked | is there a virus or a backdoor in my Windows | it says Remote Desktop is on, is that bad | what do these findings mean
 settings: osIntegrity
 keys: security.osIntegrity
 related: security, network

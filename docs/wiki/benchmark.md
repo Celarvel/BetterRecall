@@ -3,6 +3,7 @@ title: Benchmark
 group: Speed and models
 order: 530
 summary: Measure this PC and use the settings that fit it.
+asks: find the best settings for my PC | the test said my PC is too weak | should I apply what the test recommends
 pages: bench
 settings: bench
 related: performance, models

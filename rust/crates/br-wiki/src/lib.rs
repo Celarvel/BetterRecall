@@ -46,6 +46,7 @@ pub struct WikiPage {
     pub settings: Vec<&'static str>,
     pub keys: Vec<&'static str>,
     pub related: Vec<&'static str>,
+    pub asks: Vec<(usize, &'static str)>,
     pub sections: Vec<WikiSection>,
 }
 
@@ -268,9 +269,11 @@ fn parse(id: &'static str, text: &'static str, body: Option<&'static str>) -> Wi
         settings: Vec::new(),
         keys: Vec::new(),
         related: Vec::new(),
+        asks: Vec::new(),
         sections: Vec::new(),
     };
     let list = |v: &'static str| v.split(',').map(str::trim).filter(|v| !v.is_empty()).collect::<Vec<_>>();
+    let mut asks = "";
     let mut lines = text.lines();
     lines.next();
     for line in lines.by_ref().take_while(|l| *l != "---") {
@@ -287,11 +290,21 @@ fn parse(id: &'static str, text: &'static str, body: Option<&'static str>) -> Wi
             "settings" => page.settings = list(value),
             "keys" => page.keys = list(value),
             "related" => page.related = list(value),
+            "asks" => asks = value,
             _ => {}
         }
     }
     let lines: Vec<&str> = body.map_or_else(|| lines.collect(), |b| b.lines().collect());
     page.sections = sections(&lines);
+    page.asks = asks
+        .split('|')
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+        .map(|q| match q.strip_prefix('#').and_then(|q| q.split_once(' ')) {
+            Some((name, q)) => (page.sections.iter().position(|s| s.anchor == name).unwrap_or(0), q),
+            None => (0, q),
+        })
+        .collect();
     page
 }
 
@@ -381,10 +394,13 @@ const FILLERS: &[&str] = &[
 ];
 const NEAR_HITS: usize = 20;
 const FEEDBACK_SCORE: u32 = 1_000_000;
+const KEY_SCORE: u32 = 10_000;
+const PHRASE_SCORE: u32 = 1_000;
 
 #[derive(Debug, Clone, Default)]
 pub struct WikiSearch {
     pub hits: Vec<WikiHit>,
+    pub whole: usize,
     pub all_words: bool,
 }
 
@@ -440,7 +456,7 @@ pub fn find(query: &str) -> WikiSearch {
                 .collect();
             let mut score = scores.iter().sum::<u32>();
             if i == 0 && key {
-                score += 1000;
+                score += KEY_SCORE;
             }
             if score == 0 {
                 continue;
@@ -448,8 +464,8 @@ pub fn find(query: &str) -> WikiSearch {
             if several && words.iter().all(|w| has(&heading, w)) {
                 score += 30;
             }
-            if several && section.folded.contains(&query) {
-                score += 20;
+            if several && [&section.folded, &heading].into_iter().chain((i == 0).then_some(&title)).any(|t| has(t, &query)) {
+                score += PHRASE_SCORE;
             }
             let shown = words.iter().find(|w| has(&section.folded, w)).unwrap_or(&words[0]);
             found.push((
@@ -468,7 +484,7 @@ pub fn find(query: &str) -> WikiSearch {
             ));
         }
     }
-    let all = |(scores, hit): &(Vec<u32>, WikiHit)| hit.score >= 1000 || scores.iter().all(|s| *s > 0);
+    let all = |(scores, hit): &(Vec<u32>, WikiHit)| hit.score >= KEY_SCORE || scores.iter().all(|s| *s > 0);
     let all_words = found.iter().any(all);
     if all_words {
         found.retain(all);
@@ -494,12 +510,13 @@ pub fn find(query: &str) -> WikiSearch {
         hit.score = FEEDBACK_SCORE;
         found.push((Vec::new(), hit));
     }
-    let all_words = all_words || feedback.is_some();
     found.sort_by_key(|(_, h)| std::cmp::Reverse(h.score));
+    let whole = if all_words { found.len() } else { usize::from(feedback.is_some()) };
+    let all_words = whole > 0;
     if !all_words {
         found.truncate(NEAR_HITS);
     }
-    WikiSearch { hits: found.into_iter().map(|(_, h)| h).collect(), all_words }
+    WikiSearch { hits: found.into_iter().map(|(_, h)| h).collect(), whole, all_words }
 }
 
 pub fn search(query: &str, max: usize) -> Vec<WikiHit> {
@@ -522,6 +539,22 @@ mod tests {
         assert!(got[1].body.contains("## not a heading") && got[1].body.contains("# 1. Check"));
         let (page, section) = target("shortcuts.md#the-panic-key").expect("the guide has the page");
         assert_eq!("The panic key", page.sections[section].heading);
+    }
+
+    #[test]
+    fn example_questions_are_only_for_the_search_d79() {
+        let _why = br_testwhy::why!("verified behavior: the example questions in the header of a guide page lead the search to the page or section and stand in no text for people or AI apps (0.8.0 D-79)");
+        for p in pages() {
+            assert!(p.asks.len() >= 3, "{}", p.id);
+            let (_, short) = short_text(p.id).expect("every page has a short text");
+            let shown = format!("{}\n{}\n{short}", ascii::page_text(p, None, 100), p.sections.iter().map(|s| s.body.as_str()).collect::<String>());
+            for (section, question) in &p.asks {
+                assert!(*section < p.sections.len() && !question.starts_with('#') && !question.contains('|'), "{}: {question}", p.id);
+                assert!(!shown.contains(question), "{} shows {question}", p.id);
+            }
+        }
+        let panic = page("shortcuts").unwrap().asks.iter().find(|(_, q)| *q == "what does the panic key do").unwrap().0;
+        assert_eq!("the-panic-key", page("shortcuts").unwrap().sections[panic].anchor);
     }
 
     #[test]

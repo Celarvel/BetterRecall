@@ -32,7 +32,7 @@ use crate::fluent::tokens::{FluentTheme, FillStyle as _};
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
 use crate::i18n::{tr, trf, trn};
 use crate::links;
-use crate::meaning::{FEEDBACK_PAGE, feedback_line, MAX_NEAR, MAX_WORD_HITS, MeaningBox, Target, search_icon};
+use crate::meaning::{FEEDBACK_PAGE, feedback_line, MAX_NEAR, MeaningBox, Target, search_icon};
 use crate::mock::AgentApi;
 use crate::motion::{self, Tween};
 use crate::views::gate_editor::{docs_text_style, table_scrollbar};
@@ -105,7 +105,10 @@ pub struct HelpView {
     query: Entity<InputState>,
     hits: Vec<WikiHit>,
     near: Vec<WikiHit>,
-    guesses: Vec<WikiHit>,
+    loose: Vec<WikiHit>,
+    loose_shown: bool,
+    near_last: bool,
+    over: Option<&'static str>,
     feedback_focus: FocusHandle,
     meaning: Entity<MeaningBox>,
     place: Place,
@@ -236,12 +239,17 @@ impl HelpView {
     pub fn new(no_shell: bool, agent: Arc<dyn AgentApi>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search the user guide")));
         let meaning = cx.new(|_| MeaningBox::new(agent));
-        let near = cx.observe(&meaning, |this, _, cx| this.join_near_hits(cx));
+        let near = cx.observe_in(&meaning, window, |this, _, window, cx| {
+            let on_card = this.focus.contains_focused(window, cx) && !this.focus.is_focused(window);
+            let busy = this.over.is_some() || this.top() > 0.0 || on_card;
+            this.join_near_hits(busy, cx);
+        });
         let subs = vec![near, cx.subscribe_in(&query, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => this.typed(cx),
             InputEvent::Focus => this.meaning.update(cx, |m, cx| m.check(cx)),
             InputEvent::PressEnter { .. } => {
-                if let Some(hit) = this.hits.iter().chain(&this.near).next().filter(|_| matches!(this.place, Place::Results)).cloned() {
+                let first = this.shown_hits().next().filter(|_| matches!(this.place, Place::Results)).cloned();
+                if let Some(hit) = first {
                     this.open_hit(hit.page, hit.section, window, cx);
                 }
             }
@@ -258,7 +266,10 @@ impl HelpView {
             query,
             hits: Vec::new(),
             near: Vec::new(),
-            guesses: Vec::new(),
+            loose: Vec::new(),
+            loose_shown: false,
+            near_last: false,
+            over: None,
             feedback_focus: cx.focus_handle().tab_stop(true),
             meaning,
             place: Place::Contents,
@@ -315,22 +326,35 @@ impl HelpView {
         !self.query.read(cx).value().trim().is_empty()
     }
 
-    fn join_near_hits(&mut self, cx: &mut Context<Self>) {
-        if self.meaning.read(cx).settled() {
-            let guesses = std::mem::take(&mut self.guesses);
-            if !guesses.is_empty() && !self.meaning.read(cx).found_nothing() {
-                self.hits = guesses;
+    fn sections(&self) -> [(&'static str, Vec<&WikiHit>); 3] {
+        let other = |hit: &&WikiHit, than: &[WikiHit]| !than.iter().any(|h| h.page == hit.page);
+        let near = (tr("What you might want"), self.near.iter().collect());
+        let loose = self.loose.iter().filter(|h| self.loose_shown && (self.near_last || other(h, &self.near)));
+        let loose = (tr("Pages with some of these words"), loose.collect());
+        let [second, third] = if self.near_last { [loose, near] } else { [near, loose] };
+        [("", self.hits.iter().collect()), second, third]
+    }
+
+    fn shown_hits(&self) -> impl Iterator<Item = &WikiHit> {
+        self.sections().into_iter().flat_map(|(_, hits)| hits)
+    }
+
+    fn join_near_hits(&mut self, busy: bool, cx: &mut Context<Self>) {
+        let meaning = self.meaning.read(cx);
+        let late = self.loose_shown && !self.loose.is_empty() && self.near.is_empty() && !meaning.found().is_empty();
+        self.near_last |= late && busy;
+        let mut near: Vec<WikiHit> = Vec::new();
+        for target in meaning.found() {
+            let Target::Guide { page, section } = target else {
+                continue;
+            };
+            let known = |hits: &[WikiHit]| hits.iter().any(|h| h.page == *page);
+            if near.len() < MAX_NEAR && !known(&near) && !known(&self.hits) && !(self.near_last && known(&self.loose)) {
+                near.extend(wiki::place_hit(page, *section));
             }
         }
-        let near = self.meaning.read(cx).found().iter().filter_map(|t| match t {
-            Target::Guide { page, section } => Some((*page, *section)),
-            _ => None,
-        });
-        self.near = near
-            .filter(|(page, section)| !self.hits.iter().any(|h| h.page == *page && h.section == *section))
-            .take(MAX_NEAR)
-            .filter_map(|(page, section)| wiki::place_hit(page, section))
-            .collect();
+        self.loose_shown |= meaning.settled() && !meaning.found_nothing();
+        self.near = near;
         cx.notify();
     }
 
@@ -339,10 +363,11 @@ impl HelpView {
         self.near.clear();
         self.meaning.update(cx, |m, cx| m.typed(&query, cx));
         let on = !query.trim().is_empty();
-        let found = wiki::search(&query, MAX_WORD_HITS);
-        (self.hits, self.guesses) = if found.sure { (found.hits, Vec::new()) } else { (Vec::new(), found.hits) };
+        let found = wiki::search(&query);
+        (self.hits, self.loose) = (found.hits, found.loose);
+        (self.loose_shown, self.near_last, self.over) = (false, false, None);
         self.tree.filter(on);
-        self.join_near_hits(cx);
+        self.join_near_hits(false, cx);
         self.cursor = None;
         if on {
             if !matches!(self.place, Place::Results) {
@@ -486,7 +511,7 @@ impl HelpView {
     fn go_back(&mut self, cx: &mut Context<Self>) {
         let (place, top) = self.back.pop().unwrap_or((Place::Contents, 0.0));
         self.turn(false);
-        let results = matches!(place, Place::Results) && self.hits.is_empty() && self.near.is_empty();
+        let results = matches!(place, Place::Results) && self.shown_hits().next().is_none();
         self.place = if results { Place::Contents } else { place };
         self.scroll_to(Spot::Top(top));
         if let Some(page) = self.place.page() {
@@ -603,7 +628,8 @@ impl HelpView {
     }
 
     fn branches(&self) -> Vec<Branch> {
-        branches(self.tree.all_open.then_some(if self.hits.is_empty() { &self.near } else { &self.hits }))
+        let hits: Vec<WikiHit> = self.shown_hits().cloned().collect();
+        branches(self.tree.all_open.then_some(&hits))
     }
 
     fn render_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -970,7 +996,8 @@ impl HelpView {
     }
 
     fn render_results(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let found = self.hits.len() + self.near.len();
+        let sections = self.sections();
+        let found: usize = sections.iter().map(|(_, hits)| hits.len()).sum();
         let count = if found > 0 {
             trn(found as i64, "1 result", "{0} results")
         } else if self.meaning.read(cx).settled() {
@@ -987,25 +1014,41 @@ impl HelpView {
                 .child(caption(count).text_color(t.text_secondary))
                 .into_any_element(),
         ];
-        for (i, hit) in self.hits.iter().chain(&self.near).enumerate() {
-            if i == self.hits.len() {
+        let alone = sections.iter().filter(|(_, hits)| !hits.is_empty()).count() == 1 && self.near.is_empty();
+        for (at, (name, hits)) in sections.into_iter().enumerate() {
+            if at > 0 && !hits.is_empty() && !alone {
                 out.push(
                     div()
-                        .id("help-near")
+                        .id(("help-results", at))
                         .role(gpui::Role::Heading)
                         .aria_level(2)
-                        .aria_label(tr("What you might want"))
-                        .pt(px(if i > 0 { 12.0 } else { 0.0 }))
-                        .child(body_strong(tr("What you might want")).text_color(t.text_primary))
+                        .aria_label(name)
+                        .pt(px(if out.len() > 1 { 12.0 } else { 0.0 }))
+                        .child(body_strong(name).text_color(t.text_primary))
                         .into_any_element(),
                 );
             }
-            if let Some(page) = wiki::page(hit.page) {
+            for hit in hits {
+                let Some(page) = wiki::page(hit.page) else {
+                    continue;
+                };
                 let section = hit.section;
                 out.push(
-                    FluentSettingsCard::new(("help-hit", i), page_glyph(page), hit.title.clone())
-                        .description(hit.text.clone())
-                        .on_click(cx.listener(move |this, _, window, cx| this.open_hit(page.id, section, window, cx)))
+                    div()
+                        .id(("help-hit-area", page.order as usize))
+                        .w_full()
+                        .on_hover(cx.listener(move |this, over: &bool, _, _| {
+                            if *over {
+                                this.over = Some(page.id);
+                            } else if this.over == Some(page.id) {
+                                this.over = None;
+                            }
+                        }))
+                        .child(
+                            FluentSettingsCard::new(("help-hit", page.order as usize), page_glyph(page), hit.title.clone())
+                                .description(hit.text.clone())
+                                .on_click(cx.listener(move |this, _, window, cx| this.open_hit(page.id, section, window, cx))),
+                        )
                         .into_any_element(),
                 );
             }

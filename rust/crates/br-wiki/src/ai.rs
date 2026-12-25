@@ -107,7 +107,7 @@ fn hits(query: &str, only: Option<&WikiPage>) -> Result<String, String> {
     if let Some(line) = setting(&query) {
         return Ok(line);
     }
-    let WikiSearch { hits: mut found, all_words } = find(&query);
+    let WikiSearch { hits: mut found, all_words, .. } = find(&query);
     found.retain(|h| only.is_none_or(|p| p.id == h.page));
     if found.is_empty() {
         return Err(format!("The guide has nothing about \"{}\". Without arguments you get the list of pages.", typed(&query)));

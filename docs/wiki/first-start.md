@@ -3,6 +3,7 @@ title: First start
 group: Start
 order: 30
 summary: Consent, the guide with the first choices, and the test of your PC.
+asks: I clicked through the first pages too fast, show them again | #consent why is it not recording yet after I installed it | what should I choose at the start
 pages: consent
 keys: capture.consented
 related: privacy, security, benchmark, install

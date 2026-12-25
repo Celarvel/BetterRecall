@@ -3,6 +3,7 @@ title: Audit log
 group: Privacy and security
 order: 290
 summary: See which programs and AI features asked for your data.
+asks: did somebody search in my history | see what an AI app read | what did that script ask for
 pages: audit
 settings: audit
 related: programs, mcp, ai-ask, bypass

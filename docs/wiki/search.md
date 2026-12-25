@@ -3,6 +3,7 @@ title: Search
 group: Every day
 order: 120
 summary: Find a screen or something that was said, in your own words.
+asks: where did my stuff go | how do I find a page I saw last week | #what-it-finds find a picture by what is in it | #what-it-finds what I just did does not show up yet | #filter show only results from one app
 related: timeline, ai-ask, search-index, text-recognition, privacy
 ---
 Press Ctrl+Shift+Space to open the search window. Type what you remember: words on the screen, an app, or something that was said. The arrow keys move through the results and Esc hides the window.

@@ -3,6 +3,7 @@ title: Integrations
 group: Recall Gate
 order: 740
 summary: Connect rules with web addresses, Home Assistant and your own tools.
+asks: turn on the lights with Home Assistant | send a message to Discord or Slack from a rule | call a website from a rule | is it safe to give it a token
 settings: integrations
 keys: integrations.http, integrations.webhooks, integrations.homeAssistant, integrations.homeAssistantUrl, integrations.localApi, integrations.localApiPort
 related: recall-gate, localhost-api, network, programs
