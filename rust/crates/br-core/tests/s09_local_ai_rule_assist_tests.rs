@@ -193,3 +193,38 @@ fn a_local_server_that_never_sends_the_body_times_out_b16() {
     let r = probe(&Headers, "http://127.0.0.1:11434/v1", None, &ct.token());
     assert!(matches!(r, Err(ProbeError::Cancelled)), "{r:?}");
 }
+
+#[test]
+fn login_data_in_the_text_of_a_step_is_hidden_r5_1() {
+    let _why = br_testwhy::why!("r5 1 (0.8.0): 'Bearer FAKE-token-Vb55' in the text of a rule step went to AI clients, only a header hid it; the value after Bearer, Basic, Token and after key names is hidden in every text");
+    use br_core::ai::rule_assist::redact_for_mcp;
+    let shown = |text: &str| {
+        let rule = format!("[[rule]]\nname = \"r\"\n[[rule.step]]\npowershell = {{ command = '''{text}''' }}\n");
+        let red = redact_for_mcp(&rule);
+        assert_eq!(rule, red.restore(&red.text).text, "comes back whole");
+        red.text
+    };
+    for (text, secret) in [
+        ("say Bearer FAKE-token-Vb55 now", "FAKE-token-Vb55"),
+        ("curl -H \"Authorization: Bearer fakefake\"", "fakefake"),
+        ("Authorization: Basic dTpw", "dTpw"),
+        ("Basic dTpwdw==", "dTpwdw"),
+        ("Token ab12cd", "ab12cd"),
+        ("X-Api-Key: fake", "fake"),
+        ("@{ 'X-Auth-Token' = 'fake' }", "fake"),
+        ("{\"access_token\": \"fake\"}", "fake"),
+        ("PRIVATE-TOKEN: fake", "fake"),
+        ("Cookie: sid=fake; b=fake2", "fake"),
+        ("Authorization: Digest username=\"me\"", "me\""),
+    ] {
+        let got = shown(text);
+        assert!(!got.contains(secret), "{text} -> {got}");
+    }
+    for text in [
+        "Basic settings are open", "the token expired yesterday", "Bearer {{ state.t }}", "token = $args[0]",
+        "Authorization: $h", "Token Expired", "a key press", "bearer token is missing", "{{ steps.a.token }}",
+    ] {
+        let got = shown(text);
+        assert!(got.contains(text), "{text} -> {got}");
+    }
+}
