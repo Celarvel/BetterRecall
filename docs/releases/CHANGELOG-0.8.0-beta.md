@@ -347,6 +347,22 @@ Decisions of the user (D-24 to D-34), and a check of features that contradict ea
 - `6b8c59a9`: Line endings of models_tests.rs.
 - `27f4b6e1`: The reason for a missing picture filter names the filter (0.8.0 r5 review 1).
 
+## Backup and restore (2026-12-25)
+
+- `d94c7854`: Backup and restore of the whole history in one encrypted .brarchive file (F4).
+- `69efd06f`: Databases of a backup are checked against our own schema, and nothing waits for the backup folder (review B1 to B5).
+- `a12b3648`: No value of a restored database becomes a path, a name or a size unchecked (review N1 to N6).
+- `3e520da5`: The agent finishes a restore at start, runs automatic backups and restarts after a restore (F4).
+- `1ac822ad`: The unlock password of a backup is not taken over, and the user is told (F4).
+- `8c813b55`: Lock, pauses and switched-off recording of now survive a restore and going back (review A1 to A3).
+- `dc20dd1d`: A swap in either direction never weakens a protection (review C1 to C3).
+- `73c9abad`: Settings section "Backup" in all languages.
+- `68aec287`: Go back and delete exclude each other, passphrase, unreadable state (review D1).
+- `8ce2f934`: File with a made-up history for the restore test on a second PC.
+- `0a6fa166`: Release builds know the names of the made-up backup states (F4).
+- `b762c285`: Say what a restore changes, recovery code included (review E1, E2).
+- `c26babc8`: A request keeps its own answer behind the unlock password (F4 gate).
+
 ## Tests and texts
 
 - `50cc8af8` `fa95d31f` `cd321d03` `f4d87e76` `10fb80b9` `9915b2b7` `d2a8f43b` `97d92812` `f80c0c18`: Tests no longer depend on the load of the PC.
@@ -355,7 +371,7 @@ Decisions of the user (D-24 to D-34), and a check of features that contradict ea
 
 ## Not done or deferred
 
-- Backup and restore: built, still under review; it ships only after a restore on a second PC has passed.
+- Backup: Setup's first-start guide has no entry for it; time asleep counts for its limits; message box and notifications are in English.
 - K5, K6 and M9 of section 3: not built.
 - Windows notifications are in English only, also those about images that are not deleted yet.
 - The window doesn't say when a delete left images behind; only a notification does.
@@ -367,7 +383,9 @@ Decisions of the user (D-24 to D-34), and a check of features that contradict ea
 
 ## Checked
 
-- Code: `d559608c`; later commits change docs only.
+- Full run at `afc9d97b` (final code, with backup): 3398 passed, 0 failed, 25 ignored; clippy clean; conformance 45 passed, 0 failed.
+- Optiplex, `afc9d97b`: a backup made on another PC restored with the TPM of the Optiplex, 60 screens, replay and rules; going back on the first try, stricter settings kept. `084b8409`: update from 0.7.1, Filter 1.1 fetched once, all three ways to uninstall.
+- Code: `afc9d97b`; later commits change docs only.
 - Full run at `d559608c`: 3305 passed, 0 failed, 23 ignored; clippy clean; conformance 45 passed, 0 failed.
 - Full run at `de1475fb` (code `99d99c30`): 3303 passed, 0 failed, 23 ignored; clippy clean; conformance 45 passed, 0 failed.
 - Full run at `1760db32`: 3295 passed, 5 failed, 23 ignored; clippy clean. The 5 are conformance tests that read from outside and now need an approval; adapted in `daf7a9eb`, conformance 45 passed, 0 failed.
