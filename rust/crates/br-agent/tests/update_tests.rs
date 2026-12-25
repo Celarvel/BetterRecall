@@ -4028,3 +4028,39 @@ fn u1_the_loading_time_of_new_models_is_saved_while_they_load() {
     });
     host.shutdown();
 }
+
+#[test]
+fn u4_an_urgent_update_stays_urgent_when_a_later_check_cannot_read_its_mark() {
+    let _why = br_testwhy::why!("U4 review 7: a check that could not read emergency.json turned a known urgent update into a normal one; the mark that was verified before stays while version and update.json are the same and its key is still good");
+    let u = U4::new("u4-remembers");
+    u.serve_urgent("0.8.1", "0.8.1");
+    let host = u.host("0.8.0");
+    let is_urgent = || {
+        host.updater().check(true, &CancelToken::none()).unwrap();
+        host.updater().offer(true).unwrap().urgent.is_some()
+    };
+    assert!(is_urgent());
+    u.serve(&U4::release("0.8.1", &u.key), "0.8.1", &[]);
+    assert!(is_urgent(), "same update.json, the mark is gone");
+    u.serve(&make_signed_release("0.8.1", "Setup.exe", b"other bytes".to_vec(), &u.key.priv_pem), "0.8.1", &[]);
+    assert!(!is_urgent(), "another update.json");
+    host.shutdown();
+}
+
+#[test]
+fn u4_a_version_published_again_is_downloaded_again() {
+    let _why = br_testwhy::why!("U4 review 9: 0.8.1 was downloaded, then published again with other files and an urgent mark, and the old files were installed as the urgent ones; the stored update.json is compared with the published one");
+    let u = U4::new("u4-again");
+    u.serve(&make_signed_release("0.8.1", "Setup.exe", b"first files".to_vec(), &u.key.priv_pem), "0.8.1", &[]);
+    let host = u.host("0.8.0");
+    host.update_check(&CancelToken::none()).unwrap();
+    host.update_download(&mut |_| {}, &CancelToken::none()).unwrap();
+    assert_eq!(host.updater().status(true).downloaded_version.as_deref(), Some("0.8.1"));
+    u.serve_urgent("0.8.1", "0.8.1");
+    host.updater().check(true, &CancelToken::none()).unwrap();
+    assert_eq!(host.updater().status(true).downloaded_version, None);
+    assert_eq!(u.step(&host, 0, true, true), AutoStepOutcome::Applied);
+    let setup = u.launches.lock().unwrap()[0].0.clone();
+    assert_eq!(fs::read(setup).unwrap(), b"payload of 0.8.1");
+    host.shutdown();
+}

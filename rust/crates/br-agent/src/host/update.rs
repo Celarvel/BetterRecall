@@ -199,6 +199,10 @@ struct PersistedState {
 }
 
 impl PersistedState {
+    fn failures(&self, version: &str) -> u32 {
+        if self.failed_version.as_deref() == Some(version) { self.failed_count } else { 0 }
+    }
+
     fn record_failure(&mut self, version: &str, now: DateTime<Utc>) {
         if self.failed_version.as_deref() == Some(version) {
             self.failed_count = self.failed_count.saturating_add(1);
@@ -257,7 +261,14 @@ struct PersistedLatest {
     signed_by: Option<String>,
     // PRIVACY: never read from the state file, which nobody signs; after a start the next check brings it back.
     #[serde(skip)]
-    emergency: Option<EmergencyManifest>,
+    emergency: Option<SignedMark>,
+}
+
+#[derive(Debug, Clone)]
+struct SignedMark {
+    mark: EmergencyManifest,
+    bytes: Vec<u8>,
+    sig: Vec<u8>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -295,7 +306,7 @@ struct VerifiedRelease {
     sig_bytes: Vec<u8>,
     installer_url: String,
     signed_by: String,
-    emergency: Option<EmergencyManifest>,
+    emergency: Option<SignedMark>,
 }
 
 impl VerifiedRelease {
@@ -546,7 +557,7 @@ impl UpdateManager {
         let cfg = self.effective_config();
         let running = Version::parse(&cfg.current_version).ok()?;
         let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-        rt.persisted.latest.as_ref()?.emergency.clone().filter(|e| e.applies_to(&running))
+        rt.persisted.latest.as_ref()?.emergency.as_ref().map(|e| e.mark.clone()).filter(|e| e.applies_to(&running))
     }
 
     pub fn offer(&self, auto_enabled: bool) -> Option<UpdateOffer> {
@@ -1003,6 +1014,15 @@ impl UpdateManager {
                 rt.persisted.last_check = Some(now);
                 rt.persisted.latest = Some(rel.latest());
                 rt.is_checked = true;
+                if !is_running && rt.persisted.downloaded.as_deref() == Some(ver_str.as_str()) && self.is_published_again(&rel) {
+                    AgentLog::info(&format!("update check: {ver_str} was published again; the downloaded files are of the old one"));
+                    rt.persisted.downloaded = None;
+                    if rt.persisted.failures(&ver_str) > 0 {
+                        rt.persisted.failed_version = None;
+                        rt.persisted.failed_count = 0;
+                        rt.persisted.failed_at = None;
+                    }
+                }
                 if !is_running && !keep_install_error(&rt, Some(&ver_str)) {
                     let next_state = if rt.persisted.downloaded.as_deref() == Some(ver_str.as_str()) {
                         "ready"
@@ -1029,6 +1049,11 @@ impl UpdateManager {
         let st = self.build_status(&cfg, &rt, auto_enabled, now);
         drop(rt);
         Ok(self.with_metered_wait(st))
+    }
+
+    fn is_published_again(&self, rel: &VerifiedRelease) -> bool {
+        let stored = DataPaths::updates_dir(&self.home).join(rel.version.to_string()).join(UPDATE_JSON);
+        fs::read(stored).is_ok_and(|bytes| bytes != rel.manifest_bytes)
     }
 
     pub fn download(
@@ -2204,7 +2229,7 @@ impl UpdateManager {
         Ok(verified)
     }
 
-    // PRIVACY: a mark that is missing, late, damaged or not signed with a key that is good for updates now changes nothing: the release stays a normal update.
+    // PRIVACY: a mark that is missing, late, damaged or not signed with a key that is good for updates now changes nothing: the release stays a normal update, unless a check before this one read a mark for the same update.json that is still good.
     #[allow(clippy::too_many_arguments)]
     fn fetch_emergency(
         &self,
@@ -2216,7 +2241,30 @@ impl UpdateManager {
         dl: &Downloader,
         headers: &[(&str, &str)],
         cancel: &dyn Fn() -> bool,
-    ) -> Option<EmergencyManifest> {
+    ) -> Option<SignedMark> {
+        self.read_emergency(cfg, rel, update_json, trust, channel, dl, headers, cancel).or_else(|| {
+            let known = {
+                let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                rt.persisted.latest.as_ref()?.emergency.clone()?
+            };
+            verify_emergency_manifest(&known.bytes, &known.sig, update_json, trust, channel).ok()?;
+            AgentLog::info(&format!("update check: {} stays urgent, its mark was read before", known.mark.version));
+            Some(known)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn read_emergency(
+        &self,
+        cfg: &EffectiveConfig,
+        rel: &GhRelease,
+        update_json: &[u8],
+        trust: &VerifiedTrust,
+        channel: &str,
+        dl: &Downloader,
+        headers: &[(&str, &str)],
+        cancel: &dyn Fn() -> bool,
+    ) -> Option<SignedMark> {
         let url = |name: &str| {
             rel.assets
                 .iter()
@@ -2229,11 +2277,15 @@ impl UpdateManager {
         let get = |u: &str, max| dl.get_bytes_cancellable(u, max, headers, cancel).map_err(|e| sanitize_fetch_error(&e));
         let read = get(mark, MAX_EMERGENCY_BYTES)
             .and_then(|m| get(sig, MAX_SIG_BYTES).map(|s| (m, s)))
-            .and_then(|(m, s)| verify_emergency_manifest(&m, &s, update_json, trust, channel).map_err(|e| e.to_string()));
+            .and_then(|(m, s)| {
+                let (mark, _) = verify_emergency_manifest(&m, &s, update_json, trust, channel).map_err(|e| e.to_string())?;
+                Ok(SignedMark { mark, bytes: m, sig: s })
+            });
         match read {
-            Ok((m, _)) => {
+            Ok(signed) => {
+                let m = &signed.mark;
                 AgentLog::info(&format!("update check: {} is marked urgent since {} ({})", m.version, m.emergency_since, m.class));
-                Some(m)
+                Some(signed)
             }
             Err(e) => {
                 AgentLog::warn(&format!("update check: the urgent mark is ignored: {e}"));
