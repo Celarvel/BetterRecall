@@ -19,7 +19,7 @@ use br_core::{
 use chrono::Utc;
 use serde_json::json;
 
-use br_agent::host::{AgentHost, AgentOptions};
+use br_agent::host::{AgentHost, AgentOptions, AutoStepOutcome};
 
 use common::TempDir;
 
@@ -335,4 +335,42 @@ fn amd_driver_state_from_the_worker_shows_only_while_the_setting_is_on() {
     std::fs::remove_file(&path).unwrap();
     assert!(agent.get_status().amd_ep.is_none());
     agent.shutdown();
+}
+
+#[test]
+fn u4_new_work_stays_refused_until_the_update_step_has_ended() {
+    let _why = br_testwhy::why!("U4 review 8: the second status tick released the hold on new work while the urgent update still checked its files, so a save could start and be cut off; the hold lasts until the step returns and always ends then, also after an error or a panic");
+    let dir = TempDir::new("u4-hold");
+    let (core, host, _) = make_agent(&dir);
+    let id = std::process::id();
+    core.set_pipe_name_override(Some(Arc::new(move |kind, _| format!("br-test-hold-{kind:?}-{id}"))));
+    core.start_pipes(host.clone(), Arc::new(NoopEmbedder), Arc::new(NoopThumbs));
+    let is_held = || core.is_work_held();
+    let out = host.run_update_step(|| {
+        assert!(host.hold_work_for_update());
+        for _ in 0..4 {
+            host.urgent_tick();
+        }
+        assert!(is_held(), "a tick released it");
+        AutoStepOutcome::Failed
+    });
+    assert_eq!(out, AutoStepOutcome::Failed);
+    assert!(!is_held());
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        host.run_update_step(|| {
+            assert!(host.hold_work_for_update());
+            panic!("expected by the test")
+        })
+    }));
+    assert!(panicked.is_err() && !is_held());
+    host.run_update_step(|| {
+        assert!(host.hold_work_for_update());
+        AutoStepOutcome::Applied
+    });
+    assert!(is_held(), "Setup works now");
+    host.urgent_tick();
+    host.urgent_tick();
+    assert!(!is_held(), "no Setup runs after all");
+    host.shutdown();
+    core.shutdown();
 }

@@ -463,6 +463,7 @@ pub struct AgentHost {
     bypass_notice_shown: AtomicBool,
     update_notice: Mutex<UpdateNotice>,
     held_ticks: AtomicU32,
+    is_update_step: AtomicBool,
     bypass_balloon: AtomicBool,
     names_ignore_over: AtomicBool,
     setup_lowered: AtomicBool,
@@ -987,6 +988,7 @@ impl AgentHost {
             bypass_notice_shown: AtomicBool::new(false),
             update_notice: Mutex::new(UpdateNotice::default()),
             held_ticks: AtomicU32::new(0),
+            is_update_step: AtomicBool::new(false),
             bypass_balloon: AtomicBool::new(false),
             names_ignore_over: AtomicBool::new(false),
             setup_lowered: AtomicBool::new(false),
@@ -6074,8 +6076,9 @@ impl AgentHost {
         is_free
     }
 
-    fn urgent_tick(&self) {
-        if !self.core.is_work_held() || self.updater.is_applying() {
+    #[doc(hidden)]
+    pub fn urgent_tick(&self) {
+        if !self.core.is_work_held() || self.updater.is_applying() || self.is_update_step.load(Ordering::Acquire) {
             self.held_ticks.store(0, Ordering::Release);
         } else if self.held_ticks.fetch_add(1, Ordering::AcqRel) > 0 {
             self.core.hold_work(false);
@@ -6096,6 +6099,25 @@ impl AgentHost {
         if show("Urgent update installed", &urgent_done_text(&done)) {
             self.updater.note_urgent_install(None);
         }
+    }
+
+    // LOCK: new work stays refused from `may_cut_in` until the step has ended, whatever the status tick sees; then only a started Setup keeps the hold.
+    #[doc(hidden)]
+    pub fn run_update_step(&self, step: impl FnOnce() -> AutoStepOutcome) -> AutoStepOutcome {
+        struct Hold<'a>(&'a AgentHost, Option<AutoStepOutcome>);
+        impl Drop for Hold<'_> {
+            fn drop(&mut self) {
+                if self.1 != Some(AutoStepOutcome::Applied) {
+                    self.0.core.hold_work(false);
+                }
+                self.0.is_update_step.store(false, Ordering::Release);
+            }
+        }
+        self.is_update_step.store(true, Ordering::Release);
+        let mut hold = Hold(self, None);
+        let out = step();
+        hold.1 = Some(out);
+        out
     }
 
     fn tell_urgent_update(&self, version: &str, reason: &str) {
@@ -6176,10 +6198,7 @@ impl AgentHost {
                         may_cut_in: &|| h.hold_work_for_update(),
                         tell_urgent: &|version, reason| h.tell_urgent_update(version, reason),
                     };
-                    let out = h.updater.auto_step_as(Utc::now(), auto_on, &step, &ct);
-                    if out != AutoStepOutcome::Applied {
-                        h.core.hold_work(false);
-                    }
+                    let out = h.run_update_step(|| h.updater.auto_step_as(Utc::now(), auto_on, &step, &ct));
                     if h.release_key_revoked() != was_revoked {
                         h.raise_status(true);
                     }
