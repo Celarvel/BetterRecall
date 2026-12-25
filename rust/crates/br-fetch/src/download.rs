@@ -1284,7 +1284,25 @@ pub fn finish_model_updates(models_dir: &Path, catalog: &Catalog) -> Result<Vec<
     let Some(lock) = ModelsDirLock::try_acquire(models_dir)? else {
         return Err(FetchError::InUse);
     };
-    finish_updates_held(models_dir, catalog, &lock)
+    finish_updates_held(models_dir, catalog, &|_| false, &lock)
+}
+
+fn damaged_file(comp_dir: &Path, staged: &Path, comp: &Component) -> Result<Option<PathBuf>, FetchError> {
+    for file in &comp.files {
+        validate_rel_path(&file.path)?;
+        let new = staged.join(&file.path);
+        let path = if new.exists() {
+            new
+        } else if staged.join(UPDATE_OLD_DIR).join(&file.path).exists() {
+            comp_dir.join(&file.path)
+        } else {
+            continue;
+        };
+        if !file_matches_catalog(&path, file.size, &file.sha256, &|| false)? {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
 }
 
 fn is_update_ready(dir: &Path) -> bool {
@@ -1309,6 +1327,7 @@ fn open_updates<'a>(models_dir: &Path, catalog: &'a Catalog) -> Vec<&'a Componen
 pub(crate) fn finish_updates_held(
     models_dir: &Path,
     catalog: &Catalog,
+    is_checked: &dyn Fn(&str) -> bool,
     _lock: &ModelsDirLock,
 ) -> Result<Vec<String>, FetchError> {
     let mut done = Vec::new();
@@ -1317,7 +1336,13 @@ pub(crate) fn finish_updates_held(
         let comp_dir = models_dir.join(&comp.id);
         let staged = update_dir(&comp_dir, comp);
         let res = drop_other_updates(&comp_dir, staged.as_deref()).and_then(|()| match staged.filter(|d| is_update_ready(d)) {
-            Some(dir) => switch_update(&comp_dir, &dir, comp).map(|()| done.push(comp.id.clone())),
+            Some(dir) => {
+                let damaged = if is_checked(&comp.id) { None } else { damaged_file(&comp_dir, &dir, comp)? };
+                if let Some(path) = damaged {
+                    return undo_update(&comp_dir, comp).and(Err(FetchError::Verify { path }));
+                }
+                switch_update(&comp_dir, &dir, comp).map(|()| done.push(comp.id.clone()))
+            }
             None => Ok(()),
         });
         if let Err(e) = res {

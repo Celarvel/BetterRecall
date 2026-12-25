@@ -1605,6 +1605,36 @@ fn a_model_update_that_stopped_halfway_is_finished_f8() {
 }
 
 #[test]
+fn a_damaged_file_of_a_ready_update_is_not_switched_in_and_the_old_model_stays_u1() {
+    let _why = br_testwhy::why!("U1 review 4: a model update started by the user and cut off by a power loss was marked ready, held a file of the right size with wrong bytes, and was moved in at the next start; the old model was gone. The files are hashed before the switch, and a damaged one puts the old files back");
+    let old = ("old-a".to_string(), "old-b".to_string(), "old manifest".to_string(), 4);
+    for half_done in [false, true] {
+        let dir = TestDir::new("update-ready-damaged");
+        let (models, comp, _) = update_case(&dir);
+        let c = models.join("comp-a");
+        let sha = &comp.files.iter().find(|f| f.path == "manifest.json").unwrap().sha256;
+        let staged = c.join(format!(".update-{}", &sha[..12]));
+        fs::create_dir_all(staged.join("sub")).unwrap();
+        let (a, b) = if half_done { ("\0\0\0\0\0", "new-b") } else { ("new-a", "\0\0\0\0\0") };
+        if half_done {
+            fs::create_dir_all(staged.join(".old")).unwrap();
+            fs::rename(c.join("a.onnx"), staged.join(".old").join("a.onnx")).unwrap();
+            fs::write(c.join("a.onnx"), a).unwrap();
+        } else {
+            fs::write(staged.join("a.onnx"), a).unwrap();
+        }
+        fs::write(staged.join("sub").join("b.onnx"), b).unwrap();
+        fs::write(staged.join("manifest.json"), "new manifest").unwrap();
+        fs::write(staged.join("ready"), "").unwrap();
+        let catalog = make_test_catalog("http://127.0.0.1:1/", vec![comp]);
+        let res = br_fetch::finish_model_updates(&models, &catalog);
+        assert!(matches!(res, Err(FetchError::Verify { .. })), "half_done={half_done}: {res:?}");
+        assert_eq!(old, update_state(&models), "half_done={half_done}");
+        assert!(br_fetch::finish_model_updates(&models, &catalog).unwrap().is_empty(), "half_done={half_done}");
+    }
+}
+
+#[test]
 fn a_blocked_model_update_puts_the_old_files_back_f8() {
     let _why = br_testwhy::why!("F8 review M1: a model file that another program held longer than the switch waits left new files next to the old manifest, and the worker started on the mix; the moved files go back and the next start tries again. A cancelled download run keeps the ready mark");
     let dir = TestDir::new("update-blocked");

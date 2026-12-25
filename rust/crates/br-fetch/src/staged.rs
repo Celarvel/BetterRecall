@@ -520,7 +520,8 @@ pub fn switch_staged(
             move_in(models_dir, &dir, comp, all)?;
         }
     }
-    finish_updates_held(models_dir, catalog, lock)?;
+    let is_checked = |id: &str| plan.components.iter().any(|c| c.id == id);
+    finish_updates_held(models_dir, catalog, &is_checked, lock)?;
     let _ = fs::remove_file(dir.join(PLAN_FILE));
     let _ = remove_dir_patiently(&dir, REMOVE_WAIT);
     Ok(plan.components.into_iter().map(|c| c.id).collect())
