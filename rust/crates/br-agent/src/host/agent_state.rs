@@ -302,6 +302,7 @@ impl PauseController {
         "keylocked",
         "keylost",
         "storeerror",
+        br_contracts::PAUSE_HISTORY_NEWER,
         "lock",
         "panic",
         "storage",

@@ -2063,7 +2063,7 @@ impl Render for MainShell {
         let store_reason = st
             .pause_reason
             .as_deref()
-            .filter(|r| matches!(*r, "keylost" | "storeerror") && show_banners && !is_offline)
+            .filter(|r| matches!(*r, "keylost" | "storeerror" | br_contracts::PAUSE_HISTORY_NEWER) && show_banners && !is_offline)
             .map(str::to_string);
         let key_detail = st.pause_detail.clone();
         let wrong_account = st.wrong_account;
@@ -2342,20 +2342,44 @@ impl Render for MainShell {
             })
             .when_some(store_reason.filter(|_| !self.store_bar_closed), |d, reason| {
                 let lost = reason == "keylost";
-                let (title, message) = key_lost_texts(lost, wrong_account, key_detail.as_deref(), recovery_set);
+                let newer = reason == br_contracts::PAUSE_HISTORY_NEWER;
+                let (title, message) = if newer {
+                    newer_history_texts(key_detail.as_deref())
+                } else {
+                    key_lost_texts(lost, wrong_account, key_detail.as_deref(), recovery_set)
+                };
                 let mut bar = FluentInfoBar::new(
                     "main-store-bar",
-                    if lost { InfoBarSeverity::Error } else { InfoBarSeverity::Warning },
+                    if lost || newer { InfoBarSeverity::Error } else { InfoBarSeverity::Warning },
                     title,
                     message,
                 )
-                .closable(!lost)
+                .closable(!lost && !newer)
                 .available_width(bar_avail_w)
                 .on_close(cx.listener(|this, _, _window, cx| {
                     this.store_bar_closed = true;
                     cx.notify();
                 }));
-                if lost && recovery_set == Some(true) {
+                if newer {
+                    let (label, page, section) = if key_detail.as_deref() == Some(br_contracts::HISTORY_UNREADABLE) {
+                        (tr("Restore a backup"), Page::Settings, Some("backup"))
+                    } else {
+                        (tr("Update"), Page::About, None)
+                    };
+                    bar = bar
+                        .action(
+                            label,
+                            cx.listener(move |this, _, window, cx| {
+                                this.navigate(page, section.map(str::to_string), window, cx);
+                            }),
+                        )
+                        .secondary_action(
+                            tr("Delete everything"),
+                            cx.listener(|this, _, window, cx| {
+                                this.navigate(Page::Danger, None, window, cx);
+                            }),
+                        );
+                } else if lost && recovery_set == Some(true) {
                     bar = bar.action(
                         tr("Use a recovery code"),
                         cx.listener(|this, _, window, cx| {
@@ -3324,6 +3348,19 @@ impl MainShell {
     }
 }
 
+fn newer_history_texts(detail: Option<&str>) -> (String, String) {
+    if detail == Some(br_contracts::HISTORY_UNREADABLE) {
+        return (
+            tr("The version of this history can't be read").to_string(),
+            tr("The history is damaged. Capture is paused, and nothing in the history is changed or deleted. An update does not help. Restore a backup, or delete everything to start over.").to_string(),
+        );
+    }
+    (
+        tr("This history was made by a newer version of BetterRecall").to_string(),
+        tr("Capture is paused, and nothing in the history is changed or deleted. Update BetterRecall to use it again, or delete everything to start over.").to_string(),
+    )
+}
+
 fn key_lost_texts(
     lost: bool,
     wrong_account: bool,
@@ -3375,7 +3412,7 @@ pub fn is_informational_warning(code: &str) -> bool {
 }
 
 pub fn is_diagnostics_only_warning(code: &str) -> bool {
-    matches!(code, "capture-wgc" | br_contracts::SEARCH_MODEL_MISSING)
+    matches!(code, "capture-wgc" | br_contracts::SEARCH_MODEL_MISSING | br_contracts::SEARCH_MODEL_UNFIT)
 }
 
 fn border_switch(code: &str) -> Option<&'static str> {

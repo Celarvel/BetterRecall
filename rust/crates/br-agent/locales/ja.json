@@ -93,6 +93,7 @@
  "If one shows what you deleted, switch to the full BetterRecall and delete it on its Replays page, or use Delete everything, which also deletes your history.": "削除した内容が映っているものがあれば、通常版の BetterRecall に切り替えてリプレイ ページで削除するか、すべて削除を使ってください。すべて削除では履歴も削除されます。",
  "If one shows what you deleted, use Delete everything, which also deletes your history.": "削除した内容が映っているものがあれば、すべて削除を使ってください。履歴も削除されます。",
  "Image filter precision": "画像フィルターの精度",
+ "Images from {0} that are damaged and cannot be recovered: {1}. You can still search the text of these captures.": "{0} の画像のうち、破損していて復元できないもの: {1} 件。これらのキャプチャのテキストは引き続き検索できます。",
  "Install updates automatically": "更新プログラムを自動的にインストール",
  "Instant replay is not in BetterRecall Lite.": "BetterRecall Lite にインスタント リプレイはありません。",
  "Instant replay is off. You can turn it on in Settings.": "インスタント リプレイはオフです。設定 でオンにできます。",

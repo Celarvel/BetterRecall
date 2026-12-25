@@ -1779,7 +1779,7 @@ impl Render for TimelineView {
         let today = self.agent.now().with_timezone(&Local).date_naive();
 
         let ai_enabled = self.agent.settings().ai.enabled;
-        let models_missing = crate::mock::types::search_models_missing(&self.agent.models_list(), &self.agent.status());
+        let models_notice = crate::mock::types::search_model_notice(&self.agent.models_list(), &self.agent.status());
         let index_queue_text = {
             let st = self.agent.status();
             let offline = matches!(
@@ -2132,15 +2132,15 @@ impl Render for TimelineView {
                     ),
                 )
             })
-            .when(models_missing, |d| {
+            .when_some(models_notice, |d, (title, text)| {
                 let on_nav = self.on_navigate.clone();
                 d.child(
                     div().pr(px(24.0)).child(
                         FluentInfoBar::new(
                             "timeline-models-bar",
                             InfoBarSeverity::Warning,
-                            tr(crate::mock::SEARCH_MODELS_MISSING_TITLE),
-                            tr(crate::mock::SEARCH_MODELS_MISSING_TEXT),
+                            tr(title),
+                            tr(text),
                         )
                         .closable(false)
                         .available_width((left_w - 24.0).max(200.0))

@@ -24,7 +24,8 @@ use crate::seams::ImageDecoder;
 use crate::util::AgentLog;
 use crate::worker::{WorkerError, WorkerLane};
 
-pub const META_REINDEX_ACTIVE: &str = "reindex_active";
+pub use br_core::store::index_version::META_REINDEX_ACTIVE;
+use br_core::store::index_version::REINDEX_EMBED_ONLY;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PictureWrite {
@@ -518,6 +519,8 @@ impl ReindexRunner {
         {
             let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             st.offers_dirty = true;
+            st.embed_queued = false;
+            st.checked_persisted = false;
         }
         self.signal();
     }
@@ -772,24 +775,28 @@ impl ReindexRunner {
         }
 
         if should_check_persisted {
-            let persisted = store
-                .get_meta(META_REINDEX_ACTIVE)
-                .ok()
-                .flatten()
-                .as_deref()
-                == Some("1");
+            let asked = store.get_meta(META_REINDEX_ACTIVE).ok().flatten();
+            let embed_only = asked.as_deref() == Some(REINDEX_EMBED_ONLY);
+            let persisted = embed_only || asked.as_deref() == Some("1");
             if persisted && !active {
-                if s.ocr.enabled && !hello_seen && ocr_model.is_none() {
+                if !embed_only && s.ocr.enabled && !hello_seen && ocr_model.is_none() {
                     return Duration::from_secs(5);
                 }
-                let stale_ocr = if s.ocr.enabled
+                let stale_ocr = if !embed_only
+                    && s.ocr.enabled
                     && let Some(ref cur) = ocr_model
                 {
                     self.stale_ocr(&store, cur)
                 } else {
                     0
                 };
-                let stale_embed = store.count_stale_vectors().unwrap_or(0);
+                let stale_embed = match store.count_stale_vectors() {
+                    Ok(n) => n,
+                    Err(e) => {
+                        AgentLog::warn_err("reindex count_stale_vectors", &e);
+                        return Self::TRANSIENT_BACKOFF;
+                    }
+                };
                 let pending = store.pending_embedding_count().unwrap_or(0);
                 let total = stale_ocr + stale_embed.max(pending);
                 if total > 0 {

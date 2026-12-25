@@ -93,6 +93,7 @@
  "If one shows what you deleted, switch to the full BetterRecall and delete it on its Replays page, or use Delete everything, which also deletes your history.": "Si l'un d'eux montre ce que vous avez supprimé, passez au BetterRecall complet et supprimez-le sur sa page Replays, ou utilisez Tout supprimer, qui supprime aussi votre historique.",
  "If one shows what you deleted, use Delete everything, which also deletes your history.": "Si l'un d'eux montre ce que vous avez supprimé, utilisez Tout supprimer, qui supprime aussi votre historique.",
  "Image filter precision": "Précision du filtre d'images",
+ "Images from {0} that are damaged and cannot be recovered: {1}. You can still search the text of these captures.": "Images de {0} endommagées et irrécupérables : {1}. Le texte de ces captures reste consultable par recherche.",
  "Install updates automatically": "Mises à jour automatiques",
  "Instant replay is not in BetterRecall Lite.": "Le replay instantané n'existe pas dans BetterRecall Lite.",
  "Instant replay is off. You can turn it on in Settings.": "Le replay instantané est désactivé. Vous pouvez l'activer dans les Paramètres.",

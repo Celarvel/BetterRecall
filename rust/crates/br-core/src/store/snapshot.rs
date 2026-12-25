@@ -19,6 +19,7 @@ use windows::Win32::Storage::FileSystem::{
 use crate::log::Log;
 use crate::sqlite::{Connection, Value};
 use crate::store::StoreError;
+use crate::store::index_version::{self, INDEX_VERSION_KEY, META_REINDEX_ACTIVE, REINDEX_EMBED_ONLY};
 use crate::store::schema_guard::{self, Holds};
 use crate::store::encrypted_store::{EncryptedStore, wal_path};
 
@@ -131,6 +132,7 @@ pub struct StoreSnapshot {
     pub oldest_ms: Option<i64>,
     pub newest_ms: Option<i64>,
     pub schema: i32,
+    pub index_version: i32,
     deletes_before: u64,
     gate: Arc<SnapshotGate>,
 }
@@ -204,6 +206,7 @@ impl EncryptedStore {
             oldest_ms: None,
             newest_ms: None,
             schema: 0,
+            index_version: 1,
             deletes_before: gate.user_deletes.load(Ordering::Acquire),
             gate,
         };
@@ -217,6 +220,7 @@ impl EncryptedStore {
             .query_scalar_string("SELECT v FROM meta WHERE k='schema'", &[])?
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
+        snap.index_version = index_version::read(main)?.ok_or(StoreError::NewerIndex { history: None, app: self.app_index })?;
         snap.files.push(SnapshotFile { name: "store.db".to_string(), len: pin.file.metadata()?.len() });
         pins.push(pin);
         for month in self.kf_months() {
@@ -251,9 +255,13 @@ impl EncryptedStore {
         let w = st.w()?;
         let short = |v: &str| (1..=16).contains(&v.len()) && v.bytes().all(|c| c.is_ascii_alphanumeric());
         let mut kept: Vec<(&str, String)> = Vec::new();
-        for key in ["schema", "fts_split", "fts_secure_delete", "replay_ocr_rev", "vecidx", "space"] {
+        for key in ["schema", "fts_split", "fts_secure_delete", "replay_ocr_rev", "vecidx", "space", INDEX_VERSION_KEY, META_REINDEX_ACTIVE] {
             if let Some(v) = w.query_scalar_string("SELECT v FROM meta WHERE k=$k", &[("$k", Value::Text(key))])?
-                && if key == "space" { sound_space(&v) } else { short(&v) }
+                && match key {
+                    "space" => sound_space(&v),
+                    META_REINDEX_ACTIVE => v == REINDEX_EMBED_ONLY,
+                    _ => short(&v),
+                }
             {
                 kept.push((key, v));
             }

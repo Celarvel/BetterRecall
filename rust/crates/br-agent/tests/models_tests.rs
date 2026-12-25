@@ -1582,6 +1582,52 @@ fn fetch_nsfw_models_when_missing() {
 }
 
 #[test]
+fn a_search_model_of_another_index_version_is_offered_and_replaced() {
+    let _why = br_testwhy::why!("review of U2, 1: files of a model of another index version have the same length, so Models showed 0 bytes and the download of the whole set stayed off");
+    let dir = TempDir::new("models-unfit");
+    let host = make_test_host(&dir);
+    let manifest = |version: i32, graph: &[u8]| {
+        serde_json::to_vec(&serde_json::json!({
+            "id": "Celarvel/BetterRecall-Embedding-1.0",
+            "indexVersion": version,
+            "files": [{ "file": "text.fp16.onnx", "size": graph.len(), "sha256": sha256_hex(graph) }],
+        }))
+        .unwrap()
+    };
+    let (right, wrong) = (manifest(1, b"graph-one"), manifest(2, b"graph-two"));
+    let id = "embeddinggemma-2";
+    let server = LocalHttpServer::start(HashMap::from([
+        (format!("/{id}/manifest.json"), right.clone()),
+        (format!("/{id}/text.fp16.onnx"), b"graph-one".to_vec()),
+    ]));
+    host.set_catalog_for_test(Some(make_test_catalog(
+        &server.base_url(),
+        vec![Component {
+            id: id.to_string(),
+            sets: vec!["full".to_string(), "minimal".to_string()],
+            bytes: right.len() as u64 + 9,
+            files: vec![catalog_file("manifest.json", &right), catalog_file("text.fp16.onnx", b"graph-one")],
+        }],
+    )));
+    let models = DataPaths::models_dir(&dir.path().join("home"), &Default::default()).join(id);
+    fs::create_dir_all(&models).unwrap();
+    fs::write(models.join("manifest.json"), &wrong).unwrap();
+    fs::write(models.join("text.fp16.onnx"), b"graph-two").unwrap();
+
+    let list = host.models_list().unwrap();
+    let all = i64::try_from(right.len()).unwrap() + 9;
+    assert_eq!(("partial", all), (list.components[0].state.as_str(), i64::try_from(list.components[0].bytes).unwrap()));
+    assert_eq!(all, i64::try_from(list.full_bytes).unwrap());
+
+    host.models_download(id, &mut |_| {}, &CancelToken::none()).unwrap();
+    let list = host.models_list().unwrap();
+    assert_eq!(("complete", 0), (list.components[0].state.as_str(), i64::try_from(list.full_bytes).unwrap()));
+    assert_eq!(right, fs::read(models.join("manifest.json")).unwrap());
+    assert_eq!(b"graph-one".to_vec(), fs::read(models.join("text.fp16.onnx")).unwrap());
+    host.shutdown();
+}
+
+#[test]
 fn an_outdated_head_is_fetched_alone_and_the_graphs_stay() {
     let _why = br_testwhy::why!("R6 Embedding 1.2: a PC with Embedding 1.1 kept the old head for good, because the automatic fetch only looked for missing files, and a missing int8 build would have come along; only the manifest and the head are fetched, and the old ones stay in use offline");
     let dir = TempDir::new("fetch-head");

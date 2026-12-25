@@ -261,6 +261,7 @@ def main():
         "name": LITE,
         "id": full["id"],
         "revision": full["revision"],
+        "indexVersion": full.get("indexVersion", 1),
         "variant": VARIANT,
         "licence": full.get("licence", ""),
         "source": source or "",

@@ -579,7 +579,7 @@ impl BackupService {
         let Ok(_g) = self.aside.try_lock() else {
             return;
         };
-        if let Err(e) = restore::expire(&self.home) {
+        if let Err(e) = restore::expire(&self.home, (self.store)().is_some()) {
             Log::warn_err("restore: the earlier history could not be deleted", &e.to_string());
         }
     }

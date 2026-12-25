@@ -993,9 +993,17 @@ impl ModelsList {
     }
 }
 
-pub fn search_models_missing(list: &ModelsList, st: &AgentStatus) -> bool {
-    list.search_models_missing() || st.warnings.iter().any(|w| w == br_contracts::SEARCH_MODEL_MISSING)
+pub fn search_model_notice(list: &ModelsList, st: &AgentStatus) -> Option<(&'static str, &'static str)> {
+    let told = |code: &str| st.warnings.iter().any(|w| w == code);
+    if told(br_contracts::SEARCH_MODEL_UNFIT) {
+        return Some((SEARCH_MODEL_UNFIT_TITLE, SEARCH_MODEL_UNFIT_TEXT));
+    }
+    (list.search_models_missing() || told(br_contracts::SEARCH_MODEL_MISSING))
+        .then_some((SEARCH_MODELS_MISSING_TITLE, SEARCH_MODELS_MISSING_TEXT))
 }
+
+pub const SEARCH_MODEL_UNFIT_TITLE: &str = "The installed search model does not fit";
+pub const SEARCH_MODEL_UNFIT_TEXT: &str = "It belongs to another version of BetterRecall. New screens do not show in Timeline and Search until the right model is installed. Until then, search finds older captures by their words only. Download the model in Settings > Inference & Performance > Models.";
 
 pub const SEARCH_MODELS_MISSING_TITLE: &str = "Search models are not installed";
 pub const SEARCH_MODELS_MISSING_TEXT: &str = "New screens do not show in Timeline and Search until the models are installed. Until then, search finds older captures by their words only. Download the models in Settings > Inference & Performance > Models.";
@@ -1221,6 +1229,7 @@ pub fn pause_reason_text(reason: Option<&str>) -> &'static str {
         "mcp" => tr("by an AI app"),
         "keylocked" => tr("waiting for passphrase"),
         "storeerror" => tr("storage could not be opened, retrying"),
+        br_contracts::PAUSE_HISTORY_NEWER => tr("this history needs a newer version of BetterRecall"),
         "keylost" => tr("data key missing, purge all in Danger zone to start over"),
         "lock" => tr("session locked"),
         "panic" => tr("after panic, unlock to resume"),
@@ -1297,6 +1306,8 @@ pub fn status_state_parts(st: &AgentStatus, now: DateTime<Utc>) -> Vec<String> {
     if st.paused {
         let reason = if is_drive_nearly_full(st) {
             tr("drive nearly full")
+        } else if st.pause_detail.as_deref() == Some(br_contracts::HISTORY_UNREADABLE) {
+            tr("this history is damaged")
         } else {
             pause_reason_text(st.pause_reason.as_deref())
         };
@@ -1843,10 +1854,12 @@ mod models_missing_tests {
     fn a_missing_search_model_in_use_is_told_although_another_is_installed() {
         let _why = br_testwhy::why!("R5 capture 5: with another search model installed the window said nothing while new screens waited for the missing one; the agent now reports that indexing waits for a model");
         let other = list(&[("embeddinggemma-2", "missing"), ("embeddinggemma-2-lite", "complete")]);
-        use crate::mock::{AgentApi, MockAgent, MockOptions, search_models_missing};
+        use crate::mock::{AgentApi, MockAgent, MockOptions, SEARCH_MODELS_MISSING_TITLE, SEARCH_MODEL_UNFIT_TITLE, search_model_notice};
         let mut st = MockAgent::new(MockOptions::default()).status();
-        assert!(!search_models_missing(&other, &st));
+        assert!(search_model_notice(&other, &st).is_none());
         st.warnings = vec![br_contracts::SEARCH_MODEL_MISSING.to_string()];
-        assert!(search_models_missing(&other, &st));
+        assert_eq!(Some(SEARCH_MODELS_MISSING_TITLE), search_model_notice(&other, &st).map(|n| n.0));
+        st.warnings = vec![br_contracts::SEARCH_MODEL_UNFIT.to_string()];
+        assert_eq!(Some(SEARCH_MODEL_UNFIT_TITLE), search_model_notice(&other, &st).map(|n| n.0), "installed, but of another index version");
     }
 }

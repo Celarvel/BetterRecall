@@ -309,8 +309,17 @@ impl Connection {
 
     pub fn set_defensive(&self) -> Result<(), SqliteError> {
         const SQLITE_DBCONFIG_DEFENSIVE: c_int = 1010;
-        // SAFETY: self.db is a live sqlite3 connection handle; this option takes an int and a pointer that may be null.
-        let rc = unsafe { (self.api.db_config)(self.db, SQLITE_DBCONFIG_DEFENSIVE, 1 as c_int, ptr::null_mut::<c_int>()) };
+        self.switch_on(SQLITE_DBCONFIG_DEFENSIVE)
+    }
+
+    pub fn set_no_checkpoint_on_close(&self) -> Result<(), SqliteError> {
+        const SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE: c_int = 1006;
+        self.switch_on(SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE)
+    }
+
+    fn switch_on(&self, option: c_int) -> Result<(), SqliteError> {
+        // SAFETY: self.db is a live sqlite3 connection handle; the options passed here take an int and a pointer that may be null.
+        let rc = unsafe { (self.api.db_config)(self.db, option, 1 as c_int, ptr::null_mut::<c_int>()) };
         if rc != SQLITE_OK {
             return Err(read_error(self.api, self.db, rc));
         }

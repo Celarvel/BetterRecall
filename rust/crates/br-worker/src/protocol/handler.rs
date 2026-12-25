@@ -329,6 +329,7 @@ impl<'a> RequestHandler<'a> {
         if let Some(e) = self.engine.embedder() {
             r.model = Some(e.model);
             r.revision = Some(e.revision);
+            r.index_version = e.index_version;
             r.device = Some(e.device);
         }
         r

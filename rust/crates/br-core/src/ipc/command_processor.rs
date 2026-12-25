@@ -524,6 +524,9 @@ impl CommandProcessor {
     pub const USAGE_LOGS_EXPORT: &'static str = "Usage: logs-export <json>";
     pub const ERR_LOCKED: &'static str = "Store is locked.";
     pub const ERR_NOT_OPEN: &'static str = "Store is not open.";
+    pub const ERR_HISTORY_NEWER: &'static str =
+        "This history was made by a newer version of BetterRecall. Update BetterRecall to use it.";
+    pub const ERR_HISTORY_UNREADABLE: &'static str = "This history is damaged. Restore a backup in BetterRecall.";
     pub const ERR_RESUME_LOCKED: &'static str = "Still paused after the panic key. Unlock BetterRecall to resume.";
     pub const ERR_NOT_FOUND: &'static str = "Not found.";
     pub const ERR_INTERNAL: &'static str = "Internal error.";
@@ -1532,12 +1535,28 @@ impl CommandProcessor {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.dispatch(session, line, ct)
         })) {
+            Ok(r) if session.kind != PipeKind::Ui => self.why_not_open(&r).map_or(r, Reply::err),
             Ok(r) => r,
             Err(_) => {
                 Log::error("command failed (panic)");
                 Reply::err(Self::ERR_INTERNAL)
             }
         }
+    }
+
+    fn why_not_open(&self, r: &Reply) -> Option<&'static str> {
+        if r.is_ok() || r.line != Reply::err(Self::ERR_NOT_OPEN).line {
+            return None;
+        }
+        let st = self.d.agent.get_status();
+        if st.pause_reason.as_deref() != Some(br_contracts::PAUSE_HISTORY_NEWER) {
+            return None;
+        }
+        Some(if st.pause_detail.as_deref() == Some(br_contracts::HISTORY_UNREADABLE) {
+            Self::ERR_HISTORY_UNREADABLE
+        } else {
+            Self::ERR_HISTORY_NEWER
+        })
     }
 
     fn allowed(kind: PipeKind, verb: &str) -> bool {
