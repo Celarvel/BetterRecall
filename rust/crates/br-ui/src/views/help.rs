@@ -363,8 +363,8 @@ impl HelpView {
                             h_flex()
                                 .gap(px(8.0))
                                 .items_center()
-                                .child(glyph_icon(BACK, 12.0).text_color(t.text_primary))
-                                .child(body(back).text_color(t.text_primary)),
+                                .child(glyph_icon(BACK, 12.0))
+                                .child(body(back)),
                         )
                         .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx))),
                 )

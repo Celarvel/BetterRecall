@@ -3878,6 +3878,18 @@ impl Interactivity {
             });
             let current_view = window.current_view();
 
+            if let Some(hover_state) = &hover_state
+                && !window.last_input_was_keyboard()
+                && !window.last_input_was_touch()
+                && !cx.has_active_drag()
+            {
+                let hovered = hitbox.is_hovered(window);
+                if hover_state.borrow().element != hovered {
+                    hover_state.borrow_mut().element = hovered;
+                    window.request_animation_frame();
+                }
+            }
+
             window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
                 let hovered = hitbox.is_hovered(window);
                 let was_hovered = hover_state

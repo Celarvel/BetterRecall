@@ -2061,7 +2061,7 @@ impl LauncherView {
             .subtle()
             .size(px(44.0), px(45.0))
             .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-            .content(glyph_icon(DISMISS, 14.0).text_color(t.text_primary))
+            .content(glyph_icon(DISMISS, 14.0))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.hide_launcher(window, cx);
             }));
@@ -2253,7 +2253,7 @@ impl LauncherView {
                             .px(px(8.0))
                             .py(px(1.0))
                             .rounded(px(10.0))
-                            .bg(t.subtle_fill_secondary)
+                            .bg(t.passive_fill(t.subtle_fill_secondary))
                             .child(caption(total.to_string()).text_color(t.text_primary)),
                     )
                     .when(has_more, |d| {
@@ -2357,8 +2357,8 @@ impl LauncherView {
         }
 
         if self.show_history() {
-            let hover_bg = t.subtle_fill_secondary;
-            let active_bg = t.subtle_fill_tertiary;
+            let passive_hover = t.passive_fill(t.subtle_fill_secondary);
+            let passive_active = t.passive_fill(t.subtle_fill_tertiary);
             let history_items: Vec<AnyElement> = self
                 .history
                 .iter()
@@ -2370,7 +2370,7 @@ impl LauncherView {
 
                     h_flex()
                         .id(("history-row", idx))
-                        .bg(crate::motion::clear_of(hover_bg))
+                        .bg(crate::motion::clear_of(passive_hover))
                         .w(px(420.0))
                         .h(px(40.0))
                         .pl(px(16.0))
@@ -2379,10 +2379,10 @@ impl LauncherView {
                         .items_center()
                         .rounded(px(4.0))
                         .cursor_pointer()
-                        .when(is_hi, |d| d.bg(hover_bg))
+                        .when(is_hi, |d| crate::fluent::controls::mark_row(d, passive_hover, t))
                         .transitions(crate::motion::brushes)
-                        .hover(move |s| s.bg(hover_bg))
-                        .active(move |s| s.bg(active_bg))
+                        .hover(move |s| s.bg(passive_hover))
+                        .active(move |s| s.bg(passive_active))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.apply_history_query(q_click.clone(), window, cx);
                         }))
@@ -2402,7 +2402,7 @@ impl LauncherView {
                                 .subtle()
                                 .size(px(32.0), px(28.0))
                                 .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                                .content(glyph_icon(DISMISS, 11.0).text_color(t.text_primary))
+                                .content(glyph_icon(DISMISS, 11.0))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let agent = this.agent.clone();
                                     let q = q_del.clone();
@@ -2775,7 +2775,7 @@ impl LauncherView {
                     .w_full()
                     .h(px(220.0))
                     .rounded(px(6.0))
-                    .bg(t.subtle_fill_secondary)
+                    .bg(t.passive_fill(t.subtle_fill_secondary))
                     .overflow_hidden()
                     .flex()
                     .items_center()

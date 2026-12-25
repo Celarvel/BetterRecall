@@ -1628,7 +1628,7 @@ impl GateView {
         let name_dry = rule.name.clone();
         let name_hist = rule.name.clone();
         let name_locked = rule.name.clone();
-        let hover_bg = t.control_fill_secondary;
+        let passive_hover = t.passive_fill(t.control_fill_secondary);
 
         let last_summary = match (rule.last_run, rule.last_result.as_deref()) {
             (Some(ts), Some(res)) => Some((
@@ -1657,7 +1657,7 @@ impl GateView {
                     .items_center()
                     .gap(px(12.0))
                     .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
+                    .hover(move |s| s.bg(passive_hover))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.expanded.remove(&name_expand) {
                             this.expanded.insert(name_expand.clone());

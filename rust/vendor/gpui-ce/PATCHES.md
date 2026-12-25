@@ -73,3 +73,13 @@ Symptom: page dialogs are centred on the window, but the part of a card over the
 Cause: the page area clips its children, and `with_content_mask` can only make a mask smaller. `gpui::deferred` drops the clip, but it draws above the questions of the window.
 
 Fix: the new function runs a closure with the whole window as content mask. `WindowCentered` in `br-ui/src/fluent/controls.rs` uses it.
+
+## 8. Text follows the hover style when content moves under a still pointer (0.8.0)
+
+File: `src/elements/div.rs` (mouse listeners of `Interactivity`).
+
+Symptom: in high contrast a card that was scrolled under the mouse had the highlight background with the normal text color: white on cyan.
+
+Cause: the background of a hover style comes from the hit test while the frame is painted. The text color is used earlier, when the text is laid out, and there it comes from a stored flag that only a mouse move changes. After a scroll, or when a page opens under the pointer, there is no mouse move.
+
+Fix: while painting, the stored flag is compared with the hit test. If they differ, the flag is set and one more frame is requested. Keyboard and touch input and drags keep the old behavior.

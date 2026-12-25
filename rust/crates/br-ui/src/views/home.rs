@@ -25,7 +25,7 @@ use crate::fluent::icons::{
     SPEED_HIGH, SYNC, VIDEO, VOLUME, WARNING, glyph_icon,
 };
 use crate::fluent::page::{page_column, row_width};
-use crate::fluent::tokens::FluentTheme;
+use crate::fluent::tokens::{FillStyle, FluentTheme};
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
 use crate::i18n::{tr, trf, trn};
 use crate::mock::{
@@ -529,10 +529,9 @@ pub fn render_home_page(
                                     .items_center()
                                     .justify_center()
                                     .gap(px(8.0))
-                                    .child(glyph_icon(glyph, 24.0).text_color(t.accent_text_primary))
+                                    .child(glyph_icon(glyph, 24.0).text_in_fill(&t, t.accent_text_primary))
                                     .child(
                                         body(tr(label))
-                                            .text_color(t.text_primary)
                                             .max_w(px(108.0))
                                             .overflow_hidden()
                                             .whitespace_nowrap()
@@ -670,7 +669,7 @@ pub fn render_home_page(
                         .subtle()
                         .size(px(34.0), px(30.0))
                         .padding(px(8.0), px(10.0), px(8.0), px(10.0))
-                        .content(glyph_icon(CHEVRON_RIGHT, 12.0).text_color(t.text_primary))
+                        .content(glyph_icon(CHEVRON_RIGHT, 12.0))
                         .on_click(move |_, window, cx| {
                             let (page, param) = feature_target(key_owned, &group_owned);
                             nav_group(page, param, window, cx);

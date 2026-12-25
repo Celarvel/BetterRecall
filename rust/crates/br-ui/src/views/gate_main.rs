@@ -15,7 +15,7 @@ use crate::args::Page;
 use crate::fluent::controls::{FluentButton, flyout_shadows, fluent_card};
 use crate::fluent::icons::{CHEVRON_RIGHT, SETTINGS, glyph_icon};
 use crate::fluent::page::page_column;
-use crate::fluent::tokens::FluentTheme;
+use crate::fluent::tokens::{FillStyle, FluentTheme};
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::i18n::tr;
 use crate::views::gate_page::GateView;
@@ -60,7 +60,8 @@ impl GateMainView {
             .px(px(16.0))
             .py(px(12.0))
             .cursor_pointer()
-            .hover(|d| d.bg(t.subtle_fill_secondary))
+            .text_color(t.text_primary)
+            .hover(|d| d.painted(t.fill(t.subtle_fill_secondary, t.text_primary)))
             .on_click(move |_, window, cx| nav(Page::Settings, Some("gate".to_string()), window, cx))
             .child(
                 h_flex()
@@ -75,7 +76,7 @@ impl GateMainView {
                             .child(body(tr("Recall Gate settings")))
                             .child(
                                 caption(tr("Block system changes, other programs, folders and websites rules can use"))
-                                    .text_color(t.text_secondary),
+                                    .text_in_fill(t, t.text_secondary),
                             ),
                     )
                     .child(glyph_icon(CHEVRON_RIGHT, 12.0)),

@@ -475,7 +475,7 @@ pub fn render_result_card(
     on_more: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_context: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let hover_bg = t.control_fill_secondary;
+    let passive_hover = t.passive_fill(t.control_fill_secondary);
 
     let prefix = tr("Found ");
     let sep = "  ·  ";
@@ -537,7 +537,7 @@ pub fn render_result_card(
                 .subtle()
                 .size(px(32.0), px(30.0))
                 .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                .content(glyph_icon(MORE, 14.0).text_color(t.text_primary))
+                .content(glyph_icon(MORE, 14.0))
                 .on_click(move |ev, window, cx| {
                     on_more(ev, window, cx);
                     cx.stop_propagation();
@@ -599,7 +599,7 @@ pub fn render_result_card(
         .mr(px(6.0))
         .mb(px(6.0))
         .rounded(px(6.0))
-        .bg(t.subtle_fill_secondary)
+        .bg(t.passive_fill(t.subtle_fill_secondary))
         .overflow_hidden();
 
     if item.is_audio() {
@@ -660,7 +660,7 @@ pub fn render_result_card(
         })
         .cursor_pointer()
         .transitions(crate::motion::brushes)
-        .hover(move |s| s.bg(hover_bg))
+        .hover(move |s| s.bg(passive_hover))
         .on_click(on_click)
         .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
             on_context(ev, window, cx);
@@ -680,13 +680,13 @@ pub fn render_capture_tile(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_context: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let hover_bg = t.control_fill_secondary;
+    let passive_hover = t.passive_fill(t.control_fill_secondary);
 
     let mut media = div()
         .relative()
         .w_full()
         .h(px(132.0))
-        .bg(t.subtle_fill_secondary)
+        .bg(t.passive_fill(t.subtle_fill_secondary))
         .overflow_hidden();
 
     if item.is_audio() {
@@ -738,7 +738,7 @@ pub fn render_capture_tile(
         .overflow_hidden()
         .cursor_pointer()
         .transitions(crate::motion::brushes)
-        .hover(move |s| s.bg(hover_bg))
+        .hover(move |s| s.bg(passive_hover))
         .on_click(on_click)
         .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
             on_context(ev, window, cx);

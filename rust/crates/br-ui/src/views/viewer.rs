@@ -268,7 +268,6 @@ fn icon_button(
     glyph: &'static str,
     name: impl Into<gpui::SharedString>,
     disabled: bool,
-    t: &FluentTheme,
     action: ViewerAction,
 ) -> FluentButton {
     FluentButton::new(id)
@@ -277,7 +276,7 @@ fn icon_button(
         .disabled(disabled)
         .size(px(40.0), px(32.0))
         .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-        .content(glyph_icon(glyph, 16.0).text_color(t.text_primary))
+        .content(glyph_icon(glyph, 16.0))
         .on_click(move |_, window, cx| action(window, cx))
 }
 
@@ -331,8 +330,8 @@ pub fn render_capture_viewer(v: ViewerInput, t: &FluentTheme, cb: ViewerCallback
         .items_center()
         .gap(px(2.0))
         .when(!compact, |d| d.child(position))
-        .child(icon_button("viewer-prev", CHEVRON_LEFT, tr("Previous"), at_first, t, cb.on_prev.clone()))
-        .child(icon_button("viewer-next", CHEVRON_RIGHT, tr("Next"), at_last, t, cb.on_next.clone()))
+        .child(icon_button("viewer-prev", CHEVRON_LEFT, tr("Previous"), at_first, cb.on_prev.clone()))
+        .child(icon_button("viewer-next", CHEVRON_RIGHT, tr("Next"), at_last, cb.on_next.clone()))
         .when(!is_audio && !compact, |d| {
             let label = if st.actual_size { tr("Fit") } else { tr("Actual size") };
             let action = cb.on_toggle_actual.clone();
@@ -348,16 +347,15 @@ pub fn render_capture_viewer(v: ViewerInput, t: &FluentTheme, cb: ViewerCallback
             COPY,
             if is_audio { tr("Copy text") } else { tr("Copy image") },
             false,
-            t,
             cb.on_copy_image.clone(),
         ))
         .when(v.can_save && item.has_image(), |d| {
-            d.child(icon_button("viewer-save", SAVE_AS, tr("Save as…"), false, t, cb.on_save.clone()))
+            d.child(icon_button("viewer-save", SAVE_AS, tr("Save as…"), false, cb.on_save.clone()))
         })
-        .child(icon_button("viewer-delete", DELETE, tr("Delete"), false, t, cb.on_delete.clone()))
-        .child(icon_button("viewer-details", INFO, details_name, false, t, cb.on_toggle_details.clone()))
-        .child(icon_button("viewer-full", full_glyph, full_name, false, t, cb.on_toggle_full.clone()))
-        .child(icon_button("viewer-close", DISMISS, tr("Close"), false, t, cb.on_close.clone()));
+        .child(icon_button("viewer-delete", DELETE, tr("Delete"), false, cb.on_delete.clone()))
+        .child(icon_button("viewer-details", INFO, details_name, false, cb.on_toggle_details.clone()))
+        .child(icon_button("viewer-full", full_glyph, full_name, false, cb.on_toggle_full.clone()))
+        .child(icon_button("viewer-close", DISMISS, tr("Close"), false, cb.on_close.clone()));
 
     let top_bar = h_flex()
         .w_full()
@@ -385,7 +383,7 @@ pub fn render_capture_viewer(v: ViewerInput, t: &FluentTheme, cb: ViewerCallback
         .size_full()
         .min_w_0()
         .min_h_0()
-        .bg(t.subtle_fill_secondary)
+        .bg(t.passive_fill(t.subtle_fill_secondary))
         .overflow_hidden();
     if is_audio {
         image_area = image_area.child(
@@ -448,7 +446,7 @@ pub fn render_capture_viewer(v: ViewerInput, t: &FluentTheme, cb: ViewerCallback
             .accessible_name(name)
             .size(px(40.0), px(40.0))
             .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-            .content(glyph_icon(glyph, 16.0).text_color(t.text_primary))
+            .content(glyph_icon(glyph, 16.0))
             .on_click(move |_, window, cx| action(window, cx))
     };
     if !at_first {

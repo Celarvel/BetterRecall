@@ -31,7 +31,7 @@ use crate::fluent::controls::{
 };
 use crate::fluent::icons::{LOCK, WARNING, glyph_icon};
 use crate::fluent::title_bar::FluentTitleBar;
-use crate::fluent::tokens::FluentTheme;
+use crate::fluent::tokens::{FillStyle, FluentTheme};
 use crate::fluent::typography::{body, body_strong, caption};
 use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, AgentErrorKind, EffectiveUnlockMode, effective_unlock_mode, friendly_error_text};
@@ -1478,9 +1478,9 @@ impl GateEditor {
                     .px(px(10.0))
                     .py(px(6.0))
                     .rounded(px(4.0))
-                    .when(selected, |d| d.bg(t.subtle_fill_secondary))
+                    .when(selected, |d| crate::fluent::controls::mark_row(d, t.subtle_fill_secondary, t))
                     .when(stale, |d| d.opacity(0.5))
-                    .when(!stale, |d| d.hover(|d| d.bg(t.hover_highlight()).text_color(t.text_on_subtle_selected())))
+                    .when(!stale, |d| d.hover(|d| d.bg(t.passive_fill(t.hover_highlight()))))
                     .on_mouse_down(
                         gpui::MouseButton::Right,
                         cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
@@ -2143,9 +2143,10 @@ impl GateEditor {
                     .py(px(6.0))
                     .rounded(px(4.0))
                     .cursor_pointer()
-                    .when(self.insert_hi == Some(i), |d| d.bg(t.subtle_fill_secondary))
-                    .hover(|d| d.bg(t.subtle_fill_secondary))
-                    .active(|d| d.bg(t.subtle_fill_tertiary))
+                    .text_color(t.text_primary)
+                    .when(self.insert_hi == Some(i), |d| d.painted(t.fill(t.subtle_fill_secondary, t.text_primary)))
+                    .hover(|d| d.painted(t.fill(t.subtle_fill_secondary, t.text_primary)))
+                    .active(|d| d.painted(t.fill(t.subtle_fill_tertiary, t.text_primary)))
                     .child(body(tr(label)))
                     .on_click(cx.listener(move |this, _, window, cx| match menu {
                         InsertMenu::Rule => this.insert_template(kind, window, cx),

@@ -20,7 +20,7 @@ use super::menu::MenuTarget;
 use super::{EditorView, GateEditor, Selection};
 use crate::fluent::controls::{FluentButton, flyout_shadows, render_fluent_text_box, trap_tab};
 use crate::fluent::icons::{WARNING, glyph_icon};
-use crate::fluent::tokens::{FluentTheme, with_opacity};
+use crate::fluent::tokens::{FillStyle, FluentTheme, with_opacity};
 use crate::fluent::typography::{body, caption};
 use crate::i18n::tr;
 
@@ -859,7 +859,7 @@ impl GateEditor {
                                         .flex_none()
                                         .px(px(4.0 * z))
                                         .rounded(px(3.0 * z))
-                                        .bg(t.subtle_fill_secondary)
+                                        .bg(t.passive_fill(t.subtle_fill_secondary))
                                         .text_size(px((10.0 * z).max(6.0)))
                                         .text_color(t.text_secondary)
                                         .child(tr("Delayed")),
@@ -937,7 +937,7 @@ impl GateEditor {
                             cx.notify();
                         }
                     }))
-                    .when(powerful, |d| d.child(glyph_icon(WARNING, 12.0).text_color(t.system_caution)))
+                    .when(powerful, |d| d.child(glyph_icon(WARNING, 12.0).text_in_fill(t, t.system_caution)))
                     .child(body(tr(step_label(kind))).overflow_hidden().whitespace_nowrap())
                     .on_click(cx.listener(move |this, _, window, cx| this.palette_pick(kind, window, cx)))
                     .into_any_element()

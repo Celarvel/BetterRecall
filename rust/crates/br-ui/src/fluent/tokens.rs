@@ -55,6 +55,24 @@ pub fn contrast_ratio(a: Hsla, b: Hsla) -> f32 {
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fill {
+    pub bg: Hsla,
+    pub fg: Hsla,
+}
+
+pub trait FillStyle: gpui::Styled {
+    fn painted(self, fill: Fill) -> Self {
+        self.bg(fill.bg).text_color(fill.fg)
+    }
+
+    fn text_in_fill(self, t: &FluentTheme, own: Hsla) -> Self {
+        if t.is_high_contrast() { self } else { self.text_color(own) }
+    }
+}
+
+impl<E: gpui::Styled> FillStyle for E {}
+
 pub const DANGER_FILL: u32 = 0xFFC42B1C;
 
 pub fn danger_states(fill: Hsla) -> (Hsla, Hsla, Hsla, Hsla) {
@@ -799,6 +817,15 @@ impl FluentTheme {
         self.variant == ThemeVariant::HighContrast
     }
 
+    pub fn fill(&self, bg: Hsla, fg: Hsla) -> Fill {
+        let highlight = self.is_high_contrast() && bg == self.accent_fill_default;
+        Fill { bg, fg: if highlight { self.text_on_accent_primary } else { fg } }
+    }
+
+    pub fn passive_fill(&self, bg: Hsla) -> Hsla {
+        if self.is_high_contrast() { self.solid_bg_secondary } else { bg }
+    }
+
     pub fn text_on_subtle_selected(&self) -> Hsla {
         if self.is_high_contrast() {
             self.text_on_accent_selected
@@ -882,6 +909,115 @@ mod tests {
             assert!(ratio >= 4.5, "{accent:08X}: {ratio}");
             assert_eq!(t.text_on_accent_primary == hex_argb(0xFFFFFFFF), white, "{accent:08X}");
         }
+    }
+
+    fn high_contrast_palettes() -> [(&'static str, HighContrastColors); 5] {
+        let of = |[window, window_text, button_face, button_text, gray_text, highlight, highlight_text, hotlight]: [u32; 8]| {
+            let c = |rgb: u32| hex_argb(0xFF000000 | rgb);
+            HighContrastColors {
+                window: c(window),
+                window_text: c(window_text),
+                button_face: c(button_face),
+                button_text: c(button_text),
+                gray_text: c(gray_text),
+                highlight: c(highlight),
+                highlight_text: c(highlight_text),
+                hotlight: c(hotlight),
+            }
+        };
+        [
+            ("classic black", HighContrastColors::default()),
+            ("Aquatic", of([0x202020, 0xFFFFFF, 0x202020, 0xFFFFFF, 0xA6A6A6, 0x8EE3F0, 0x263B50, 0x75E9FC])),
+            ("Desert", of([0xFFFAEF, 0x3D3D3D, 0xFFFAEF, 0x202020, 0x676767, 0x903909, 0xFFF5E3, 0x1C5E75])),
+            ("Dusk", of([0x2D3236, 0xFFFFFF, 0x2D3236, 0xB6F6F0, 0xA6A6A6, 0xA1BFDE, 0x212D3B, 0x70EBDE])),
+            ("Night sky", of([0x000000, 0xFFFFFF, 0x000000, 0xFFEE32, 0xA6A6A6, 0xD6B4FD, 0x2B2B2B, 0x8080FF])),
+        ]
+    }
+
+    #[test]
+    fn text_on_every_high_contrast_fill_reads_r5() {
+        let _why = br_testwhy::why!("0.8.0 round 5 (m-g3, m-c2): in high contrast hovered cards, the open date button and rows had window text on the highlight color, white on cyan; FluentTheme::fill gives background and text together");
+        for (name, colors) in high_contrast_palettes() {
+            let t = FluentTheme::high_contrast(colors);
+            let own = [t.text_primary, t.text_secondary, t.text_disabled, t.accent_text_primary, t.system_critical, t.system_caution];
+            for bg in [
+                t.control_fill_secondary,
+                t.control_fill_tertiary,
+                t.subtle_fill_secondary,
+                t.subtle_fill_tertiary,
+                t.accent_fill_default,
+                t.accent_fill_secondary,
+                t.accent_fill_tertiary,
+                t.hover_highlight(),
+            ] {
+                assert_eq!(colors.highlight, bg, "{name}");
+                for fg in own {
+                    let f = t.fill(bg, fg);
+                    let ratio = contrast_ratio(f.bg, f.fg);
+                    assert!(ratio >= 4.5, "{name}: {ratio} for {:?} on {:?}", f.fg, f.bg);
+                }
+            }
+            for (bg, fg) in [
+                (t.control_fill_default, t.text_primary),
+                (t.card_bg_default, t.text_primary),
+                (t.passive_fill(t.subtle_fill_secondary), t.text_primary),
+                (t.danger_fill, t.text_on_danger),
+                (t.danger_fill_hover, t.text_on_danger),
+                (t.danger_fill_pressed, t.text_on_danger),
+                (t.nav_item_selected_bg, t.nav_item_selected_fg),
+                (t.caption_close_hover_bg, t.caption_close_hover_fg),
+                (t.subtle_fill_secondary, t.text_on_subtle_selected()),
+            ] {
+                let ratio = contrast_ratio(bg, fg);
+                assert!(ratio >= 4.5, "{name}: {ratio} for {fg:?} on {bg:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn hover_and_pressed_fills_carry_their_text_color_r5() {
+        let _why = br_testwhy::why!("0.8.0 round 5: rows set only a background under the mouse, so high contrast kept window text on the highlight color; a hover or pressed background goes through FluentTheme::fill, passive_fill or sets its text color");
+        fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    sources(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        sources(&root, &mut files);
+        let no_text = [
+            ("controls.rs", "track_bg_hover"),
+            ("controls.rs", "track_bg_pressed"),
+            ("controls.rs", "is_high_contrast()"),
+            ("canvas.rs", "t.accent_fill_default"),
+            ("canvas.rs", "t.text_secondary"),
+            ("canvas.rs", "t.solid_bg_"),
+            ("controls.rs", "overlay_"),
+            ("mod.rs", "d.bg(hover)"),
+            ("home.rs", "accent_fill_"),
+        ];
+        let mut bad = Vec::new();
+        for file in files {
+            let name = file.file_name().unwrap().to_string_lossy().into_owned();
+            let text = std::fs::read_to_string(&file).unwrap();
+            for (i, line) in text.lines().enumerate() {
+                let state = [".hover(", ".active("].iter().any(|s| line.contains(s));
+                if state
+                    && line.contains(".bg(")
+                    && !line.contains(".text_color(")
+                    && !line.contains("passive_")
+                    && !no_text.iter().any(|(f, part)| name == *f && line.contains(part))
+                {
+                    bad.push(format!("{name}:{} {}", i + 1, line.trim()));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
     }
 
     #[test]

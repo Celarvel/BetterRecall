@@ -989,7 +989,7 @@ impl Render for ReplaysView {
             .child(warning_bar)
             .when_some(result_bar, |d, bar| d.child(bar));
 
-        let hover_bg = t.subtle_fill_secondary;
+        let passive_hover = t.passive_fill(t.subtle_fill_secondary);
         let list_body: AnyElement = if self.replays.is_empty() {
             div()
                 .flex_1()
@@ -1027,7 +1027,7 @@ impl Render for ReplaysView {
                     crate::motion::enter(
                         h_flex()
                             .id(("replay-row", i))
-                        .bg(crate::motion::clear_of(hover_bg))
+                        .bg(crate::motion::clear_of(passive_hover))
                         .w_full()
                         .min_h(px(57.0))
                         .pl(px(20.0))
@@ -1037,7 +1037,7 @@ impl Render for ReplaysView {
                         .items_center()
                         .rounded(px(4.0))
                         .transitions(crate::motion::brushes)
-                        .hover(move |s| s.bg(hover_bg))
+                        .hover(move |s| s.bg(passive_hover))
                         .on_mouse_down(
                             MouseButton::Right,
                             cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {

@@ -18,7 +18,7 @@ use crate::args::Page;
 use crate::fluent::controls::{FluentButton, FluentHyperlinkButton, dialog_error, keyboard_target, list_step};
 use crate::fluent::icons::{SETTINGS, glyph_icon};
 use crate::fluent::title_bar::FluentTitleBar;
-use crate::fluent::tokens::FluentTheme;
+use crate::fluent::tokens::{FillStyle, FluentTheme};
 use crate::fluent::typography::{body, caption, subtitle, title};
 use crate::i18n::{self, tr, trf, trn};
 use crate::mock::AgentApi;
@@ -151,9 +151,7 @@ impl WhatsNewView {
     fn release_list(&self, two_panes: bool, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         let items = self.releases.iter().enumerate().map(|(i, r)| {
             let on = i == self.selected;
-            let hover = t.subtle_fill_secondary;
-            let hover_fg = t.text_on_subtle_selected();
-            let second_fg = (!t.is_high_contrast()).then_some(t.text_secondary);
+            let hover = t.fill(t.subtle_fill_secondary, t.text_primary);
             v_flex()
                 .id(("whats-new-release", i))
                 .role(gpui::Role::ListBoxOption)
@@ -165,8 +163,8 @@ impl WhatsNewView {
                 .rounded(px(4.0))
                 .cursor_pointer()
                 .text_color(t.text_primary)
-                .when(on, |d| d.bg(t.subtle_fill_secondary).text_color(hover_fg))
-                .hover(move |s| s.bg(hover).text_color(hover_fg))
+                .when(on, |d| d.painted(hover))
+                .hover(move |s| s.painted(hover))
                 .relative()
                 .when(on, |d| {
                     d.child(
@@ -182,7 +180,7 @@ impl WhatsNewView {
                 })
                 .child(body(r.date.map_or_else(|| r.version.clone(), i18n::month_year)))
                 .when(r.date.is_some(), |d| {
-                    d.child(caption(r.version.clone()).when_some(second_fg, |d, c| d.text_color(c)))
+                    d.child(caption(r.version.clone()).text_in_fill(t, t.text_secondary))
                 })
                 .on_click(cx.listener(move |this, _, _, cx| this.select(i, cx)))
         });
@@ -214,7 +212,7 @@ impl WhatsNewView {
         }
     }
 
-    fn settings_button(&self, t: &FluentTheme) -> AnyElement {
+    fn settings_button(&self) -> AnyElement {
         FluentButton::new("whats-new-settings")
             .subtle()
             .accessible_name(tr("Settings"))
@@ -222,7 +220,6 @@ impl WhatsNewView {
                 h_flex()
                     .gap(px(12.0))
                     .items_center()
-                    .text_color(t.text_primary)
                     .child(glyph_icon(SETTINGS, 16.0))
                     .child(body(tr("Settings"))),
             )
@@ -349,7 +346,7 @@ impl Render for WhatsNewView {
         let width = column_width(viewport_w);
         let page = self.releases.get(self.selected).map(|r| self.release_page(r, width, &t, cx));
         let list = self.release_list(two_panes, &t, cx);
-        let settings = div().flex_shrink_0().p(px(8.0)).child(self.settings_button(&t));
+        let settings = div().flex_shrink_0().p(px(8.0)).child(self.settings_button());
         let content = v_flex()
             .id("whats-new-page")
             .flex_1()

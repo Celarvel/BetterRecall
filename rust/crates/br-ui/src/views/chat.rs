@@ -23,7 +23,7 @@ use crate::fluent::controls::{
     keyboard_target, list_step, render_context_menu, render_menu_flyout,
 };
 use crate::fluent::icons::{ADD, DELETE, DISMISS, glyph_icon};
-use crate::fluent::tokens::FluentTheme;
+use crate::fluent::tokens::{FillStyle, FluentTheme};
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::fluent::controls::{FluentInfoBar, InfoBarSeverity};
 use crate::mock::{
@@ -634,7 +634,7 @@ impl ChatPageView {
                             .w_full()
                             .h(px(180.0))
                             .rounded(px(6.0))
-                            .bg(t.subtle_fill_secondary)
+                            .bg(t.passive_fill(t.subtle_fill_secondary))
                             .overflow_hidden()
                             .flex()
                             .items_center()
@@ -683,7 +683,7 @@ impl Render for ChatPageView {
         };
         let ai_on = crate::views::chat_view::ask_block_reason(&self.agent.settings().ai, &self.agent.ai_status()).is_none();
         let hover_bg = t.subtle_fill_secondary;
-        let sel_bg = t.subtle_fill_secondary;
+        let hover = t.fill(hover_bg, if ai_on { t.text_primary } else { t.text_disabled });
 
         self.row_focus.retain(|id, _| self.saved.iter().any(|c| c.id == *id));
         for c in &self.saved {
@@ -735,18 +735,18 @@ impl Render for ChatPageView {
                         }
                         cx.stop_propagation();
                     }))
-                    .bg(crate::motion::clear_of(hover_bg))
+                    .painted(t.fill(crate::motion::clear_of(hover_bg), hover.fg))
                     .relative()
                     .w_full()
                     .px(px(12.0))
                     .py(px(6.0))
                     .gap(px(2.0))
                     .rounded(px(4.0))
-                    .when(is_sel, |r| r.bg(sel_bg))
+                    .when(is_sel, |r| r.painted(hover))
                     .when(ai_on, |r| {
                         r.cursor_pointer()
                             .transitions(crate::motion::brushes)
-                            .hover(move |s| s.bg(hover_bg))
+                            .hover(move |s| s.painted(hover))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.select_chat(&id_click, window, cx);
                             }))
@@ -777,7 +777,7 @@ impl Render for ChatPageView {
                         body_strong(c.title.clone())
                             .w_full()
                             .min_w_0()
-                            .text_color(if ai_on {
+                            .text_in_fill(&t, if ai_on {
                                 t.text_primary
                             } else {
                                 t.text_disabled
@@ -788,7 +788,7 @@ impl Render for ChatPageView {
                     )
                     .child(
                         caption(format_date_time_g(c.updated))
-                            .text_color(if ai_on {
+                            .text_in_fill(&t, if ai_on {
                                 t.text_secondary
                             } else {
                                 t.text_disabled
@@ -821,16 +821,8 @@ impl Render for ChatPageView {
                             .min_w_0()
                             .gap(px(8.0))
                             .items_center()
-                            .child(glyph_icon(ADD, 14.0).text_color(if ai_on {
-                                t.text_primary
-                            } else {
-                                t.text_disabled
-                            }))
-                            .child(body(tr("New chat")).min_w_0().truncate().text_color(if ai_on {
-                                t.text_primary
-                            } else {
-                                t.text_disabled
-                            })),
+                            .child(glyph_icon(ADD, 14.0))
+                            .child(body(tr("New chat")).min_w_0().truncate()),
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.new_chat(window, cx);
@@ -858,8 +850,8 @@ impl Render for ChatPageView {
                             .min_w_0()
                             .gap(px(8.0))
                             .items_center()
-                            .child(glyph_icon(DELETE, 14.0).text_color(t.text_primary))
-                            .child(body(tr("Delete all chats")).min_w_0().truncate().text_color(t.text_primary)),
+                            .child(glyph_icon(DELETE, 14.0))
+                            .child(body(tr("Delete all chats")).min_w_0().truncate()),
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.dialog = Some(ChatDialog::DeleteAll);
@@ -939,7 +931,7 @@ impl Render for ChatPageView {
                 .accessible_name(tr("Close detail"))
                             .subtle()
                             .padding(px(4.0), px(8.0), px(4.0), px(8.0))
-                            .content(glyph_icon(DISMISS, 14.0).text_color(t.text_primary))
+                            .content(glyph_icon(DISMISS, 14.0))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.detail.clear();
                                 this.detail_open = false;
