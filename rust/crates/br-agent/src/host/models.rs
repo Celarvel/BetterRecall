@@ -29,7 +29,7 @@ const COMPONENT_META: [(&str, &str, &str); 10] = [
         "BetterRecall Embedding 1.1 Lite",
         "Text search (BetterRecall Lite)",
     ),
-    ("nsfw-filter", "Celarvel NSFW Filter 1.0", "Explicit-image filter"),
+    ("nsfw-filter", "Celarvel NSFW Filter 1.1", "Explicit-image filter"),
     ("ocr", "BetterRecall OCR", "On-screen text"),
     ("ner", "BetterRecall NER 1.0", "Redaction of names, addresses and other personal data"),
     ("siglip2-base", "SigLIP 2", "NPU image search fallback"),
