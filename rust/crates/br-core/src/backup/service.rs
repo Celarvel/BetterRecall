@@ -42,6 +42,7 @@ pub enum BackupEvent {
     Done { automatic: bool },
     Failed { automatic: bool, first: bool, text: String },
     RestoreReady,
+    Noted,
     RestoreFailed { text: String },
 }
 
@@ -462,7 +463,7 @@ impl BackupService {
     pub fn read_info(&self, path: &str, password: &str, stop: &dyn Fn() -> bool) -> Result<BackupInfo, BackupError> {
         let path = archive_path(path)?;
         let present = self.settings.current();
-        self.counted(|| restore::read_info(&path, password, &present, stop))
+        self.counted(|| restore::read_info(&self.home, &path, password, &present, stop))
     }
 
     pub fn restore(self: &Arc<Self>, path: &str, password: &str) -> Result<(), BackupError> {
@@ -514,7 +515,13 @@ impl BackupService {
         if locked(&self.work).running.as_ref().is_some_and(|r| r.phase == BackupPhase::Restoring) {
             return Err(BackupError::Refused("A backup or restore is running."));
         }
-        Ok(restore::discard(&self.home)?)
+        Ok(restore::close(&self.home)?)
+    }
+
+    pub fn password_noted(&self) -> Result<(), BackupError> {
+        restore::password_noted(&self.home)?;
+        self.tell(BackupEvent::Noted);
+        Ok(())
     }
 
     pub fn delete_expired_restore(&self) {

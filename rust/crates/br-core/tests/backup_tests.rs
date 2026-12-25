@@ -873,7 +873,7 @@ fn a_change_after_the_backup_was_read_stops_the_swap() {
     let mut here = Settings::default();
     here.retention.days = 3650;
     here.security.key_protection = "passphrase".into();
-    let shown = restore::read_info(&made, PASSWORD, &here, &|| false).unwrap();
+    let shown = restore::read_info(a.home.path(), &made, PASSWORD, &here, &|| false).unwrap();
     assert_eq!((shown.retention_days, shown.passphrase_off), (3650, true), "review B2 and B5: shown before the user confirms");
     let changes: [&dyn Fn(&Path); 3] = [
         &|h| {
@@ -992,4 +992,39 @@ fn only_known_rows_of_the_store_come_with_a_backup() {
     s.purge(&scope).unwrap();
     assert!(precious.exists() && up.exists(), "also when the row is there");
     fs::remove_file(up).unwrap();
+}
+
+#[test]
+fn the_unlock_password_of_a_backup_is_not_taken_over() {
+    let _why = br_testwhy::why!("decision on F4: a backup from a stranger could set an unlock password that the user does not know; the user is told until a password is set or the message is dismissed");
+    let a = history(1, "alpha.exe", 3);
+    let file = |h: &Path| DataPaths::unlock_password_file(h);
+    fs::write(file(a.home.path()), b"made-up, theirs").unwrap();
+    let folder = Folder::new("unlock");
+    let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap().path;
+
+    let b = history(2, "own.exe", 2);
+    let home = b.home.path();
+    let here = Settings::default();
+    assert!(restore::read_info(home, &made, PASSWORD, &here, &|| false).unwrap().no_password);
+    stage(home, &made, PASSWORD, 2).unwrap();
+    b.store.close();
+    restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+    assert!(!file(home).exists());
+    let s = restore::state(home).unwrap();
+    assert!(s.phase == RestorePhase::Restored && s.no_password && !s.closed);
+    restore::close(home).unwrap();
+    let s = restore::state(home).unwrap();
+    assert!(s.no_password && s.closed && !restore::earlier_kept(home), "the message outlives the way back");
+    restore::password_noted(home).unwrap();
+    assert!(!restore::state(home).unwrap().no_password);
+
+    let b = history(2, "own.exe", 2);
+    let home = b.home.path();
+    fs::write(file(home), b"made-up, mine").unwrap();
+    stage(home, &made, PASSWORD, 2).unwrap();
+    b.store.close();
+    restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+    assert_eq!(fs::read(file(home)).unwrap(), b"made-up, mine");
+    assert!(!restore::state(home).unwrap().no_password);
 }

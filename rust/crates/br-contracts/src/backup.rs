@@ -80,6 +80,12 @@ pub struct RestoreState {
     #[serde(default)]
     pub passphrase_off: bool,
     #[serde(default)]
+    pub no_password: bool,
+    #[serde(default)]
+    pub password_was_asked: bool,
+    #[serde(default)]
+    pub closed: bool,
+    #[serde(default)]
     pub why: Option<String>,
     #[serde(default)]
     pub before: String,
@@ -114,6 +120,8 @@ pub struct BackupInfo {
     pub months_left_out: usize,
     pub retention_days: i32,
     pub passphrase_off: bool,
+    pub no_password: bool,
+    pub password_was_asked: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

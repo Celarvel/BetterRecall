@@ -20,7 +20,7 @@ const KEY: &str = "backup";
 
 impl CommandProcessor {
     pub const USAGE_BACKUP: &'static str =
-        "Usage: backup [password|check-password|password-remove|folder|every|now|cancel|read|restore|undo|forget|restart]";
+        "Usage: backup [password|check-password|password-remove|folder|every|now|cancel|read|restore|undo|forget|password-noted|restart]";
 
     pub fn set_backup(&self, b: Arc<BackupService>) {
         let _ = self.backup.set(b);
@@ -121,6 +121,12 @@ impl CommandProcessor {
                 }
                 b.undo_restore()
             }
+            "password-noted" => {
+                if let Some(e) = locked {
+                    return Reply::err(e);
+                }
+                b.password_noted()
+            }
             "forget" => {
                 if let Some(e) = locked {
                     return Reply::err(e);
@@ -172,6 +178,9 @@ impl CommandProcessor {
     fn backup_reply(&self, b: &BackupService) -> Reply {
         let mut st = b.status();
         st.can_check_identity = self.can_check_identity();
+        if let Some(r) = &mut st.restore {
+            r.no_password &= !self.password_is_set();
+        }
         // PRIVACY: paths and results are part of the history; the locked window sees only that something runs.
         if self.is_locked(PipeKind::Ui) {
             st.folder.clear();

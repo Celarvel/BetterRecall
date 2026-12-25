@@ -102,6 +102,7 @@ fn version_triple(v: &str) -> Option<(u32, u32, u32)> {
 pub static SHOW_UI_AT_START: AtomicBool = AtomicBool::new(false);
 const BACKUP_FALLBACK: &str = "backup-failed";
 const RESTORED_RULES: &str = "restored-rules";
+const NO_PASSWORD: &str = "no-unlock-password";
 
 pub fn ui_due_at_start(
     start_minimized: bool,
@@ -1713,7 +1714,7 @@ impl AgentHost {
                     h.on_backup(&e);
                 }
             });
-            self.note_restored_rules();
+            self.note_restored();
         }
 
         let embedder = Arc::new(QueryEmbedderImpl::new(self.worker.clone()));
@@ -1871,7 +1872,7 @@ impl AgentHost {
         ));
         list.push(self.spawn_timer(
             "BetterRecall.BackupTimer",
-            Duration::from_secs(5 * 60),
+            Duration::from_secs(60),
             Duration::from_secs(60),
             |h| h.backup_tick(),
         ));
@@ -3315,7 +3316,10 @@ impl AgentHost {
         let backup = self.core.backup();
         backup.watch();
         backup.delete_expired_restore();
-        self.note_restored_rules();
+        self.note_restored();
+        if self.created_at.elapsed() < Duration::from_secs(5 * 60) {
+            return;
+        }
         if HardwareProbe::battery_saver() {
             backup.cancel_automatic();
         } else {
@@ -3324,9 +3328,14 @@ impl AgentHost {
     }
 
     // PRIVACY: said as long as every rule of the backup is still off, so nobody relies on a rule that does not run.
-    fn note_restored_rules(&self) {
+    fn note_restored(&self) {
         let home = self.core.home();
-        let waiting = br_core::backup::restore::state(home)
+        let state = br_core::backup::restore::state(home);
+        match state.as_ref().filter(|s| s.no_password && !DataPaths::unlock_password_file(home).exists()) {
+            Some(s) => super::fallbacks::set(NO_PASSWORD, if s.password_was_asked { "asked" } else { "" }, None, 1),
+            None => super::fallbacks::clear(NO_PASSWORD),
+        }
+        let waiting = state
             .is_some_and(|s| s.rules_off && s.phase == br_contracts::backup::RestorePhase::Restored)
             && std::fs::read_to_string(DataPaths::gate_rules_file(home))
                 .is_ok_and(|t| t.contains("[[rule]]") && super::gate::model::all_rules_off(&t).is_some_and(|off| off == t));
@@ -3341,6 +3350,7 @@ impl AgentHost {
         match e {
             BackupEvent::Done { .. } => super::fallbacks::clear(BACKUP_FALLBACK),
             BackupEvent::RestoreReady => AgentControl::restart(self),
+            BackupEvent::Noted => self.note_restored(),
             BackupEvent::Failed { automatic: true, first: true, text } => {
                 super::fallbacks::set(BACKUP_FALLBACK, text, None, 1);
             }

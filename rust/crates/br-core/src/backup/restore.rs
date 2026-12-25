@@ -17,7 +17,7 @@ use chrono::Utc;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use super::container::{ArchiveReader, CHUNK_BYTES, Entry, Packing, Secret};
+use super::container::{ArchiveReader, CHUNK_BYTES, Entry, MAX_SMALL_BYTES, Packing, Secret};
 use super::target::at_target;
 use super::{BackupError, GIB, known_name, small_file};
 use crate::crypto::KeyVault;
@@ -32,6 +32,7 @@ use crate::store::set_aside::key_fits;
 use crate::win32;
 
 const SCHEMA: i32 = 2;
+const UNLOCK_FILE: &str = "keys/unlock.bin";
 pub const CHANGED: &str = "Settings, rules or the unlock password were changed after the backup was read, so nothing was replaced. Restore the backup again.";
 const MOVE_TRIES: usize = 50;
 const MOVE_WAIT: Duration = Duration::from_millis(100);
@@ -83,12 +84,14 @@ pub fn earlier_kept(home: &Path) -> bool {
     old_dir(home).join("store.db").exists()
 }
 
-pub fn read_info(path: &Path, password: &str, present: &Settings, stop: &dyn Fn() -> bool) -> Result<BackupInfo, BackupError> {
+pub fn read_info(home: &Path, path: &Path, password: &str, present: &Settings, stop: &dyn Fn() -> bool) -> Result<BackupInfo, BackupError> {
     let file = at_target(|| File::open(path))?;
     let bytes = file.metadata()?.len();
     let mut r = ArchiveReader::open(file, &Secret::Password(password), stop)?;
     check_version(&r)?;
+    let had_password = r.index.entries.iter().any(|e| e.name == UNLOCK_FILE);
     let theirs = settings_in(&mut r)?;
+    let (no_password, password_was_asked) = password_gone(home, had_password, &theirs, present);
     let passphrase_off = passphrase_off(&theirs, present);
     let (settings, _) = for_this_pc(theirs, present);
     Ok(BackupInfo {
@@ -101,15 +104,14 @@ pub fn read_info(path: &Path, password: &str, present: &Settings, stop: &dyn Fn(
         months_left_out: r.index.months_left_out.len(),
         retention_days: settings.retention.days,
         passphrase_off,
+        no_password,
+        password_was_asked,
     })
 }
 
 fn settings_in(r: &mut ArchiveReader) -> Result<Settings, BackupError> {
     let entries = std::mem::take(&mut r.index.entries);
-    for e in &entries {
-        if e.packing != Packing::Deflate {
-            break;
-        }
+    for e in entries.iter().take_while(|e| e.name != "store.db" && e.size <= MAX_SMALL_BYTES) {
         let raw = unpack_small(r, e)?;
         if e.name == "settings.json" {
             return serde_json::from_slice(&raw).map_err(|_| BackupError::Damaged);
@@ -189,6 +191,12 @@ fn build_inner(
     let new = new_dir(req.home);
     let mut done = 0;
     for e in &entries {
+        // PRIVACY: a password from a file from outside could be one that the user does not know, and would lock the user out.
+        if e.name == UNLOCK_FILE {
+            unpack_small(&mut r, e)?;
+            done += e.size;
+            continue;
+        }
         let to = small_file(&new, &e.name);
         fs::create_dir_all(to.parent().unwrap_or(&new))?;
         let mut out = OpenOptions::new().write(true).create_new(true).open(&to)?;
@@ -242,6 +250,8 @@ fn build_inner(
     }
 
     let passphrase_off = passphrase_off(&settings.current(), req.present);
+    let had_password = entries.iter().any(|e| e.name == UNLOCK_FILE);
+    let (no_password, password_was_asked) = password_gone(req.home, had_password, &settings.current(), req.present);
     let (next, not_taken) = for_this_pc(settings.current(), req.present);
     if let Some(why) = settings.replace(next)? {
         return Err(BackupError::Internal(format!("restored settings: {why}")));
@@ -263,7 +273,7 @@ fn build_inner(
     store.close();
     drop(store);
 
-    // PRIVACY: the unlock password of this PC goes on protecting the window; the one in the backup is used only where none is set.
+    // PRIVACY: the unlock password of this PC goes on protecting the window.
     let own = DataPaths::unlock_password_file(req.home);
     if own.exists() {
         fs::copy(&own, DataPaths::unlock_password_file(&new))?;
@@ -277,6 +287,9 @@ fn build_inner(
         not_taken,
         rules_off: rules,
         passphrase_off,
+        no_password,
+        password_was_asked,
+        closed: false,
         why: None,
         before: req.before.clone(),
     };
@@ -339,6 +352,12 @@ fn for_this_pc(backup: Settings, here: &Settings) -> (Settings, Vec<String>) {
     (s, not_taken)
 }
 
+fn password_gone(home: &Path, had: bool, backup: &Settings, here: &Settings) -> (bool, bool) {
+    let missing = !DataPaths::unlock_password_file(home).exists();
+    let asked = backup.security.unlock_method == "password";
+    (missing && (had || asked), missing && asked && here.security.unlock_method != "password")
+}
+
 fn passphrase_off(backup: &Settings, here: &Settings) -> bool {
     [backup, here].iter().any(|s| s.security.key_protection == KeyVault::MODE_PASSPHRASE)
 }
@@ -382,8 +401,14 @@ fn switch_rules_off(
 }
 
 fn unpack_small(r: &mut ArchiveReader, e: &Entry) -> Result<Zeroizing<Vec<u8>>, BackupError> {
+    if e.size > MAX_SMALL_BYTES || e.stored > MAX_SMALL_BYTES {
+        return Err(BackupError::Damaged);
+    }
     let mut packed = Zeroizing::new(vec![0u8; e.stored as usize]);
     r.read_exact(&mut packed)?;
+    if e.packing == Packing::None {
+        return Ok(packed);
+    }
     let mut raw = Zeroizing::new(Vec::new());
     flate2::read::DeflateDecoder::new(&packed[..])
         .take(e.size + 1)
@@ -600,9 +625,34 @@ fn opens(home: &Path, captures: i64, prepare: Option<&dyn Fn(&KeyVault)>) -> boo
 pub fn expire(home: &Path) -> io::Result<()> {
     let kept = EARLIER_HISTORY_DAYS * 24 * 60 * 60 * 1000;
     match state(home) {
-        Some(s) if s.phase == RestorePhase::Restored && s.restored_ms.is_none_or(|t| Utc::now().timestamp_millis() - t >= kept) => {
+        Some(s) if s.phase == RestorePhase::Restored && !s.closed && s.restored_ms.is_none_or(|t| Utc::now().timestamp_millis() - t >= kept) => {
             Log::info("restore: the earlier history is deleted, the time to go back is over");
-            discard(home)
+            close(home)
+        }
+        _ => Ok(()),
+    }
+}
+
+// PRIVACY: the way back ends here, but what the user still has to know, a missing password or rules that are off, stays until it is settled.
+pub fn close(home: &Path) -> io::Result<()> {
+    match state(home) {
+        Some(mut s) if s.phase == RestorePhase::Restored && (s.no_password || s.rules_off) => {
+            for d in [dropped_dir(home), new_dir(home), old_dir(home)] {
+                remove_tree(&d)?;
+            }
+            s.earlier_kept = false;
+            s.closed = true;
+            save_state(home, &s)
+        }
+        _ => discard(home),
+    }
+}
+
+pub fn password_noted(home: &Path) -> io::Result<()> {
+    match state(home) {
+        Some(mut s) if s.no_password => {
+            s.no_password = false;
+            save_state(home, &s)
         }
         _ => Ok(()),
     }

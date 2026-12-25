@@ -93,7 +93,7 @@ Entry names are a fixed list, not paths. A reader must refuse any other name and
 | `settings.json` | Settings |
 | `gate/rules.toml` | Recall Gate rules |
 | `keys/recovery.bin` | Data key wrapped with the recovery code |
-| `keys/unlock.bin` | Check value of the unlock password |
+| `keys/unlock.bin` | Check value of the unlock password. BetterRecall never takes it over: a file from outside must not set a password that the user does not know. It only tells the user that one was there |
 
 Not in a backup: models, caches, logs, the running replay, API keys, tokens and the key files that only this PC opens.
 
