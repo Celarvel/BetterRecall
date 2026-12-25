@@ -27,6 +27,7 @@ pub mod models;
 pub mod os_integrity;
 pub mod panic_press;
 pub mod retention_clock;
+mod setup_fence;
 pub mod shell;
 pub mod storage_guard;
 mod ui_prompt;

@@ -4298,3 +4298,66 @@ fn u4_a_late_report_of_a_counted_start_is_no_second_failure() {
         host.shutdown();
     }
 }
+
+struct NoEmbedder;
+impl br_core::QueryEmbedder for NoEmbedder {
+    fn embed_query(&self, _: &str, _: &CancelToken) -> Result<Vec<f32>, br_core::EmbedError> {
+        Err(br_core::EmbedError::Failed("unused".to_string()))
+    }
+}
+
+struct NoThumbs;
+impl br_core::Thumbnailer for NoThumbs {
+    fn get_thumb(&self, _: &str, _: i32, _: &CancelToken) -> Option<br_contracts::ThumbData> {
+        None
+    }
+    fn clear_cache(&self) {}
+}
+
+#[test]
+fn u4_a_setup_that_hangs_gives_the_work_back_and_can_not_cut_it_off_later() {
+    let _why = br_testwhy::why!("U4 re-check 2: a Setup that hung kept saving, export, backup and delete refused without an end; after 10 minutes they work again. While such work runs the agent owns the mutex Setup needs to close BetterRecall, so Setup gives up instead, and once Setup has it no new work starts");
+    let u = U4::new("u4-hangs");
+    u.serve_urgent("0.8.1", "0.8.1");
+    let (home, install_dir) = (u.dir.path().join("home"), u.dir.path().join("install"));
+    fs::create_dir_all(&install_dir).unwrap();
+    let core = br_core::CoreHost::create_with_hello_probe(
+        br_contracts::CoreHostOptions { home: home.clone(), install_dir: install_dir.clone() },
+        false,
+    );
+    let options = br_agent::host::AgentOptions { install_dir, home: home.clone(), autostart: false };
+    let host = br_agent::host::AgentHost::new(core.clone(), options);
+    host.set_update_test_config(Some(UpdateTestConfig { launcher: Some(u.hook.clone()), ..k3_config(&u.server, &u.root, "0.8.0", None) }));
+    let id = std::process::id();
+    core.set_pipe_name_override(Some(Arc::new(move |kind, _| format!("br-test-hang-{kind:?}-{id}"))));
+    core.start_pipes(host.clone(), Arc::new(NoEmbedder), Arc::new(NoThumbs));
+    let mutex_taken = || br_agent::setup_running(&home);
+
+    assert_eq!(u.step(&host, 0, true, true), AutoStepOutcome::Applied);
+    core.hold_work(true);
+    host.urgent_tick();
+    assert!(core.enter_work().is_err(), "Setup just started");
+    {
+        let _closing = HeldSetup::new(&u.dir);
+        host.late_setup_tick(Duration::ZERO);
+        assert!(core.is_work_held(), "Setup closes BetterRecall now");
+    }
+    host.late_setup_tick(Duration::ZERO);
+    assert!(!core.is_work_held() && !mutex_taken());
+
+    let work = core.enter_work().unwrap().expect("behind the fence");
+    host.late_setup_tick(Duration::ZERO);
+    assert!(mutex_taken(), "Setup can't close BetterRecall while work starts");
+    drop(work);
+    host.late_setup_tick(Duration::ZERO);
+    assert!(!mutex_taken(), "a slow Setup may still finish");
+
+    let closing = HeldSetup::new(&u.dir);
+    assert!(core.enter_work().is_err(), "Setup was first");
+    drop(closing);
+    assert!(core.enter_work().is_ok());
+    assert!(host.update_apply().is_err(), "no second Setup");
+    assert_eq!((u.launched(), host.updater().status(true).state.as_str()), (1, "applying"));
+    host.shutdown();
+    core.shutdown();
+}

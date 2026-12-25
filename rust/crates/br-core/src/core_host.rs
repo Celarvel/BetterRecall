@@ -311,6 +311,20 @@ impl CoreHost {
         }
     }
 
+    pub fn enter_work(&self) -> Result<Option<crate::ipc::command_processor::WorkPass>, &'static str> {
+        self.processor().map_or(Ok(None), |p| p.enter_work())
+    }
+
+    pub fn set_work_gate(&self, gate: Option<crate::ipc::command_processor::WorkGate>) {
+        if let Some(p) = self.processor() {
+            p.set_work_gate(gate);
+        }
+    }
+
+    pub fn has_work_gate(&self) -> bool {
+        self.processor().is_some_and(|p| p.has_work_gate())
+    }
+
     pub fn on_clients_changed(&self, cb: impl Fn(i32) + Send + Sync + 'static) {
         self.clients_changed
             .lock()

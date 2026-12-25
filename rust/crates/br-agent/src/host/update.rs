@@ -38,6 +38,7 @@ use windows::Win32::System::Threading::{
 use windows::core::{PCWSTR, PWSTR};
 
 use crate::host::metered::Metered;
+use crate::host::setup_fence::SetupFence;
 use crate::host::update_models::{ask_setup, is_pinned_repo, same_folder};
 use crate::util::AgentLog;
 
@@ -446,6 +447,7 @@ struct RuntimeState {
     metered_download: bool,
     is_checked: bool,
     is_watched: bool,
+    launched: Option<Instant>,
     persisted: PersistedState,
 }
 
@@ -468,6 +470,7 @@ pub struct UpdateManager {
     metered: Metered,
     models_dir: Option<ModelsDirFn>,
     model_hooks: Mutex<Option<ModelTestHooks>>,
+    fence: Arc<SetupFence>,
 }
 
 impl UpdateManager {
@@ -503,6 +506,7 @@ impl UpdateManager {
         };
 
         Self {
+            fence: SetupFence::new(&home),
             home,
             install_dir: None,
             test_config: Mutex::new(None),
@@ -514,6 +518,7 @@ impl UpdateManager {
                 metered_download: false,
                 is_checked: false,
                 is_watched: false,
+                launched: None,
                 persisted,
             })),
             update_downloading,
@@ -604,7 +609,7 @@ impl UpdateManager {
             (Ok(new), Ok(old)) => new > old,
             _ => false,
         };
-        let is_running = is_older && crate::setup_running(&self.home);
+        let is_running = is_older && self.fence.is_setup_closing();
         let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
         if rt.is_watched || !rt.persisted.is_started(&started.version) {
             return;
@@ -997,6 +1002,15 @@ impl UpdateManager {
             }
             let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
         }
+    }
+
+    pub(crate) fn fence(&self) -> &Arc<SetupFence> {
+        &self.fence
+    }
+
+    pub(crate) fn is_setup_late(&self, limit: Duration) -> bool {
+        let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        rt.state == "applying" && rt.launched.is_some_and(|t| t.elapsed() >= limit)
     }
 
     pub fn is_applying(&self) -> bool {
@@ -1731,6 +1745,7 @@ impl UpdateManager {
                 return Err(AgentError::InvalidOperation(format!("The start of the installation could not be saved: {e}")));
             }
             rt.is_watched = true;
+            rt.launched = Some(Instant::now());
         }
         let launch_res = if let Some(ref hook) = cfg.launcher {
             hook(&installer_path, &["/S".to_string()])
@@ -1773,10 +1788,11 @@ impl UpdateManager {
             let home = self.home.clone();
             let version = downloaded_ver.clone();
             let running = cfg.current_version.clone();
+            let fence = self.fence.clone();
             let wrapper = ProcessHandle(h);
             let _ = std::thread::Builder::new()
                 .name("br-installer-watcher".to_string())
-                .spawn(move || watch_installer(&wrapper, &runtime, &home, &version, &running));
+                .spawn(move || watch_installer(&wrapper, &runtime, &fence, &home, &version, &running));
         }
 
         let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
@@ -2610,13 +2626,13 @@ fn wait_for_exit(process: &ProcessHandle) -> Option<u32> {
     unsafe { GetExitCodeProcess(process.0, &mut exit_code) }.is_ok().then_some(exit_code)
 }
 
-fn watch_installer(process: &ProcessHandle, runtime: &Mutex<RuntimeState>, home: &Path, version: &str, running: &str) {
+fn watch_installer(process: &ProcessHandle, runtime: &Mutex<RuntimeState>, fence: &SetupFence, home: &Path, version: &str, running: &str) {
     let exit_code = wait_for_exit(process);
     let waited = Instant::now();
-    while waited.elapsed() < crate::SETUP_WAIT_MAX && crate::setup_running(home) {
+    while waited.elapsed() < crate::SETUP_WAIT_MAX && fence.is_setup_closing() {
         std::thread::sleep(SETUP_POLL);
     }
-    let is_busy = crate::setup_running(home);
+    let is_busy = fence.is_setup_closing();
     let mut rt = runtime.lock().unwrap_or_else(|e| e.into_inner());
     rt.is_watched = false;
     let Some(exit_code) = exit_code.filter(|_| !is_busy) else {
