@@ -2505,14 +2505,20 @@ impl Render for MainShell {
                         );
                     }
                     if w.code == "ner-unavailable" {
-                        bar = bar
-                            .action(
+                        bar = if names_model_installed(&self.agent.models_list()) {
+                            bar.action(
+                                if ocr_retry_busy { tr("Retrying...") } else { tr("Retry") },
+                                cx.listener(|this, _, _window, cx| this.retry_text_recognition(cx)),
+                            )
+                        } else {
+                            bar.action(
                                 tr("Open Models"),
                                 cx.listener(|this, _, window, cx| {
                                     this.navigate(Page::Settings, Some("models".to_string()), window, cx);
                                 }),
                             )
-                            .secondary_action(tr("Ignore"), cx.listener(|this, _, _, cx| this.ignore_readable_names(cx)));
+                        };
+                        bar = bar.secondary_action(tr("Ignore"), cx.listener(|this, _, _, cx| this.ignore_readable_names(cx)));
                     }
                     if w.code.starts_with("ocr-windows-language") {
                         bar = bar.action(
@@ -3535,6 +3541,10 @@ pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningB
 }
 
 // PRIVACY: Ignore hides only this banner; the list of protections still leaves out names and addresses.
+fn names_model_installed(list: &crate::mock::ModelsList) -> bool {
+    list.components.iter().any(|c| c.id == "ner" && c.state == "complete")
+}
+
 fn names_banner(mut w: WarningBanner, codes: &[String], s: &crate::mock::Settings) -> Option<WarningBanner> {
     if w.code != "ner-unavailable" {
         return Some(w);
