@@ -1332,6 +1332,35 @@ pub fn installed_state(models_dir: &Path, catalog: &Catalog) -> Vec<(String, Com
         .collect()
 }
 
+pub fn outdated_files<'a>(models_dir: &Path, comp: &'a Component) -> Vec<&'a str> {
+    let selection = crate::selection::Selection::load(models_dir);
+    let comp_dir = models_dir.join(&comp.id);
+    let installed: serde_json::Value = fs::read(comp_dir.join("manifest.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_slice(&raw).ok())
+        .unwrap_or_default();
+    let installed_sha = |path: &str| {
+        installed["files"]
+            .as_array()?
+            .iter()
+            .find(|f| f["file"].as_str() == Some(path))?["sha256"]
+            .as_str()
+    };
+    comp.files
+        .iter()
+        .filter(|f| selection.wants_file(&comp.id, f))
+        .filter(|f| {
+            let path = comp_dir.join(&f.path);
+            if f.path == "manifest.json" {
+                return !file_matches_catalog(&path, f.size, &f.sha256, &|| false).unwrap_or(false);
+            }
+            !fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() == f.size)
+                || installed_sha(&f.path).is_some_and(|sha| !sha.eq_ignore_ascii_case(&f.sha256))
+        })
+        .map(|f| f.path.as_str())
+        .collect()
+}
+
 pub fn remaining_bytes(models_dir: &Path, comp: &Component, verify_hash: bool) -> u64 {
     let selection = crate::selection::Selection::load(models_dir);
     remaining_bytes_with(models_dir, comp, &selection, verify_hash)

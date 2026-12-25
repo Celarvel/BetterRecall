@@ -795,7 +795,7 @@ impl Default for PrivacySettings {
             pause_on_lock: true,
             browser_badge_detection: true,
             nsfw_filter: true,
-            nsfw_level: "strongest".to_string(),
+            nsfw_level: crate::nsfw::LEVEL_NEW_INSTALL.to_string(),
             nsfw_threshold: 0.8,
             nsfw_precision: "auto".to_string(),
             nsfw_device: "auto".to_string(),
@@ -1862,9 +1862,9 @@ mod tests {
 
     #[test]
     fn nsfw_level_validates() {
-        let _why = br_testwhy::why!("documented: privacy.nsfwLevel defaults to strongest and accepts only fast, balanced or strongest (agents.md 3.10)");
+        let _why = br_testwhy::why!("documented: privacy.nsfwLevel defaults to fast (Normal, 0.8.0 D-58) and accepts only fast, balanced or strongest (agents.md 3.10)");
         let mut s = Settings::default();
-        assert_eq!(s.privacy.nsfw_level, "strongest");
+        assert_eq!(s.privacy.nsfw_level, "fast");
         assert_eq!(validate_settings(&s), None);
 
         for valid in ["fast", "balanced", "strongest"] {

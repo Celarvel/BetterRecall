@@ -73,10 +73,6 @@ pub fn key_feature(key: &str) -> Option<Feature> {
     })
 }
 
-pub fn fixed_value(key: &str, s: &Settings) -> Option<&'static str> {
-    (key == "privacy.nsfwLevel" && !is_on(Feature::ImageSearch, s)).then_some("balanced")
-}
-
 fn usable(key: &str, s: &Settings) -> bool {
     key_feature(key).is_none_or(|f| is_on(f, s))
 }
@@ -216,18 +212,18 @@ mod tests {
     }
 
     #[test]
-    fn lite_filter_strength_is_balanced_and_fixed_f13() {
-        let _why = br_testwhy::why!("F13: Lite showed Strongest and an active search-vector sensitivity, both without effect; fixed_value shows balanced and only the image filter settings stay active");
-        use crate::views::settings_schema::find_descriptor;
+    fn lite_shows_only_the_filter_rows_with_an_effect_f13() {
+        let _why = br_testwhy::why!("F13: Lite showed Strongest and an active search-vector sensitivity, both without effect; since D-63 it shows On/Off and only the image filter settings");
+        use crate::views::settings_schema::{find_descriptor, nsfw_row_shown};
         let enabled = |key: &str, s: &Settings| find_descriptor(key).unwrap().is_enabled(s);
         for level in ["fast", "strongest"] {
             let mut s = Settings::default();
             s.privacy.nsfw_filter = true;
             s.privacy.nsfw_level = level.to_string();
-            assert_eq!(None, fixed_value("privacy.nsfwLevel", &s));
+            assert!(nsfw_row_shown("privacy.nsfwLevel", &s) && !nsfw_row_shown("privacy.nsfwFilter", &s));
             assert!(enabled("privacy.nsfwLevel", &s) && enabled("privacy.nsfwThreshold", &s));
             s.inference.edition = "lite".to_string();
-            assert_eq!(Some("balanced"), fixed_value("privacy.nsfwLevel", &s));
+            assert!(!nsfw_row_shown("privacy.nsfwLevel", &s) && nsfw_row_shown("privacy.nsfwFilter", &s));
             assert!(!enabled("privacy.nsfwLevel", &s) && !enabled("privacy.nsfwThreshold", &s));
             assert!(enabled("privacy.nsfwPrecision", &s), "{level}");
             s.privacy.nsfw_filter = false;

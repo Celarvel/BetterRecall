@@ -1571,12 +1571,181 @@ fn fetch_nsfw_models_when_missing() {
 
     assert!(
         core.settings()
-            .try_update(&serde_json::json!({ "privacy": { "nsfwFilter": true } }))
+            .try_update(&serde_json::json!({ "privacy": { "nsfwFilter": true, "nsfwLevel": "strongest" } }))
             .is_none()
     );
     assert!(host.fetch_nsfw_models());
     assert!(models.join("nsfw-filter").join("manifest.json").is_file());
     assert!(models.join("nsfw-filter").join("model.fp32.onnx").is_file());
+    host.shutdown();
+}
+
+#[test]
+fn an_outdated_head_is_fetched_alone_and_the_graphs_stay() {
+    let _why = br_testwhy::why!("R6 Embedding 1.2: a PC with Embedding 1.1 kept the old head for good, because the automatic fetch only looked for missing files, and a missing int8 build would have come along; only the manifest and the head are fetched, and the old ones stay in use offline");
+    let dir = TempDir::new("fetch-head");
+    let manifest = |release: &str, head: &[u8]| {
+        serde_json::to_vec(&serde_json::json!({
+            "id": "Celarvel/BetterRecall-Embedding-1.0",
+            "release": release,
+            "files": [
+                { "file": "nsfw_head.fp32.onnx", "size": head.len(), "sha256": sha256_hex(head) },
+                { "file": "text.fp16.onnx", "size": 4, "sha256": sha256_hex(b"text") },
+            ],
+        }))
+        .unwrap()
+    };
+    let (old, new) = (manifest("1.1", b"head-one"), manifest("1.2", b"head-two"));
+    assert_eq!(old.len(), new.len());
+    let server = LocalHttpServer::start(HashMap::new());
+    let (core, host) = host_with_core(&dir);
+    host.set_catalog_for_test(Some(make_test_catalog(
+        &server.base_url(),
+        vec![Component {
+            id: "embeddinggemma-2".to_string(),
+            sets: vec!["full".to_string(), "minimal".to_string()],
+            bytes: 0,
+            files: vec![
+                catalog_file("manifest.json", &new),
+                catalog_file("nsfw_head.fp32.onnx", b"head-two"),
+                catalog_file("nsfw_head.int8.onnx", b"head-two-int8"),
+                catalog_file("text.fp16.onnx", b"text"),
+                catalog_file("text.int8.onnx", b"text-int8"),
+                catalog_file("tokenizer.model", b"tok"),
+                catalog_file("vision.fp16.onnx", b"vision"),
+                catalog_file("vision.int8.onnx", b"vision-int8"),
+            ],
+        }],
+    )));
+    assert!(
+        core.settings()
+            .try_update(&serde_json::json!({ "privacy": { "nsfwFilter": true } }))
+            .is_none()
+    );
+    let model = DataPaths::models_dir(&dir.path().join("home"), &Default::default()).join("embeddinggemma-2");
+    fs::create_dir_all(&model).unwrap();
+    for (name, data) in [
+        ("manifest.json", old.as_slice()),
+        ("nsfw_head.fp32.onnx", b"head-one"),
+        ("text.fp16.onnx", b"text"),
+        ("tokenizer.model", b"tok"),
+        ("vision.fp16.onnx", b"vision"),
+    ] {
+        fs::write(model.join(name), data).unwrap();
+    }
+
+    assert!(!host.fetch_nsfw_models());
+    assert_eq!(old, fs::read(model.join("manifest.json")).unwrap());
+    assert_eq!(b"head-one".to_vec(), fs::read(model.join("nsfw_head.fp32.onnx")).unwrap());
+
+    server.set_file("/embeddinggemma-2/manifest.json", new.clone());
+    server.set_file("/embeddinggemma-2/nsfw_head.fp32.onnx", b"head-two".to_vec());
+    let before = server.requests().len();
+    assert!(host.fetch_nsfw_models());
+    let asked: Vec<String> = server.requests()[before..].iter().map(|r| r.path.clone()).collect();
+    assert_eq!(
+        vec!["/embeddinggemma-2/nsfw_head.fp32.onnx", "/embeddinggemma-2/manifest.json"],
+        asked
+    );
+    assert_eq!(new, fs::read(model.join("manifest.json")).unwrap());
+    assert_eq!(b"head-two".to_vec(), fs::read(model.join("nsfw_head.fp32.onnx")).unwrap());
+    assert!(!model.join("vision.int8.onnx").exists());
+    assert!(host.fetch_nsfw_models());
+    assert_eq!(before + 2, server.requests().len());
+    host.shutdown();
+}
+
+#[test]
+fn the_filter_model_is_wanted_only_where_the_level_uses_it() {
+    let _why = br_testwhy::why!("D-58, D-63 (0.8.0): at Normal the filter model is in no download, size or notice; High, Strictest and Lite need it, and going back down never deletes it");
+    let dir = TempDir::new("filter-level");
+    let (m, w) = (br#"{"id":"nsfw-filter"}"#.to_vec(), b"weights".to_vec());
+    let bytes = (m.len() + w.len()) as i64;
+    let server = LocalHttpServer::start(
+        [("/nsfw-filter/manifest.json".into(), m.clone()), ("/nsfw-filter/model.fp16.onnx".into(), w.clone())].into_iter().collect(),
+    );
+    let (core, host) = host_with_core(&dir);
+    host.set_on_worker_restart_for_test(Some(Arc::new(|_| {})));
+    host.set_catalog_for_test(Some(make_test_catalog(
+        &server.base_url(),
+        vec![Component {
+            id: "nsfw-filter".to_string(),
+            sets: ["full", "minimal", "lite"].map(str::to_string).to_vec(),
+            bytes: bytes as u64,
+            files: vec![catalog_file("manifest.json", &m), catalog_file("model.fp16.onnx", &w)],
+        }],
+    )));
+    let models = DataPaths::models_dir(&dir.path().join("home"), &Default::default());
+    fs::create_dir_all(&models).unwrap();
+    let set = |v: serde_json::Value| assert!(core.settings().try_update(&v).is_none(), "{v}");
+    let look = || {
+        let l = host.models_list().unwrap();
+        (l.components[0].state.clone(), l.full_bytes as i64, l.lite_bytes as i64, l.needed.len())
+    };
+    let level = |l: &str| set(serde_json::json!({ "privacy": { "nsfwLevel": l } }));
+
+    level("balanced");
+    host.sync_filter_selection_for_test();
+    assert_eq!(("missing".to_string(), bytes, bytes, 1), look());
+    level("fast");
+    host.sync_filter_selection_for_test();
+    assert_eq!(("not-needed".to_string(), 0, bytes, 0), look());
+    assert!(host.fetch_nsfw_models());
+    host.models_download("full", &mut |_| {}, &CancelToken::none()).unwrap();
+    assert!(server.requests().is_empty(), "nothing is fetched at Normal");
+
+    set(serde_json::json!({ "inference": { "embeddingModel": "text" } }));
+    host.sync_filter_selection_for_test();
+    assert_eq!(("missing".to_string(), 1), (look().0, look().3), "a Full PC without a head needs the model");
+    set(serde_json::json!({ "inference": { "embeddingModel": "auto" } }));
+
+    level("strongest");
+    host.sync_filter_selection_for_test();
+    assert!(host.fetch_nsfw_models());
+    assert_eq!("complete", look().0);
+    level("fast");
+    host.sync_filter_selection_for_test();
+    assert_eq!(("complete".to_string(), 0, 0, 0), look());
+    assert!(models.join("nsfw-filter").join("model.fp16.onnx").is_file());
+    host.shutdown();
+}
+
+#[test]
+fn a_higher_filter_level_starts_only_when_its_model_is_there() {
+    let _why = br_testwhy::why!("D-59 d (0.8.0): High or Strictest goes on when the model is downloaded and checked; after a failed download the old level stays, and a finished download never lowers a level");
+    let dir = TempDir::new("filter-level-after");
+    let (m, w) = (br#"{"id":"nsfw-filter"}"#.to_vec(), b"weights".to_vec());
+    let component = Component {
+        id: "nsfw-filter".to_string(),
+        sets: ["full", "minimal", "lite"].map(str::to_string).to_vec(),
+        bytes: (m.len() + w.len()) as u64,
+        files: vec![catalog_file("manifest.json", &m), catalog_file("model.fp16.onnx", &w)],
+    };
+    let (core, host) = host_with_core(&dir);
+    host.set_on_worker_restart_for_test(Some(Arc::new(|_| {})));
+    let models = DataPaths::models_dir(&dir.path().join("home"), &Default::default());
+    fs::create_dir_all(&models).unwrap();
+    let state = || {
+        let p = core.settings().current().privacy;
+        (p.nsfw_filter, p.nsfw_level, host.models_list().unwrap().components[0].state.clone())
+    };
+    let is = |on: bool, level: &str, model: &str| (on, level.to_string(), model.to_string());
+    let get = |target: &str| host.models_download(target, &mut |_| {}, &CancelToken::none());
+
+    let empty = LocalHttpServer::start(HashMap::new());
+    host.set_catalog_for_test(Some(make_test_catalog(&empty.base_url(), vec![component.clone()])));
+    host.sync_filter_selection_for_test();
+    let _ = get("nsfw-filter@strongest");
+    assert_eq!(is(true, "fast", "not-needed"), state());
+
+    let server = LocalHttpServer::start(
+        [("/nsfw-filter/manifest.json".into(), m.clone()), ("/nsfw-filter/model.fp16.onnx".into(), w.clone())].into_iter().collect(),
+    );
+    host.set_catalog_for_test(Some(make_test_catalog(&server.base_url(), vec![component])));
+    get("nsfw-filter@strongest").unwrap();
+    assert_eq!(is(true, "strongest", "complete"), state());
+    get("nsfw-filter@fast").unwrap();
+    assert_eq!(is(true, "strongest", "complete"), state());
     host.shutdown();
 }
 
@@ -1600,7 +1769,7 @@ fn an_automatic_model_download_waits_for_an_unmetered_connection() {
     )));
     assert!(
         core.settings()
-            .try_update(&serde_json::json!({ "privacy": { "nsfwFilter": true } }))
+            .try_update(&serde_json::json!({ "privacy": { "nsfwFilter": true, "nsfwLevel": "strongest" } }))
             .is_none()
     );
     let metered = Arc::new(AtomicBool::new(true));
@@ -2394,7 +2563,8 @@ fn rebenchmark_brings_back_every_version_of_installed_models_but_not_siglip() {
 fn the_automatic_edition_download_leaves_a_removed_model_out() {
     let _why = br_testwhy::why!("R4 finishing an interrupted edition switch on its own brought back a model the user had removed; the automatic download skips removed models");
     let dir = TempDir::new("edition-removed");
-    let host = make_test_host(&dir);
+    let (core, host) = host_with_core(&dir);
+    assert!(core.settings().try_update(&serde_json::json!({ "privacy": { "nsfwLevel": "strongest" } })).is_none());
     let filter = br_contracts::nsfw::FILTER_COMPONENT;
     let m = |id: &str| format!(r#"{{"id":"{id}"}}"#).into_bytes();
     let ids = ["silero-vad", filter];
@@ -2505,7 +2675,7 @@ fn a_download_the_agent_started_shows_its_progress_and_can_be_stopped_h22() {
     )));
     assert!(
         core.settings()
-            .try_update(&serde_json::json!({ "privacy": { "nsfwFilter": true } }))
+            .try_update(&serde_json::json!({ "privacy": { "nsfwFilter": true, "nsfwLevel": "strongest" } }))
             .is_none()
     );
     assert!(host.models_list().unwrap().agent_download.is_none());
@@ -2630,7 +2800,7 @@ fn an_automatic_model_download_that_failed_is_tried_again() {
     )));
     assert!(
         core.settings()
-            .try_update(&serde_json::json!({ "privacy": { "nsfwFilter": true } }))
+            .try_update(&serde_json::json!({ "privacy": { "nsfwFilter": true, "nsfwLevel": "strongest" } }))
             .is_none()
     );
     assert!(!host.fetch_nsfw_models(), "a failed download is no success");

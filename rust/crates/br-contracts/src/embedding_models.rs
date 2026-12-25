@@ -138,6 +138,12 @@ pub fn display_name_for_release(
         } else {
             "EmbeddingGemma 2"
         }
+    } else if release.map(str::trim) == Some("1.2") {
+        if lite {
+            "BetterRecall Embedding 1.2 Lite"
+        } else {
+            "BetterRecall Embedding 1.2"
+        }
     } else if release.map(str::trim) == Some("1.1") {
         if lite {
             "BetterRecall Embedding 1.1 Lite"

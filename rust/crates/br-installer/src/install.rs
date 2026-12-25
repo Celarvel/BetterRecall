@@ -1426,6 +1426,7 @@ fn download_models_set(
             .filter(|c| complete(c) && !before.contains(&c.id.as_str()))
             .count() as u64
     };
+    let planned = br_fetch::Selection::load(&models_dir);
     let fetch_opts = InstallOptions::for_catalog(catalog).waiting_for_other_download();
     if br_fetch::models_download_running(&models_dir) {
         log_line(home, "another model download is running; waiting for it to finish");
@@ -1439,8 +1440,8 @@ fn download_models_set(
         home,
         &format!(
             "downloading {} model components ({} bytes) into {}",
-            components.len(),
-            catalog.bytes_for(set),
+            planned.filter(&components).len(),
+            set_download_bytes(catalog, set, Some(&planned)),
             models_dir.display()
         ),
     );
@@ -1849,23 +1850,28 @@ fn write_model_selection(home: &Path, lite: bool, catalog: Option<&Catalog>) {
             owned_cat.as_ref()
         }
     };
-    let _ = lite;
     let benched = cat.map(|c| benchmarked_components(home, &models_dir, c)).unwrap_or_default();
     let mut kept = Vec::new();
     match br_fetch::Selection::update(&models_dir, |sel| {
         let prior = sel.clone();
         apply_setup_selection(sel, &profile, cat, siglip_present);
         kept = keep_benchmark_choice(sel, &prior, &benched, &models_dir, cat);
+        plan_filter_model(sel, &models_dir, cat, filter_model_planned(home, lite));
     }) {
         Ok(sel) => log_line(
             home,
             &format!(
-                "model selection: backends {:?}, intel_npu={}, siglip={}",
+                "model selection: backends {:?}, intel_npu={}, siglip={}, image filter={}",
                 sel.backends
                     .as_ref()
                     .map(|b| b.iter().map(|x| x.as_str()).collect::<Vec<_>>()),
                 profile.intel_npu,
                 if sel.wants_component(siglip) {
+                    "kept"
+                } else {
+                    "left out"
+                },
+                if sel.wants_component(br_contracts::nsfw::FILTER_COMPONENT) {
                     "kept"
                 } else {
                     "left out"
@@ -2001,6 +2007,43 @@ pub(crate) fn apply_setup_selection(
     }
 }
 
+fn filter_model_planned(home: &Path, lite: bool) -> bool {
+    use br_contracts::nsfw::{LEVEL_BEFORE_080, NSFW_LEVELS, filter_model_wanted};
+    let mut settings = match fs::read_to_string(DataPaths::settings_file(home)) {
+        Ok(raw) => {
+            let raw = strip_jsonc(&raw);
+            let stored = serde_json::from_str::<serde_json::Value>(&raw)
+                .ok()
+                .and_then(|v| v.get("privacy")?.get("nsfwLevel")?.as_str().map(str::to_string))
+                .filter(|l| NSFW_LEVELS.contains(&l.as_str()));
+            let mut s: Settings = serde_json::from_str(&raw).unwrap_or_default();
+            s.privacy.nsfw_level = stored.unwrap_or_else(|| LEVEL_BEFORE_080.to_string());
+            s
+        }
+        Err(_) => {
+            let mut s = Settings::default();
+            if DataPaths::settings_file(home).exists() || DataPaths::settings_guard_file(home).exists() {
+                s.privacy.nsfw_level = LEVEL_BEFORE_080.to_string();
+            }
+            s
+        }
+    };
+    let edition = if lite { Edition::Lite } else { Edition::Full };
+    settings.inference.edition = edition.as_str().to_string();
+    filter_model_wanted(&settings)
+}
+
+fn plan_filter_model(
+    sel: &mut br_fetch::Selection,
+    models_dir: &Path,
+    catalog: Option<&Catalog>,
+    wanted: bool,
+) {
+    if let Some(c) = catalog {
+        sel.set_wanted_if_absent(models_dir, c, br_contracts::nsfw::FILTER_COMPONENT, wanted);
+    }
+}
+
 pub(crate) fn planned_selection(
     models_dir: &Path,
     profile: &br_fetch::HardwareProfile,
@@ -2008,7 +2051,6 @@ pub(crate) fn planned_selection(
     lite: bool,
     catalog: Option<&Catalog>,
 ) -> br_fetch::Selection {
-    let _ = lite;
     let siglip_present = models_dir
         .join(br_fetch::selection::SIGLIP)
         .join("manifest.json")
@@ -2027,6 +2069,7 @@ pub(crate) fn planned_selection(
     if let Some(c) = cat {
         let benched = benchmarked_components(home, models_dir, c);
         keep_benchmark_choice(&mut sel, &prior, &benched, models_dir, cat);
+        plan_filter_model(&mut sel, models_dir, cat, filter_model_planned(home, lite));
     }
     sel
 }
@@ -2405,6 +2448,29 @@ impl Drop for OwnedMutex {
 mod tests {
     use super::*;
     use crate::payload::{SETUP_JSON, SetupManifest, append_payload};
+
+    #[test]
+    fn setup_plans_the_filter_model_only_where_the_level_uses_it() {
+        let _why = br_testwhy::why!("D-58, D-59 b, D-63 (0.8.0): a new Full install downloads no filter model; Lite, an older install and a text index still get it");
+        let base = std::env::var_os("BR_TEST_TMP").map_or_else(std::env::temp_dir, PathBuf::from);
+        let home = &base.join(format!("br-filter-plan-{}", std::process::id()));
+        let _ = fs::remove_dir_all(home);
+        assert!(!filter_model_planned(home, false));
+        assert!(filter_model_planned(home, true));
+        let stored = |json: &str| {
+            let file = DataPaths::settings_file(home);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, json).unwrap();
+            (filter_model_planned(home, false), filter_model_planned(home, true))
+        };
+        assert_eq!((true, true), stored("{}"), "an older install without the key keeps the strongest level");
+        assert_eq!((true, true), stored(r#"{"privacy":{"nsfwLevel":"balanced"}}"#));
+        assert_eq!((false, true), stored(r#"{"privacy":{"nsfwLevel":"fast"}}"#));
+        assert_eq!((true, true), stored(r#"{"privacy":{"nsfwLevel":"fast"},"inference":{"embeddingModel":"text"}}"#));
+        assert_eq!((false, false), stored(r#"{"privacy":{"nsfwFilter":false,"nsfwLevel":"strongest"}}"#));
+        assert_eq!((true, true), stored("not json"));
+        fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn setup_selection_brings_back_every_pruned_variant_but_not_siglip() {
