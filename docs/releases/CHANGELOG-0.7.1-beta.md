@@ -381,6 +381,14 @@ Found by a check of features that contradict each other. Older versions have all
 - **D-48** (medium, data) `6f8a963b` `873e1430`: From 0.7.0: the explicit-content filter only checks screens that are still hidden, and a stricter setting counts for each of them at once.
 - (low, privacy) `3f7ad55e`: After a change of the filter's strength the worker restarts first, so no check starts with the old strength.
 
+### Models with the update (2026-12-25)
+
+User decision D-52, added after the freeze.
+
+- `76ca5867`: The app asks the verified Setup which models it needs, downloads the changed files to `.staged-update` in the models folder, installs, and switches them in one step. Setup does the same on an upgrade by hand. A new notification, "New AI models".
+- Review, first pass (3 high, 1 medium, 6 low): `4d5595dc` a model removed while the update waits stays removed; `c3ea1347` a withdrawn signing key is not held back by a notice or a download, and the models get 30 minutes at most; `2996aff1` Cancel or a closed window keeps the loaded files; `003bb4d1` Setup is asked through the same protected start as the install; `f86e28c4` free space, lock order and a changed models folder.
+- Review, second pass: `e22aded4` the 30 minutes count from the first try per version; `358c50f4` 10 s for a server answer; `c3a3ab38` a switch cut half way; `94d534e0` old staging folders go after 14 days.
+
 ### Guides
 
 - (low) `aa490708`: The "What's new" guide could open for a moment after the consent page of a fresh install, before the first guide. It stays away until the first guide is done.
