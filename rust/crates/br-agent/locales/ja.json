@@ -35,7 +35,7 @@
  "BetterRecall deletes it when those are deleted.": "それらが削除されるときに BetterRecall がファイルを削除します。",
  "BetterRecall deletes them as soon as it can.": "BetterRecall は可能になりしだい削除します。",
  "BetterRecall is locked.": "BetterRecall はロックされています。",
- "BetterRecall is locked. Memory cleared.": "BetterRecall はロックされています。メモリを消去しました。",
+ "BetterRecall is locked and capture is paused.": "BetterRecall はロックされ、キャプチャは一時停止しています。",
  "BetterRecall is not saving new screens": "BetterRecall は新しい画面を保存していません",
  "BetterRecall is running on a fallback": "BetterRecall は代替手段で動作しています",
  "BetterRecall needs your attention": "BetterRecall の確認が必要です",

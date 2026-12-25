@@ -35,7 +35,7 @@
  "BetterRecall deletes it when those are deleted.": "这些捕获被删除时，BetterRecall 会删除该文件。",
  "BetterRecall deletes them as soon as it can.": "BetterRecall 会尽快删除。",
  "BetterRecall is locked.": "BetterRecall 已锁定。",
- "BetterRecall is locked. Memory cleared.": "BetterRecall 已锁定。内存已清除。",
+ "BetterRecall is locked and capture is paused.": "BetterRecall 已锁定，捕获已暂停。",
  "BetterRecall is not saving new screens": "BetterRecall 未在保存新屏幕",
  "BetterRecall is running on a fallback": "BetterRecall 正以备用方式运行",
  "BetterRecall needs your attention": "BetterRecall 需要你的关注",

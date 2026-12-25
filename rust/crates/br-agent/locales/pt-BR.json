@@ -35,7 +35,7 @@
  "BetterRecall deletes it when those are deleted.": "O BetterRecall o exclui quando elas forem excluídas.",
  "BetterRecall deletes them as soon as it can.": "O BetterRecall os exclui assim que puder.",
  "BetterRecall is locked.": "O BetterRecall está bloqueado.",
- "BetterRecall is locked. Memory cleared.": "O BetterRecall está bloqueado. Memória limpa.",
+ "BetterRecall is locked and capture is paused.": "O BetterRecall está bloqueado e a captura está pausada.",
  "BetterRecall is not saving new screens": "O BetterRecall não está salvando novas telas",
  "BetterRecall is running on a fallback": "O BetterRecall está em modo alternativo",
  "BetterRecall needs your attention": "O BetterRecall precisa da sua atenção",

@@ -89,11 +89,11 @@ pub fn panic_text(s: &Settings) -> String {
     let minutes = s.privacy.panic_purge_minutes;
     if minutes > 0 {
         trf(
-            "Locks your history, pauses capture and clears memory. Used again within 10 seconds, it deletes the last {0} minutes.",
+            "Locks your history and pauses capture. Your saved history is not deleted. Only using it again within 10 seconds deletes the last {0} minutes.",
             &[&minutes],
         )
     } else {
-        tr("Locks your history, pauses capture and clears memory.").to_string()
+        tr("Locks your history and pauses capture. Your saved history is not deleted.").to_string()
     }
 }
 

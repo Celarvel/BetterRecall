@@ -35,7 +35,7 @@
  "BetterRecall deletes it when those are deleted.": "해당 캡처가 삭제될 때 BetterRecall이 파일을 삭제합니다.",
  "BetterRecall deletes them as soon as it can.": "BetterRecall이 가능한 한 빨리 삭제합니다.",
  "BetterRecall is locked.": "BetterRecall이 잠겼습니다.",
- "BetterRecall is locked. Memory cleared.": "BetterRecall이 잠겼습니다. 메모리를 지웠습니다.",
+ "BetterRecall is locked and capture is paused.": "BetterRecall이 잠겼고 캡처가 일시 중지되었습니다.",
  "BetterRecall is not saving new screens": "BetterRecall이 새 화면을 저장하지 않고 있습니다",
  "BetterRecall is running on a fallback": "BetterRecall이 대체 모드로 실행 중입니다",
  "BetterRecall needs your attention": "BetterRecall에 확인이 필요합니다",

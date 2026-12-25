@@ -1457,7 +1457,7 @@ impl AgentHost {
                         on_battery: false,
                         has_battery: false,
                         bypass: None,
-                        panic: "Panic: lock and clear memory".to_string(),
+                        panic: "Panic: lock and pause".to_string(),
                     }
                 }
             }));
@@ -1920,7 +1920,7 @@ impl AgentHost {
                     let me = self.clone();
                     self.run_act(move || {
                         me.panic_lock();
-                        me.panic_notify("BetterRecall is locked. Memory cleared.");
+                        me.panic_notify("BetterRecall is locked and capture is paused.");
                     });
                 }
                 key => self.on_hotkey(key),
@@ -3734,7 +3734,7 @@ impl AgentHost {
             PressAction::Ignore => me.panic_lock(),
             PressAction::LockOnly => {
                 me.panic_lock();
-                me.panic_notify("BetterRecall is locked. Memory cleared.");
+                me.panic_notify("BetterRecall is locked and capture is paused.");
             }
             PressAction::LockAndArm => {
                 me.panic_lock();
@@ -3782,7 +3782,7 @@ impl AgentHost {
         if minutes > 0 && self.panic_armed() {
             format!("Panic: delete the last {minutes} min")
         } else {
-            "Panic: lock and clear memory".to_string()
+            "Panic: lock and pause".to_string()
         }
     }
 
@@ -10292,7 +10292,7 @@ mod tray_text_tests {
             AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false },
         );
         let owed = || host.owed_purges.lock().unwrap().len();
-        assert_eq!("Panic: lock and clear memory", host.tray_panic_text());
+        assert_eq!("Panic: lock and pause", host.tray_panic_text());
         AgentControl::panic(&*host);
         assert!(host.gate.is_user_locked() && host.pause.has("panic"));
         assert_eq!(0, owed(), "nothing is deleted yet");

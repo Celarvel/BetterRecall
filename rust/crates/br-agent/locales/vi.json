@@ -35,7 +35,7 @@
  "BetterRecall deletes it when those are deleted.": "BetterRecall sẽ xóa tệp khi các bản ghi đó bị xóa.",
  "BetterRecall deletes them as soon as it can.": "BetterRecall sẽ xóa ngay khi có thể.",
  "BetterRecall is locked.": "BetterRecall đã khóa.",
- "BetterRecall is locked. Memory cleared.": "BetterRecall đã khóa. Đã xóa bộ nhớ.",
+ "BetterRecall is locked and capture is paused.": "BetterRecall đã khóa và đã tạm dừng chụp.",
  "BetterRecall is not saving new screens": "BetterRecall không lưu màn hình mới",
  "BetterRecall is running on a fallback": "BetterRecall đang chạy ở chế độ dự phòng",
  "BetterRecall needs your attention": "BetterRecall cần bạn chú ý",
