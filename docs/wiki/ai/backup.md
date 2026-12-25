@@ -1,6 +1,6 @@
 ---
 about: encrypted backup, automatic, restore, go back
-full: b387283c170e
+full: 42825847ec5c
 ---
 One `.brarchive` file: history, images, replays in own folder, settings, Recall Gate rules. Password-encrypted. Settings > Capture & Search > Backup.
 
@@ -24,9 +24,10 @@ Works on another PC. Replaces history, settings, rules. Asks who you are if Wind
 - Backup screens stay even if the image filter here is stricter; unchecked ones are checked here.
 - Recovery code comes from backup; the earlier one stops working. None or unknown: create new.
 - Unlock password not taken over. Passphrase: turn on again. Automatic backup off.
-- Backup from newer version: update first.
+- Backup from newer version: update first; present history untouched.
+- Backup from older version: captures may be read again for search by meaning.
 
 Restore fails at restart: earlier history comes back by itself. Not possible either: message asks, nothing recorded until answered. Panic, lock, pause keys work meanwhile.
 
 ## Go back
-Earlier history kept 7 days: "Go back" on Backup page. Deletes screens saved since; earlier recovery code valid again; earlier passphrase needed. "Delete the earlier history" frees space, no way back.
+Earlier history kept 7 days, longer while the restored one does not open: "Go back" on Backup page. Deletes screens saved since; earlier recovery code valid again; earlier passphrase needed. "Delete the earlier history" frees space, no way back.
