@@ -495,7 +495,6 @@ pub struct AgentHost {
     ocr_drop_balloon: Mutex<(bool, Option<Instant>)>,
     fallback_gen_seen: AtomicU64,
     capture_stall_balloon: Mutex<(bool, Option<Instant>)>,
-    balloon_click_page: Mutex<String>,
     gate_stays_on_due: AtomicBool,
     notify_held: AtomicU32,
     security_notice: Mutex<Option<(String, u64)>>,
@@ -764,13 +763,9 @@ impl AgentHost {
             return false;
         }
         self.bypass_balloon.store(false, Ordering::Release);
-        *self
-            .balloon_click_page
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = click_page.to_string();
-        let (title, body) = (title.to_string(), body.to_string());
+        let (title, body, page) = (title.to_string(), body.to_string(), click_page.to_string());
         let win2 = win.clone();
-        win.invoke(move || win2.notify_raw(&title, &body));
+        win.invoke(move || win2.notify_raw(&title, &body, &page));
         true
     }
 
@@ -1001,7 +996,6 @@ impl AgentHost {
             ocr_drop_balloon: Mutex::new((false, None)),
             fallback_gen_seen: AtomicU64::new(0),
             capture_stall_balloon: Mutex::new((false, None)),
-            balloon_click_page: Mutex::new("home".to_string()),
             gate_stays_on_due: AtomicBool::new(false),
             notify_held: AtomicU32::new(0),
             security_notice: Mutex::new(None),
@@ -1365,16 +1359,9 @@ impl AgentHost {
         {
             let me = Arc::downgrade(self);
             let install_dir = self.opt.install_dir.clone();
-            window.set_on_balloon_clicked(Arc::new(move || {
-                let host = me.upgrade();
-                let page = host.as_ref().map_or_else(|| "home".to_string(), |h| {
-                    std::mem::replace(
-                        &mut *h.balloon_click_page.lock().unwrap_or_else(|e| e.into_inner()),
-                        "home".to_string(),
-                    )
-                });
+            window.set_on_balloon_clicked(Arc::new(move |page| {
                 if let Some(ask) = page.strip_prefix(PROGRAM_ASK_CLICK) {
-                    if let Some(h) = host {
+                    if let Some(h) = me.upgrade() {
                         h.side_windows.start(|| {
                             let child = UiLauncher::spawn(&install_dir, &["--program-ask", ask])?;
                             h.ui_tether.end_with_agent(&child);
@@ -1383,7 +1370,7 @@ impl AgentHost {
                     }
                     return;
                 }
-                UiLauncher::start(&install_dir, &["--page", &page, InstallLayout::UI_SHOW_FLAG]);
+                UiLauncher::start(&install_dir, &["--page", page, InstallLayout::UI_SHOW_FLAG]);
             }));
         }
         {
@@ -3572,7 +3559,7 @@ impl AgentHost {
         }
         if d.notify {
             let body = d.note(&self.settings().storage);
-            self.notify(Notification::CapturePaused, "BetterRecall paused", &body, None);
+            self.notify(Notification::CapturePaused, "BetterRecall paused", &body, Some("settings:storage"));
         }
         self.raise_status(false);
     }
@@ -4894,9 +4881,11 @@ impl AgentHost {
         if !tick.timed_out.is_empty() {
             self.audit_agent(&format!("bypass ended time {}", bypass_ids(&tick.timed_out)));
             let names: Vec<&str> = tick.timed_out.iter().map(|f| f.label()).collect();
-            self.notify_privacy(
+            self.notify(
+                Notification::Privacy,
                 "BetterRecall asks again",
                 &format!("The time without asking is over: {}.", names.join(", ")),
+                Some("settings:security"),
             );
             self.bypass_balloon.store(true, Ordering::Release);
             self.raise_status(true);
@@ -5397,7 +5386,7 @@ impl AgentHost {
         } else {
             "Developer Mode is off."
         };
-        self.notify(Notification::DeveloperMode, "BetterRecall", toast, None);
+        self.notify(Notification::DeveloperMode, "BetterRecall", toast, Some("settings:about"));
         self.raise_status(true);
     }
 
@@ -5417,9 +5406,11 @@ impl AgentHost {
         }
         use br_core::{GuardCheckOutcome, SettingsGuard};
         if self.setup_lowered.swap(false, Ordering::AcqRel) {
-            self.notify_privacy(
+            self.notify(
+                Notification::Privacy,
                 "BetterRecall privacy changed",
                 "BetterRecall Lite was chosen in Setup. Lite does not remove names and addresses from captured text.",
+                Some("settings:redaction"),
             );
         }
         let db = self.store();
