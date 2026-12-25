@@ -262,10 +262,25 @@ impl Default for Downloader {
 
 impl Downloader {
     pub fn new() -> Self {
+        Self {
+            agent: Self::agent(CONNECT_TIMEOUT, None),
+            user_agent: format!("BetterRecall/{}", env!("CARGO_PKG_VERSION")),
+            retry_delays: DEFAULT_RETRY_DELAYS.to_vec(),
+            stall: StallPolicy::default(),
+        }
+    }
+
+    pub fn with_connect_timeout(mut self, limit: Duration) -> Self {
+        self.agent = Self::agent(limit, Some(limit));
+        self
+    }
+
+    fn agent(connect: Duration, resolve: Option<Duration>) -> ureq::Agent {
         let config = ureq::Agent::config_builder()
             .max_redirects(0)
             .http_status_as_error(false)
-            .timeout_connect(Some(CONNECT_TIMEOUT))
+            .timeout_connect(Some(connect))
+            .timeout_resolve(resolve)
             .timeout_send_request(Some(READ_STALL_TIMEOUT))
             .timeout_recv_response(Some(READ_STALL_TIMEOUT))
             .tls_config(
@@ -274,14 +289,7 @@ impl Downloader {
                     .build(),
             )
             .build();
-        let agent = ureq::Agent::new_with_config(config);
-        let user_agent = format!("BetterRecall/{}", env!("CARGO_PKG_VERSION"));
-        Self {
-            agent,
-            user_agent,
-            retry_delays: DEFAULT_RETRY_DELAYS.to_vec(),
-            stall: StallPolicy::default(),
-        }
+        ureq::Agent::new_with_config(config)
     }
 
     pub fn with_stall_policy(mut self, policy: StallPolicy) -> Self {
@@ -308,7 +316,7 @@ impl Downloader {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn download_file_in_run(
+    pub(crate) fn download_file_in_run(
         &self,
         url: &str,
         dest: &Path,
@@ -1276,13 +1284,13 @@ pub fn available_disk_space(path: &Path) -> Result<u64, FetchError> {
     Ok(free_available)
 }
 
-fn part_path(dest: &Path) -> PathBuf {
+pub(crate) fn part_path(dest: &Path) -> PathBuf {
     let mut os = dest.as_os_str().to_os_string();
     os.push(".part");
     PathBuf::from(os)
 }
 
-fn existing_part_len(part: &Path) -> Result<u64, FetchError> {
+pub(crate) fn existing_part_len(part: &Path) -> Result<u64, FetchError> {
     match fs::metadata(part) {
         Ok(meta) => Ok(meta.len()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
@@ -1411,7 +1419,7 @@ pub(crate) fn remove_dir_patiently(dir: &Path, limit: Duration) -> io::Result<()
     }
 }
 
-fn is_replace_blocked(e: &io::Error) -> bool {
+pub(crate) fn is_replace_blocked(e: &io::Error) -> bool {
     matches!(e.raw_os_error(), Some(5 | 32 | 33 | 1224))
 }
 

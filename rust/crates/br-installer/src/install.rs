@@ -96,6 +96,7 @@ pub enum ModelsResult {
     Skipped,
     Cancelled,
     Offline,
+    LoadsLater,
     Failed(String),
 }
 
@@ -166,6 +167,7 @@ pub enum TestHookEvent {
     StartAgent,
     StartUi,
     DownloadModels,
+    StageModels,
     DeleteTpmKey,
 }
 
@@ -621,6 +623,15 @@ where
         return Err(InstallError::Cancelled);
     }
 
+    let upgrade_catalog = model_plan
+        .as_ref()
+        .filter(|_| read_install_marker(&ctx.install_dir).is_some())
+        .map(|(cat, set)| (cat, *set));
+    let mut ahead = match upgrade_catalog {
+        Some((cat, set)) => stage_models(ctx, cat, set, edition, &version, progress)?,
+        None => Ahead::No,
+    };
+
     let effective_mode_after = match (opts.model_mode, registry::read_model_mode(ctx)) {
         (ModelMode::Later, Some(stored)) => stored,
         (chosen, _) => chosen,
@@ -650,6 +661,9 @@ where
 
         progress.step(Step::Swapping);
         swap_into_place(ctx, staged)?;
+        if let Ahead::Ready(guard) | Ahead::Later(guard, _) = &mut ahead {
+            guard.keep = true;
+        }
 
         if let (Some(v1), Some(trust)) = (&trust_root, &verified_payload_trust)
             && trust.trust.version > 1
@@ -679,9 +693,10 @@ where
             .map(|(cat, _)| cat)
             .or(opts.catalog.as_ref());
         write_model_selection(&ctx.home, edition == Edition::Lite, sel_cat);
+        switch_models(ctx, &ahead, sel_cat, &version);
 
         restart_on_exit.armed = false;
-        if ctx.start_after && model_plan.is_none() {
+        if ctx.start_after && (model_plan.is_none() || !matches!(ahead, Ahead::No)) {
             start_agent(ctx)?;
             if closed.ui_visible {
                 start_ui(ctx);
@@ -690,7 +705,11 @@ where
         closed.ui_visible
     };
 
-    let models = if let Some((ref cat, set)) = model_plan {
+    let models = if let Ahead::Later(_, result) = &ahead {
+        result.clone()
+    } else if matches!(ahead, Ahead::Ready(_)) {
+        ModelsResult::Complete
+    } else if let Some((ref cat, set)) = model_plan {
         progress.step(Step::DownloadingModels);
         let early = std::cell::Cell::new(None::<bool>);
         let free_files = || free_model_files(ctx, progress, &early);
@@ -731,6 +750,218 @@ where
         &format!("install complete: {version} (models={models:?})"),
     );
     Ok(Outcome::Installed { version, models })
+}
+
+struct StagedGuard {
+    models_dir: PathBuf,
+    home: PathBuf,
+    lock: br_fetch::ModelsDirLock,
+    keep: bool,
+}
+
+impl Drop for StagedGuard {
+    fn drop(&mut self) {
+        if !self.keep
+            && let Err(e) = br_fetch::discard_staged(&self.models_dir, &self.lock)
+        {
+            log_line(&self.home, &format!("new models: cleanup failed: {e}"));
+        }
+    }
+}
+
+enum Ahead {
+    No,
+    Ready(StagedGuard),
+    Later(StagedGuard, ModelsResult),
+}
+
+struct StageProgress<'a> {
+    progress: &'a dyn Progress,
+    done: AtomicU64,
+    file_base: AtomicU64,
+    total: AtomicU64,
+}
+
+impl StageProgress<'_> {
+    fn show(&self) {
+        let total = self.total.load(AtomicOrdering::Relaxed);
+        self.progress.bytes(self.done.load(AtomicOrdering::Relaxed).min(total), total);
+    }
+}
+
+impl FetchProgress for StageProgress<'_> {
+    fn total(&self, bytes: u64) {
+        self.total.store(bytes, AtomicOrdering::Relaxed);
+        self.show();
+    }
+
+    fn file(&self, _rel_path: &str) {
+        self.file_base.store(self.done.load(AtomicOrdering::Relaxed), AtomicOrdering::Relaxed);
+    }
+
+    fn position(&self, offset: u64) {
+        self.done
+            .store(self.file_base.load(AtomicOrdering::Relaxed) + offset, AtomicOrdering::Relaxed);
+        self.show();
+    }
+
+    fn bytes(&self, delta: u64) {
+        self.done.fetch_add(delta, AtomicOrdering::Relaxed);
+        self.show();
+    }
+}
+
+const STAGE_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+
+fn stage_models(
+    ctx: &Ctx,
+    cat: &Catalog,
+    set: ModelSet,
+    edition: Edition,
+    version: &str,
+    progress: &dyn Progress,
+) -> Result<Ahead, InstallError> {
+    let models_dir = resolve_models_dir(&ctx.home);
+    let cancel = || progress.cancelled();
+    let lock = match br_fetch::ModelsDirLock::acquire(&models_dir, Some(Duration::from_secs(10)), &cancel) {
+        Ok(l) => l,
+        Err(FetchError::Cancelled) => return Err(InstallError::Cancelled),
+        Err(e) => {
+            log_line(&ctx.home, &format!("new models: not loaded ahead of the upgrade: {e}"));
+            return Ok(Ahead::No);
+        }
+    };
+    let planned = planned_selection(
+        &models_dir,
+        &probe_hardware_profile(),
+        &ctx.home,
+        edition == Edition::Lite,
+        Some(cat),
+    );
+    let plan = match br_fetch::plan_for_set(&models_dir, cat, set, &planned, version, &cancel) {
+        Ok(Some(p)) if !p.is_empty() => p,
+        Ok(_) => return Ok(Ahead::No),
+        Err(FetchError::Cancelled) => return Err(InstallError::Cancelled),
+        Err(e) => {
+            log_line(&ctx.home, &format!("new models: not loaded ahead of the upgrade: {e}"));
+            return Ok(Ahead::No);
+        }
+    };
+    record_hook(TestHookEvent::StageModels);
+    progress.step(Step::StagingModels);
+    let mut guard = StagedGuard { models_dir, home: ctx.home.clone(), lock, keep: false };
+    let opts = InstallOptions::for_catalog(cat);
+    let downloader = opts.downloader.clone().with_connect_timeout(STAGE_CONNECT_TIMEOUT);
+    let bridge = StageProgress {
+        progress,
+        done: AtomicU64::new(0),
+        file_base: AtomicU64::new(0),
+        total: AtomicU64::new(0),
+    };
+    let staged = br_fetch::stage(
+        &guard.models_dir,
+        &plan,
+        &opts.with_downloader(downloader),
+        &guard.lock,
+        &bridge,
+        &cancel,
+    );
+    log_line(
+        &ctx.home,
+        &format!(
+            "new models: {} models, {} bytes, before the upgrade: {}",
+            plan.components.len(),
+            plan.bytes(),
+            staged.as_ref().map_or_else(ToString::to_string, |()| "ready".to_string())
+        ),
+    );
+    match staged {
+        Ok(()) => Ok(Ahead::Ready(guard)),
+        Err(FetchError::Cancelled) => Err(InstallError::Cancelled),
+        Err(e @ FetchError::NotEnoughSpace { .. }) => Ok(Ahead::Later(guard, ModelsResult::Failed(e.to_string()))),
+        Err(e) if e.may_pass() => Ok(Ahead::Later(guard, ModelsResult::LoadsLater)),
+        Err(e) => {
+            if let Err(e) = br_fetch::discard_staged(&guard.models_dir, &guard.lock) {
+                log_line(&ctx.home, &format!("new models: cleanup failed: {e}"));
+            }
+            guard.keep = true;
+            Ok(Ahead::Later(guard, ModelsResult::Failed(e.to_string())))
+        }
+    }
+}
+
+// LOCK: The caller holds SETUP_MUTEX with every BetterRecall process closed, so no worker reads the models that are switched.
+fn switch_models(ctx: &Ctx, ahead: &Ahead, catalog: Option<&Catalog>, version: &str) {
+    let models_dir = resolve_models_dir(&ctx.home);
+    if !models_dir.join(br_fetch::STAGED_DIR).exists() {
+        return;
+    }
+    let embedded;
+    let cat = match catalog {
+        Some(c) => c,
+        None => match Catalog::embedded() {
+            Ok(c) => {
+                embedded = c;
+                &embedded
+            }
+            Err(_) => return,
+        },
+    };
+    let done = match ahead {
+        Ahead::Ready(g) => br_fetch::switch_staged(&g.models_dir, cat, version, &g.lock).map(br_fetch::Leftover::Switched),
+        Ahead::Later(..) => return,
+        Ahead::No => br_fetch::settle_staged(&models_dir, cat, version, &|_| false),
+    };
+    log_line(
+        &ctx.home,
+        &match done {
+            Ok(br_fetch::Leftover::Switched(ids)) => format!("new models: in place: {}", ids.join(", ")),
+            Ok(br_fetch::Leftover::Unfinished(_)) => "new models: not complete, BetterRecall loads the rest".to_string(),
+            Ok(other) => format!("new models: {other:?}"),
+            Err(e) => format!("new models: not switched, the old ones stay: {e}"),
+        },
+    );
+}
+
+pub fn write_model_plan(ctx: &Ctx, exe: &Path, catalog: Option<&Catalog>, out: &Path) -> Result<(), InstallError> {
+    let manifest = read_setup_manifest(exe, &read_trailer(exe)?)?;
+    let cat = resolve_catalog(catalog)?;
+    let edition = installed_edition(ctx);
+    let models_dir = resolve_models_dir(&ctx.home);
+    let set = if edition == Edition::Lite { ModelSet::Lite } else { ModelSet::Full };
+    let planned = planned_selection(
+        &models_dir,
+        &probe_hardware_profile(),
+        &ctx.home,
+        edition == Edition::Lite,
+        Some(&cat),
+    );
+    let mut plan = br_fetch::plan_for_installed(&models_dir, &cat, set, &planned, &manifest.version)
+        .map_err(|e| InstallError::Models(e.to_string()))?;
+    let later = br_contracts::ModelFileList::load(&DataPaths::models_needed(&ctx.home)).later;
+    if later.as_deref() == Some(edition.as_str()) {
+        plan.components.clear();
+    }
+    plan.install_bytes = manifest.bytes.saturating_add(manifest.bytes.div_ceil(10));
+    plan.models_dir = Some(models_dir);
+    log_line(
+        &ctx.home,
+        &format!("model plan for {}: {} models, {} bytes", plan.version, plan.components.len(), plan.bytes()),
+    );
+    let raw = serde_json::to_vec(&plan).map_err(|e| InstallError::Other(e.to_string()))?;
+    fs::write(out, raw).map_err(|e| InstallError::io(format!("writing {}", out.display()), e))
+}
+
+fn drop_staged_models(home: &Path) {
+    let models_dir = resolve_models_dir(home);
+    if fs::symlink_metadata(models_dir.join(br_fetch::STAGED_DIR)).is_err() {
+        return;
+    }
+    if let Ok(Some(lock)) = br_fetch::ModelsDirLock::try_acquire(&models_dir)
+        && let Err(e) = br_fetch::discard_staged(&models_dir, &lock)
+    {
+        log_line(home, &format!("uninstall: models of an unfinished update: {e}"));
+    }
 }
 
 struct RestartAgentGuard<'a> {
@@ -872,6 +1103,7 @@ fn uninstall_with_progress_inner(
     }
 
     progress.step(Step::RemovingFiles);
+    drop_staged_models(&ctx.home);
     let mut reboot_required = sweep_setup_leftovers(ctx);
     let unregistered;
     if ctx.install_dir.exists() {

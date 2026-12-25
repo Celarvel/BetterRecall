@@ -593,6 +593,7 @@ fn format_models_detail(models: &ModelsResult) -> String {
     match models {
         ModelsResult::Complete | ModelsResult::Skipped => String::new(),
         ModelsResult::Offline => strings::FINISH_MODELS_OFFLINE.to_string(),
+        ModelsResult::LoadsLater => strings::FINISH_MODELS_LATER.to_string(),
         ModelsResult::Cancelled => strings::FINISH_MODELS_CANCELLED.to_string(),
         ModelsResult::Failed(reason) => strings::finish_models_failed(reason),
     }

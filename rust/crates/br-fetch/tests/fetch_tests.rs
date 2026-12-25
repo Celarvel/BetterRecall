@@ -1945,3 +1945,224 @@ fn a_model_download_survives_more_drops_than_retries_while_it_moves_on() {
     assert_eq!(fs::read(dir.path().join("m").join("model.bin")).unwrap(), payload);
     assert_eq!(server.requests().iter().filter(|r| r.path == "/m/model.bin").count(), 5);
 }
+
+struct StagedFixture {
+    _dir: TestDir,
+    models: PathBuf,
+    server: LocalHttpServer,
+    catalog: Catalog,
+}
+
+const STAGED_FILES: [(&str, &[u8], &[u8]); 3] = [
+    ("weights.bin", b"old weights", b"the new weights"),
+    ("shared.bin", b"the same in both", b"the same in both"),
+    ("manifest.json", br#"{"id":"m-1.0"}"#, br#"{"id":"m-1.1"}"#),
+];
+
+impl StagedFixture {
+    fn new(label: &str) -> Self {
+        let dir = TestDir::new(label);
+        let models = dir.path().join("models");
+        let mut files = HashMap::new();
+        for (name, old, new) in STAGED_FILES {
+            fs::create_dir_all(models.join("m")).unwrap();
+            fs::write(models.join("m").join(name), old).unwrap();
+            for id in ["m", "absent", "full-only"] {
+                files.insert(format!("/{id}/{name}"), new.to_vec());
+            }
+        }
+        fs::create_dir_all(models.join("full-only")).unwrap();
+        fs::write(models.join("full-only").join("manifest.json"), b"{}").unwrap();
+        let server = LocalHttpServer::start(files);
+        let comp = |id: &str, sets: &[&str]| Component {
+            id: id.to_string(),
+            sets: sets.iter().map(ToString::to_string).collect(),
+            bytes: 0,
+            files: STAGED_FILES.iter().map(|(n, _, new)| catalog_file(n, new)).collect(),
+        };
+        let catalog = make_test_catalog(
+            &server.base_url(),
+            vec![comp("m", &["full", "lite"]), comp("absent", &["full", "lite"]), comp("full-only", &["full"])],
+        );
+        Self { _dir: dir, models, server, catalog }
+    }
+
+    fn plan(&self, version: &str) -> br_fetch::ModelPlan {
+        br_fetch::plan_for_installed(&self.models, &self.catalog, ModelSet::Lite, &Selection::default(), version).unwrap()
+    }
+
+    fn lock(&self) -> br_fetch::ModelsDirLock {
+        br_fetch::ModelsDirLock::try_acquire(&self.models).unwrap().unwrap()
+    }
+
+    fn stage(&self, version: &str) -> Result<(), FetchError> {
+        let opts = InstallOptions::for_catalog(&self.catalog);
+        br_fetch::stage(&self.models, &self.plan(version), &opts, &self.lock(), &NoFetchProgress, &|| false)
+    }
+
+    fn settle(&self, version: &str) -> Result<br_fetch::Leftover, FetchError> {
+        br_fetch::settle_staged(&self.models, &self.catalog, version, &|v| v == "9.0.0")
+    }
+
+    fn staged(&self) -> PathBuf {
+        self.models.join(br_fetch::STAGED_DIR)
+    }
+
+    fn model_is(&self, new: bool) -> bool {
+        STAGED_FILES
+            .iter()
+            .all(|(n, o, w)| fs::read(self.models.join("m").join(n)).is_ok_and(|b| b == if new { *w } else { *o }))
+    }
+}
+
+#[test]
+fn staged_update_loads_only_changed_files_of_installed_models_and_switches_them() {
+    let _why = br_testwhy::why!("U1 (D-52) verified 2026-12-25: models come with the update; only changed files of models on this PC and of its edition are loaded, the old model stays whole until the switch and no staging folder is left");
+    let f = StagedFixture::new("staged-basic");
+    let plan = f.plan("0.7.2");
+    assert_eq!(1, plan.components.len(), "{plan:?}");
+    assert_eq!("m", plan.components[0].id);
+    let names: Vec<&str> = plan.components[0].files.iter().map(|x| x.path.as_str()).collect();
+    assert_eq!(vec!["weights.bin", "manifest.json"], names);
+    let mut removed = Selection::default();
+    removed.removed_components.insert("m".to_string());
+    assert!(br_fetch::plan_for_installed(&f.models, &f.catalog, ModelSet::Lite, &removed, "0.7.2").unwrap().is_empty());
+
+    f.stage("0.7.2").unwrap();
+    assert!(f.model_is(false), "the old model works on until the switch");
+    assert_eq!(2, f.server.requests().len());
+    assert_eq!(br_fetch::Leftover::Kept, br_fetch::settle_staged(&f.models, &f.catalog, "0.7.1", &|v| v == "0.7.2").unwrap());
+    assert_eq!(br_fetch::Leftover::Switched(vec!["m".to_string()]), f.settle("0.7.2").unwrap());
+    assert!(f.model_is(true));
+    assert!(!f.staged().exists());
+    assert!(!f.models.join("absent").exists());
+    assert_eq!(br_fetch::Leftover::Nothing, f.settle("0.7.2").unwrap());
+}
+
+#[test]
+fn staged_switch_stopped_at_any_move_ends_in_a_whole_model() {
+    let _why = br_testwhy::why!("U1 (D-52) verified 2026-12-25: a power cut at any step of the switch leaves files that the next start finishes, or puts the old model back when a staged file is damaged");
+    let names = ["weights.bin", "manifest.json"];
+    for moves in 0..=4usize {
+        for damaged in [false, true] {
+            let f = StagedFixture::new(&format!("staged-cut-{moves}-{damaged}"));
+            f.stage("0.7.2").unwrap();
+            for step in 0..moves {
+                let name = names[step / 2];
+                let (now, new, old) =
+                    (f.models.join("m").join(name), f.staged().join("m").join(name), f.staged().join(".old/m").join(name));
+                fs::create_dir_all(old.parent().unwrap()).unwrap();
+                let (from, to) = if step % 2 == 0 { (now, old) } else { (new, now) };
+                fs::rename(from, to).unwrap();
+            }
+            let last = f.staged().join("m/manifest.json");
+            let is_damaged = damaged && last.is_file();
+            if is_damaged {
+                fs::write(&last, br#"{"id":"m-9.9"}"#).unwrap();
+            }
+            let res = f.settle("0.7.2");
+            assert_eq!(is_damaged, res.is_err(), "moves={moves} {res:?}");
+            assert!(f.model_is(!is_damaged), "moves={moves} damaged={is_damaged}");
+            assert!(!f.staged().exists(), "moves={moves}");
+        }
+    }
+}
+
+#[test]
+fn staged_switch_with_a_model_file_in_use_keeps_the_old_model_and_works_later() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let _why = br_testwhy::why!("U1 (D-52) verified 2026-12-25: a model file that another program holds open rolls the switch back; the next start switches");
+    let f = StagedFixture::new("staged-in-use");
+    f.stage("0.7.2").unwrap();
+    let held = fs::OpenOptions::new().read(true).share_mode(1).open(f.models.join("m/manifest.json")).unwrap();
+    assert!(matches!(f.settle("0.7.2"), Err(FetchError::FileOpen { .. })));
+    drop(held);
+    assert!(f.model_is(false));
+    assert_eq!(br_fetch::Leftover::Switched(vec!["m".to_string()]), f.settle("0.7.2").unwrap());
+    assert!(f.model_is(true));
+}
+
+#[test]
+fn staged_folder_of_another_update_is_reused_or_removed() {
+    let _why = br_testwhy::why!("U1 (D-52) verified 2026-12-25: a newer update with the same models reuses the loaded files; other or unreadable staging folders go, and an unfinished one is loaded on by its own version only");
+    let mut f = StagedFixture::new("staged-other");
+    f.stage("0.7.2").unwrap();
+    f.stage("0.7.3").unwrap();
+    assert_eq!(2, f.server.requests().len(), "same files: nothing loaded again");
+    assert_eq!(br_fetch::Leftover::Dropped, f.settle("0.7.2").unwrap());
+    assert!(!f.staged().exists());
+
+    fs::create_dir_all(f.staged()).unwrap();
+    fs::write(f.staged().join("plan.json"), b"{\"format\":2}").unwrap();
+    assert_eq!(br_fetch::Leftover::Dropped, f.settle("0.7.3").unwrap());
+
+    br_fetch::stage_later(&f.models, &f.plan("0.7.3"), &f.lock()).unwrap();
+    assert!(matches!(f.settle("0.7.3").unwrap(), br_fetch::Leftover::Unfinished(_)));
+    f.catalog.components[0].files[0] = catalog_file("weights.bin", b"another release");
+    assert_eq!(br_fetch::Leftover::Dropped, f.settle("0.7.3").unwrap());
+    assert!(f.model_is(false));
+}
+
+#[test]
+fn staging_stops_on_bad_files_full_disk_and_links_without_touching_the_model() {
+    let _why = br_testwhy::why!("U1 (D-52) verified 2026-12-25: damaged download, full drive, no network and a linked model or staging folder never change the old model or a folder behind a link");
+    let f = StagedFixture::new("staged-bad");
+    let mut wrong = f.plan("0.7.2");
+    wrong.components[0].files[0].sha256 = "0".repeat(64);
+    let opts = InstallOptions::for_catalog(&f.catalog);
+    let res = br_fetch::stage(&f.models, &wrong, &opts, &f.lock(), &NoFetchProgress, &|| false);
+    assert!(matches!(res, Err(FetchError::Verify { .. })), "{res:?}");
+
+    let mut plan = f.plan("0.7.2");
+    plan.install_bytes = 1000;
+    let full = InstallOptions::for_catalog(&f.catalog).with_free_space(|_| Ok(1000));
+    let res = br_fetch::stage(&f.models, &plan, &full, &f.lock(), &NoFetchProgress, &|| false);
+    assert!(matches!(res, Err(FetchError::NotEnoughSpace { .. })), "{res:?}");
+    br_fetch::discard_staged(&f.models, &f.lock()).unwrap();
+
+    let outside = f.models.parent().unwrap().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("keep.txt"), b"keep").unwrap();
+    let link = |at: &Path| {
+        let ok = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(&outside).output().unwrap();
+        assert!(ok.status.success());
+    };
+    link(&f.staged());
+    f.stage("0.7.2").unwrap();
+    assert!(outside.join("keep.txt").is_file());
+    assert_eq!(1, fs::read_dir(&outside).unwrap().count());
+    br_fetch::discard_staged(&f.models, &f.lock()).unwrap();
+    assert!(f.model_is(false));
+
+    fs::rename(f.models.join("m"), f.models.join("moved")).unwrap();
+    link(&f.models.join("m"));
+    fs::write(outside.join("manifest.json"), b"{}").unwrap();
+    assert!(f.plan("0.7.2").is_empty());
+}
+
+#[test]
+fn model_plans_that_leave_the_models_folder_or_host_are_refused() {
+    let _why = br_testwhy::why!("U1 (D-52) verified 2026-12-25: a plan from Setup is checked like the catalog; paths outside the model folder, other formats, odd repos and duplicate names are refused");
+    let f = StagedFixture::new("staged-plan");
+    let good = serde_json::to_value(f.plan("0.7.2")).unwrap();
+    assert!(br_fetch::ModelPlan::from_json(good.to_string().as_bytes()).is_ok());
+    let mut extra = good.clone();
+    extra["later"] = "field".into();
+    assert!(br_fetch::ModelPlan::from_json(extra.to_string().as_bytes()).is_ok(), "unknown fields are ignored");
+    let bad = |pointer: &str, value: serde_json::Value| {
+        let mut v = good.clone();
+        *v.pointer_mut(pointer).unwrap() = value.clone();
+        assert!(br_fetch::ModelPlan::from_json(v.to_string().as_bytes()).is_err(), "{pointer} = {value}");
+    };
+    bad("/format", 2.into());
+    bad("/repo", "../evil".into());
+    bad("/revision", "main".into());
+    for id in ["..", ".old", "a/b", "C:", "ready", "plan.json"] {
+        bad("/components/0/id", id.into());
+    }
+    for path in ["../x", "/x", "C:/x", "a\\b", "manifest.json"] {
+        bad("/components/0/files/0/path", path.into());
+    }
+    bad("/components/0/files/0/sha256", "xyz".into());
+    bad("/components/0/files", serde_json::json!([]));
+}

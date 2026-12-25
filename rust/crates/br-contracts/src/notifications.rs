@@ -23,6 +23,7 @@ pub enum Notification {
     Panic,
     DeveloperMode,
     SecurityUpdate,
+    ModelUpdate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +59,7 @@ pub const NOTIFICATIONS: &[NotificationDef] = &[
     n(Notification::Panic, "panic", "Panic shortcut", "What the panic shortcut did."),
     n(Notification::DeveloperMode, "developerMode", "Developer Mode", "Developer Mode was turned on or off."),
     n(Notification::SecurityUpdate, "securityUpdate", "Security update", "An update that replaces a withdrawn signing key is downloading on a metered connection."),
+    n(Notification::ModelUpdate, "modelUpdate", "New AI models", "An automatic update downloads new AI models. They replace the old ones."),
 ];
 
 impl Notification {
@@ -174,7 +176,8 @@ mod tests {
             | Notification::RecallGate
             | Notification::Panic
             | Notification::DeveloperMode
-            | Notification::SecurityUpdate => NOTIFICATIONS.iter().filter(|d| d.kind == n).count() == 1,
+            | Notification::SecurityUpdate
+            | Notification::ModelUpdate => NOTIFICATIONS.iter().filter(|d| d.kind == n).count() == 1,
         }
     }
 

@@ -714,5 +714,6 @@ pub fn to_ui_update_status(u: c::UpdateStatus) -> ui::UpdateStatus {
         latest_signed_by: u.latest_signed_by,
         waits_for_unmetered: u.waits_for_unmetered,
         metered_download: u.metered_download,
+        model_bytes: u.model_bytes.map(|b| b.min(i64::MAX as u64) as i64),
     }
 }
