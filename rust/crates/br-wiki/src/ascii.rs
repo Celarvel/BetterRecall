@@ -4,7 +4,7 @@
 //! The guide as plain ASCII text for the command line. The forms are listed in `docs/wiki-writing.md`.
 
 use crate::markdown::{Block, Inline};
-use crate::{WikiPage, groups, page, search, suggest, target};
+use crate::{WikiPage, WikiSearch, find, groups, page, suggest, target, typed};
 
 pub const DEFAULT_WIDTH: usize = 80;
 pub const COMMAND: &str = "betterrecall wiki";
@@ -263,8 +263,10 @@ pub fn page_text(page: &WikiPage, section: Option<usize>, width: usize) -> Strin
     if section.is_some() {
         more.push((format!("{COMMAND} {}", page.id), format!("The whole page: {}", page.title)));
     }
-    more.extend(page.related_pages().iter().map(|p| (format!("{COMMAND} {}", p.id), p.title.to_string())));
-    for (name, p) in [("Previous", page.previous()), ("Next", page.next())] {
+    let way = [("Previous", page.previous()), ("Next", page.next())];
+    let on_way = |id: &str| way.iter().any(|(_, p)| p.is_some_and(|p| p.id == id));
+    more.extend(page.related_pages().iter().filter(|p| !on_way(p.id)).map(|p| (format!("{COMMAND} {}", p.id), p.title.to_string())));
+    for (name, p) in way {
         more.extend(p.map(|p| (format!("{COMMAND} {}", p.id), format!("{name}: {}", p.title))));
     }
     out.extend([String::new(), heading(2, "See also")]);
@@ -274,12 +276,15 @@ pub fn page_text(page: &WikiPage, section: Option<usize>, width: usize) -> Strin
 
 pub fn search_text(query: &str, width: usize) -> Option<String> {
     let width = width.max(MIN_WIDTH);
-    let hits = search(query, HITS);
+    let WikiSearch { hits, all_words } = find(query);
     if hits.is_empty() {
         return None;
     }
-    let mut out = vec![heading(1, &format!("Search: {}", query.trim()))];
-    for hit in hits {
+    let mut out = vec![heading(1, &format!("Search: {}", typed(query)))];
+    if !all_words {
+        out.extend([String::new(), "No section has all these words. Closest:".to_string()]);
+    }
+    for hit in hits.into_iter().take(HITS) {
         let section = page(hit.page).map_or("", |p| p.sections[hit.section].anchor.as_str());
         out.extend([String::new(), ascii(&hit.title)]);
         out.extend(wrap(&ascii(&hit.text), width - 2).into_iter().map(|l| format!("  {l}")));
@@ -290,7 +295,7 @@ pub fn search_text(query: &str, width: usize) -> Option<String> {
 
 pub fn unknown_page_text(name: &str) -> String {
     let near = suggest(name, 3);
-    let mut out = vec![format!("The user guide has no page \"{}\".", ascii(name))];
+    let mut out = vec![format!("The user guide has no page \"{}\".", ascii(&typed(name)))];
     if !near.is_empty() {
         out.push("Did you mean:".to_string());
         out.extend(commands(&near.iter().map(|p| (format!("{COMMAND} {}", p.id), p.title.to_string())).collect::<Vec<_>>(), DEFAULT_WIDTH));
@@ -300,15 +305,19 @@ pub fn unknown_page_text(name: &str) -> String {
 }
 
 pub fn unknown_section_text(page: &WikiPage, name: &str) -> String {
-    let mut out = vec![format!("The page \"{}\" has no section \"{}\".", ascii(page.title), ascii(name))];
+    let near = page.sections_like(name);
+    let what = if near.is_empty() { "no section" } else { "more than one section like" };
+    let mut out = vec![format!("The page \"{}\" has {what} \"{}\".", ascii(page.title), ascii(&typed(name)))];
     let rows: Vec<(String, String)> = page
         .sections
         .iter()
-        .filter(|s| !s.anchor.is_empty())
+        .enumerate()
+        .filter(|(i, s)| if near.is_empty() { !s.anchor.is_empty() } else { near.contains(i) })
+        .map(|(_, s)| s)
         .map(|s| (format!("{COMMAND} {} {}", page.id, s.anchor), s.heading.clone()))
         .collect();
     if !rows.is_empty() {
-        out.push("Its sections:".to_string());
+        out.push(if near.is_empty() { "Its sections:" } else { "Did you mean:" }.to_string());
         out.extend(commands(&rows, DEFAULT_WIDTH));
     }
     joined(out)
@@ -362,12 +371,28 @@ mod tests {
     }
 
     #[test]
+    fn see_also_names_a_page_once_u7() {
+        let _why = br_testwhy::why!("U7 review 10: a related page that is also the next or previous one stood twice below See also");
+        for p in pages() {
+            let text = page_text(p, None, 120);
+            let (_, more) = text.split_once("--- See also ---\n").unwrap();
+            let mut seen: Vec<&str> = more.lines().filter_map(|l| l.trim_start().split("  ").next()).collect();
+            let all = seen.len();
+            seen.sort();
+            seen.dedup();
+            assert_eq!(all, seen.len(), "{more}");
+        }
+    }
+
+    #[test]
     fn wrong_names_get_commands_that_work_u7() {
         let _why = br_testwhy::why!("verified behavior: a wrong page or section of the guide answers with commands that exist (0.8.0 U7)");
         assert!(unknown_page_text("shorcuts").contains("betterrecall wiki shortcuts "));
         assert!(unknown_section_text(find_page("shortcuts").unwrap(), "x").contains("betterrecall wiki shortcuts the-panic-key"));
         assert!(search_text("panic", 80).unwrap().contains("betterrecall wiki shortcuts the-panic-key\n"));
         assert!(search_text("qqzzxx", 80).is_none());
+        assert!(search_text("panic qqzzxx", 80).unwrap().contains("No section has all these words."));
+        assert!(!unknown_page_text("a\u{1b}[2J").contains('\u{1b}'));
         assert!(contents_text(80).lines().all(|l| l.len() <= 80));
     }
 }

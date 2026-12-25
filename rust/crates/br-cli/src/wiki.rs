@@ -5,7 +5,7 @@
 
 use std::io::Write;
 
-use br_wiki::{ascii, find_page};
+use br_wiki::{ascii, find_page_and_section, typed};
 
 use crate::USAGE;
 
@@ -28,17 +28,17 @@ fn answer(args: &[String], width: usize) -> Result<String, String> {
             return Err(format!("{USAGE}\n"));
         }
         return ascii::search_text(&words, width)
-            .ok_or_else(|| format!("The user guide has nothing about \"{}\".\nAll pages: {}\n", ascii::ascii(words.trim()), ascii::COMMAND));
+            .ok_or_else(|| format!("The user guide has nothing about \"{}\".\nAll pages: {}\n", ascii::ascii(&typed(&words)), ascii::COMMAND));
     }
     if first.starts_with('-') {
         return Err(format!("{USAGE}\n"));
     }
-    if let Some(page) = find_page(&args.join(" ")) {
-        return Ok(ascii::page_text(page, None, width));
-    }
-    let Some(page) = find_page(first) else {
+    let Some((page, words)) = find_page_and_section(&args.join(" ")) else {
         return Err(ascii::unknown_page_text(&args.join(" ")));
     };
+    if words.is_empty() {
+        return Ok(ascii::page_text(page, None, width));
+    }
     match page.section(&words) {
         Some(section) => Ok(ascii::page_text(page, Some(section), width)),
         None => Err(ascii::unknown_section_text(page, &words)),

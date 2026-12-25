@@ -14,11 +14,13 @@ use crate::views::settings_schema::{self, SettingsRoute};
 
 pub use br_wiki::{WikiHit, WikiPage, page, page_of_nav, page_of_settings, target};
 
+const NAMED: u32 = 10_000;
+
 pub fn search(query: &str, max: usize) -> Vec<WikiHit> {
     if query.trim().is_empty() {
         return Vec::new();
     }
-    let mut hits = br_wiki::search(query, usize::MAX);
+    let br_wiki::WikiSearch { mut hits, all_words } = br_wiki::find(query);
     for hit in settings_schema::search_settings(&query.trim().to_lowercase(), settings_schema::SEARCH_MAX) {
         let found = match hit.route {
             SettingsRoute::Setting { key, .. } => br_wiki::page_of_key(key),
@@ -31,7 +33,7 @@ pub fn search(query: &str, max: usize) -> Vec<WikiHit> {
                 section: 0,
                 title: page.title.to_string(),
                 text: hit.label,
-                score: u32::from(hit.score),
+                score: u32::from(hit.score) + if all_words { 0 } else { NAMED },
             });
         }
     }

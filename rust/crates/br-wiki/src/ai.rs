@@ -5,16 +5,11 @@
 
 use std::fmt::Write;
 
-use crate::{WikiPage, WikiSection, find_page, groups, page, pages, search, sections, short_text, suggest};
+use crate::{WikiPage, WikiSearch, WikiSection, find, find_page, groups, page, pages, sections, short_text, suggest, typed};
 
 const MAX_HITS: usize = 8;
 const MAX_QUERY: usize = 200;
 const LONG_PAGE: usize = 6000;
-const COMMON: &[&str] = &[
-    "and", "are", "can", "did", "does", "for", "from", "get", "has", "have", "how", "into", "not", "the", "this", "that", "what", "when",
-    "where", "which", "who", "why", "will", "with", "you", "your", "betterrecall",
-];
-
 pub fn answer(page: Option<&str>, section: Option<&str>, query: Option<&str>) -> Result<String, String> {
     let given = |v: Option<&str>| v.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
     let (name, section, query) = (given(page), given(section), given(query));
@@ -62,9 +57,17 @@ fn page_text(page: &WikiPage, section: Option<&str>) -> Result<String, String> {
         None if long => (0, 1),
         None => (0, short.sections.len()),
         Some(name) => {
-            let at = short.section(name).ok_or_else(|| {
-                format!("Page {} has no section \"{}\". Sections: {}", page.id, cut(name), section_names(&short.sections))
-            })?;
+            let at = match short.sections_like(name)[..] {
+                [only] => only,
+                [] => {
+                    let all = section_names(&short.sections);
+                    return Err(format!("Page {} has no section \"{}\". Sections: {all}", page.id, typed(name)));
+                }
+                ref more => {
+                    let near: Vec<&str> = more.iter().map(|i| short.sections[*i].anchor.as_str()).collect();
+                    return Err(format!("Page {} has more than one section like \"{}\": {}", page.id, typed(name), near.join(", ")));
+                }
+            };
             (at, short.section_end(at))
         }
     };
@@ -104,31 +107,12 @@ fn hits(query: &str, only: Option<&WikiPage>) -> Result<String, String> {
     if let Some(line) = setting(&query) {
         return Ok(line);
     }
-    let wanted = |id: &str| only.is_none_or(|p| p.id == id);
-    let mut found = search(&query, usize::MAX);
-    found.retain(|h| wanted(h.page));
-    let some_words = found.is_empty();
-    if some_words {
-        let mut words: Vec<String> = query.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()).filter(|w| w.chars().count() > 2 && !COMMON.contains(&w.as_str())).collect();
-        words.sort();
-        words.dedup();
-        for word in words {
-            let with_word: Vec<_> = search(&word, usize::MAX).into_iter().filter(|h| wanted(h.page)).collect();
-            let rare = 1000 / with_word.len().max(1) as u32;
-            for mut hit in with_word {
-                hit.score += rare;
-                match found.iter_mut().find(|f| f.page == hit.page && f.section == hit.section) {
-                    Some(f) => f.score += hit.score,
-                    None => found.push(hit),
-                }
-            }
-        }
-        found.sort_by_key(|h| std::cmp::Reverse(h.score));
-    }
+    let WikiSearch { hits: mut found, all_words } = find(&query);
+    found.retain(|h| only.is_none_or(|p| p.id == h.page));
     if found.is_empty() {
-        return Err(format!("The guide has nothing about \"{}\". Without arguments you get the list of pages.", cut(&query)));
+        return Err(format!("The guide has nothing about \"{}\". Without arguments you get the list of pages.", typed(&query)));
     }
-    let mut out = String::from(if some_words { "No section has all words. Closest:\n" } else { "" });
+    let mut out = String::from(if all_words { "" } else { "No section has all words. Closest:\n" });
     for hit in found.iter().take(MAX_HITS) {
         let Some(page) = page(hit.page) else {
             continue;
@@ -154,15 +138,11 @@ fn setting(key: &str) -> Option<String> {
 }
 
 fn unknown_page(name: &str) -> String {
-    let near: Vec<&str> = suggest(&cut(name), 5).iter().map(|p| p.id).collect();
+    let near: Vec<&str> = suggest(&typed(name), 5).iter().map(|p| p.id).collect();
     if near.is_empty() {
-        return format!("No page \"{}\". Without arguments you get the list of pages.", cut(name));
+        return format!("No page \"{}\". Without arguments you get the list of pages.", typed(name));
     }
-    format!("No page \"{}\". Closest: {}", cut(name), near.join(", "))
-}
-
-fn cut(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control()).take(80).collect()
+    format!("No page \"{}\". Closest: {}", typed(name), near.join(", "))
 }
 
 #[cfg(test)]
@@ -186,6 +166,8 @@ mod tests {
             }
             for key in &p.keys {
                 assert!(answer(None, None, Some(key)).unwrap().contains(&format!("page={}", p.id)), "{key}");
+                let line = answer(None, None, Some(key)).unwrap().to_lowercase();
+                assert!(line.contains(&format!("`{}`", key.to_lowercase())) && line.contains("default"), "{key}: {line}");
             }
         }
     }
@@ -195,6 +177,7 @@ mod tests {
         let _why = br_testwhy::why!("verified behavior: a wrong page or section names what there is, a query with extra words still finds pages, and one without hits says so (0.8.0 U7)");
         assert!(answer(Some("shorcuts"), None, None).unwrap_err().contains("shortcuts"));
         assert!(answer(Some("storage"), Some("nope"), None).unwrap_err().contains("by-age, by-size"));
+        assert!(answer(Some("storage"), Some("by"), None).unwrap_err().contains("more than one"));
         assert!(answer(None, Some("by-age"), None).is_err());
         assert!(answer(None, None, Some("why is my replay black?")).unwrap().contains("page=replays"));
         assert!(answer(None, None, Some("zzzqq")).is_err());

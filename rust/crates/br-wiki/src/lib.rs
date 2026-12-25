@@ -151,6 +151,15 @@ pub fn find_page(name: &str) -> Option<&'static WikiPage> {
     page(&id).or_else(|| pages().iter().find(|p| anchor(p.title) == id))
 }
 
+pub fn find_page_and_section(words: &str) -> Option<(&'static WikiPage, String)> {
+    let words: Vec<&str> = words.split_whitespace().collect();
+    (1..=words.len()).rev().find_map(|n| Some((find_page(&words[..n].join(" "))?, words[n..].join(" "))))
+}
+
+pub fn typed(name: &str) -> String {
+    name.trim().chars().filter(|c| !c.is_control()).take(80).collect()
+}
+
 pub fn suggest(name: &str, max: usize) -> Vec<&'static WikiPage> {
     let name = anchor(name.trim());
     let near = name.chars().count().div_ceil(2).min(3);
@@ -193,12 +202,28 @@ fn distance(a: &str, b: &str) -> usize {
 
 impl WikiPage {
     pub fn section(&self, name: &str) -> Option<usize> {
+        match self.sections_like(name)[..] {
+            [only] => Some(only),
+            _ => None,
+        }
+    }
+
+    pub fn sections_like(&self, name: &str) -> Vec<usize> {
         let name = anchor(name.trim().trim_start_matches('#').trim());
         if name.is_empty() {
-            return None;
+            return Vec::new();
         }
-        let at = |f: &dyn Fn(&str) -> bool| self.sections.iter().position(|s| !s.anchor.is_empty() && f(&s.anchor));
-        at(&|a| a == name).or_else(|| at(&|a| a.starts_with(&name))).or_else(|| at(&|a| a.contains(&name)))
+        let like = |f: &dyn Fn(&str) -> bool| -> Vec<usize> {
+            (0..self.sections.len()).filter(|i| !self.sections[*i].anchor.is_empty() && f(&self.sections[*i].anchor)).collect()
+        };
+        let mut found = like(&|a| a == name);
+        if found.is_empty() {
+            found = like(&|a| a.starts_with(&name));
+        }
+        if found.is_empty() {
+            found = like(&|a| a.contains(&name));
+        }
+        found
     }
 
     pub fn section_end(&self, section: usize) -> usize {
@@ -312,7 +337,7 @@ fn snippet(body: &str, word: &str) -> String {
     const LENGTH: usize = 160;
     let text: Vec<char> = markdown::plain(&markdown::blocks(body)).chars().collect();
     let lower: String = text.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
-    let at = lower.find(word).map_or(0, |b| lower[..b].chars().count());
+    let at = word_starts(&lower, word).next().map_or(0, |b| lower[..b].chars().count());
     let mut from = at.saturating_sub(BEFORE);
     while from > 0 && text[from - 1] != ' ' {
         from -= 1;
@@ -332,45 +357,88 @@ fn snippet(body: &str, word: &str) -> String {
     out
 }
 
-pub fn search(query: &str, max: usize) -> Vec<WikiHit> {
-    let query = query.trim().to_lowercase();
-    let words: Vec<&str> = query.split_whitespace().collect();
-    if words.is_empty() {
-        return Vec::new();
+const FILLERS: &[&str] = &[
+    "a", "am", "an", "and", "any", "are", "as", "at", "be", "betterrecall", "but", "by", "can", "cannot", "could", "did", "do", "does", "doesn",
+    "don", "for", "from", "get", "go", "had", "has", "have", "how", "i", "if", "in", "into", "is", "isn", "it", "its", "just", "let", "long", "m", "make",
+    "many", "much",
+    "me", "mine", "my", "of", "on", "or", "our", "please", "s", "should", "so", "t", "that", "the", "their", "them", "then", "there", "these",
+    "they", "this", "those", "to", "too", "ve", "want", "was", "we", "were", "what", "when", "where", "which", "who", "why", "will", "with",
+    "work", "would", "you", "your",
+];
+const NEAR_HITS: usize = 20;
+
+#[derive(Debug, Clone, Default)]
+pub struct WikiSearch {
+    pub hits: Vec<WikiHit>,
+    pub all_words: bool,
+}
+
+fn query_words(query: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    for word in query.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
+        let stem = word.strip_suffix('s').filter(|w| w.chars().count() > 3 && !w.ends_with('s')).unwrap_or(word);
+        if !words.iter().any(|w| w == stem) {
+            words.push(stem.to_string());
+        }
     }
-    let mut hits: Vec<WikiHit> = Vec::new();
+    let real: Vec<String> = words.iter().filter(|w| !FILLERS.contains(&w.as_str())).cloned().collect();
+    if real.is_empty() { words } else { real }
+}
+
+fn word_starts<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
+    text.match_indices(word)
+        .map(|(at, _)| at)
+        .filter(move |at| !text[..*at].chars().next_back().is_some_and(char::is_alphanumeric))
+}
+
+pub fn find(query: &str) -> WikiSearch {
+    let query = query.trim().to_lowercase();
+    let words = query_words(&query);
+    if words.is_empty() {
+        return WikiSearch::default();
+    }
+    let several = words.len() > 1;
+    let mut found: Vec<(Vec<u32>, WikiHit)> = Vec::new();
     for page in pages() {
         let title = page.title.to_lowercase();
         let summary = page.summary.to_lowercase();
         let key = page.keys.iter().any(|k| k.to_lowercase() == query);
         for (i, section) in page.sections.iter().enumerate() {
             let heading = section.heading.to_lowercase();
-            let mut score = 0;
-            for word in &words {
-                let mut found = section.folded.matches(word).take(3).count() as u32;
-                if heading.contains(word) {
-                    found += 12;
-                }
-                if i == 0 && title.contains(word) {
-                    found += 30;
-                }
-                if i == 0 && summary.contains(word) {
-                    found += 8;
-                }
-                if found == 0 {
-                    score = 0;
-                    break;
-                }
-                score += found;
+            let has = |text: &str, word: &str| word_starts(text, word).next().is_some();
+            let scores: Vec<u32> = words
+                .iter()
+                .map(|word| {
+                    let mut score = word_starts(&section.folded, word).take(3).count() as u32;
+                    if has(&heading, word) {
+                        score += 12;
+                    }
+                    if i == 0 && has(&title, word) {
+                        score += 30;
+                    }
+                    if i == 0 && has(&summary, word) {
+                        score += 8;
+                    }
+                    score
+                })
+                .collect();
+            let mut score = scores.iter().sum::<u32>();
+            if i == 0 && key {
+                score += 1000;
             }
-            if words.len() > 1 && section.folded.contains(&query) {
+            if score == 0 {
+                continue;
+            }
+            if several && words.iter().all(|w| has(&heading, w)) {
+                score += 30;
+            }
+            if several && section.folded.contains(&query) {
                 score += 20;
             }
-            if i == 0 && key {
-                score += 40;
-            }
-            if score > 0 {
-                hits.push(WikiHit {
+            let shown = words.iter().find(|w| has(&section.folded, w)).unwrap_or(&words[0]);
+            found.push((
+                scores,
+                WikiHit {
                     page: page.id,
                     section: i,
                     title: if section.heading.is_empty() {
@@ -381,14 +449,34 @@ pub fn search(query: &str, max: usize) -> Vec<WikiHit> {
                     text: if section.body.is_empty() {
                         page.summary.to_string()
                     } else {
-                        snippet(&section.body, words[0])
+                        snippet(&section.body, shown)
                     },
                     score,
-                });
-            }
+                },
+            ));
         }
     }
-    hits.sort_by_key(|h| std::cmp::Reverse(h.score));
+    let all = |(scores, hit): &(Vec<u32>, WikiHit)| hit.score >= 1000 || scores.iter().all(|s| *s > 0);
+    let all_words = found.iter().any(all);
+    if all_words {
+        found.retain(all);
+    } else {
+        let rare: Vec<u32> = (0..words.len())
+            .map(|w| 1000 / found.iter().filter(|(scores, _)| scores[w] > 0).count().max(1) as u32)
+            .collect();
+        for (scores, hit) in &mut found {
+            hit.score += scores.iter().zip(&rare).filter(|(s, _)| **s > 0).map(|(_, r)| r).sum::<u32>();
+        }
+    }
+    found.sort_by_key(|(_, h)| std::cmp::Reverse(h.score));
+    if !all_words {
+        found.truncate(NEAR_HITS);
+    }
+    WikiSearch { hits: found.into_iter().map(|(_, h)| h).collect(), all_words }
+}
+
+pub fn search(query: &str, max: usize) -> Vec<WikiHit> {
+    let mut hits = find(query).hits;
     hits.truncate(max);
     hits
 }
@@ -462,6 +550,30 @@ mod tests {
         assert_eq!(page.section("panic"), page.section("the-panic-key"));
         assert!(page.section("panic").is_some() && page.section("nothing like it").is_none());
         assert_eq!(pages().len(), groups().iter().map(|g| g.pages.len()).sum::<usize>());
+    }
+
+    #[test]
+    fn questions_find_their_page_u7() {
+        let _why = br_testwhy::why!("U7 review 3: \"how do i delete everything\" found only the recovery page and \"forgot my password\" nothing, because every word had to be there and matched inside words; filler words go first, words match at their start, the closest places come when no section has all");
+        let first = |q: &str| find(q).hits.first().map(|h| (h.page, page(h.page).unwrap().sections[h.section].anchor.as_str()));
+        assert_eq!(Some(("delete", "delete-everything")), first("how do i delete everything"));
+        assert_eq!("recovery", first("forgot my password").unwrap().0);
+        assert!(find("forgot my password").all_words);
+        let near = find("panic zzzqq");
+        assert!(!near.all_words && near.hits.len() <= NEAR_HITS && near.hits.iter().any(|h| h.page == "shortcuts"));
+        assert!(find("assword").hits.is_empty(), "not inside a word");
+        assert_eq!("storage", find("retention.days").hits[0].page);
+        assert!(find("?!").hits.is_empty());
+    }
+
+    #[test]
+    fn a_name_with_several_sections_opens_none_u7() {
+        let _why = br_testwhy::why!("U7 review 10: a part of a name that fits several sections opened the first one without a word, and a page title followed by a section was refused");
+        let page = page("storage").unwrap();
+        assert_eq!((2, None), (page.sections_like("by").len(), page.section("by")));
+        assert!(page.section("by size").is_some());
+        assert_eq!(Some(("shortcuts", "panic".to_string())), find_page_and_section("Keyboard shortcuts panic").map(|(p, s)| (p.id, s)));
+        assert_eq!("ab[2J", typed(" a\u{7}b\u{1b}[2J"));
     }
 
     #[test]
