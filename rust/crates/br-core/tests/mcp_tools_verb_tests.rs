@@ -70,7 +70,7 @@ fn resume_capture_after_the_panic_key_is_an_error() {
 
 #[test]
 fn the_guide_is_read_while_locked_and_logged_u7() {
-    let _why = br_testwhy::why!("verified behavior: the MCP tool wiki answers while the history is locked and without a question, writes an audit row, and stops with its switch (0.8.0 U7)");
+    let _why = br_testwhy::why!("verified behavior: the MCP tool wiki answers while the history is locked and without a question, writes one audit row a minute for all its calls, and stops with its switch (0.8.0 U7)");
     let f = PortFixture::new();
     let mut mcp = PortFixture::mcp();
     f.set_settings(json!({"ipc": {"workWhileLocked": false}}));
@@ -87,7 +87,12 @@ fn the_guide_is_read_while_locked_and_logged_u7() {
     assert!(!ok && err.unwrap().contains("storage"));
     let (ok, _, err) = f.call(&mut mcp, r#"tool {"name":"wiki","args":{"page":5}}"#);
     assert!(!ok && err.unwrap() == "page must be text.");
-    assert_eq!(3, f.store.read_audit(20).unwrap().iter().filter(|a| a.verb.starts_with("mcp wiki")).count());
+    for _ in 0..40 {
+        assert!(f.call(&mut mcp, r#"tool {"name":"wiki","args":{}}"#).0);
+    }
+    let rows: Vec<_> = f.store.read_audit(500).unwrap().into_iter().filter(|a| a.verb.starts_with("mcp wiki")).collect();
+    assert_eq!(1, rows.len(), "U7 review 1: calls of the guide pushed real reads out of the list");
+    assert!(rows[0].verb.starts_with("mcp wiki ("), "{:?}", rows[0]);
 
     f.set_settings(json!({"mcp": {"tools": {"wiki": false}}}));
     let (ok, _, err) = f.call(&mut mcp, r#"tool {"name":"wiki","args":{}}"#);

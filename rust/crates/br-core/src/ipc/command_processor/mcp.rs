@@ -431,7 +431,11 @@ impl CommandProcessor {
                 let res = word("page")
                     .and_then(|page| Ok((page, word("section")?, word("query")?)))
                     .and_then(|(page, section, query)| br_wiki::ai::answer(page, section, query));
-                self.audit(s, &format!("mcp wiki ({label})"), i32::from(res.is_ok()), "");
+                // PRIVACY: the guide holds nothing of the user, so its calls are merged into one row a minute and don't push real reads out of the list.
+                let merged = self.connect_audit.admit(&format!("{}|mcp wiki|{}", s.pipe_label(), s.image), self.monotonic_now());
+                if merged > 0 {
+                    self.audit(s, &format!("mcp wiki ({label})"), merged, "");
+                }
                 res.map(|text| json!({ "text": text }))
             }
             "gate_docs" => Ok(json!({ "docs": GATE_DOCS })),
