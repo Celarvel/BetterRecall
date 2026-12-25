@@ -15,7 +15,7 @@ Updates and automatic model downloads wait until you have agreed and finished th
 
 ## The guide
 
-The guide shows the most important choices: language and look, capture, instant replay, what is blacked out, how the history opens, sound, AI and updates. You can skip it. Every choice is also in the settings.
+The guide shows the most important choices: language and look, capture, instant replay, what is blacked out, how the history opens, sound, AI and updates. The last page has links to the test of your PC, to backups and to this guide. You can skip it. Every choice is also in the settings.
 
 One page asks for an unlock password when Windows Hello is not set up. Don't skip it on a PC that others use: until a password is set, anyone who uses your Windows account can set one and open your history.
 

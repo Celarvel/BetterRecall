@@ -14,7 +14,7 @@ use br_contracts::backup::{
 use br_core::backup::restore::UNREADABLE;
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    PathPromptOptions, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    PathPromptOptions, Render, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState};
@@ -941,13 +941,12 @@ impl Render for BackupView {
                 )
                 .into_any_element(),
         );
-        div()
+        crate::fluent::controls::page_scroll("backup-scroll", div()
             .id("backup-scroll")
             .size_full()
             .min_w_0()
             .min_h_0()
-            .overflow_y_scroll()
-            .child(page_column().children(cards))
+            .child(page_column().children(cards)))
     }
 }
 

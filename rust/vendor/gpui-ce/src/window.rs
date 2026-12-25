@@ -1762,6 +1762,7 @@ pub struct Window {
     pub(crate) refreshing: bool,
     pub(crate) activation_observers: SubscriberSet<(), AnyObserver>,
     pub(crate) focus: Option<FocusId>,
+    pub(crate) focused_bounds: Option<Bounds<Pixels>>,
     focus_enabled: bool,
     /// Incremented every time focus moves. Used to invalidate a
     /// pending keyboard activation state when focus changes.
@@ -2742,6 +2743,7 @@ impl Window {
             refreshing: false,
             activation_observers: SubscriberSet::new(),
             focus: None,
+            focused_bounds: None,
             focus_enabled: true,
             focus_generation: 0,
             pending_input: None,
@@ -7061,6 +7063,14 @@ impl Window {
             self.next_frame.focus = Some(focus_handle.id);
         }
         self.next_frame.dispatch_tree.set_focus_id(focus_handle.id);
+    }
+
+    /// Takes the bounds of the focused element, if one was prepainted since the last call.
+    ///
+    /// A scroll container calls it before and after it prepaints its content, and learns where the focused element
+    /// inside it is.
+    pub fn take_focused_bounds(&mut self) -> Option<Bounds<Pixels>> {
+        self.focused_bounds.take()
     }
 
     /// Sets the view that the current element belongs to, for view caching.
