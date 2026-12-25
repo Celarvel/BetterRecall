@@ -341,25 +341,34 @@ struct Waiting {
     key: String,
     line: String,
     call: ToolCall,
+    number: u64,
 }
 
-// PRIVACY: reads run beside each other, up to READS_AT_ONCE; every other call has one lane and keeps the order in which it came.
+// PRIVACY: reads run beside each other, up to READS_AT_ONCE; every other call has one lane and keeps the order in which it came. A read never overtakes a change sent before it that decides what may be read, like lock, a pause, a setting or a rule that deletes.
 struct Lanes {
     run: CallBeside,
     tx: Sender<Msg>,
     reads: VecDeque<Waiting>,
     ordered: VecDeque<Waiting>,
     reads_running: usize,
-    ordered_running: bool,
+    ordered_running: Option<Order>,
+    arrived: u64,
+}
+
+struct Order {
+    number: u64,
+    holds_reads: bool,
 }
 
 impl Lanes {
-    fn add(&mut self, w: Waiting) {
+    fn add(&mut self, key: String, line: String, call: ToolCall) {
+        self.arrived += 1;
+        let w = Waiting { key, line, call, number: self.arrived };
         if w.call.runs_beside_others() { self.reads.push_back(w) } else { self.ordered.push_back(w) }
     }
 
     fn running(&self) -> bool {
-        self.reads_running > 0 || self.ordered_running
+        self.reads_running > 0 || self.ordered_running.is_some()
     }
 
     fn idle(&self) -> bool {
@@ -367,10 +376,13 @@ impl Lanes {
     }
 
     fn next(&mut self) -> Option<Waiting> {
-        if !self.ordered_running && let Some(w) = self.ordered.pop_front() {
+        if self.ordered_running.is_none() && let Some(w) = self.ordered.pop_front() {
             return Some(w);
         }
-        if self.reads_running < READS_AT_ONCE { self.reads.pop_front() } else { None }
+        let read = self.reads.front()?.number;
+        let held = self.ordered_running.as_ref().is_some_and(|o| o.holds_reads && o.number < read)
+            || self.ordered.iter().any(|w| w.call.holds_reads() && w.number < read);
+        if self.reads_running < READS_AT_ONCE && !held { self.reads.pop_front() } else { None }
     }
 
     fn start(&mut self, calls: &CallState, busy: &AtomicUsize) {
@@ -379,10 +391,14 @@ impl Lanes {
                 continue;
             }
             let beside = w.call.runs_beside_others();
-            if beside { self.reads_running += 1 } else { self.ordered_running = true }
+            if beside {
+                self.reads_running += 1;
+            } else {
+                self.ordered_running = Some(Order { number: w.number, holds_reads: w.call.holds_reads() });
+            }
             busy.fetch_add(1, Ordering::AcqRel);
             let (run, tx) = (Arc::clone(&self.run), self.tx.clone());
-            let Waiting { key, line, call } = w;
+            let Waiting { key, line, call, .. } = w;
             thread::spawn(move || {
                 let done = catch_unwind(AssertUnwindSafe(|| {
                     let answer = run(&key, call.request());
@@ -399,7 +415,7 @@ impl Lanes {
     }
 
     fn done(&mut self, beside: bool) {
-        if beside { self.reads_running -= 1 } else { self.ordered_running = false }
+        if beside { self.reads_running -= 1 } else { self.ordered_running = None }
     }
 }
 
@@ -441,7 +457,8 @@ impl McpHost {
             reads: VecDeque::new(),
             ordered: VecDeque::new(),
             reads_running: 0,
-            ordered_running: false,
+            ordered_running: None,
+            arrived: 0,
         });
         let busy = Arc::new(AtomicUsize::new(0));
         let busy_in = Arc::clone(&busy);
@@ -536,7 +553,7 @@ impl McpHost {
                         && let Some((key, _)) = message_id(line.as_bytes(), true)
                         && let Ok(Step::Call(call)) = catch_unwind(AssertUnwindSafe(|| server.step(line)))
                     {
-                        l.add(Waiting { key, line: line.to_string(), call });
+                        l.add(key, line.to_string(), call);
                         continue;
                     }
                     if !calls.begin(line, true) {

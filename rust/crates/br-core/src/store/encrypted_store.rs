@@ -62,6 +62,8 @@ pub struct SetAsideRow {
     pub at: (i64, i64),
 }
 
+use br_contracts::ocr_models::{HELD_OCR_REV, UNREAD_OCR_REV};
+
 pub(crate) const NO_TEXT: &str = "(kind = 0 AND coalesce(text, '') = '')";
 
 type JobRow = (i64, String, i32, Option<String>, Option<String>, bool, bool, bool);
@@ -191,6 +193,7 @@ pub struct EncryptedStore {
     listeners: Mutex<Vec<(u64, PurgeListener)>>,
     next_listener_id: AtomicU64,
     pub(crate) months_set_aside: Mutex<Vec<String>>,
+    pub(crate) aside_told: Mutex<HashSet<PathBuf>>,
     last_timings: Mutex<Option<String>>,
     last_vector_timings: Mutex<Option<String>>,
     boot_instant: Instant,
@@ -300,6 +303,7 @@ impl EncryptedStore {
             listeners: Mutex::new(Vec::new()),
             next_listener_id: AtomicU64::new(1),
             months_set_aside: Mutex::new(Vec::new()),
+            aside_told: Mutex::new(HashSet::new()),
             last_timings: Mutex::new(None),
             last_vector_timings: Mutex::new(None),
             boot_instant,
@@ -1019,10 +1023,13 @@ impl EncryptedStore {
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
         Ok(r.query_scalar_i64(
-            "SELECT count(*) FROM vecidx v INDEXED BY ix_vecidx_space CROSS JOIN captures c ON c.rid = v.rid
+            &format!(
+                "SELECT count(*) FROM vecidx v INDEXED BY ix_vecidx_space CROSS JOIN captures c ON c.rid = v.rid
              WHERE v.space IN (SELECT id FROM vecspaces WHERE model_id <> $m OR revision <> $r)
                AND +c.state = 1
-               AND ((c.kind IN (0, 2) AND c.has_keyframe = 1) OR (c.kind = 1 AND c.text IS NOT NULL AND c.text <> ''))",
+               AND ((c.kind IN (0, 2) AND c.has_keyframe = 1) OR (c.kind = 1 AND c.text IS NOT NULL AND c.text <> '')){}",
+                self.not_aside_sql(r, "c.")?
+            ),
             &[
                 ("$m", Value::Text(&info.model_id)),
                 ("$r", Value::Text(&info.revision)),
@@ -1086,7 +1093,7 @@ impl EncryptedStore {
     pub fn count_stale_ocr(&self, cur: &str) -> Result<i64, StoreError> {
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
-        Self::count_stale_ocr_rows(r, cur)
+        Self::count_stale_ocr_rows(r, cur, &self.not_aside_sql(r, "")?)
     }
 
     pub fn stale_ocr_batch(&self, cur: &str, limit: usize) -> Result<Vec<StaleOcrRow>, StoreError> {
@@ -1095,7 +1102,7 @@ impl EncryptedStore {
         }
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
-        Self::stale_ocr_rows(r, cur, limit)
+        Self::stale_ocr_rows(r, cur, limit, &self.not_aside_sql(r, "")?)
     }
 
     // PRIVACY: a job handed out before the picture or text changed ends without a result; the row stays queued for the new content.
@@ -1240,7 +1247,11 @@ impl EncryptedStore {
         let w = st.w()?;
         let tx = Self::begin_write(w)?;
         w.execute(
-            "UPDATE captures SET ocr_rev=$rev WHERE rid=$rid AND id=$id",
+            &format!(
+                "UPDATE captures SET ocr_rev=CASE WHEN ocr_rev LIKE '{HELD_OCR_REV}%' AND $rev LIKE '{UNREAD_OCR_REV}/%'
+                   THEN '{HELD_OCR_REV}' || substr($rev, length('{UNREAD_OCR_REV}') + 1) ELSE $rev END
+                 WHERE rid=$rid AND id=$id"
+            ),
             &[
                 ("$rev", Value::Text(ocr_rev)),
                 ("$rid", Value::Int64(rid)),
@@ -1297,15 +1308,19 @@ impl EncryptedStore {
                 st.inflight.iter().filter(|&(_, &at)| at > now).map(|(&rid, _)| rid).collect(),
             )
         };
-        if skip.is_empty() && bad.is_empty() {
-            return self.pending_embedding_count();
-        }
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        let not_aside = self.not_aside_sql(r, "c.")?;
+        if skip.is_empty() && bad.is_empty() && not_aside.is_empty() {
+            drop(rl);
+            return self.pending_embedding_count();
+        }
         Ok(r.query_scalar_i64(
-            "SELECT count(*) FROM jobs j JOIN captures c ON c.rid = j.rid
+            &format!(
+                "SELECT count(*) FROM jobs j JOIN captures c ON c.rid = j.rid
              WHERE (c.kf_month IS NULL OR c.kf_month NOT IN (SELECT value FROM json_each($skip)))
-               AND j.rid NOT IN (SELECT value FROM json_each($bad))",
+               AND j.rid NOT IN (SELECT value FROM json_each($bad)){not_aside}"
+            ),
             &[
                 ("$skip", Value::Text(&serde_json::to_string(&skip)?)),
                 ("$bad", Value::Text(&serde_json::to_string(&bad)?)),
@@ -1700,8 +1715,10 @@ impl EncryptedStore {
             .collect();
         let mut seen = HashSet::new();
         let mut jobs = Vec::new();
+        // PRIVACY: a job whose image is in a file set aside waits for the file. Ended here, the capture would be marked as one without an image, and the file would be deleted with it.
+        let not_aside = self.not_aside_sql(st.w()?, "c.")?;
         while let Some(month) =
-            self.take_readable(&mut st, max, new_only, lease_now, &skip, &mut seen, &mut jobs)?
+            self.take_readable(&mut st, max, new_only, lease_now, &skip, &not_aside, &mut seen, &mut jobs)?
         {
             skip.push(month);
         }
@@ -1716,6 +1733,7 @@ impl EncryptedStore {
         new_only: bool,
         lease_now: i64,
         skip: &[String],
+        not_aside: &str,
         seen: &mut HashSet<i64>,
         jobs: &mut Vec<PendingJob>,
     ) -> Result<Option<String>, StoreError> {
@@ -1723,13 +1741,13 @@ impl EncryptedStore {
         let mut last_bad: Option<String> = None;
         let limit = (max + st.inflight.len()) as i64;
         let mut rows: Vec<JobRow> = Vec::new();
-        Self::read_job_rows(st.w()?, TAKE_PENDING_SQL, limit, skip, &mut rows)?;
+        Self::read_job_rows(st.w()?, &TAKE_PENDING_SQL.replace(" ORDER BY", &format!("{not_aside} ORDER BY")), limit, skip, &mut rows)?;
         let usable = rows
             .iter()
             .filter(|r| !self.is_leased(st, r.0, lease_now))
             .count();
         if usable < max && !new_only {
-            Self::read_job_rows(st.w()?, TAKE_BACKLOG_SQL, limit, skip, &mut rows)?;
+            Self::read_job_rows(st.w()?, &TAKE_BACKLOG_SQL.replace(" ORDER BY", &format!("{not_aside} ORDER BY")), limit, skip, &mut rows)?;
         }
 
         for (rid, id, kind, text, month, has_kf, fresh, near_dup) in rows {
@@ -3321,12 +3339,34 @@ impl EncryptedStore {
     }
 
     pub fn get_keyframe(&self, id: &str) -> Result<Option<ThumbData>, StoreError> {
+        self.keyframe(id, false)
+    }
+
+    // PRIVACY: for text recognition only: it also gives a picture that nobody may see before it is read and redacted. An image in a file set aside is an error that passes, never "no image".
+    pub fn get_keyframe_to_read(&self, id: &str) -> Result<Option<ThumbData>, StoreError> {
+        let found = self.keyframe(id, true)?;
+        if found.is_none() {
+            let rl = self.rl.lock().expect("rl");
+            let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+            let not_aside = self.not_aside_sql(r, "")?;
+            let there = r.query_scalar_i64(&format!("SELECT count(*) FROM captures WHERE id=$id{not_aside}"), &[("$id", Value::Text(id))])?;
+            let known = r.query_scalar_i64("SELECT count(*) FROM captures WHERE id=$id", &[("$id", Value::Text(id))])?;
+            if there != known {
+                return Err(StoreError::ImagesUnreadable);
+            }
+        }
+        Ok(found)
+    }
+
+    fn keyframe(&self, id: &str, to_read: bool) -> Result<Option<ThumbData>, StoreError> {
         let (rid, month) = {
             let rl = self.rl.lock().expect("rl");
             let r = rl.as_ref().ok_or(StoreError::Disposed)?;
-            let mut stmt = r.prepare(
-                "SELECT rid, kf_month FROM captures WHERE id=$id AND state=1 AND has_keyframe=1 AND kf_month IS NOT NULL",
-            )?;
+            let mut stmt = r.prepare(&format!(
+                "SELECT rid, kf_month FROM captures WHERE id=$id AND state=1 AND has_keyframe=1 AND kf_month IS NOT NULL
+                   AND ({} OR coalesce(ocr_rev, '') NOT LIKE '{HELD_OCR_REV}%')",
+                i32::from(to_read)
+            ))?;
             stmt.bind_named("$id", Value::Text(id))?;
             if !stmt.step()? {
                 return Ok(None);
@@ -4274,7 +4314,7 @@ impl EncryptedStore {
             keep_first(&mut failed, self.drop_finished_set_aside(st));
             Ok(())
         })?;
-        match self.bring_months_back(cancel, &settings.storage) {
+        match self.bring_months_back(cancel, settings) {
             Err(e) if stops_maintenance(&e) => return Err(e),
             r => keep_first(&mut failed, r),
         }

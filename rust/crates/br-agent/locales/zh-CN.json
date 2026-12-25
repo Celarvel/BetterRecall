@@ -43,6 +43,7 @@
  "BetterRecall privacy changed": "BetterRecall 隐私设置已更改",
  "BetterRecall privacy record changed": "BetterRecall 隐私记录已更改",
  "BetterRecall privacy restored": "BetterRecall 隐私设置已恢复",
+ "BetterRecall starts as soon as its previous process has ended. Until then nothing is recorded. If this takes long, restart the PC.": "上一个进程结束后，BetterRecall 会立即启动。在此之前不会记录任何内容。如果等待时间过长，请重启电脑。",
  "BetterRecall stopped asking for 10 minutes": "BetterRecall 已停止询问 10 分钟",
  "BetterRecall tries again within the hour and at the next start.": "BetterRecall 会在一小时内及下次启动时重试。",
  "BetterRecall {0} ({1} MB) is downloading on a metered connection, because the key that signed the installed version has been withdrawn.": "由于为已安装版本签名的密钥已被吊销，BetterRecall {0}（{1} MB）正在通过按流量计费的连接下载。",

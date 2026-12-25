@@ -52,6 +52,7 @@ pub struct ToolCall {
     search_page: Option<SearchPage>,
     request: String,
     beside: bool,
+    holds_reads: bool,
 }
 
 #[derive(Debug)]
@@ -550,6 +551,7 @@ where
             search_page,
             request,
             beside: runs_beside_others(name),
+            holds_reads: tool_changes_something(name) && !matches!(name, "gate_set" | "gate_delete"),
         })
     }
 }
@@ -561,6 +563,10 @@ impl ToolCall {
 
     pub fn runs_beside_others(&self) -> bool {
         self.beside
+    }
+
+    pub fn holds_reads(&self) -> bool {
+        self.holds_reads
     }
 
     pub fn reply(self, answer: &PipeAnswer) -> String {

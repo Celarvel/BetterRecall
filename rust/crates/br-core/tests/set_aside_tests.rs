@@ -29,6 +29,7 @@ fn month() -> Month {
     for i in 0..40 {
         let mut c = screen(now + Duration::milliseconds(i), "a.exe", "A", true);
         c.image = vec![i as u8 + 1; 3000];
+        (c.text, c.ocr_rev) = (Some("words".to_string()), Some("cur".to_string()));
         let id = t.store().add_screen_capture(&c).unwrap();
         t.store().settle_without_vector(&id).unwrap();
         if i == 0 {
@@ -333,6 +334,118 @@ fn a_month_file_that_opens_again_gives_its_images_back_st5() {
         assert_eq!(41, m.t.store().keyframe_count_for_test().unwrap(), "40 are back, one is new, the deleted one stays deleted");
     }
     assert_eq!(41, m.t.store().stats().unwrap().rows);
+}
+
+impl Month {
+    fn aside_file(&self) -> PathBuf {
+        fs::read_dir(self.file.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.to_string_lossy().contains(".unreadable-") && p.to_string_lossy().ends_with(".db"))
+            .unwrap()
+    }
+
+    fn put_aside(&mut self) -> Vec<u8> {
+        self.t.close();
+        let good = fs::read(&self.file).unwrap();
+        self.t.reopen();
+        self.scramble();
+        self.add().unwrap();
+        good
+    }
+
+    fn come_back(&self, data: &[u8]) {
+        fs::write(self.aside_file(), data).unwrap();
+        let mut s = Settings::default();
+        s.storage.min_free_gb = 0;
+        self.t.store().run_maintenance(&s, true).unwrap();
+    }
+}
+
+#[test]
+fn embedding_jobs_while_a_month_is_aside_lose_no_image() {
+    let _why = br_testwhy::why!("review of 11959f0a: embedding jobs that ran while a month file was set aside found no image and marked the captures as ones without an image; when the file could be read again nothing was copied and it was deleted, so all its images were lost. The jobs wait for the file, and a capture marked that way before the fix gets its image back too");
+    for marked_before in [false, true] {
+        let mut m = month();
+        let good = m.put_aside();
+        if marked_before {
+            common::raw_conn(&m.t).execute("UPDATE captures SET has_keyframe=0 WHERE rid<=40", &[]).unwrap();
+        } else {
+            assert!(m.t.store().queue_vectorless_screens().unwrap() >= 40);
+            let jobs = m.t.store().take_pending_embeddings(100).unwrap();
+            assert_eq!(1, jobs.len(), "only the capture made afterwards has its image");
+            assert_eq!(0, m.t.store().readable_embedding_count().unwrap() - 1);
+        }
+        m.come_back(&good);
+        assert_eq!(0, m.named(".unreadable-"));
+        assert_eq!(41, m.t.store().keyframe_count_for_test().unwrap(), "marked before: {marked_before}");
+        assert_eq!(Some(vec![1u8; 3000]), m.t.store().get_keyframe(&m.first).unwrap().map(|k| k.bytes));
+        assert!(m.t.store().take_pending_embeddings(100).unwrap().len() >= 40, "their jobs run now");
+    }
+}
+
+#[test]
+fn an_unread_screen_that_comes_back_is_not_shown_before_it_is_read() {
+    let _why = br_testwhy::why!("review of 11959f0a: while its month was set aside an unread screen was marked as one that text recognition cannot read; its picture came back unredacted and was never read again. It waits for the file, comes back hidden, is offered for reading, and is shown once it was read");
+    for marked_before in [false, true] {
+        let mut m = month();
+        common::raw_conn(&m.t)
+            .execute("UPDATE captures SET text=NULL, ocr_rev='unread' WHERE rid=1", &[])
+            .unwrap();
+        let unread = |m: &Month| -> Vec<String> {
+            m.t.store().stale_ocr_batch("cur", 100).unwrap().into_iter().filter(|r| r.unread).map(|r| r.id).collect()
+        };
+        let good = m.put_aside();
+        assert!(!unread(&m).contains(&m.first));
+        assert!(matches!(m.t.store().get_keyframe_to_read(&m.first), Err(br_core::StoreError::ImagesUnreadable)));
+        if marked_before {
+            m.t.store().mark_ocr_rev(1, &m.first, "unread/cur").unwrap();
+        }
+        m.come_back(&good);
+        let shown = |m: &Month| m.t.store().get_keyframe(&m.first).unwrap().is_some();
+        assert!(!shown(&m));
+        assert!(m.t.store().get_keyframe_to_read(&m.first).unwrap().is_some());
+        assert!(unread(&m).contains(&m.first));
+        m.t.store().mark_ocr_rev(1, &m.first, "unread/cur").unwrap();
+        assert!(!shown(&m), "reading failed: it stays hidden");
+        assert!(!unread(&m).contains(&m.first), "and is not tried again with the same model");
+        m.t.store().replace_capture_text(1, &m.first, "read", "cur", false).unwrap();
+        assert!(shown(&m));
+    }
+}
+
+#[test]
+fn an_image_of_a_deleted_capture_does_not_go_to_a_new_one() {
+    let _why = br_testwhy::why!("review of 11959f0a: the copy looked only at the time of a capture, so with the clock set back a new capture with the row number of a deleted one got the deleted image; the row number must also be one from before the file was set aside");
+    let mut m = month();
+    let good = m.put_aside();
+    let c = common::raw_conn(&m.t);
+    let aside = m.aside_file();
+    let name = aside.file_name().unwrap().to_string_lossy().replacen(".unreadable-40-", ".unreadable-39-", 1);
+    drop(c);
+    let to = aside.with_file_name(name);
+    fs::rename(&aside, &to).unwrap();
+    m.come_back(&good);
+    assert_eq!(40, m.t.store().keyframe_count_for_test().unwrap(), "39 are back, one is new, row 40 gets nothing");
+}
+
+#[test]
+fn a_bad_page_stops_only_its_own_images() {
+    let _why = br_testwhy::why!("review of 11959f0a: one page that cannot be read stopped the rest of the month at every run; the other images come back, the file stays for the ones that are left, and the run does not fail");
+    let mut m = month();
+    let mut good = m.put_aside();
+    let page = good.len() / 4096 / 2;
+    good[page * 4096 + 200..page * 4096 + 900].iter_mut().for_each(|b| *b ^= 0x55);
+    for _ in 0..2 {
+        m.come_back(&good);
+        let there = m.t.store().keyframe_count_for_test().unwrap();
+        assert!((36..41).contains(&there), "{there}");
+        assert_eq!(1, fs::read_dir(m.file.parent().unwrap()).unwrap().flatten().filter(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.contains(".unreadable-") && n.ends_with(".db")
+        }).count());
+    }
 }
 
 #[test]

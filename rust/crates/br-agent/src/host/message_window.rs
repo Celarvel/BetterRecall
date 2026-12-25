@@ -178,13 +178,14 @@ struct WindowInner {
 }
 
 const HOME_PAGE: &str = "home";
-const SHOWN_WITHIN: Duration = Duration::from_secs(60);
+const SHOWN_WITHIN: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub struct ClickPages {
     sent: VecDeque<(Instant, String)>,
     shown: Option<String>,
     newest: Option<String>,
+    free_since: Option<Instant>,
 }
 
 impl ClickPages {
@@ -194,19 +195,26 @@ impl ClickPages {
     }
 
     pub fn shown(&mut self, now: Instant) {
-        while self.sent.len() > 1 && self.sent.front().is_some_and(|(at, _)| now.saturating_duration_since(*at) > SHOWN_WITHIN) {
+        if self.shown.is_some() {
+            self.free_since = Some(now);
+        }
+        let free = self.free_since;
+        let missed = |at: Instant| now.saturating_duration_since(free.map_or(at, |f| f.max(at))) > SHOWN_WITHIN;
+        while self.sent.len() > 1 && self.sent.front().is_some_and(|(at, _)| missed(*at)) {
             self.sent.pop_front();
         }
         self.shown = self.sent.pop_front().map(|(_, page)| page);
     }
 
-    pub fn gone(&mut self) {
+    pub fn gone(&mut self, now: Instant) {
         self.shown = None;
+        self.free_since = Some(now);
     }
 
-    pub fn clicked(&mut self) -> String {
+    pub fn clicked(&mut self, now: Instant) -> String {
         let page = match self.shown.take() {
             Some(page) => {
+                self.free_since = Some(now);
                 if self.newest.as_ref() == Some(&page) {
                     self.newest = None;
                 }
@@ -1062,9 +1070,9 @@ unsafe extern "system" fn wnd_proc(
             } else if ev == NIN_BALLOONSHOW {
                 w.click_pages.lock().unwrap_or_else(|e| e.into_inner()).shown(Instant::now());
             } else if ev == NIN_BALLOONHIDE || ev == NIN_BALLOONTIMEOUT {
-                w.click_pages.lock().unwrap_or_else(|e| e.into_inner()).gone();
+                w.click_pages.lock().unwrap_or_else(|e| e.into_inner()).gone(Instant::now());
             } else if ev == NIN_BALLOONUSERCLICK {
-                let page = w.click_pages.lock().unwrap_or_else(|e| e.into_inner()).clicked();
+                let page = w.click_pages.lock().unwrap_or_else(|e| e.into_inner()).clicked(Instant::now());
                 let cb = w
                     .callbacks
                     .lock()
@@ -1178,24 +1186,39 @@ mod click_page_tests {
         p.sent(t0, "settings:storage");
         p.shown(t0);
         p.sent(t0, "replays");
-        assert_eq!("settings:storage", p.clicked());
+        assert_eq!("settings:storage", p.clicked(t0));
         p.shown(t0 + Duration::from_secs(5));
-        assert_eq!("replays", p.clicked());
-        assert_eq!("home", p.clicked(), "an older one in the list of Windows");
+        assert_eq!("replays", p.clicked(t0));
+        assert_eq!("home", p.clicked(t0), "an older one in the list of Windows");
 
         p.sent(t0, "gate");
-        assert_eq!("gate", p.clicked(), "without word from Windows the newest one counts");
+        assert_eq!("gate", p.clicked(t0), "without word from Windows the newest one counts");
 
         p.sent(t0, "gate");
         p.sent(t0 + Duration::from_secs(300), "replays");
         p.shown(t0 + Duration::from_secs(300));
-        assert_eq!("replays", p.clicked(), "the first one was never on the screen");
+        assert_eq!("replays", p.clicked(t0), "the first one was never on the screen");
 
         p.sent(t0, "gate");
         p.shown(t0);
-        p.gone();
+        p.gone(t0);
         p.sent(t0, "replays");
-        assert_eq!("replays", p.clicked());
+        assert_eq!("replays", p.clicked(t0));
+
+        let mut p = ClickPages::default();
+        p.sent(t0, "gate");
+        p.sent(t0 + Duration::from_secs(20), "replays");
+        p.shown(t0 + Duration::from_secs(20));
+        assert_eq!("replays", p.clicked(t0), "review of dc6a1389: one held back 20 s ago gave its page to the next");
+
+        let mut p = ClickPages::default();
+        p.sent(t0, "gate");
+        p.shown(t0);
+        p.sent(t0 + Duration::from_secs(1), "replays");
+        p.sent(t0 + Duration::from_secs(2), "home");
+        p.gone(t0 + Duration::from_secs(25));
+        p.shown(t0 + Duration::from_secs(26));
+        assert_eq!("replays", p.clicked(t0), "one that waits behind another keeps its page");
     }
 }
 
