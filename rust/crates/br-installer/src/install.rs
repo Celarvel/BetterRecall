@@ -858,7 +858,7 @@ fn stage_models(
     record_hook(TestHookEvent::StageModels);
     progress.step(Step::StagingModels);
     let mut guard = StagedGuard { models_dir, home: ctx.home.clone(), lock, keep: false };
-    let opts = InstallOptions::for_catalog(cat);
+    let opts = InstallOptions::for_catalog(cat).with_local_source(models_beside_setup(&ctx.home));
     let bridge = StageProgress {
         progress,
         done: AtomicU64::new(0),
@@ -1634,6 +1634,8 @@ fn resolve_catalog(override_cat: Option<&Catalog>) -> Result<Catalog, InstallErr
     }
 }
 
+const MODELS_BESIDE_SETUP: &str = "models";
+
 struct InstallerFetchProgress<'a> {
     progress: &'a dyn Progress,
     done: AtomicU64,
@@ -1649,8 +1651,17 @@ impl FetchProgress for InstallerFetchProgress<'_> {
     fn bytes(&self, delta: u64) {
         let done = self.done.fetch_add(delta, AtomicOrdering::Relaxed) + delta;
         let total = self.total.load(AtomicOrdering::Relaxed);
-        self.progress.bytes(done, total);
+        self.progress.bytes(done.min(total), total);
     }
+}
+
+fn models_beside_setup(home: &Path) -> Option<PathBuf> {
+    let dir = env::current_exe().ok()?.parent()?.join(MODELS_BESIDE_SETUP);
+    if !dir.is_dir() {
+        return None;
+    }
+    log_line(home, &format!("model files beside Setup: {}", dir.display()));
+    Some(dir)
 }
 
 fn download_models_set(
@@ -1676,7 +1687,9 @@ fn download_models_set(
             .count() as u64
     };
     let planned = br_fetch::Selection::load(&models_dir);
-    let fetch_opts = InstallOptions::for_catalog(catalog).waiting_for_other_download();
+    let fetch_opts = InstallOptions::for_catalog(catalog)
+        .waiting_for_other_download()
+        .with_local_source(models_beside_setup(home));
     if br_fetch::models_download_running(&models_dir) {
         log_line(home, "another model download is running; waiting for it to finish");
     }

@@ -2489,3 +2489,45 @@ fn model_plans_that_leave_the_models_folder_or_host_are_refused() {
     bad("/components/0/files/0/sha256", "xyz".into());
     bad("/components/0/files", serde_json::json!([]));
 }
+
+#[test]
+fn model_files_beside_setup_are_used_without_internet_u5() {
+    let _why = br_testwhy::why!("U5 (D-57) verified 2026-12-25: Setup on a USB drive takes model files from the models folder next to it without a connection; a file with other content is loaded from the internet instead, and a model with a missing file does not hold back the complete ones");
+    let stick = TestDir::new("stick");
+    let put = |id: &str, name: &str, bytes: &[u8]| {
+        fs::create_dir_all(stick.path().join(id)).unwrap();
+        fs::write(stick.path().join(id).join(name), bytes).unwrap();
+    };
+    let offline = |c: &Catalog| {
+        let mut c = c.clone();
+        c.base_url = "http://127.0.0.1:1/".to_string();
+        InstallOptions::for_catalog(&c).with_local_source(Some(stick.path().to_path_buf()))
+    };
+    for (name, _, new) in STAGED_FILES {
+        put("m", name, new);
+        if name != "weights.bin" {
+            put("absent", name, new);
+        }
+        put("full-only", name, new);
+    }
+
+    let f = StagedFixture::new("stick-upgrade");
+    br_fetch::stage(&f.models, &f.plan("0.7.2"), &offline(&f.catalog), &f.lock(), &NoFetchProgress, &|| false).unwrap();
+    assert_eq!(br_fetch::Leftover::Switched(vec!["m".to_string()]), f.settle("0.7.2").unwrap());
+    assert!(f.model_is(true));
+
+    let fresh = TestDir::new("stick-fresh");
+    let comps: Vec<&Component> = ["absent", "m", "full-only"].iter().map(|id| f.catalog.component(id).unwrap()).collect();
+    let res = install_components(fresh.path(), &comps, &offline(&f.catalog), &NoFetchProgress, &|| false);
+    assert!(matches!(res, Err(FetchError::Offline)), "{res:?}");
+    let has = |id: &str| fresh.path().join(id).join("manifest.json").is_file();
+    assert!(has("m") && has("full-only") && !has("absent"));
+
+    let f = StagedFixture::new("stick-bad");
+    put("m", "weights.bin", b"THE NEW WEIGHTS");
+    let opts = InstallOptions::for_catalog(&f.catalog).with_local_source(Some(stick.path().to_path_buf()));
+    br_fetch::stage(&f.models, &f.plan("0.7.2"), &opts, &f.lock(), &NoFetchProgress, &|| false).unwrap();
+    assert_eq!(vec!["/m/weights.bin"], f.server.requests().iter().map(|r| r.path.clone()).collect::<Vec<_>>());
+    f.settle("0.7.2").unwrap();
+    assert!(f.model_is(true));
+}

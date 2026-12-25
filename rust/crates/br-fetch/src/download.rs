@@ -153,6 +153,7 @@ pub struct InstallOptions {
     pub free_space: FreeSpaceFn,
     pub wait_for_other_download: bool,
     pub switch_with: Option<SwitchFn>,
+    pub local_source: Option<PathBuf>,
 }
 
 pub type SwitchFn = Box<dyn Fn(&mut dyn FnMut())>;
@@ -228,7 +229,13 @@ impl InstallOptions {
             free_space: Box::new(available_disk_space),
             wait_for_other_download: false,
             switch_with: None,
+            local_source: None,
         }
+    }
+
+    pub fn with_local_source(mut self, dir: Option<PathBuf>) -> Self {
+        self.local_source = dir;
+        self
     }
 
     pub fn waiting_for_other_download(mut self) -> Self {
@@ -1087,6 +1094,18 @@ pub fn install_components(
 
     progress.total(bytes_to_fetch);
 
+    if let Some(source) = &opts.local_source {
+        let mut incomplete = Vec::new();
+        for item in &pending {
+            let src = source.join(item.component_id).join(item.rel_path);
+            progress.file(&format!("{}/{}", item.component_id, item.rel_path));
+            if !copy_to_part(&src, &item.dest, item.size, item.remaining, progress, cancel)? {
+                incomplete.push(item.component_id);
+            }
+        }
+        pending.sort_by_key(|p| incomplete.contains(&p.component_id));
+    }
+
     let mut downloaded_files = 0usize;
     let mut bytes_downloaded = 0u64;
     let online = Cell::new(false);
@@ -1557,6 +1576,54 @@ pub(crate) fn existing_part_len(part: &Path) -> Result<u64, FetchError> {
             e,
         )),
     }
+}
+
+pub(crate) fn copy_to_part(
+    src: &Path,
+    dest: &Path,
+    size: u64,
+    counted: u64,
+    progress: &dyn FetchProgress,
+    cancel: &dyn Fn() -> bool,
+) -> Result<bool, FetchError> {
+    let part = part_path(dest);
+    if size > 0 && existing_part_len(&part)? == size {
+        return Ok(true);
+    }
+    if !fs::metadata(src).is_ok_and(|m| m.is_file() && m.len() == size) {
+        return Ok(false);
+    }
+    let Ok(mut from) = File::open(src) else {
+        return Ok(false);
+    };
+    let write_error = |e| FetchError::io(format!("writing {}", part.display()), e);
+    if let Some(parent) = part.parent() {
+        fs::create_dir_all(parent).map_err(write_error)?;
+    }
+    let mut to = File::create(&part).map_err(write_error)?;
+    let mut buf = vec![0u8; IO_BUF_LEN];
+    let mut left = counted;
+    loop {
+        if cancel() {
+            return Err(FetchError::Cancelled);
+        }
+        let n = match from.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => {
+                drop(to);
+                remove_file_if_exists(&part)?;
+                return Ok(false);
+            }
+        };
+        to.write_all(&buf[..n]).map_err(write_error)?;
+        let step = left.min(n as u64);
+        left -= step;
+        progress.bytes(step);
+    }
+    to.sync_all().map_err(write_error)?;
+    Ok(existing_part_len(&part)? == size)
 }
 
 fn is_in_use_error(e: &io::Error) -> bool {

@@ -19,7 +19,7 @@ use crate::catalog::{
 };
 use crate::download::{
     ComponentState, FetchProgress, InstallOptions, ModelsDirLock, REMOVE_WAIT, UPDATE_READY_FILE, drop_other_updates,
-    existing_part_len, file_matches_catalog, finish_updates_held, installed_state, move_in_switch, part_path,
+    copy_to_part, existing_part_len, file_matches_catalog, finish_updates_held, installed_state, move_in_switch, part_path,
     remove_dir_patiently, undo_update, update_dir,
 };
 use crate::error::FetchError;
@@ -344,6 +344,12 @@ pub fn stage(
         }
     }
     progress.total(total);
+    if let Some(source) = &opts.local_source {
+        for (id, f, dest) in &pending {
+            progress.file(&format!("{id}/{}", f.path));
+            copy_to_part(&source.join(id).join(&f.path), dest, f.size, f.size, progress, cancel)?;
+        }
+    }
     let online = Cell::new(false);
     let downloader = opts.downloader.clone().with_answer_timeout(STAGE_ANSWER_TIMEOUT);
     for (id, f, dest) in pending {
