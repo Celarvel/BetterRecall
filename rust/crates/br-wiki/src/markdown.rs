@@ -30,6 +30,44 @@ pub struct Node {
     pub lines: Range<usize>,
 }
 
+pub const CONTROLS: &[&str] = &["log-level", "logs", "report-problem", "github-issues", "email"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Part {
+    Text(String),
+    Controls(Vec<&'static str>),
+}
+
+fn controls(line: &str) -> Option<&str> {
+    line.strip_prefix("<!-- controls:")?.strip_suffix("-->").map(str::trim)
+}
+
+fn known_controls(line: &str) -> Option<Vec<&'static str>> {
+    controls(line)?.split(',').map(|name| CONTROLS.iter().find(|c| **c == name.trim()).copied()).collect()
+}
+
+pub fn parts(source: &str) -> Vec<Part> {
+    let lines: Vec<&str> = source.lines().collect();
+    let mut out = Vec::new();
+    let mut from = 0;
+    let keep = |from: usize, to: usize, out: &mut Vec<Part>| {
+        let part = lines[from..to].join("\n");
+        if !part.trim().is_empty() {
+            out.push(Part::Text(part.trim_matches('\n').to_string()));
+        }
+    };
+    for node in parse_lines(&lines) {
+        let start = node.lines.start;
+        if let Some(names) = start.checked_sub(1).filter(|above| *above >= from).and_then(|above| known_controls(lines[above])) {
+            keep(from, start - 1, &mut out);
+            out.push(Part::Controls(names));
+            from = node.lines.end;
+        }
+    }
+    keep(from, lines.len(), &mut out);
+    out
+}
+
 pub fn parse(source: &str) -> Vec<Node> {
     let lines: Vec<&str> = source.lines().collect();
     parse_lines(&lines)
@@ -98,7 +136,7 @@ fn is_table(lines: &[&str], i: usize) -> bool {
 
 fn starts_block(lines: &[&str], i: usize) -> bool {
     let line = lines[i];
-    heading(line).is_some() || is_fence(line) || line.starts_with('>') || marker(line).is_some() || is_table(lines, i)
+    controls(line).is_some() || heading(line).is_some() || is_fence(line) || line.starts_with('>') || marker(line).is_some() || is_table(lines, i)
 }
 
 fn parse_lines(lines: &[&str]) -> Vec<Node> {
@@ -106,7 +144,7 @@ fn parse_lines(lines: &[&str]) -> Vec<Node> {
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i];
-        if line.trim().is_empty() {
+        if line.trim().is_empty() || controls(line).is_some() {
             i += 1;
             continue;
         }

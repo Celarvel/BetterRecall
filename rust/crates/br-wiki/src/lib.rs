@@ -5,11 +5,14 @@
 
 pub mod ai;
 pub mod ascii;
+mod feedback;
 pub mod markdown;
 
 use std::sync::LazyLock;
 
 use markdown::{Block, Node};
+
+pub use feedback::feedback_section;
 
 const SOURCES: &[(&str, &str, Option<&str>)] = include!(concat!(env!("OUT_DIR"), "/wiki_pages.rs"));
 
@@ -377,6 +380,7 @@ const FILLERS: &[&str] = &[
     "work", "would", "you", "your",
 ];
 const NEAR_HITS: usize = 20;
+const FEEDBACK_SCORE: u32 = 1_000_000;
 
 #[derive(Debug, Clone, Default)]
 pub struct WikiSearch {
@@ -409,6 +413,7 @@ pub fn find(query: &str) -> WikiSearch {
         return WikiSearch::default();
     }
     let several = words.len() > 1;
+    let feedback = feedback_section(&query).and_then(|section| target(section)).map(|(page, section)| (page.id, section));
     let mut found: Vec<(Vec<u32>, WikiHit)> = Vec::new();
     for page in pages() {
         let title = page.title.to_lowercase();
@@ -475,6 +480,21 @@ pub fn find(query: &str) -> WikiSearch {
             hit.score += scores.iter().zip(&rare).filter(|(s, _)| **s > 0).map(|(_, r)| r).sum::<u32>();
         }
     }
+    if let Some((id, section)) = feedback
+        && let Some(page) = page(id)
+    {
+        let known = found.iter().position(|(_, h)| h.page == id && h.section == section).map(|at| found.remove(at).1);
+        let mut hit = known.unwrap_or_else(|| WikiHit {
+            page: id,
+            section,
+            title: page.hit_title(section),
+            text: if section == 0 { page.summary.to_string() } else { start_of(&page.sections[section].body) },
+            score: 0,
+        });
+        hit.score = FEEDBACK_SCORE;
+        found.push((Vec::new(), hit));
+    }
+    let all_words = all_words || feedback.is_some();
     found.sort_by_key(|(_, h)| std::cmp::Reverse(h.score));
     if !all_words {
         found.truncate(NEAR_HITS);
@@ -523,7 +543,7 @@ mod tests {
                 let numbered = |l: &str| l.trim_start().trim_start_matches(|c: char| c.is_ascii_digit()).starts_with(". ");
                 let source: Vec<String> = source
                     .lines()
-                    .filter(|l| !l.trim_start().starts_with("```"))
+                    .filter(|l| !l.trim_start().starts_with("```") && !l.starts_with("<!-- controls:"))
                     .map(|l| if numbered(l) { l.split_once(". ").unwrap().1.to_string() } else { l.to_string() })
                     .collect();
                 assert_eq!(words(&source.join("\n")), words(&plain(&s.blocks())), "{} > {}", p.id, s.heading);

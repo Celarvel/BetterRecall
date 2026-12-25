@@ -74,6 +74,9 @@ fn line_of(inlines: &[Inline]) -> String {
         match i {
             Inline::Text(t) | Inline::Code(t) => out.push_str(&ascii(t)),
             Inline::Strong(v) | Inline::Emphasis(v) => out.push_str(&line_of(v)),
+            Inline::Link { text, to } if to.strip_prefix("mailto:").is_some_and(|address| address == line_of(text)) => {
+                out.push_str(&line_of(text));
+            }
             Inline::Link { text, to } => {
                 out.push_str(&line_of(text));
                 out.push(' ');

@@ -1,0 +1,34 @@
+page+: crash, crashed, crashes, crashing, bug, bugs, broken, not working, doesn't work, does not work, stopped working, feedback, feature request, report a problem, report a bug, bug report
+page: contact you, error, errors, error message, report, contact, contact us, email, e-mail, mail, support, github, issue, issues, suggestion, idea
+logs+: logs, log file, log files, export logs
+logs: log, log level, send logs, diagnostics, copy diagnostics, debug
+page+: absturz, abstürze, abgestürzt, stürzt, kaputt, funktioniert nicht, geht nicht, fehler melden, problem melden, rückmeldung
+page: fehler, fehlermeldung, melden, bericht, kontakt, support, vorschlag, idee
+logs+: protokolle, protokolldatei, logdatei
+logs: protokoll, protokollstufe, diagnose
+page+: se cierra solo, roto, no funciona, dejó de funcionar, informar de un problema, reportar un error
+page: comentarios, fallo, error, errores, informe, informar, reportar, contacto, contactar, correo, correo electrónico, sugerencia, idea
+logs+: los registros, archivo de registro, exportar registros
+logs: registro, registros, nivel de registro, diagnóstico, diagnósticos
+page+: a planté, plantage, bogue, cassé, marche pas, marche plus, fonctionne pas, fonctionne plus, signaler un problème, signaler un bug
+page: commentaires, erreur, erreurs, message d'erreur, signaler, rapport, contact, contacter, courriel, e-mail, suggestion, idée
+logs+: journaux, fichier journal
+logs: journal, niveau de journalisation, diagnostic, diagnostics
+page+: travou, travando, fecha sozinho, quebrado, não funciona, parou de funcionar, relatar um problema, relatar problema, reportar bug
+page: comentários, falha, erro, erros, mensagem de erro, relatar, relatório, contato, e-mail, sugestão, ideia
+logs: registro, registros, arquivo de log, nível de log, exportar logs, diagnóstico, diagnósticos
+page+: bị lỗi, báo lỗi, bị văng, văng ra, bị treo, bị hỏng, không hoạt động, không chạy, không dùng được, góp ý, phản hồi, báo cáo sự cố
+page: lỗi, sập, hỏng, sự cố, báo cáo, liên hệ, thư điện tử, email, đề xuất, ý tưởng
+logs: nhật ký, tệp nhật ký, file log, mức nhật ký, xuất nhật ký, chẩn đoán
+page+: вылетает, вылетел, сломано, сломалось, не работает, перестало работать, обратная связь, отзыв, сообщить об ошибке, сообщить о проблеме, баг
+page: сбой, ошибка, ошибки, сообщение об ошибке, сообщить, отчёт, контакт, контакты, связаться, почта, эл. почта, предложение, идея
+logs: журнал, журналы, лог, логи, файл журнала, уровень журнала, экспорт журналов, диагностика
+page+: クラッシュ, アプリが落ち, バグ, 壊れた, 壊れている, 動かない, 動作しない, フィードバック, 不具合, 問題を報告
+page: 落ちる, 落ちた, エラー, 報告, 連絡, 連絡先, 問い合わせ, メール, 提案, 要望
+logs: ログ, ログファイル, ログレベル, ログのエクスポート, 診断
+page+: 충돌, 튕김, 튕겨요, 버그, 고장, 작동 안, 작동하지 않, 안 돼요, 안돼요, 피드백, 의견 보내기, 문제 신고
+page: 오류, 에러, 신고, 보고, 연락처, 문의, 이메일, 메일, 제안
+logs: 로그, 로그 파일, 로그 수준, 로그 내보내기, 진단
+page+: 崩溃, 闪退, 坏了, 不工作, 无法使用, 用不了, 不能用, 反馈, 报告问题, 故障, 联系你们
+page: 错误, 报错, 报告, 联系, 联系我们, 邮件, 邮箱, 电子邮件, 建议
+logs: 日志, 日志文件, 日志级别, 导出日志, 诊断
