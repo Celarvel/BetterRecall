@@ -69,5 +69,4 @@ The same pages are built into BetterRecall: Settings > Diagnostic & Feedback > H
 - [Something does not work](troubleshooting.md): Common problems, logs, and how to report a problem.
 - [Updates and About](updates.md): How BetterRecall updates itself, and what the About page shows.
 - [Uninstall](uninstall.md): Remove BetterRecall, with or without your data.
-- [Developer Mode](developer-mode.md): For testing only. It turns protections off.
 - [Using this guide](help.md): How to find something in the user guide.

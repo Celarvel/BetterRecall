@@ -21,6 +21,8 @@ AI = os.path.join(WIKI, "ai")
 UI = os.path.join(ROOT, "rust", "crates", "br-ui", "src")
 FIELDS = {"title", "group", "order", "summary", "pages", "settings", "keys", "related", "source", "draft"}
 LISTS = ("pages", "settings", "keys", "related")
+# Settings that the guide leaves out on purpose (D-66): docs/developer-mode.md is for people who read the source.
+NOT_IN_GUIDE = {"developer.mode", "inference.fake", "notifications.show.developerMode"}
 NOT_ALLOWED = (
     (r"^#{4,} ", "headings go down to ### only"),
     (r"!\[[^\]]*\]\(", "pictures have no form on the command line"),
@@ -118,7 +120,10 @@ def app():
     nav = re.findall(r'^\s+"(\w+)" => Self::\w+,$', block(read(UI, "args.rs"), "fn from_nav_id", "\n    }\n"), re.M)
     if not groups or not nav:
         sys.exit("wiki.py can't read the pages of the app any more: fix app() in Scripts/wiki.py")
-    return {k: v for k, v in keys.items() if k not in hidden}, groups, nav
+    gone = NOT_IN_GUIDE - set(keys)
+    if gone:
+        sys.exit(f"the app has no setting {', '.join(sorted(gone))} any more: take it out of NOT_IN_GUIDE in Scripts/wiki.py")
+    return {k: v for k, v in keys.items() if k not in hidden | NOT_IN_GUIDE}, groups, nav
 
 
 def readme(pages):
@@ -223,15 +228,23 @@ def check_defaults(p, keys, bad):
 
 
 def check_groups(shown, bad):
-    glyphs = re.findall(r'^\s+"([^"]+)" => \w+,$', block(read(UI, "views", "help.rs"), "match page.group {", "\n    }\n"), re.M)
+    arms = block(read(UI, "views", "help.rs"), "match page.id {", "\n    }\n")
+    glyphs = {name: icon for ids, icon in re.findall(r'^\s+("[^=]+") => (\w+),$', arms, re.M) for name in re.findall(r'"([^"]+)"', ids)}
+    used = {}
+    for p in shown:
+        icon = glyphs.pop(p["id"], None)
+        if not icon:
+            bad.append(f"{p['id']}.md: no icon: add the page to page_glyph in br-ui/src/views/help.rs")
+        elif (p["group"], icon) in used:
+            bad.append(f"{p['id']}.md: has the icon {icon} of {used[p['group'], icon]}.md in the same group: choose another in page_glyph")
+        used[p["group"], icon] = p["id"]
+    bad += [f"page_glyph in br-ui/src/views/help.rs names {name!r}, which is no page" for name in glyphs]
     names = {f: json.loads(read(UI, "..", "locales", f)) for f in os.listdir(os.path.join(UI, "..", "locales")) if f.endswith(".json")}
     order = [p["group"] for p in shown]
     for group in dict.fromkeys(order):
-        if group not in glyphs:
-            bad.append(f"the group {group!r} has no icon: add it to page_glyph in br-ui/src/views/help.rs, then run python Scripts/i18n_catalog.py extract")
         missing = [f.removesuffix(".json") for f in sorted(names) if group not in names[f]]
         if missing:
-            bad.append(f"the group {group!r} is not in br-ui/locales: {', '.join(missing)}")
+            bad.append(f"the group {group!r} is not in br-ui/locales: {', '.join(missing)}: run python Scripts/i18n_catalog.py extract, then delta and merge")
         at = [i for i, g in enumerate(order) if g == group]
         if at[-1] - at[0] >= len(at):
             bad.append(f"the pages of the group {group!r} do not stand together: change 'order:'")

@@ -1,6 +1,6 @@
 ---
 about: switches per kind, quiet in full screen
-full: 80da8972db3b
+full: 15a2f5c45dff
 ---
 Settings > Appearance & Behavior > Notifications. One switch per kind. Off stops only the Windows notification; banners and Home still show it. Stored: ids of switched-off kinds in `notifications.muted` (default empty).
 
@@ -24,6 +24,5 @@ Settings > Appearance & Behavior > Notifications. One switch per kind. Off stops
 - `notifications.show.privacy`: default on. Privacy setting changed outside BetterRecall and put back, or protection lowered.
 - `notifications.show.panic`: default on. What the panic key did.
 - `notifications.show.bypassHint`: default on. Same program approved 5 times in a minute; offers block, or allow for 5 minutes.
-- `notifications.show.developerMode`: default on. Turned on or off.
 - `notifications.show.securityUpdate`: default on. Update replacing a withdrawn signing key downloads on metered connection.
 - `notifications.show.recallGate`: default on. Messages from rules, rules blocked or restored.

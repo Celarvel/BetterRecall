@@ -20,8 +20,11 @@ use crate::fluent::controls::{
     focus_visual_shadows_inset, keyed_focus_handle, measure_text_px, page_scroll, render_fluent_text_box, scroll_dialog,
 };
 use crate::fluent::icons::{
-    BACK, CHECKMARK_GLYPH, CHEVRON_RIGHT, CODE_PROMPT, COPY, DISMISS, DOCUMENT, DOWNLOAD, GLOBAL_NAV, HELP, HOME, INFO,
-    LIGHTNING, MONITOR, OPEN_IN_NEW, ROBOT, SHIELD, glyph_icon,
+    BACK, CHAT, CHECKLIST, CHECKMARK_GLYPH, CHEVRON_RIGHT, CLOUD, CODE_PROMPT, COLOR_PALETTE, COPY, DEFENDER, DELETE,
+    DIAGNOSTIC, DISMISS, DOCUMENT, DOWNLOAD, FILTER, FLAG, FONT_SIZE, GLOBAL_NAV, GLOBE, HELP, HIDE, HISTORY, HOME,
+    INFO, KEY, KEYBOARD, LINK, LOCK, MEGAPHONE, MONITOR, NETWORK, OPEN_IN_NEW, REPAIR, RINGER, ROBOT,
+    RULER, SAVE_AS, SEARCH, SHIELD, SPEED_HIGH, STOPWATCH, STORAGE, SWITCH, UNLOCK, VIDEO, VOLUME, WARNING,
+    glyph_icon,
 };
 use crate::fluent::page::{PAGE_PAD_BOTTOM, PAGE_PAD_TOP, page_column};
 use crate::fluent::tokens::{FluentTheme, FillStyle as _};
@@ -122,20 +125,47 @@ impl EventEmitter<HelpEvent> for HelpView {}
 
 fn page_glyph(page: &WikiPage) -> &'static str {
     match page.id {
-        "home" => return HOME,
-        "install" => return DOWNLOAD,
-        _ => {}
-    }
-    match page.group {
-        "Start" => INFO,
-        "Every day" => DOCUMENT,
-        "Privacy and security" => SHIELD,
-        "Capture and search" => MONITOR,
-        "Speed and models" => LIGHTNING,
-        "AI" => ROBOT,
-        "Recall Gate" => CODE_PROMPT,
-        "Problems and updates" => HELP,
-        _ => HELP,
+        "install" | "models" => DOWNLOAD,
+        "editions" => SWITCH,
+        "first-start" => FLAG,
+        "home" => HOME,
+        "search" | "search-index" => SEARCH,
+        "timeline" => HISTORY,
+        "ai-ask" => CHAT,
+        "replays" => VIDEO,
+        "shortcuts" => KEYBOARD,
+        "appearance" => COLOR_PALETTE,
+        "notifications" => RINGER,
+        "whats-new" => MEGAPHONE,
+        "privacy" => SHIELD,
+        "redaction" => HIDE,
+        "explicit-images" => FILTER,
+        "security" => LOCK,
+        "recovery" => KEY,
+        "bypass" => UNLOCK,
+        "programs" | "integrations" => LINK,
+        "mcp" => ROBOT,
+        "audit-log" => DIAGNOSTIC,
+        "os-integrity" => DEFENDER,
+        "delete" => WARNING,
+        "network" => GLOBE,
+        "backup" => SAVE_AS,
+        "capture" => MONITOR,
+        "audio" => VOLUME,
+        "storage" => STORAGE,
+        "text-recognition" => FONT_SIZE,
+        "performance" => SPEED_HIGH,
+        "benchmark" => STOPWATCH,
+        "ai-features" => CLOUD,
+        "recall-gate" => CODE_PROMPT,
+        "gate-visual" => RULER,
+        "gate-code" => CHECKLIST,
+        "localhost-api" => NETWORK,
+        "troubleshooting" => REPAIR,
+        "updates" => INFO,
+        "uninstall" => DELETE,
+        "help" => HELP,
+        _ => DOCUMENT,
     }
 }
 

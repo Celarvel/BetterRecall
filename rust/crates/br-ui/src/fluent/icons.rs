@@ -69,6 +69,17 @@ pub const CLOUD: &str = "\u{E753}";
 pub const DOWNLOAD: &str = "\u{E896}";
 pub const SYNC: &str = "\u{E777}";
 
+pub const SWITCH: &str = "\u{E8AB}";
+pub const FLAG: &str = "\u{E7C1}";
+pub const MEGAPHONE: &str = "\u{E789}";
+pub const KEY: &str = "\u{E8D7}";
+pub const UNLOCK: &str = "\u{E785}";
+pub const DEFENDER: &str = "\u{E83D}";
+pub const RULER: &str = "\u{EB3C}";
+pub const CHECKLIST: &str = "\u{E9D5}";
+pub const NETWORK: &str = "\u{E968}";
+pub const REPAIR: &str = "\u{E90F}";
+
 pub const PLAY: &str = "\u{E768}";
 pub const PAUSE: &str = "\u{E769}";
 pub const MUTE: &str = "\u{E74F}";

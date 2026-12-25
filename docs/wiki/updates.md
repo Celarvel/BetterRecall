@@ -6,7 +6,7 @@ summary: How BetterRecall updates itself, and what the About page shows.
 pages: about
 settings: about
 keys: update.auto
-related: network, install, developer-mode, whats-new
+related: network, install, whats-new
 ---
 **Install updates automatically** is on by default. BetterRecall then looks at GitHub every 12 hours. It installs an update when you have not used the PC for 10 minutes. It does not install while capture is paused or your history is locked by you.
 

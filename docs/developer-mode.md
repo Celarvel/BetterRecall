@@ -1,11 +1,7 @@
----
-title: Developer Mode
-group: Problems and updates
-order: 840
-summary: For testing only. It turns protections off.
-keys: developer.mode, inference.fake
-related: updates, security
----
+# Developer Mode
+
+For testing only. It turns protections off. The setting keys are `developer.mode` and `inference.fake`. This page is not part of the user guide.
+
 **Developer Mode** is for people who test BetterRecall. Leave it off on a PC with real data.
 
 ## What it turns off

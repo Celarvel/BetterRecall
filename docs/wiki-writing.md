@@ -30,7 +30,7 @@ related: search, privacy
 | Line | Needed | What it is |
 |---|---|---|
 | `title` | yes | Name of the page. |
-| `group` | yes | Branch of the contents. Use an existing one unless there are three pages for a new one. A new group also needs an icon in `page_glyph` (`rust/crates/br-ui/src/views/help.rs`) and its name in all languages (`Scripts/i18n_catalog.py extract`, then `delta` and `merge`). |
+| `group` | yes | Branch of the contents. Use an existing one unless there are three pages for a new one. A new group also needs its name in all languages (`Scripts/i18n_catalog.py extract`, then `delta` and `merge`). |
 | `order` | yes | Place in the contents. The pages of a group stand together. |
 | `summary` | yes | One sentence, shown below the title and in the contents. |
 | `pages` | if there is one | Pages of the app that this page explains ("Learn more" there opens it). |
@@ -39,6 +39,10 @@ related: search, privacy
 | `related` | if there is one | Pages for "See also". Every page that the text links to must be here. |
 | `source` | no | Text comes from this file instead, such as `../recall-gate/code.md`. |
 | `draft` | no | `true` keeps the page out of the app. |
+
+Every page has its own icon in `page_glyph` (`rust/crates/br-ui/src/views/help.rs`), and no icon stands twice in a group. A page about a page or section of the app has the icon the app shows there. For others choose a glyph that is in both Segoe Fluent Icons and Segoe MDL2 Assets, the icon font of Windows 10.
+
+Settings that the guide leaves out on purpose are in `NOT_IN_GUIDE` in `Scripts/wiki.py`, such as Developer Mode.
 
 Parts of a page:
 
@@ -200,7 +204,7 @@ python -I -X utf8 Scripts/wiki.py check
 cargo test -p br-wiki
 ```
 
-`write` renews the contents list `docs/wiki/README.md`. `check` fails when a setting or page of the app has no guide page, a name is not the one in the app, a link leads nowhere, Markdown is used that is not allowed, a page does not become clean ASCII, or an AI text is missing or older than its page. It also finds what a reader loses without a message: table rows with more or fewer cells than the head, a heading with nothing below it, two headings with the same name, a code block without its end, code behind 4 spaces, a default that is not the one in the program, and a group without an icon or translation. It needs cargo.
+`write` renews the contents list `docs/wiki/README.md`. `check` fails when a setting or page of the app has no guide page, a name is not the one in the app, a link leads nowhere, Markdown is used that is not allowed, a page does not become clean ASCII, or an AI text is missing or older than its page. It also finds what a reader loses without a message: table rows with more or fewer cells than the head, a heading with nothing below it, two headings with the same name, a code block without its end, code behind 4 spaces, a default that is not the one in the program, a page without its own icon, and a group without a translation. It needs cargo.
 
 ## Checklist for a page
 

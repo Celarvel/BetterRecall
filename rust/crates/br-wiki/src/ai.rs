@@ -173,6 +173,21 @@ mod tests {
     }
 
     #[test]
+    fn developer_mode_is_not_in_the_guide_u7() {
+        let _why = br_testwhy::why!("documented: Developer Mode is left out of the guide in window, command line and MCP (0.8.0 D-66)");
+        assert!(crate::page("developer-mode").is_none());
+        for query in ["developer.mode", "inference.fake", "notifications.show.developerMode", "developer mode"] {
+            assert!(crate::page_of_key(query).is_none());
+            let said = answer(None, None, Some(query)).unwrap_or_default().to_lowercase();
+            assert!(!said.contains("developer") && !said.contains("fake inference"), "{query}: {said}");
+        }
+        for p in pages() {
+            assert!(!answer(Some(p.id), None, None).unwrap().to_lowercase().contains("developer mode"), "{}", p.id);
+            assert!(p.sections.iter().all(|s| !s.folded.contains("developer mode")), "{}", p.id);
+        }
+    }
+
+    #[test]
     fn wrong_names_say_what_there_is_u7() {
         let _why = br_testwhy::why!("verified behavior: a wrong page or section names what there is, a query with extra words still finds pages, and one without hits says so (0.8.0 U7)");
         assert!(answer(Some("shorcuts"), None, None).unwrap_err().contains("shortcuts"));
