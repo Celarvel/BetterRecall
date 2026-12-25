@@ -1489,6 +1489,13 @@ impl OnboardingView {
                             }),
                     )
                     .child(
+                        FluentHyperlinkButton::new("onb-backup", tr("Back up and restore the history"))
+                            .padding(px(0.0), px(0.0), px(0.0), px(16.0))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.finish(Page::Settings, Some("backup".to_string()), window, cx)
+                            })),
+                    )
+                    .child(
                         FluentHyperlinkButton::new("onb-guide", tr("Open the user guide"))
                             .padding(px(0.0), px(0.0), px(0.0), px(16.0))
                             .on_click(move |_, window, cx| {
