@@ -434,6 +434,20 @@ pub fn http_header_name_ok(name: &str) -> bool {
         && !lower.starts_with("proxy-")
 }
 
+// PRIVACY: rules of a restored backup can start programs and send data; every one is off until the user turns it on.
+pub fn all_rules_off(text: &str) -> Option<String> {
+    let mut doc: DocumentMut = text.parse().ok()?;
+    if let Some(rules) = doc.get_mut("rule") {
+        for rule in rules.as_array_of_tables_mut()?.iter_mut() {
+            rule["enabled"] = Item::Value(TomlValue::from(false));
+            rule["while_locked"] = Item::Value(TomlValue::from(false));
+        }
+    }
+    let off = doc.to_string();
+    let set = RuleSet::parse(&off).ok()?;
+    set.rules.iter().all(|r| !r.enabled).then_some(off)
+}
+
 impl RuleSet {
     pub fn parse(toml_text: &str) -> Result<RuleSet, Vec<GateError>> {
         let doc: DocumentMut = match toml_text.parse() {
@@ -3506,5 +3520,24 @@ mod net_tests {
         assert!(p("webhook = { url = \"http://localhost:9/h\", event = \"x\", secret = \"\" }").is_ok());
         assert!(p("webhook = { url = \"http://localhost:9/h\", event = \"x\", secret = \"bad name\" }").unwrap_err().contains("webhook.secret"));
         assert!(p("webhook = { url = \"http://localhost:9/h\", event = \"x\", secret = \"phone\" }").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod restored_rules_tests {
+    use super::*;
+
+    #[test]
+    fn the_rules_of_a_restored_backup_are_all_off() {
+        let _why = br_testwhy::why!("F4 change 3: a backup is a file from a stranger; no rule in it may run before the user switched it on");
+        let text = "version = 1\n\n# mine\n[[rule]]\nname = \"a\"\nwhile_locked = true\n[rule.trigger]\nmanual = true\n[[rule.step]]\nwebhook = { url = \"http://localhost:9/h\", event = \"x\" }\n\n[[rule]]\nname = \"b\"\nenabled = true\n[rule.trigger]\nmanual = true\n[[rule.step]]\nwebhook = { url = \"http://localhost:9/h\", event = \"x\" }\n";
+        assert!(RuleSet::parse(text).unwrap().rules.iter().all(|r| r.enabled));
+        let off = all_rules_off(text).unwrap();
+        let set = RuleSet::parse(&off).unwrap();
+        assert_eq!(set.rules.len(), 2);
+        assert!(set.rules.iter().all(|r| !r.enabled && r.while_locked != Some(true)));
+        assert!(off.contains("# mine"));
+        assert_eq!(all_rules_off("version = 1\n").as_deref(), Some("version = 1\n"));
+        assert!(all_rules_off("rule = 5\n").is_none() && all_rules_off("not toml [").is_none());
     }
 }

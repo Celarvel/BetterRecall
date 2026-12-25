@@ -4,6 +4,7 @@
 //! Shared `confirm-presence` (Windows Hello / unlock password) retry helper used by Settings
 //! and About pages so privacy-weakening saves follow one flow without duplicating UI or logic.
 
+use std::any::Any;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -218,9 +219,44 @@ impl LiveSwitches {
     }
 }
 
+// PRIVACY: whoever asked gets the answer. The dialog that confirms belongs to the page, the continuation to the one request.
 struct Pending {
     switch: Option<String>,
     call: PresenceCall,
+    done: Rc<dyn Any>,
+}
+
+impl Pending {
+    fn new<V: 'static>(switch: Option<String>, call: PresenceCall, done: PresenceDone<V>) -> Self {
+        Self { switch, call, done: Rc::new(done) }
+    }
+}
+
+type Answer = (Rc<dyn Any>, Result<(), String>);
+
+fn answers(pending: &[Pending], results: Vec<Result<(), String>>, same: impl Fn(&dyn Any, &dyn Any) -> bool) -> Vec<Answer> {
+    let mut out: Vec<Answer> = Vec::new();
+    for (p, res) in pending.iter().zip(results) {
+        match out.iter_mut().find(|(d, _)| same(d.as_ref(), p.done.as_ref())) {
+            Some((_, first)) if first.is_ok() => *first = res,
+            Some(_) => {}
+            None => out.push((p.done.clone(), res)),
+        }
+    }
+    out.sort_by_key(|(_, res)| res.is_err());
+    out
+}
+
+fn same_done<V: 'static>(a: &dyn Any, b: &dyn Any) -> bool {
+    matches!((a.downcast_ref::<PresenceDone<V>>(), b.downcast_ref::<PresenceDone<V>>()), (Some(a), Some(b)) if std::ptr::fn_addr_eq(*a, *b))
+}
+
+fn tell<V: 'static>(answers: Vec<Answer>, view: &mut V, window: &mut Window, cx: &mut Context<V>) {
+    for (done, res) in answers {
+        if let Some(done) = done.downcast_ref::<PresenceDone<V>>() {
+            done(view, res, window, cx);
+        }
+    }
 }
 
 pub struct PresencePrompt {
@@ -233,15 +269,8 @@ pub struct PresencePrompt {
     switches: LiveSwitches,
 }
 
-fn run_calls(agent: &dyn AgentApi, calls: &[PresenceCall]) -> Result<(), String> {
-    let mut first = Ok(());
-    for call in calls {
-        let res = call(agent).map_err(|e| e.message);
-        if first.is_ok() {
-            first = res;
-        }
-    }
-    first
+fn run_calls(agent: &dyn AgentApi, calls: &[PresenceCall]) -> Vec<Result<(), String>> {
+    calls.iter().map(|call| call(agent).map_err(|e| e.message)).collect()
 }
 
 impl PresencePrompt {
@@ -263,12 +292,28 @@ impl PresencePrompt {
         &self.switches
     }
 
-    fn drop_pending(&mut self) {
-        for p in std::mem::take(&mut self.pending) {
-            if let Some(key) = p.switch {
-                self.switches.drop_key(&key);
-            }
+    fn drop_pending(&mut self) -> Vec<Pending> {
+        let dropped = std::mem::take(&mut self.pending);
+        for key in dropped.iter().filter_map(|p| p.switch.as_ref()) {
+            self.switches.drop_key(key);
         }
+        dropped
+    }
+
+    fn refuse<V: 'static>(
+        get: fn(&mut V) -> &mut PresencePrompt,
+        done: PresenceDone<V>,
+        why: String,
+        view: &mut V,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        let dropped = get(view).drop_pending();
+        if dropped.is_empty() {
+            return done(view, Err(why), window, cx);
+        }
+        let results = dropped.iter().map(|_| Err(why.clone())).collect();
+        tell(answers(&dropped, results, same_done::<V>), view, window, cx);
     }
 
     pub fn is_open(&self) -> bool {
@@ -331,7 +376,7 @@ impl PresencePrompt {
     ) {
         let switch = Some(key.clone());
         let call: PresenceCall = Arc::new(move |agent| agent.set_bool_setting(&key, value).map(|_| ()));
-        Self::run_pending(get, agent, Pending { switch, call }, done, window, cx);
+        Self::run_pending(get, agent, Pending::new(switch, call, done), done, window, cx);
     }
 
     fn switch_ended<V: 'static>(
@@ -358,7 +403,7 @@ impl PresencePrompt {
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
-        Self::run_pending(get, agent, Pending { switch: None, call }, done, window, cx);
+        Self::run_pending(get, agent, Pending::new(None, call, done), done, window, cx);
     }
 
     fn run_pending<V: 'static>(
@@ -432,8 +477,8 @@ impl PresencePrompt {
                         cx.notify();
                     }
                     HelloPresenceOutcome::Cancelled(detail) => {
-                        get(this).drop_pending();
-                        done(this, Err(detail.unwrap_or_else(|| tr(PRESENCE_CANCEL_TEXT).to_string())), window, cx);
+                        let why = detail.unwrap_or_else(|| tr(PRESENCE_CANCEL_TEXT).to_string());
+                        Self::refuse(get, done, why, this, window, cx);
                     }
                 }
             });
@@ -455,8 +500,7 @@ impl PresencePrompt {
             if pending.is_empty() {
                 return;
             }
-            let (switches, calls): (Vec<_>, Vec<_>) =
-                pending.into_iter().map(|p| (p.switch, p.call)).unzip();
+            let calls: Vec<PresenceCall> = pending.iter().map(|p| p.call.clone()).collect();
             let res = cx
                 .background_spawn({
                     let agent = agent.clone();
@@ -464,9 +508,10 @@ impl PresencePrompt {
                 })
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
-                done(this, res, window, cx);
-                for key in switches {
-                    Self::switch_ended(get, agent.clone(), key, done, this, window, cx);
+                tell(answers(&pending, res, same_done::<V>), this, window, cx);
+                for p in pending {
+                    let done = p.done.downcast_ref::<PresenceDone<V>>().copied().unwrap_or(done);
+                    Self::switch_ended(get, agent.clone(), p.switch, done, this, window, cx);
                 }
             });
         })
@@ -532,8 +577,7 @@ impl PresencePrompt {
         p.dialog = None;
         p.hello = false;
         p.busy = false;
-        p.drop_pending();
-        done(view, Err(tr(PRESENCE_CANCEL_TEXT).to_string()), window, cx);
+        Self::refuse(get, done, tr(PRESENCE_CANCEL_TEXT).to_string(), view, window, cx);
         cx.notify();
     }
 
@@ -585,6 +629,26 @@ pub fn run_with_presence_retry<T>(
 }
 
 #[cfg(test)]
+pub use testing::through_password;
+
+#[cfg(test)]
+mod testing {
+    use super::*;
+
+    pub fn through_password<V: 'static>(agent: &dyn AgentApi, call: PresenceCall, done: PresenceDone<V>) -> (PresenceDone<V>, Result<(), String>) {
+        let first = call(agent).expect_err("nobody was asked yet").message;
+        assert!(AgentErrors::is_presence_required(&first), "{first}");
+        assert_eq!(decide_presence_start(agent), PresenceStart::NeedsPassword);
+        let waiting = [Pending::new(None, call.clone(), done)];
+        agent.confirm_presence(Some("made-up")).unwrap();
+        let mut told = answers(&waiting, run_calls(agent, &[call]), same_done::<V>);
+        assert_eq!(told.len(), 1);
+        let (done, res) = told.remove(0);
+        (*done.downcast_ref::<PresenceDone<V>>().expect("the continuation of this view"), res)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::mock::{AgentErrorKind, MockAgent, MockOptions};
@@ -630,9 +694,31 @@ mod tests {
             Arc::new(move |a| a.set_bool_setting(key, true).map(|_| ()))
         };
         let fail: PresenceCall = Arc::new(|_| Err(AgentError::server("no")));
-        assert_eq!(run_calls(&agent, &[set("audio.mic"), set("audio.system")]), Ok(()));
+        assert_eq!(run_calls(&agent, &[set("audio.mic"), set("audio.system")]), [Ok(()), Ok(())]);
         assert!(agent.settings().audio.mic && agent.settings().audio.system);
-        assert_eq!(run_calls(&agent, &[fail, set("ui.searchAlwaysOnTop")]), Err("no".to_string()));
+        assert_eq!(run_calls(&agent, &[fail, set("ui.searchAlwaysOnTop")]), [Err("no".to_string()), Ok(())]);
+    }
+
+    #[test]
+    fn each_request_that_waits_gets_its_own_answer_f4() {
+        let _why = br_testwhy::why!("F4 gate on the Optiplex: after the unlock password the answer went to the page and not to the request, so an opened backup was never shown; each request keeps its continuation");
+        fn page(_: &mut u8, _: Result<(), String>, _: &mut Window, cx: &mut Context<u8>) {
+            cx.notify();
+        }
+        fn dialog(v: &mut u8, _: Result<(), String>, _: &mut Window, _: &mut Context<u8>) {
+            *v = 1;
+        }
+        let call: PresenceCall = Arc::new(|_| Ok(()));
+        let wait = |done: PresenceDone<u8>| Pending::new(None, call.clone(), done);
+        let waiting = [wait(dialog), wait(page), wait(page), wait(page)];
+        let no = |s: &str| Err(s.to_string());
+        let told = answers(&waiting, vec![no("wrong"), Ok(()), no("first"), no("second")], same_done::<u8>);
+        let is = |i: usize, done: PresenceDone<u8>| same_done::<u8>(told[i].0.as_ref(), &done);
+        assert_eq!(told.len(), 2);
+        assert!(is(0, dialog) && told[0].1 == no("wrong"));
+        assert!(is(1, page) && told[1].1 == no("first"));
+        let told = answers(&waiting[..2], vec![no("wrong"), Ok(())], same_done::<u8>);
+        assert!(told[0].1.is_ok() && told[1].1.is_err(), "a success does not cover an error");
     }
 
     #[test]

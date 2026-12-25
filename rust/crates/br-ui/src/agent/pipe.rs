@@ -1725,6 +1725,22 @@ impl AgentApi for PipeAgent {
         WireAgentApi::new(&*self.main_client).pauses(from, to, &ct)
     }
 
+    fn backup(&self, call: &crate::mock::BackupCall) -> Result<br_contracts::backup::BackupStatus, AgentError> {
+        let ct = self.ct();
+        if matches!(call, crate::mock::BackupCall::Status | crate::mock::BackupCall::Cancel) {
+            return WireAgentApi::new(&*self.main_client).backup(&call.line(), &ct);
+        }
+        let run = self.new_run_client();
+        WireAgentApi::new(&run).backup(&call.line(), &ct)
+    }
+
+    fn backup_read(&self, path: &str, password: &str) -> Result<br_contracts::backup::BackupInfo, AgentError> {
+        let ct = self.ct();
+        let run = self.new_run_client();
+        let args = serde_json::json!({ "path": path, "password": password });
+        WireAgentApi::new(&run).backup_read(&format!("backup read {args}"), &ct)
+    }
+
     fn os_integrity_state(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
         let ct = self.ct();
         WireAgentApi::new(&*self.main_client).os_integrity("os-integrity", &ct)

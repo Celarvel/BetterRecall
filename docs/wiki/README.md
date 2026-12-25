@@ -36,6 +36,7 @@ The same pages are built into BetterRecall: Settings > Diagnostic & Feedback > H
 - [OS Integrity](os-integrity.md): Check Windows for common backdoors and weak settings.
 - [Delete and export](delete.md): Delete a capture, a time, an app or everything, and take captures with you.
 - [What goes online](network.md): When BetterRecall uses the internet, and what the no-network guarantee means.
+- [Backup](backup.md): Keep a copy of your history that only your password opens.
 
 ## Capture and search
 

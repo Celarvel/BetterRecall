@@ -128,6 +128,7 @@ pub trait AgentControl: Send + Sync {
     fn note_local_ai(&self, _failure_code: Option<&str>) {}
     fn dismiss_privacy_restored_notice(&self) {}
     fn lock(&self);
+    fn restart(&self) {}
     fn consent(&self);
     fn save_replay(&self, ct: &CancelToken) -> Result<ReplayClip, AgentError>;
     fn list_replays(&self) -> Vec<ReplayClip>;

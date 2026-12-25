@@ -10,7 +10,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
 use windows::Win32::Foundation::{GetLastError, HLOCAL, LocalFree};
-use windows::Win32::Globalization::{FoldStringW, MAP_COMPOSITE, NormalizationKC, NormalizeString};
+use windows::Win32::Globalization::{FoldStringW, MAP_COMPOSITE, NormalizationC, NORM_FORM, NormalizationKC, NormalizeString};
 use windows::Win32::Security::Cryptography::{
     BCRYPT_OAEP_PADDING_INFO, BCRYPT_RSA_ALGORITHM, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
     BCryptGenRandom, CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN,
@@ -27,6 +27,9 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::Memory::{
     MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualLock,
     VirtualUnlock,
+};
+use windows::Win32::System::Threading::{
+    GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END,
 };
 use windows::core::{PCWSTR, w};
 use zeroize::Zeroize;
@@ -52,6 +55,14 @@ pub fn move_durable(source: &Path, target: &Path) -> io::Result<()> {
             format!("Rename failed (error {code})."),
         )
     })
+}
+
+pub fn move_new(source: &Path, target: &Path) -> io::Result<()> {
+    let src_w: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+    let dst_w: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: src_w and dst_w are NUL-terminated UTF-16 paths valid for the duration of MoveFileExW.
+    unsafe { MoveFileExW(PCWSTR(src_w.as_ptr()), PCWSTR(dst_w.as_ptr()), MOVEFILE_WRITE_THROUGH) }
+        .map_err(win32_to_io)
 }
 
 pub fn move_replace(source: &Path, target: &Path) -> io::Result<()> {
@@ -527,10 +538,18 @@ pub fn decompose(c: char) -> Vec<char> {
 }
 
 pub fn compatibility_form(s: &str) -> String {
-    let wide: Vec<u16> = s.encode_utf16().collect();
-    let mut out = vec![0u16; wide.len() * 4 + 16];
+    normal_form(s, NormalizationKC)
+}
+
+pub fn composed_form(s: &str) -> String {
+    normal_form(s, NormalizationC)
+}
+
+fn normal_form(s: &str, form: NORM_FORM) -> String {
+    let wide = zeroize::Zeroizing::new(s.encode_utf16().collect::<Vec<u16>>());
+    let mut out = zeroize::Zeroizing::new(vec![0u16; wide.len() * 4 + 16]);
     // SAFETY: both slices are live for the call, which writes at most out.len() units.
-    let n = unsafe { NormalizeString(NormalizationKC, &wide, Some(&mut out)) };
+    let n = unsafe { NormalizeString(form, &wide, Some(&mut out)) };
     if n <= 0 {
         return s.to_string();
     }
@@ -549,6 +568,46 @@ pub fn free_disk_bytes(dir: &Path) -> Option<i64> {
     // SAFETY: path is NUL-terminated UTF-16 alive for the call, free is a writable u64, and Win32 keeps neither pointer.
     unsafe { GetDiskFreeSpaceExW(PCWSTR(path.as_ptr()), Some(&mut free), None, None) }.ok()?;
     Some(free.min(i64::MAX as u64) as i64)
+}
+
+pub fn on_network(path: &Path) -> bool {
+    const DRIVE_REMOTE: u32 = 4;
+    let s = path.to_string_lossy().replace('/', "\\");
+    if s.starts_with(r"\\") {
+        return !s.starts_with(r"\\?\") && !s.starts_with(r"\\.\") || s.to_ascii_lowercase().starts_with(r"\\?\unc\");
+    }
+    if s.as_bytes().get(1) != Some(&b':') {
+        return false;
+    }
+    let root: Vec<u16> = format!("{}\\", &s[..2]).encode_utf16().chain(Some(0)).collect();
+    // SAFETY: root is NUL-terminated UTF-16 alive for the call.
+    unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) == DRIVE_REMOTE }
+}
+
+pub struct BackgroundThread(bool);
+
+impl BackgroundThread {
+    pub fn begin() -> Self {
+        // SAFETY: GetCurrentThread returns a pseudo handle that is always valid for this thread.
+        Self(unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) }.is_ok())
+    }
+}
+
+impl Drop for BackgroundThread {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: the same thread that entered background mode leaves it.
+            let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END) };
+        }
+    }
+}
+
+pub fn free_memory_bytes() -> Option<u64> {
+    use windows::Win32::System::SystemInformation::MEMORYSTATUSEX;
+    let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: m is a writable MEMORYSTATUSEX with its length set, alive for the call.
+    unsafe { windows::Win32::System::SystemInformation::GlobalMemoryStatusEx(&mut m) }.ok()?;
+    Some(m.ullAvailPhys)
 }
 
 pub fn local_volume_serial(path: &Path) -> Option<u32> {

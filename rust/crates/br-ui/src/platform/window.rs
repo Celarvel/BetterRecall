@@ -245,6 +245,7 @@ fn wanted(hwnd: HWND) -> bool {
 
 // PRIVACY: apply WDA_EXCLUDEFROMCAPTURE when not capturable so BetterRecall windows stay out of screen captures.
 fn set_affinity(hwnd: HWND, capturable: bool, tag: &str) {
+    let capturable = capturable && !SECRET_SHOWN.load(std::sync::atomic::Ordering::Acquire);
     let affinity = if capturable {
         windows::Win32::UI::WindowsAndMessaging::WINDOW_DISPLAY_AFFINITY(0)
     } else {
@@ -270,6 +271,17 @@ pub fn apply_display_affinity(hwnd: HWND, capturable: bool) {
     // SAFETY: hwnd is a live window handle owned by this process.
     let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
     set_affinity(hwnd, capturable && visible, "apply");
+}
+
+static SECRET_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+// PRIVACY: while a password can be read in a window it stays out of every recording, also where the user lets BetterRecall record its own windows.
+pub fn hold_out_of_capture(hwnd: HWND, on: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    SECRET_SHOWN.store(on, std::sync::atomic::Ordering::Release);
+    // SAFETY: hwnd is a live window handle owned by this process.
+    let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+    set_affinity(hwnd, wanted(hwnd) && visible, "secret");
 }
 
 static SHOW_GENERATION: std::sync::Mutex<Vec<(isize, u64)>> = std::sync::Mutex::new(Vec::new());

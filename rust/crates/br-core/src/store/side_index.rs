@@ -10,7 +10,6 @@ use crate::log::Log;
 use crate::sqlite::{Connection, Value};
 use crate::store::StoreError;
 use crate::store::encrypted_store::{EncryptedStore, NO_TEXT, StaleOcrRow, in_list};
-use crate::win32;
 
 const KF_CLEAN_KEY: &str = "kf_clean";
 const SIDE_VERSION: &str = "2";
@@ -83,7 +82,7 @@ const SIDE_SCHEMA: &str = "
     END;";
 
 impl EncryptedStore {
-    pub(crate) fn migrate_side_index(&self, w: &Connection) -> Result<(), StoreError> {
+    pub(crate) fn migrate_side_index(w: &Connection, free: Option<i64>) -> Result<(), StoreError> {
         if w.query_scalar_string("SELECT v FROM meta WHERE k='vecidx'", &[])?
             .as_deref()
             == Some(SIDE_VERSION)
@@ -102,7 +101,7 @@ impl EncryptedStore {
             count("SELECT count(*) FROM captures")?,
             count("SELECT count(*) FROM vectors")?,
         );
-        Self::check_migration_space(win32::free_disk_bytes(&self.home), need)?;
+        Self::check_migration_space(free, need)?;
         Self::fill_side_index(w).map_err(|e| match e {
             StoreError::Sqlite(ref s) if s.code() == Some(SQLITE_FULL) => StoreError::NoSpace(need / MB),
             other => other,

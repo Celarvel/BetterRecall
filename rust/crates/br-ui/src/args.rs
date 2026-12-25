@@ -83,6 +83,8 @@ pub enum MotionArg {
     Limited,
 }
 
+pub const BACKUP_STATES: [&str; 7] = ["new", "on", "running", "failed", "restoring", "restored", "not-restored"];
+
 #[derive(Debug, Clone)]
 pub struct LaunchArgs {
     pub mock: bool,
@@ -104,6 +106,7 @@ pub struct LaunchArgs {
     pub mock_approval_prompt: Option<String>,
     pub mock_key_state: Option<String>,
     pub mock_os_integrity: Option<String>,
+    pub mock_backup: Option<String>,
     pub mock_ocr: Option<String>,
     pub mock_capture_border: Option<String>,
     pub mock_onboarding: Option<String>,
@@ -160,6 +163,7 @@ impl Default for LaunchArgs {
             mock_approval_prompt: None,
             mock_key_state: None,
             mock_os_integrity: None,
+            mock_backup: None,
             mock_ocr: None,
             mock_capture_border: None,
             mock_onboarding: None,
@@ -209,6 +213,7 @@ impl LaunchArgs {
             storage_paused: self.mock_storage,
             key_state: self.mock_key_state.clone(),
             os_integrity: self.mock_os_integrity.clone(),
+            backup: self.mock_backup.clone(),
             onboarded: match self.mock_onboarding.as_deref() {
                 Some("new") => Some("0.4.1".to_string()),
                 Some(_) => Some(String::new()),
@@ -409,6 +414,17 @@ impl LaunchArgs {
                         ));
                     }
                     args.mock_os_integrity = Some(val);
+                }
+                "--mock-backup" => {
+                    args.mock = true;
+                    let val = next_value("--mock-backup", &mut it)?;
+                    if !BACKUP_STATES.contains(&val.as_str()) {
+                        return Err(format!(
+                            "--mock-backup expects one of {} (got '{val}')",
+                            BACKUP_STATES.join(", ")
+                        ));
+                    }
+                    args.mock_backup = Some(val);
                 }
                 "--mock-ocr" => {
                     args.mock = true;

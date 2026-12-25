@@ -1608,6 +1608,7 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<(Option<PathBuf>, 
         DataPaths::replays_dir(home),
         cache_dir,
         home.join("os-integrity"),
+        home.join("restore"),
         DataPaths::gate_dir(home),
     ];
 

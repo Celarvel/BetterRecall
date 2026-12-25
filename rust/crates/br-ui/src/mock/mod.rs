@@ -375,6 +375,51 @@ impl std::fmt::Display for AgentError {
 
 impl std::error::Error for AgentError {}
 
+#[derive(Clone)]
+pub enum BackupCall {
+    Status,
+    SetPassword(String),
+    CheckPassword(String),
+    RemovePassword,
+    Folder(String),
+    Every(i32),
+    Now(String),
+    Cancel,
+    Restore { path: String, password: String },
+    Undo(String),
+    Forget,
+    PasswordNoted,
+    RulesNoted,
+    RecoveryNoted,
+    Seen,
+    Restart,
+}
+
+impl BackupCall {
+    pub fn line(&self) -> String {
+        let with = |sub: &str, v: serde_json::Value| format!("backup {sub} {v}");
+        match self {
+            Self::Status => "backup".to_string(),
+            Self::SetPassword(p) => with("password", serde_json::json!({ "password": p })),
+            Self::CheckPassword(p) => with("check-password", serde_json::json!({ "password": p })),
+            Self::RemovePassword => "backup password-remove".to_string(),
+            Self::Folder(f) => with("folder", serde_json::json!({ "folder": f })),
+            Self::Every(d) => format!("backup every {d}"),
+            Self::Now(p) => with("now", serde_json::json!({ "password": p })),
+            Self::Cancel => "backup cancel".to_string(),
+            Self::Restore { path, password } => with("restore", serde_json::json!({ "path": path, "password": password })),
+            Self::Undo(p) if p.is_empty() => "backup undo".to_string(),
+            Self::Undo(p) => with("undo", serde_json::json!({ "passphrase": p })),
+            Self::Forget => "backup forget".to_string(),
+            Self::PasswordNoted => "backup password-noted".to_string(),
+            Self::RulesNoted => "backup rules-noted".to_string(),
+            Self::RecoveryNoted => "backup recovery-noted".to_string(),
+            Self::Seen => "backup seen".to_string(),
+            Self::Restart => "backup restart".to_string(),
+        }
+    }
+}
+
 pub trait AgentApi: Send + Sync {
     fn is_live(&self) -> bool {
         false
@@ -674,6 +719,12 @@ pub trait AgentApi: Send + Sync {
         _to: DateTime<Utc>,
     ) -> Result<Vec<br_contracts::PauseSpan>, AgentError> {
         Ok(Vec::new())
+    }
+    fn backup(&self, _call: &BackupCall) -> Result<br_contracts::backup::BackupStatus, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn backup_read(&self, _path: &str, _password: &str) -> Result<br_contracts::backup::BackupInfo, AgentError> {
+        Err(AgentError::server("Not supported."))
     }
     fn os_integrity_state(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
         Err(AgentError::server("Not supported."))

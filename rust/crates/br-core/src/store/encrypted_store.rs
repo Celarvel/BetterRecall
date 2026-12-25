@@ -28,9 +28,11 @@ use crate::core_json::CoreJson;
 use crate::crypto::KeyVault;
 use crate::log::Log;
 use crate::sqlite::{Connection, SqliteError, Statement, Transaction, Value};
+use crate::store::schema_guard::is_month;
 use crate::store::ids::Ids;
 use crate::store::set_aside::is_unreadable;
 use crate::store::side_index::OCR_ROWS;
+use crate::store::snapshot::SnapshotGate;
 use crate::store::storage::MonthRebuild;
 use crate::store::vector_index::{BinaryVectorIndex, VectorFilter, VectorIndex};
 use crate::store::{StoreError, TimedMutex, TimedMutexGuard};
@@ -180,7 +182,8 @@ pub struct EncryptedStore {
     pub(crate) legacy_rebuild_min_free_bytes: AtomicI64,
     pub(crate) rebuild_batch_rows: AtomicUsize,
     // LOCK: taken before wl and held for a whole purge; the purge gives wl back between slices.
-    purge_gate: Mutex<()>,
+    pub(crate) purge_gate: Mutex<()>,
+    pub(crate) snapshot_gate: Arc<SnapshotGate>,
     user_delete: Mutex<()>,
     closing_for_purge_all: AtomicBool,
     rows: AtomicI64,
@@ -289,6 +292,7 @@ impl EncryptedStore {
             legacy_rebuild_min_free_bytes: AtomicI64::new(64 * 1024 * 1024),
             rebuild_batch_rows: AtomicUsize::new(32),
             purge_gate: Mutex::new(()),
+            snapshot_gate: Arc::default(),
             user_delete: Mutex::new(()),
             closing_for_purge_all: AtomicBool::new(false),
             rows: AtomicI64::new(0),
@@ -393,18 +397,7 @@ impl EncryptedStore {
         incremental_vacuum: bool,
     ) -> Result<Connection, StoreError> {
         let conn = Connection::open(path)?;
-        let key = (self.key_fn)()?;
-        let mut hex = Zeroizing::new(String::with_capacity(key.len() * 2 + 16));
-        hex.push_str("PRAGMA key=\"x'");
-        for &b in key.as_slice() {
-            let _ = write!(&mut *hex, "{b:02X}");
-        }
-        hex.push_str("'\"");
-        conn.exec_batch("PRAGMA cipher='sqlcipher'")?;
-        conn.exec_batch("PRAGMA legacy=4")?;
-        conn.exec_batch_sensitive(&hex)?;
-        drop(hex);
-        drop(key);
+        key_connection(&conn, (self.key_fn)()?.as_slice())?;
 
         let _ = conn.query_scalar_i64("SELECT count(*) FROM sqlite_master", &[])?;
         if incremental_vacuum {
@@ -420,6 +413,32 @@ impl EncryptedStore {
     fn open_main(&self) -> Result<(), StoreError> {
         let path = DataPaths::store_db(&self.home);
         let w = self.open_encrypted(&path, false)?;
+        Self::make_tables(&w, win32::free_disk_bytes(&self.home))?;
+
+        let r = self.open_encrypted(&path, false)?;
+        r.exec_batch("PRAGMA query_only=ON")?;
+        r.exec_batch("PRAGMA cache_size=-8192")?;
+
+        let rv = self.open_encrypted(&path, false)?;
+        rv.exec_batch("PRAGMA query_only=ON")?;
+        rv.exec_batch("PRAGMA cache_size=-16384")?;
+
+        let space = read_space(&w)?;
+        let (rows, vectors) = Self::count_rows(&w)?;
+        self.rows.store(rows, Ordering::Relaxed);
+        self.vectors.store(vectors, Ordering::Relaxed);
+        let clean = self.take_keyframes_clean(&w)?;
+        let mut st = self.wl.lock();
+        st.space = space;
+        st.orphans_swept = clean;
+        st.w = Some(w);
+        *self.rl.lock().expect("rl") = Some(r);
+        *self.vl.lock().expect("vl") = Some(rv);
+        self.load_index_locked(&st)?;
+        Ok(())
+    }
+
+    pub(crate) fn make_tables(w: &Connection, free: Option<i64>) -> Result<(), StoreError> {
         w.exec_batch(
             "CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS captures(
@@ -468,32 +487,10 @@ impl EncryptedStore {
              CREATE INDEX IF NOT EXISTS ix_audit_ts ON audit(ts);",
         )?;
         w.exec_batch("INSERT OR IGNORE INTO meta(k, v) VALUES('schema', '1')")?;
-        self.migrate(&w)?;
-
-        let r = self.open_encrypted(&path, false)?;
-        r.exec_batch("PRAGMA query_only=ON")?;
-        r.exec_batch("PRAGMA cache_size=-8192")?;
-
-        let rv = self.open_encrypted(&path, false)?;
-        rv.exec_batch("PRAGMA query_only=ON")?;
-        rv.exec_batch("PRAGMA cache_size=-16384")?;
-
-        let space = read_space(&w)?;
-        let (rows, vectors) = Self::count_rows(&w)?;
-        self.rows.store(rows, Ordering::Relaxed);
-        self.vectors.store(vectors, Ordering::Relaxed);
-        let clean = self.take_keyframes_clean(&w)?;
-        let mut st = self.wl.lock();
-        st.space = space;
-        st.orphans_swept = clean;
-        st.w = Some(w);
-        *self.rl.lock().expect("rl") = Some(r);
-        *self.vl.lock().expect("vl") = Some(rv);
-        self.load_index_locked(&st)?;
-        Ok(())
+        Self::migrate(w, free)
     }
 
-    fn migrate(&self, w: &Connection) -> Result<(), StoreError> {
+    fn migrate(w: &Connection, free: Option<i64>) -> Result<(), StoreError> {
         let mut cols = HashSet::new();
         {
             let mut stmt = w.prepare("SELECT name FROM pragma_table_info('captures')")?;
@@ -529,7 +526,7 @@ impl EncryptedStore {
         Self::migrate_pause_spans(w)?;
         Self::migrate_replay_ocr_rev(w)?;
         Self::migrate_fts_split(w)?;
-        self.migrate_side_index(w)?;
+        Self::migrate_side_index(w, free)?;
         // PRIVACY: a full disk must not keep the store closed; the flag stays missing, so the next maintenance or delete tries again.
         if !Self::has_purge_left(w)?
             && let Err(e) = Self::migrate_fts(w)
@@ -690,6 +687,9 @@ impl EncryptedStore {
         month: &str,
         create: bool,
     ) -> Result<Option<&'a Connection>, StoreError> {
+        if !is_month(month) {
+            return if create { Err(StoreError::InvalidArgument("not a month".to_string())) } else { Ok(None) };
+        }
         if !st.kf.contains_key(month) {
             let path = self.kf_path(month);
             let exists = path.exists();
@@ -712,10 +712,15 @@ impl EncryptedStore {
 
     fn open_month(&self, path: &Path, new: bool) -> Result<Connection, StoreError> {
         let c = self.open_encrypted(path, new)?;
+        Self::make_image_table(&c)?;
+        Ok(c)
+    }
+
+    pub(crate) fn make_image_table(c: &Connection) -> Result<(), StoreError> {
         c.exec_batch(
             "CREATE TABLE IF NOT EXISTS kf(rid INTEGER PRIMARY KEY, mime TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, data BLOB NOT NULL)",
         )?;
-        Ok(c)
+        Ok(())
     }
 
     fn put_keyframe(
@@ -752,8 +757,9 @@ impl EncryptedStore {
         res
     }
 
+    // PRIVACY: the month comes from a row, and a restored row from outside; a path or a server name in it must never be opened.
     pub(crate) fn kf_path(&self, month: &str) -> PathBuf {
-        self.kf_dir.join(format!("{month}.db"))
+        self.kf_dir.join(format!("{}.db", if is_month(month) { month } else { "0000-00" }))
     }
 
     pub(crate) fn month_str(ts_ms: i64) -> String {
@@ -787,6 +793,7 @@ impl EncryptedStore {
     }
 
     pub(crate) fn delete_kf_file(&self, st: &mut WriteState, month: &str) {
+        self.end_snapshot();
         if let Some(c) = st.kf.remove(month) {
             let _ = c.exec_batch("PRAGMA wal_checkpoint(TRUNCATE)");
             drop(c);
@@ -2764,6 +2771,8 @@ impl EncryptedStore {
     pub fn purge(&self, scope: &PurgeScope) -> Result<usize, StoreError> {
         let _user_delete = self.between_user_deletes();
         let gate = self.purge_gate.lock().unwrap_or_else(|e| e.into_inner());
+        self.snapshot_gate.user_deletes();
+        self.end_snapshot();
         let mut st = self.enter_write_priority();
         st.check_open()?;
         let rids = Self::select_scope(st.w()?, scope)?;
@@ -2932,6 +2941,7 @@ impl EncryptedStore {
     }
 
     pub fn checkpoint(&self) -> Result<(), StoreError> {
+        self.end_snapshot();
         let st = self.enter_write_priority();
         st.check_open()?;
         checkpoint_locked(&st);
@@ -2939,6 +2949,7 @@ impl EncryptedStore {
     }
 
     pub fn checkpoint_timeout(&self, timeout: Duration) -> Result<bool, StoreError> {
+        self.end_snapshot();
         self.priority_waiters.fetch_add(1, Ordering::AcqRel);
         let guard = self.wl.try_lock_for(timeout);
         self.priority_waiters.fetch_sub(1, Ordering::AcqRel);
@@ -4112,6 +4123,11 @@ impl EncryptedStore {
         retention: bool,
         cancel: Option<&AtomicBool>,
     ) -> Result<(), StoreError> {
+        // LOCK: cleanup changes and replaces image files, so it waits up to two hours for a backup that is being written.
+        if self.cleanup_waits_for_snapshot() {
+            Log::info("maintenance: put off, a backup is being written");
+            return Ok(());
+        }
         let mut res = self.run_maintenance_steps(settings, retention, cancel);
         let notice = {
             let mut st = self.wl.lock();
@@ -4423,6 +4439,7 @@ impl EncryptedStore {
     ) -> Result<usize, StoreError> {
         let first = Self::month_str(from.timestamp_millis());
         let last = Self::month_str(to.timestamp_millis());
+        self.end_snapshot();
         // PRIVACY: called while images of a purge are left; a damaged file set aside since then may hold them.
         self.delete_set_aside_since(&first, &last, from.timestamp_millis(), to.timestamp_millis())?;
         let months = self.kf_months().into_iter().filter(|m| (&first..=&last).contains(&m));
@@ -4626,6 +4643,7 @@ impl EncryptedStore {
         // LOCK: purge_gate comes before wl; the flag makes a running bulk purge stop at its next slice and report its rows as deleted, so this wait is short.
         self.closing_for_purge_all.store(true, Ordering::Release);
         let _gate = self.purge_gate.lock().unwrap_or_else(|e| e.into_inner());
+        self.end_snapshot();
         // LOCK: always acquire wl before rl; never acquire rl before wl.
         let mut st = self.wl.lock();
         let mut rl = self.rl.lock().expect("rl");
@@ -4633,6 +4651,9 @@ impl EncryptedStore {
     }
 
     pub fn delete_files(home: &Path) {
+        if let Err(e) = crate::backup::restore::discard(home) {
+            Log::error_err("restore folder delete failed", &e.to_string());
+        }
         let db = DataPaths::store_db(home);
         for p in db_trio(&db) {
             if p.exists()
@@ -4654,6 +4675,7 @@ impl EncryptedStore {
     pub fn close(&self) {
         // LOCK: purge_gate comes before wl, so a purge that gives wl back between slices finishes before the store closes.
         let _gate = self.purge_gate.lock().unwrap_or_else(|e| e.into_inner());
+        self.end_snapshot();
         // LOCK: always acquire wl before rl; never acquire rl before wl.
         let mut st = self.wl.lock();
         let mut rl = self.rl.lock().expect("rl");
@@ -4702,6 +4724,19 @@ pub(crate) fn ms_to_utc(ms: i64) -> DateTime<Utc> {
     Utc.timestamp_millis_opt(ms)
         .single()
         .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
+}
+
+pub(crate) fn key_connection(conn: &Connection, key: &[u8]) -> Result<(), StoreError> {
+    let mut hex = Zeroizing::new(String::with_capacity(key.len() * 2 + 16));
+    hex.push_str("PRAGMA key=\"x'");
+    for &b in key {
+        let _ = write!(&mut *hex, "{b:02X}");
+    }
+    hex.push_str("'\"");
+    conn.exec_batch("PRAGMA cipher='sqlcipher'")?;
+    conn.exec_batch("PRAGMA legacy=4")?;
+    conn.exec_batch_sensitive(&hex)?;
+    Ok(())
 }
 
 pub(crate) fn wal_path(p: &Path) -> PathBuf {

@@ -1728,3 +1728,45 @@ fn a_delete_that_leaves_an_image_says_so() {
         "{calls:?}"
     );
 }
+
+#[test]
+fn a_backup_needs_the_window_an_identity_check_and_an_open_history() {
+    let _why = br_testwhy::why!("F4: a program that could start a backup with a password of its own would carry the whole history away; only the window knows the verb, and it needs Windows Hello or the unlock password");
+    use br_core::backup::service::BackupService;
+    let f = PortFixture::new();
+    let store = f.store.clone();
+    let b = BackupService::new(f.home.path(), f.vault.clone(), f.settings.clone(), Arc::new(move || Some(store.clone())));
+    f.p.set_backup(b.clone());
+    let folder = TempHome::new(None);
+    let to = format!("folder {}", json!({"folder": folder.path().to_string_lossy()}));
+    let change: [&str; 5] = [r#"password {"password":"the fixed password"}"#, &to, "every 1", r#"now {"password":"just this once"}"#, "password-remove"];
+    for mut s in [PortFixture::pub_sess(), PortFixture::mcp()] {
+        for sub in change.iter().copied().chain(["", "cancel", "undo", r#"restore {"path":"C:\\x.brarchive","password":"12345678"}"#]) {
+            let (ok, _, err) = f.call(&mut s, &format!("backup {sub}"));
+            assert!(!ok && !err.as_deref().unwrap_or("").contains("resence"), "{sub}: {err:?}");
+        }
+    }
+    let mut ui = PortFixture::ui();
+    for sub in &change[..4] {
+        let (ok, _, err) = f.call(&mut ui, &format!("backup {sub}"));
+        assert!(!ok, "{sub}");
+        assert!(err.as_deref().unwrap().starts_with("Presence confirmation required."), "{sub}: {err:?}");
+    }
+    assert!(b.status().password_set_ms.is_none() && b.status().folder.is_empty());
+    assert!(f.call(&mut ui, "confirm-presence").0);
+    for sub in &change[..3] {
+        let (ok, _, err) = f.call(&mut ui, &format!("backup {sub}"));
+        assert!(ok, "{sub}: {err:?}");
+    }
+    let (ok, data, _) = f.call(&mut ui, r#"backup check-password {"password":"the fixed password"}"#);
+    assert!(ok);
+    let shown = data.unwrap().to_string();
+    assert!(!shown.contains("fixed password") && !shown.contains("salt") && !shown.contains("\"key\""), "{shown}");
+    let (ok, _, err) = f.call(&mut ui, r#"backup check-password {"password":"another one"}"#);
+    assert!(!ok && err.as_deref() == Some("The password is wrong."), "{err:?}");
+    f.store_open.store(false, Ordering::Relaxed);
+    for sub in change {
+        assert!(!f.call(&mut ui, &format!("backup {sub}")).0, "locked: {sub}");
+    }
+    assert_eq!(b.status().every_days, 1);
+}

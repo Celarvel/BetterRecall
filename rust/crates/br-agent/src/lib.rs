@@ -178,6 +178,7 @@ pub fn run_with_args(args: &[String]) -> i32 {
                 install_dir = PathBuf::from(&args[i]);
             }
             "--no-autostart" => autostart = false,
+            "--show-ui" => host::agent_host::SHOW_UI_AT_START.store(true, std::sync::atomic::Ordering::Release),
             "--unregister" => {
                 StartupRegistration::unregister();
                 return 0;
@@ -284,6 +285,21 @@ pub fn run_with_args(args: &[String]) -> i32 {
     AgentLog::init(DataPaths::logs_dir(&home), "info");
     AgentLog::info(&format!("agent start, pid {pid_str}"));
     keep_process_mta_alive();
+
+    let mut finished = br_core::backup::restore::apply_at_start(&home, None);
+    while let Err(e) = finished {
+        AgentLog::error_err("restore: not finished", &e.to_string());
+        finished = match ask_about_restore() {
+            Some(true) => br_core::backup::restore::apply_at_start(&home, None),
+            Some(false) => br_core::backup::restore::give_up(&home, None),
+            None => {
+                AgentLog::flush();
+                cleanup_pid_file(&pid_file, &pid_str);
+                return 5;
+            }
+        };
+    }
+    let restart_dir = install_dir.clone();
 
     let core = CoreHost::create(CoreHostOptions {
         home: home.clone(),
@@ -399,6 +415,18 @@ pub fn run_with_args(args: &[String]) -> i32 {
     AgentLog::flush();
 
     cleanup_pid_file(&pid_file, &pid_str);
+    if host.restart_asked() {
+        drop(_mutex_guard);
+        let exe = br_contracts::InstallLayout::full(&restart_dir, br_contracts::InstallLayout::AGENT_EXE);
+        let mut next = std::process::Command::new(&exe);
+        if !autostart {
+            next.arg("--no-autostart");
+        }
+        if let Err(e) = next.arg("--show-ui").spawn() {
+            AgentLog::error_err("restart after a restore", &e.to_string());
+            AgentLog::flush();
+        }
+    }
     0
 }
 
@@ -447,6 +475,28 @@ fn dev_bench_run(host: &AgentHost, path: &str) {
         Err(e) => AgentLog::error_err("dev bench", &e.to_string()),
     }
     host.request_quit();
+}
+
+// PRIVACY: nothing records while this question is open, and it says so; without it the user would only see that the app does not start.
+fn ask_about_restore() -> Option<bool> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IDNO, IDYES, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNOCANCEL, MessageBoxW,
+    };
+    use windows::core::w;
+    // SAFETY: both texts are NUL-terminated static UTF-16 literals and no owner window is given.
+    let answer = unsafe {
+        MessageBoxW(
+            None,
+            w!("BetterRecall could not finish the restore, because a file is in use, damaged or cannot be reached. Your history is not lost. BetterRecall is not running now, and nothing is recorded.\n\nYes: try again. Close other programs first.\nNo: do not try again. BetterRecall starts with the history that is complete.\nCancel: decide at the next start."),
+            w!("BetterRecall"),
+            MB_YESNOCANCEL | MB_ICONWARNING | MB_SETFOREGROUND,
+        )
+    };
+    match answer {
+        IDYES => Some(true),
+        IDNO => Some(false),
+        _ => None,
+    }
 }
 
 fn cleanup_pid_file(pid_file: &Path, own_pid: &str) {

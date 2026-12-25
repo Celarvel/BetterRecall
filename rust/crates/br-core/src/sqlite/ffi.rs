@@ -104,6 +104,7 @@ pub type FnErrmsg = unsafe extern "C" fn(*mut Sqlite3) -> *const c_char;
 pub type FnErrcode = unsafe extern "C" fn(*mut Sqlite3) -> c_int;
 pub type FnExtendedErrcode = unsafe extern "C" fn(*mut Sqlite3) -> c_int;
 pub type FnBusyTimeout = unsafe extern "C" fn(*mut Sqlite3, c_int) -> c_int;
+pub type FnDbConfig = unsafe extern "C" fn(*mut Sqlite3, c_int, ...) -> c_int;
 pub type FnExec = unsafe extern "C" fn(
     *mut Sqlite3,
     *const c_char,
@@ -143,6 +144,7 @@ pub struct SqliteApi {
     pub errcode: FnErrcode,
     pub extended_errcode: FnExtendedErrcode,
     pub busy_timeout: FnBusyTimeout,
+    pub db_config: FnDbConfig,
     pub exec: FnExec,
     pub free: FnFree,
     pub get_autocommit: FnGetAutocommit,
@@ -216,6 +218,7 @@ fn load_sqlite3mc() -> Result<SqliteApi, String> {
         errcode: resolve(&lib, b"sqlite3_errcode\0")?,
         extended_errcode: resolve(&lib, b"sqlite3_extended_errcode\0")?,
         busy_timeout: resolve(&lib, b"sqlite3_busy_timeout\0")?,
+        db_config: resolve(&lib, b"sqlite3_db_config\0")?,
         exec: resolve(&lib, b"sqlite3_exec\0")?,
         free: resolve(&lib, b"sqlite3_free\0")?,
         get_autocommit: resolve(&lib, b"sqlite3_get_autocommit\0")?,

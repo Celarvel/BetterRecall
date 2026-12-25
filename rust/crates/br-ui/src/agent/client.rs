@@ -899,6 +899,14 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         self.client.send(&line, ct).into_unit()
     }
 
+    pub fn backup(&self, line: &str, ct: &CancelToken) -> Result<c::backup::BackupStatus, AgentError> {
+        self.client.send(line, ct).into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
+    pub fn backup_read(&self, line: &str, ct: &CancelToken) -> Result<c::backup::BackupInfo, AgentError> {
+        self.client.send(line, ct).into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
     pub fn os_integrity(
         &self,
         line: &str,

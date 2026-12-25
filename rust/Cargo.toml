@@ -43,6 +43,8 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.ghash]
 opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
 [profile.dev.package.scrypt]
 opt-level = 3
 [profile.dev.package.salsa20]

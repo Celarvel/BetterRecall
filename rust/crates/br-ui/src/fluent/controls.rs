@@ -4591,6 +4591,10 @@ impl RenderOnce for FluentProgressBar {
     }
 }
 
+pub fn spoken(id: impl Into<ElementId>, text: impl Into<SharedString>, el: Div) -> gpui::Stateful<Div> {
+    el.id(id).role(gpui::Role::Label).aria_label(text)
+}
+
 pub fn render_fluent_text_box(
     id: impl Into<ElementId>,
     state: &Entity<InputState>,
@@ -4600,6 +4604,21 @@ pub fn render_fluent_text_box(
     window: &Window,
     cx: &App,
 ) -> gpui::Stateful<Div> {
+    render_named_text_box(id, "", state, disabled, masked, min_w_px, window, cx)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_named_text_box(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    state: &Entity<InputState>,
+    disabled: bool,
+    masked: bool,
+    min_w_px: Option<f32>,
+    window: &Window,
+    cx: &App,
+) -> gpui::Stateful<Div> {
+    let name: SharedString = name.into();
     let t = FluentTheme::of(cx);
     let focused = !disabled && gpui::Focusable::focus_handle(state.read(cx), cx).is_focused(window);
     let mut input = Input::new(state)
@@ -4617,6 +4636,9 @@ pub fn render_fluent_text_box(
         });
     if masked {
         input = input.mask_toggle();
+    }
+    if !name.is_empty() {
+        input = input.aria_label(name);
     }
     input = gpui::Styled::h(input, px(28.0));
 
