@@ -407,12 +407,10 @@ impl Render for HelpView {
         };
         let reading = self.open.is_some();
 
-        div()
+        crate::fluent::controls::page_scroll("help-scroll", div()
             .id("help-scroll")
             .track_focus(&self.focus)
             .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
             .flex()
             .flex_col()
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
@@ -437,6 +435,6 @@ impl Render for HelpView {
                         )
                 }))
             })
-            .children(status.map(|bar| page_column().flex_shrink_0().pt(px(0.0)).child(bar)))
+            .children(status.map(|bar| page_column().flex_shrink_0().pt(px(0.0)).child(bar)))).handle(&self.scroll)
     }
 }

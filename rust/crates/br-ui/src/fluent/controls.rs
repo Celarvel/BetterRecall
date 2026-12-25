@@ -2326,6 +2326,8 @@ thread_local! {
         std::cell::RefCell::new(std::collections::HashSet::new());
     static DIALOG_SCROLLS: std::cell::RefCell<std::collections::HashMap<&'static str, gpui::ScrollHandle>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
+    static PAGE_SCROLLS: std::cell::RefCell<std::collections::HashMap<gpui::WindowId, gpui::ScrollHandle>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
     static BODY_SEEN: std::cell::RefCell<BodySeen> = std::cell::RefCell::new(BodySeen::default());
     static BODY_REVEAL: std::cell::RefCell<std::collections::HashMap<DialogKey, BodyReveal>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
@@ -2411,6 +2413,7 @@ pub fn restore_dialog_focus_in(root: &FocusHandle, window: &mut Window, cx: &mut
 
 pub fn forget_window(window: gpui::WindowId) {
     BODY_REVEAL.with(|m| m.borrow_mut().retain(|(w, _), _| *w != window));
+    PAGE_SCROLLS.with(|m| m.borrow_mut().remove(&window));
     modals(|m| m.forget(window));
 }
 
@@ -2823,6 +2826,164 @@ impl gpui::Element for WindowCentered {
             self.child.paint(window, cx);
         }
     }
+}
+
+#[derive(Clone, Default)]
+struct PageScrollState {
+    scroll: gpui::ScrollHandle,
+    focus: Rc<std::cell::RefCell<Option<Option<gpui::WeakFocusHandle>>>>,
+}
+
+#[derive(IntoElement)]
+pub struct PageScroll {
+    area: gpui::Stateful<Div>,
+    id: &'static str,
+    scroll: Option<gpui::ScrollHandle>,
+}
+
+pub fn page_scroll(id: &'static str, area: gpui::Stateful<Div>) -> PageScroll {
+    PageScroll { area, id, scroll: None }
+}
+
+impl PageScroll {
+    pub fn handle(mut self, scroll: &gpui::ScrollHandle) -> Self {
+        self.scroll = Some(scroll.clone());
+        self
+    }
+}
+
+impl RenderOnce for PageScroll {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let mut state = window
+            .use_keyed_state((self.id, 1usize), cx, |_, _| PageScrollState::default())
+            .read(cx)
+            .clone();
+        if let Some(scroll) = self.scroll {
+            state.scroll = scroll;
+        }
+        PageArea {
+            child: self.area.overflow_y_scroll().track_scroll(&state.scroll).into_any_element(),
+            state,
+        }
+    }
+}
+
+struct PageArea {
+    child: AnyElement,
+    state: PageScrollState,
+}
+
+impl IntoElement for PageArea {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl PageArea {
+    fn follow_focus(&self, focus_at: Option<Bounds<Pixels>>, window: &mut Window, cx: &App) {
+        let focus = focus_at.and_then(|_| window.focused(cx)).map(|f| f.downgrade());
+        let before = self.state.focus.borrow_mut().replace(focus.clone());
+        let Some(at) = focus_at.filter(|_| before.is_some_and(|b| b != focus) && window.last_input_was_keyboard()) else {
+            return;
+        };
+        let scroll = &self.state.scroll;
+        let (offset, view) = (scroll.offset(), scroll.bounds());
+        let shown = -f32::from(offset.y);
+        let by = shown - f32::from(view.top());
+        let span = (f32::from(at.top()) + by, f32::from(at.bottom()) + by);
+        let to = page_top_for(shown, f32::from(view.size.height), f32::from(scroll.max_offset().y), span);
+        if (to - shown).abs() > 0.5 {
+            scroll.set_offset(point(offset.x, px(-to)));
+            window.request_animation_frame();
+        }
+    }
+}
+
+fn page_top_for(top: f32, view: f32, max: f32, focus: Span) -> f32 {
+    let seen = focus.0 < top + view && focus.1 > top;
+    if seen && focus.1 - focus.0 + 2.0 * DIALOG_REVEAL_PAD > view {
+        return top;
+    }
+    reveal_top(top, view, max, focus, None)
+}
+
+impl gpui::Element for PageArea {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.take_focused_bounds();
+        self.child.prepaint(window, cx);
+        let focus_at = window.take_focused_bounds();
+        self.follow_focus(focus_at, window, cx);
+        let win = window_id(window);
+        PAGE_SCROLLS.with(|m| m.borrow_mut().insert(win, self.state.scroll.clone()));
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
+
+pub fn forget_page_scroll(window: &Window) {
+    let win = window_id(window);
+    PAGE_SCROLLS.with(|m| m.borrow_mut().remove(&win));
+}
+
+fn is_page_key(ev: &KeyDownEvent) -> bool {
+    !ev.keystroke.modifiers.modified() && matches!(ev.keystroke.key.as_str(), "pageup" | "pagedown" | "home" | "end")
+}
+
+pub fn scroll_page(ev: &KeyDownEvent, window: &mut Window) -> bool {
+    let win = window_id(window);
+    if !is_page_key(ev) || modals(|m| m.frame(win).dialog) {
+        return false;
+    }
+    let Some(scroll) = PAGE_SCROLLS.with(|m| m.borrow().get(&win).cloned()) else {
+        return false;
+    };
+    let moved = scroll_dialog(&scroll, &ev.keystroke.key);
+    if moved {
+        window.refresh();
+    }
+    moved
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4592,7 +4753,7 @@ impl RenderOnce for FluentProgressBar {
 }
 
 pub fn spoken(id: impl Into<ElementId>, text: impl Into<SharedString>, el: Div) -> gpui::Stateful<Div> {
-    el.id(id).role(gpui::Role::Label).aria_label(text)
+    el.id(id).role(gpui::Role::Label).aria_value(text)
 }
 
 pub fn render_fluent_text_box(
@@ -5066,6 +5227,30 @@ mod tests {
         assert_eq!(super::reveal_top(120.0, 150.0, 120.0, field, Some(error)), 52.0, "then the field that gets the keys");
         assert_eq!(super::reveal_top(20.0, 150.0, 120.0, field, None), 20.0, "what is in view does not move");
         assert_eq!(super::reveal_top(0.0, 40.0, 300.0, (100.0, 200.0), None), 92.0, "a long error starts at its first line");
+    }
+
+    #[test]
+    fn the_page_follows_the_focus_and_page_keys_r6() {
+        let _why = br_testwhy::why!("Keys on the settings pages (0.8.0): Tab moved the focus below the visible part and the page stayed; the page scrolls just far enough, and not for what is in view or larger than the view");
+        let to = |top, focus| super::page_top_for(top, 300.0, 700.0, focus);
+        assert_eq!(to(0.0, (100.0, 132.0)), 0.0, "in view");
+        assert_eq!(to(0.0, (400.0, 432.0)), 140.0, "below");
+        assert_eq!(to(500.0, (100.0, 132.0)), 92.0, "above");
+        assert_eq!(to(0.0, (980.0, 1000.0)), 700.0, "stops at the end");
+        assert_eq!(to(200.0, (100.0, 900.0)), 200.0, "a control larger than the view that is seen stays");
+        assert_eq!(to(0.0, (400.0, 900.0)), 392.0, "one that is not seen starts at its top");
+        let key = |k: &str| super::is_page_key(&gpui::KeyDownEvent { keystroke: gpui::Keystroke::parse(k).unwrap(), is_held: false, prefer_character_input: false });
+        assert!(["pageup", "pagedown", "home", "end"].into_iter().all(key));
+        assert!(!["up", "down", "ctrl-home", "shift-end", "tab"].into_iter().any(key));
+    }
+
+    #[test]
+    fn a_spoken_line_has_its_text_as_name_r6() {
+        let _why = br_testwhy::why!("Backup dialogs (0.8.0): UI Automation takes the name of a text from its value, the lines only had a label, so their name was empty");
+        let line = super::spoken("line", "Nobody can open it.", gpui::div());
+        let mut node = gpui::accesskit::Node::new(gpui::Role::Label);
+        gpui::Element::write_a11y_info(&line, &mut node);
+        assert_eq!(node.value(), Some("Nobody can open it."));
     }
 
     #[test]

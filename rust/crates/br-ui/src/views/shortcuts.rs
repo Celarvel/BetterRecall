@@ -11,7 +11,7 @@ use std::time::Duration;
 use gpui::AppContext as _;
 use gpui::{
     AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div,
+    ParentElement as _, Render, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
@@ -420,12 +420,11 @@ impl Render for ShortcutsView {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
             .child(
-                v_flex()
+                crate::fluent::controls::page_scroll("shortcuts-scroll", v_flex()
                     .id("shortcuts-scroll")
                     .size_full()
                     .min_w_0()
                     .min_h_0()
-                    .overflow_y_scroll()
                     .overflow_x_hidden()
                     .child(
                         page_column()
@@ -461,7 +460,7 @@ impl Render for ShortcutsView {
                                     .when(self.error_message.is_none(), |c| c.mt(px(12.0)))
                                     .child(v_flex().w_full().children(rows)),
                             ),
-                    ),
+                    )),
             )
             .when_some(dialog_overlay, |d, el| d.child(el))
     }

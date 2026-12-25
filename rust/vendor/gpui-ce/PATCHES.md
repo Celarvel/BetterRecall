@@ -83,3 +83,13 @@ Symptom: in high contrast a card that was scrolled under the mouse had the highl
 Cause: the background of a hover style comes from the hit test while the frame is painted. The text color is used earlier, when the text is laid out, and there it comes from a stored flag that only a mouse move changes. After a scroll, or when a page opens under the pointer, there is no mouse move.
 
 Fix: while painting, the stored flag is compared with the hit test. If they differ, the flag is set and one more frame is requested. Keyboard and touch input and drags keep the old behavior.
+
+## 9. A page scrolls the focused control into view (0.8.0)
+
+Files: `src/window.rs` (new `Window::take_focused_bounds`), `src/elements/div.rs` (`Interactivity::prepaint`).
+
+Symptom: Tab moved the focus to a control below the visible part of a settings page, and the page did not follow.
+
+Cause: gpui-ce knows which element has the focus, but not where it is, unless a screen reader is active.
+
+Fix: the focused element leaves its bounds in the window when it is laid out. `PageArea` in `br-ui/src/fluent/controls.rs` takes them after its content and moves the page.

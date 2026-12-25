@@ -14,11 +14,15 @@ use chrono::Utc;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey};
-use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_HOTKEY, WM_QUIT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetMessageW, KillTimer, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetTimer, WM_HOTKEY, WM_QUIT, WM_TIMER,
+};
 
 use crate::host::agent_state::{PauseController, ReadGate};
 use crate::host::hold_file::HoldFile;
 use crate::util::AgentLog;
+
+const TRY_AGAIN_MS: u32 = 100;
 
 pub struct EarlyKeys {
     thread: Option<JoinHandle<Vec<&'static str>>>,
@@ -81,10 +85,11 @@ fn listen(home: &Path, keys: &[(&'static str, Hotkey)], ready: &mpsc::Sender<u32
     unsafe {
         let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
     }
-    for (n, (_, k)) in keys.iter().enumerate() {
-        // SAFETY: without a window the key belongs to this thread, and n is a plain number.
-        let _ = unsafe { RegisterHotKey(None, n as i32, HOT_KEY_MODIFIERS(k.modifiers) | MOD_NOREPEAT, k.virtual_key) };
-    }
+    let mut open: Vec<usize> = (0..keys.len()).collect();
+    take_keys(keys, &mut open);
+    // PRIVACY: after a restart the old process may hold its keys for a moment longer, so a key that is taken is tried again until the window has its own.
+    // SAFETY: without a window the timer belongs to this thread and posts WM_TIMER to its queue; it is ended below.
+    let timer = if open.is_empty() { 0 } else { unsafe { SetTimer(None, 0, TRY_AGAIN_MS, None) } };
     // SAFETY: GetCurrentThreadId has no preconditions.
     let _ = ready.send(unsafe { GetCurrentThreadId() });
     let mut pressed = Vec::new();
@@ -96,13 +101,27 @@ fn listen(home: &Path, keys: &[(&'static str, Hotkey)], ready: &mpsc::Sender<u32
         {
             pressed.push(*name);
             hold(home, name);
+        } else if msg.message == WM_TIMER && !open.is_empty() {
+            take_keys(keys, &mut open);
         }
+    }
+    if timer != 0 {
+        // SAFETY: timer was returned by SetTimer on this thread.
+        let _ = unsafe { KillTimer(None, timer) };
     }
     for n in 0..keys.len() {
         // SAFETY: the keys were registered by this thread.
         let _ = unsafe { UnregisterHotKey(None, n as i32) };
     }
     pressed
+}
+
+fn take_keys(keys: &[(&'static str, Hotkey)], open: &mut Vec<usize>) {
+    open.retain(|&n| {
+        let k = &keys[n].1;
+        // SAFETY: without a window the key belongs to this thread, and n is a plain number.
+        unsafe { RegisterHotKey(None, n as i32, HOT_KEY_MODIFIERS(k.modifiers) | MOD_NOREPEAT, k.virtual_key) }.is_err()
+    });
 }
 
 // PRIVACY: written at once, so the key counts even if this start ends before the window is there. A second press deletes nothing here, and no key ends a pause.

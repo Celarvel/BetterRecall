@@ -953,11 +953,10 @@ impl Render for McpView {
                 .relative()
                 .size_full()
                 .child(
-                    div()
+                    crate::fluent::controls::page_scroll("mcp-settings-scroll", div()
                         .id("mcp-settings-scroll")
                         .size_full()
-                        .overflow_y_scroll()
-                        .child(page_column().gap(px(4.0)).children(cards)),
+                        .child(page_column().gap(px(4.0)).children(cards))),
                 )
                     .children(presence_dialog)
                 .into_any_element();

@@ -12,7 +12,7 @@ use br_contracts::{OsIntegrityFinding, OsIntegrityRow, OsIntegrityState};
 use gpui::AppContext as _;
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
 
@@ -520,15 +520,14 @@ impl Render for OsIntegrityView {
             .relative()
             .size_full()
             .child(
-                div()
+                crate::fluent::controls::page_scroll("osi-scroll", div()
                     .id("osi-scroll")
                     .size_full()
-                    .overflow_y_scroll()
                     .child(
                         page_column()
                             .gap(px(4.0))
                             .children(cards),
-                    ),
+                    )),
             )
     }
 }

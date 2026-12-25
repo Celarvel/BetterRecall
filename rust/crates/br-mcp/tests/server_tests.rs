@@ -1181,3 +1181,108 @@ fn every_time_argument_says_what_a_time_without_an_offset_means() {
     }
     assert!(seen >= 11, "{seen}");
 }
+
+struct Beside {
+    calls: Arc<br_mcp::host::CallState>,
+}
+
+impl StaleState for Beside {
+    fn is_stale_now(&self) -> bool {
+        false
+    }
+    fn marked_stale(&self) -> bool {
+        false
+    }
+    fn relayed(&self) -> bool {
+        false
+    }
+    fn calls(&self) -> Arc<br_mcp::host::CallState> {
+        self.calls.clone()
+    }
+}
+
+fn tool_line(id: i64, name: &str) -> String {
+    let args = if name == "search_history" { r#"{"q":"x"}"# } else { "{}" };
+    format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"tools/call\",\"params\":{{\"name\":\"{name}\",\"arguments\":{args}}}}}\n")
+}
+
+fn run_beside(
+    lines: Vec<(Duration, String)>,
+    work: impl Fn(&str, &str, &br_core::CancelToken) + Send + Sync + 'static,
+) -> Vec<i64> {
+    use std::io::Write as _;
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    let feed = thread::spawn(move || {
+        for (wait, line) in lines {
+            thread::sleep(wait);
+            writer.write_all(line.as_bytes()).unwrap();
+        }
+    });
+    let state = Beside { calls: Arc::default() };
+    let calls = state.calls.clone();
+    let mut server = McpServer::new(|_: &str| PipeAnswer::ok("{}"));
+    let mut out = Vec::new();
+    let code = McpHost::run_with(
+        BufReader::new(reader),
+        &mut out,
+        &mut server,
+        &state,
+        HostOptions::default(),
+        Some(Arc::new(move |key: &str, line: &str| {
+            work(key, line, &calls.token_of(Some(key)));
+            PipeAnswer::ok("{}")
+        })),
+    );
+    feed.join().unwrap();
+    assert_eq!(0, code);
+    String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["id"].as_i64().unwrap()).collect()
+}
+
+#[test]
+fn reads_run_beside_a_call_that_waits_and_changes_keep_their_order_e7() {
+    let _why = br_testwhy::why!("E7: the MCP server ran one request at a time, so a call that waits for the user's answer held back every search; reads run side by side, at most READS_AT_ONCE, and calls that change or ask run one after the other in the order they came");
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (now, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let order = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let (now_in, most_in, order_in) = (now.clone(), most.clone(), order.clone());
+    let mut lines = vec![(Duration::ZERO, tool_line(1, "pause_capture")), (Duration::ZERO, tool_line(2, "get_images")), (Duration::ZERO, tool_line(3, "resume_capture"))];
+    lines.extend((10..18).map(|id| (Duration::ZERO, tool_line(id, "search_history"))));
+    lines.push((Duration::ZERO, "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"ping\"}\n".to_string()));
+    let ids = run_beside(lines, move |key, _, _| {
+        if key.len() == "n:1".len() {
+            order_in.lock().unwrap().push(format!("+{key}"));
+            thread::sleep(Duration::from_millis(400));
+            order_in.lock().unwrap().push(format!("-{key}"));
+        } else {
+            most_in.fetch_max(now_in.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            thread::sleep(Duration::from_millis(30));
+            now_in.fetch_sub(1, Ordering::SeqCst);
+        }
+    });
+    assert_eq!(vec!["+n:1", "-n:1", "+n:2", "-n:2", "+n:3", "-n:3"], *order.lock().unwrap());
+    assert_eq!(12, ids.len(), "all are answered before the end: {ids:?}");
+    let at = |id: i64| ids.iter().position(|i| *i == id).unwrap();
+    assert!((10..18).all(|id| at(id) < at(2)) && at(99) < at(1), "{ids:?}");
+    assert!((2..=br_mcp::host::READS_AT_ONCE).contains(&most.load(Ordering::SeqCst)));
+}
+
+#[test]
+fn a_cancel_stops_only_the_named_call_e7() {
+    let _why = br_testwhy::why!("E7: with calls side by side a cancel must reach the call it names, running or waiting, and no other");
+    let ran = Arc::new(std::sync::Mutex::new(Vec::<(String, bool)>::new()));
+    let ran_in = ran.clone();
+    let cancel = |id: i64| format!("{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{{\"requestId\":{id}}}}}\n");
+    let lines = vec![
+        (Duration::ZERO, tool_line(1, "pause_capture")),
+        (Duration::ZERO, tool_line(2, "lock")),
+        (Duration::ZERO, tool_line(3, "search_history")),
+        (Duration::from_millis(200), cancel(2)),
+        (Duration::ZERO, cancel(3)),
+    ];
+    let ids = run_beside(lines, move |key, _, ct| {
+        let cancelled = ct.wait_timeout(Duration::from_millis(800));
+        ran_in.lock().unwrap().push((key.to_string(), cancelled));
+    });
+    assert_eq!(vec![1], ids);
+    assert_eq!(vec![("n:3".to_string(), true), ("n:1".to_string(), false)], *ran.lock().unwrap());
+}

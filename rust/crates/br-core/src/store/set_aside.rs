@@ -7,7 +7,9 @@ use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
+use br_contracts::StorageSettings;
 use chrono::Utc;
 use sha2::{Digest, Sha512};
 use zeroize::Zeroizing;
@@ -16,7 +18,8 @@ use crate::log::Log;
 use crate::sqlite::Value;
 use crate::store::schema_guard::is_month;
 use crate::store::StoreError;
-use crate::store::encrypted_store::{EncryptedStore, WriteState, db_trio, in_list, wal_path};
+use crate::store::encrypted_store::{EncryptedStore, WriteState, db_trio, in_list, stops_maintenance, wal_path};
+use crate::win32;
 
 const PAGE: usize = 4096;
 const MAC: usize = 64;
@@ -25,6 +28,8 @@ const PAGES_CHECKED: usize = 64;
 const LEFT_KEY: &str = "set_aside_left";
 const DAMAGED: &str = ".damaged-";
 const UNREADABLE: &str = ".unreadable-";
+const BACK_BATCH: i64 = 32;
+const GIB: i64 = 1 << 30;
 
 fn hmac_sha512(key: &[u8], parts: &[&[u8]]) -> Zeroizing<[u8; 64]> {
     let mut block = Zeroizing::new([0u8; 128]);
@@ -101,6 +106,13 @@ struct SetAside {
     last: i64,
     at_ms: i64,
     path: PathBuf,
+}
+
+#[derive(Default)]
+struct Pass {
+    after: Option<i64>,
+    copied: usize,
+    unsure: usize,
 }
 
 pub(crate) fn is_unreadable(path: &Path) -> bool {
@@ -248,6 +260,158 @@ impl EncryptedStore {
             && self.set_month_aside(st, month).is_ok()
     }
 
+    // PRIVACY: a file that this key opens again gives its images back to the captures that still have a place for one. Images of deleted captures are not copied and go with the file. The file goes only after a pass that found nothing left to copy and after the copies are on the disk, so an end in the middle loses nothing and the next run goes on.
+    pub(crate) fn bring_months_back(&self, cancel: Option<&AtomicBool>, limits: &StorageSettings) -> Result<(), StoreError> {
+        let mut failed = None;
+        for f in self.maintenance_slice(cancel, |st| self.readable_again(st))? {
+            if !self.has_room_for(&f, limits) {
+                Log::info(&format!("keyframes of {} can be read again; they come back when there is room for them", f.month));
+                continue;
+            }
+            match self.bring_back(cancel, &f) {
+                Err(e) if stops_maintenance(&e) => return Err(e),
+                Err(e) => {
+                    Log::warn_err(&format!("keyframes of {} not brought back, tried again later", f.month), &e.to_string());
+                    failed.get_or_insert(e);
+                }
+                Ok(()) => {}
+            }
+        }
+        failed.map_or(Ok(()), Err)
+    }
+
+    fn names_left(st: &WriteState) -> Result<Vec<String>, StoreError> {
+        Ok(st
+            .w()?
+            .query_scalar_string("SELECT v FROM meta WHERE k=$k", &[("$k", Value::Text(LEFT_KEY))])?
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default())
+    }
+
+    // PRIVACY: a file that a purge wanted to delete never comes back.
+    fn is_owed(st: &WriteState, path: &Path) -> Result<bool, StoreError> {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        Ok(Self::names_left(st)?.contains(&name))
+    }
+
+    fn readable_again(&self, st: &WriteState) -> Result<Vec<SetAside>, StoreError> {
+        let mut out = Vec::new();
+        for f in self.files_set_aside() {
+            if is_unreadable(&f.path) && f.path.exists() && self.first_page_is_good(&f.path) && !Self::is_owed(st, &f.path)? {
+                out.push(f);
+            }
+        }
+        Ok(out)
+    }
+
+    // PRIVACY: both files exist for a while. Without this check the copy could fill the limit, and the oldest captures would be deleted to make room.
+    fn has_room_for(&self, f: &SetAside, limits: &StorageSettings) -> bool {
+        let size = Self::file_size(&f.path) + Self::file_size(&wal_path(&f.path));
+        let max = i64::from(limits.max_gb) * GIB;
+        let free = win32::free_disk_bytes(&self.kf_dir);
+        free.is_none_or(|d| d >= size + (i64::from(limits.min_free_gb.max(0)) + 1) * GIB)
+            && self.get_storage_use().is_ok_and(|u| u.live_bytes() + size <= max - GIB.min(max / 20))
+    }
+
+    fn bring_back(&self, cancel: Option<&AtomicBool>, f: &SetAside) -> Result<(), StoreError> {
+        let mut total = 0;
+        loop {
+            let mut pass = Pass::default();
+            while self.maintenance_slice(cancel, |st| self.copy_images_back(st, f, &mut pass))? {}
+            total += pass.copied;
+            if pass.copied > 0 {
+                continue;
+            }
+            return self.maintenance_slice(cancel, |st| {
+                if pass.unsure > 0 {
+                    Log::warn(&format!("{} images of {} are left in the file set aside", pass.unsure, f.month));
+                    return Ok(());
+                }
+                if let Some(c) = self.kf_conn(st, &f.month, false)?
+                    && c.query_scalar_i64("PRAGMA wal_checkpoint(TRUNCATE)", &[])? != Some(0)
+                {
+                    return Ok(());
+                }
+                remove_trio(&f.path)?;
+                Log::info(&format!("keyframes of {} can be read again: {total} images are back", f.month));
+                Ok(())
+            });
+        }
+    }
+
+    // LOCK: opened for each batch only, so a purge between two batches can delete the file.
+    fn copy_images_back(&self, st: &mut WriteState, f: &SetAside, pass: &mut Pass) -> Result<bool, StoreError> {
+        if !f.path.exists() || Self::is_owed(st, &f.path)? {
+            return Ok(false);
+        }
+        let from = self.open_encrypted(&f.path, false)?;
+        let mut rids = Vec::new();
+        {
+            let mut stmt = from.prepare("SELECT rid FROM kf WHERE rid>$a ORDER BY rid LIMIT $n")?;
+            stmt.bind_all(&[("$a", Value::Int64(pass.after.unwrap_or(i64::MIN))), ("$n", Value::Int64(BACK_BATCH))])?;
+            while stmt.step()? {
+                rids.push(stmt.get_i64(0)?);
+            }
+        }
+        let Some(&last) = rids.last() else {
+            return Ok(false);
+        };
+        pass.after = Some(last);
+        let mut owned = Vec::new();
+        {
+            // PRIVACY: the same captures that keep their image in the sweep for images without a capture. A capture made after the file was set aside can have the row number of a deleted one, so it never gets an image from here.
+            let mut stmt = st.w()?.prepare(&format!(
+                "SELECT c.rid, c.ts<=$at FROM captures c WHERE c.rid IN ({}) AND +c.kf_month=$m AND c.has_keyframe=1
+                   AND NOT (c.kind=0 AND c.state=1 AND c.keep_keyframe=0 AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.rid=c.rid))",
+                in_list(&rids)
+            ))?;
+            stmt.bind_all(&[("$at", Value::Int64(f.at_ms)), ("$m", Value::Text(&f.month))])?;
+            while stmt.step()? {
+                owned.push((stmt.get_i64(0)?, stmt.get_i32(1)? == 1));
+            }
+        }
+        if owned.is_empty() {
+            return Ok(true);
+        }
+        let to = self
+            .kf_conn(st, &f.month, true)?
+            .ok_or_else(|| StoreError::InvalidArgument("keyframe db missing".to_string()))?;
+        let mut there = HashSet::new();
+        {
+            let list: Vec<i64> = owned.iter().map(|(rid, _)| *rid).collect();
+            let mut stmt = to.prepare(&format!("SELECT rid FROM kf WHERE rid IN ({})", in_list(&list)))?;
+            while stmt.step()? {
+                there.insert(stmt.get_i64(0)?);
+            }
+        }
+        let tx = Self::begin_write(to)?;
+        for (rid, older) in owned.into_iter().filter(|(rid, _)| !there.contains(rid)) {
+            if !older {
+                pass.unsure += 1;
+                continue;
+            }
+            let mut stmt = from.prepare("SELECT mime, width, height, data FROM kf WHERE rid=$rid")?;
+            stmt.bind_named("$rid", Value::Int64(rid))?;
+            if !stmt.step()? {
+                continue;
+            }
+            let (mime, data) = (stmt.get_string(0)?, stmt.get_blob(3)?);
+            to.execute(
+                "INSERT OR IGNORE INTO kf(rid, mime, width, height, data) VALUES($rid, $mime, $w, $h, $data)",
+                &[
+                    ("$rid", Value::Int64(rid)),
+                    ("$mime", Value::Text(&mime)),
+                    ("$w", Value::Int(stmt.get_i32(1)?)),
+                    ("$h", Value::Int(stmt.get_i32(2)?)),
+                    ("$data", Value::Blob(&data)),
+                ],
+            )?;
+            pass.copied += 1;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub(crate) fn set_aside_bytes(&self) -> i64 {
         self.files_set_aside()
             .iter()
@@ -335,10 +499,7 @@ impl EncryptedStore {
         paths: &[PathBuf],
     ) -> Result<(), StoreError> {
         let w = st.w()?;
-        let mut names: Vec<String> = w
-            .query_scalar_string("SELECT v FROM meta WHERE k=$k", &[("$k", Value::Text(LEFT_KEY))])?
-            .and_then(|j| serde_json::from_str(&j).ok())
-            .unwrap_or_default();
+        let mut names = Self::names_left(st)?;
         // PRIVACY: a name from the store is deleted as a file, so only the names that this app gives are accepted, never a path.
         names.retain(|n| set_aside_name(n).is_some());
         let known = names.len();
@@ -414,10 +575,15 @@ fn set_aside_name(name: &str) -> Option<(String, i64, i64)> {
     is_month(month).then_some((month.to_string(), last.parse().ok()?, at_ms.parse().ok()?))
 }
 
-fn delete_set_aside(path: &Path) -> std::io::Result<()> {
+fn remove_trio(path: &Path) -> std::io::Result<()> {
     for p in db_trio(path).iter().rev().filter(|p| p.exists()) {
         fs::remove_file(p)?;
     }
+    Ok(())
+}
+
+fn delete_set_aside(path: &Path) -> std::io::Result<()> {
+    remove_trio(path)?;
     Log::info("damaged keyframe file deleted with its captures");
     Ok(())
 }

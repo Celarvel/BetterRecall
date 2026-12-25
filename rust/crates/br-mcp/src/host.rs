@@ -3,11 +3,12 @@
 
 //! MCP pipe client (`McpPipe`) and stdio loop (`McpHost`).
 
+use std::collections::VecDeque;
 use std::io::{BufRead, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,16 +17,31 @@ use br_core::{CancelSource, CancelToken, PipeClient, PipeConnectResult, win32};
 use serde_json::Value;
 
 use crate::relay::message_id;
-use crate::server::{McpServer, PipeAnswer, tool_changes_something};
+use crate::server::{McpServer, PipeAnswer, Step, ToolCall, tool_changes_something};
 
 pub const STARTED_METHOD: &str = "notifications/betterrecall/started";
+pub const READS_AT_ONCE: usize = 3;
+const BUSY_TRIES: usize = 15;
+
+struct Running {
+    key: String,
+    source: CancelSource,
+    started_line: Option<String>,
+}
 
 #[derive(Default)]
 struct Calls {
     waiting: Vec<String>,
     skip: Vec<String>,
-    running: Option<(String, CancelSource)>,
-    started_line: Option<String>,
+    running: Vec<Running>,
+    inline: Option<String>,
+}
+
+impl Calls {
+    fn find(&mut self, key: Option<&str>) -> Option<&mut Running> {
+        let key = key.or(self.inline.as_deref())?;
+        self.running.iter_mut().find(|r| r.key == key)
+    }
 }
 
 #[derive(Default)]
@@ -41,15 +57,15 @@ impl CallState {
             self.lock().waiting.push(key);
         } else if let Some(key) = cancelled_key(line.as_bytes()) {
             let mut calls = self.lock();
-            match &calls.running {
-                Some((running, source)) if *running == key => source.cancel(),
-                _ if calls.waiting.contains(&key) => calls.skip.push(key),
-                _ => {}
+            if let Some(r) = calls.find(Some(&key)) {
+                r.source.cancel();
+            } else if calls.waiting.contains(&key) {
+                calls.skip.push(key);
             }
         }
     }
 
-    fn begin(&self, line: &str) -> bool {
+    fn begin(&self, line: &str, inline: bool) -> bool {
         let Some((key, raw_id)) = message_id(line.as_bytes(), true) else {
             return true;
         };
@@ -61,25 +77,37 @@ impl CallState {
             calls.skip.remove(i);
             return false;
         }
-        calls.started_line = changing_call(line).then(|| {
+        let started_line = changing_call(line).then(|| {
             format!(r#"{{"jsonrpc":"2.0","method":"{STARTED_METHOD}","params":{{"requestId":{raw_id}}}}}"#)
         });
-        calls.running = Some((key, CancelSource::new()));
+        if inline {
+            calls.inline = Some(key.clone());
+        }
+        calls.running.push(Running { key, source: CancelSource::new(), started_line });
         true
     }
 
-    fn end(&self) -> bool {
+    fn end(&self, key: Option<&str>) -> bool {
         let mut calls = self.lock();
-        calls.started_line = None;
-        calls.running.take().is_some_and(|(_, source)| source.is_cancelled())
+        let Some(key) = key.map(str::to_string).or_else(|| calls.inline.take()) else {
+            return false;
+        };
+        let Some(i) = calls.running.iter().position(|r| r.key == key) else {
+            return false;
+        };
+        calls.running.remove(i).source.is_cancelled()
     }
 
     pub fn token(&self) -> CancelToken {
-        self.lock().running.as_ref().map_or_else(CancelToken::none, |(_, source)| source.token())
+        self.token_of(None)
     }
 
-    fn take_started_line(&self) -> Option<String> {
-        self.lock().started_line.take()
+    pub fn token_of(&self, key: Option<&str>) -> CancelToken {
+        self.lock().find(key).map_or_else(CancelToken::none, |r| r.source.token())
+    }
+
+    fn take_started_line(&self, key: Option<&str>) -> Option<String> {
+        self.lock().find(key)?.started_line.take()
     }
 }
 
@@ -106,6 +134,10 @@ fn changing_call(line: &str) -> bool {
     };
     root["method"].as_str() == Some("tools/call")
         && root["params"]["name"].as_str().is_some_and(tool_changes_something)
+}
+
+fn is_tool_call(line: &str) -> bool {
+    serde_json::from_str::<Value>(line).is_ok_and(|root| root["method"].as_str() == Some("tools/call"))
 }
 
 pub trait StaleState {
@@ -169,13 +201,30 @@ impl McpPipe {
     }
 
     pub fn call(&self, line: &str) -> PipeAnswer {
+        self.call_for(None, line)
+    }
+
+    // LOCK: the calls of one client can fill the pipe together, so a call beside others waits for a free connection instead of failing. Nothing was sent yet, so trying again repeats nothing.
+    pub fn call_beside(&self, key: &str, line: &str) -> PipeAnswer {
+        let ct = self.calls.token_of(Some(key));
+        let mut tries = 1;
+        loop {
+            let answer = self.call_for(Some(key), line);
+            if answer.ok || answer.text != Self::BUSY || tries == BUSY_TRIES || ct.wait_timeout(Duration::from_millis(100)) {
+                return answer;
+            }
+            tries += 1;
+        }
+    }
+
+    fn call_for(&self, key: Option<&str>, line: &str) -> PipeAnswer {
         // LOCK: setup mutex gate stops new pipe calls during an install or upgrade so the relay can restart cleanly.
         if self.is_stale() {
             self.stale.store(true, Ordering::Release);
             return PipeAnswer::err(Self::UPDATED);
         }
 
-        let ct = self.calls.token();
+        let ct = self.calls.token_of(key);
         let (result, client) = PipeClient::connect(&self.pipe_name, &self.agent_exe, 1000, &ct);
         if result == PipeConnectResult::NotRunning {
             if self.is_stale() {
@@ -205,7 +254,7 @@ impl McpPipe {
 
         if let Some(write) = self.on_started
             && !ct.is_cancelled()
-            && let Some(note) = self.calls.take_started_line()
+            && let Some(note) = self.calls.take_started_line(key)
         {
             write(&note);
         }
@@ -280,11 +329,85 @@ impl Default for HostOptions {
     }
 }
 
+pub type CallBeside = Arc<dyn Fn(&str, &str) -> PipeAnswer + Send + Sync>;
+
+enum Msg {
+    Line(String),
+    Eof,
+    Done { key: String, reply: Option<String>, updated: bool, beside: bool },
+}
+
+struct Waiting {
+    key: String,
+    line: String,
+    call: ToolCall,
+}
+
+// PRIVACY: reads run beside each other, up to READS_AT_ONCE; every other call has one lane and keeps the order in which it came.
+struct Lanes {
+    run: CallBeside,
+    tx: Sender<Msg>,
+    reads: VecDeque<Waiting>,
+    ordered: VecDeque<Waiting>,
+    reads_running: usize,
+    ordered_running: bool,
+}
+
+impl Lanes {
+    fn add(&mut self, w: Waiting) {
+        if w.call.runs_beside_others() { self.reads.push_back(w) } else { self.ordered.push_back(w) }
+    }
+
+    fn running(&self) -> bool {
+        self.reads_running > 0 || self.ordered_running
+    }
+
+    fn idle(&self) -> bool {
+        !self.running() && self.reads.is_empty() && self.ordered.is_empty()
+    }
+
+    fn next(&mut self) -> Option<Waiting> {
+        if !self.ordered_running && let Some(w) = self.ordered.pop_front() {
+            return Some(w);
+        }
+        if self.reads_running < READS_AT_ONCE { self.reads.pop_front() } else { None }
+    }
+
+    fn start(&mut self, calls: &CallState, busy: &AtomicUsize) {
+        while let Some(w) = self.next() {
+            if !calls.begin(&w.line, false) {
+                continue;
+            }
+            let beside = w.call.runs_beside_others();
+            if beside { self.reads_running += 1 } else { self.ordered_running = true }
+            busy.fetch_add(1, Ordering::AcqRel);
+            let (run, tx) = (Arc::clone(&self.run), self.tx.clone());
+            let Waiting { key, line, call } = w;
+            thread::spawn(move || {
+                let done = catch_unwind(AssertUnwindSafe(|| {
+                    let answer = run(&key, call.request());
+                    let updated = !answer.ok && answer.text == McpPipe::UPDATED;
+                    (Some(call.reply(&answer)), updated)
+                }));
+                let (reply, updated) = done.unwrap_or_else(|_| {
+                    eprintln!("betterrecall-mcp: internal panic");
+                    (McpHost::internal_error(&line), false)
+                });
+                let _ = tx.send(Msg::Done { key, reply, updated, beside });
+            });
+        }
+    }
+
+    fn done(&mut self, beside: bool) {
+        if beside { self.reads_running -= 1 } else { self.ordered_running = false }
+    }
+}
+
 pub struct McpHost;
 
 impl McpHost {
     pub fn run<R, W, F>(
-        mut input: R,
+        input: R,
         output: &mut W,
         server: &mut McpServer<F>,
         stale: &dyn StaleState,
@@ -295,8 +418,32 @@ impl McpHost {
         W: Write,
         F: FnMut(&str) -> PipeAnswer,
     {
-        let (tx, rx) = mpsc::channel::<String>();
-        let busy = Arc::new(AtomicBool::new(false));
+        Self::run_with(input, output, server, stale, opts, None)
+    }
+
+    pub fn run_with<R, W, F>(
+        mut input: R,
+        output: &mut W,
+        server: &mut McpServer<F>,
+        stale: &dyn StaleState,
+        opts: HostOptions,
+        beside: Option<CallBeside>,
+    ) -> i32
+    where
+        R: BufRead + Send + 'static,
+        W: Write,
+        F: FnMut(&str) -> PipeAnswer,
+    {
+        let (tx, rx) = mpsc::channel::<Msg>();
+        let mut lanes = beside.map(|run| Lanes {
+            run,
+            tx: tx.clone(),
+            reads: VecDeque::new(),
+            ordered: VecDeque::new(),
+            reads_running: 0,
+            ordered_running: false,
+        });
+        let busy = Arc::new(AtomicUsize::new(0));
         let busy_in = Arc::clone(&busy);
         let calls = stale.calls();
         let calls_in = Arc::clone(&calls);
@@ -310,25 +457,44 @@ impl McpHost {
                         let decoded = String::from_utf8_lossy(&buf);
                         let trimmed = decoded.trim_end_matches(['\r', '\n']).to_string();
                         calls_in.arrived(trimmed.strip_prefix('\u{FEFF}').unwrap_or(&trimmed));
-                        if tx.send(trimmed).is_err() {
+                        if tx.send(Msg::Line(trimmed)).is_err() {
                             break;
                         }
                     }
                 }
             }
+            let _ = tx.send(Msg::Eof);
             if let Some(gone) = opts.on_client_gone
-                && busy_in.load(Ordering::Acquire)
+                && busy_in.load(Ordering::Acquire) > 0
             {
                 thread::sleep(opts.client_gone_grace);
-                if busy_in.load(Ordering::Acquire) {
+                if busy_in.load(Ordering::Acquire) > 0 {
                     gone();
                 }
             }
         });
 
+        let mut eof = false;
         loop {
+            if let Some(l) = &mut lanes {
+                // LOCK: calls that run get their answer before the restart; what waits is sent again by the relay.
+                if stale.marked_stale() || (stale.relayed() && stale.is_stale_now()) {
+                    if !l.running() {
+                        let _ = output.flush();
+                        return InstallLayout::MCP_RESTART_EXIT_CODE;
+                    }
+                } else {
+                    l.start(&calls, &busy);
+                }
+            }
+            if eof && lanes.as_ref().is_none_or(Lanes::idle) {
+                return 0;
+            }
             match rx.recv_timeout(opts.poll_interval) {
                 Err(RecvTimeoutError::Timeout) => {
+                    if lanes.as_ref().is_some_and(Lanes::running) && (stale.marked_stale() || stale.is_stale_now()) {
+                        continue;
+                    }
                     if stale.relayed() && stale.is_stale_now() {
                         return InstallLayout::MCP_RESTART_EXIT_CODE;
                     }
@@ -339,20 +505,46 @@ impl McpHost {
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => return 0,
-                Ok(raw_line) => {
+                Ok(Msg::Eof) => eof = true,
+                Ok(Msg::Done { key, reply, updated, beside }) => {
+                    busy.fetch_sub(1, Ordering::AcqRel);
+                    if let Some(l) = &mut lanes {
+                        l.done(beside);
+                    }
+                    let cancelled = calls.end(Some(&key));
+                    if let Some(reply) = reply
+                        && !cancelled
+                        && !(updated && stale.relayed())
+                        && (writeln!(output, "{reply}").is_err() || output.flush().is_err())
+                    {
+                        return 0;
+                    }
+                }
+                Ok(Msg::Line(raw_line)) => {
                     if raw_line.is_empty() {
                         continue;
                     }
                     let line = raw_line.strip_prefix('\u{FEFF}').unwrap_or(&raw_line);
                     if stale.relayed() && stale.is_stale_now() {
+                        if lanes.as_ref().is_some_and(Lanes::running) {
+                            continue;
+                        }
                         return InstallLayout::MCP_RESTART_EXIT_CODE;
                     }
-                    if !calls.begin(line) {
+                    if let Some(l) = &mut lanes
+                        && is_tool_call(line)
+                        && let Some((key, _)) = message_id(line.as_bytes(), true)
+                        && let Ok(Step::Call(call)) = catch_unwind(AssertUnwindSafe(|| server.step(line)))
+                    {
+                        l.add(Waiting { key, line: line.to_string(), call });
+                        continue;
+                    }
+                    if !calls.begin(line, true) {
                         continue;
                     }
 
-                    // LOCK: busy flag coordinates the stdin reader thread so client EOF only exits early while a handler is stuck.
-                    busy.store(true, Ordering::Release);
+                    // LOCK: busy count coordinates the stdin reader thread so client EOF only exits early while a handler is stuck.
+                    busy.fetch_add(1, Ordering::AcqRel);
                     let reply = match catch_unwind(AssertUnwindSafe(|| server.handle(line))) {
                         Ok(r) => r,
                         Err(_) => {
@@ -360,10 +552,13 @@ impl McpHost {
                             Self::internal_error(line)
                         }
                     };
-                    busy.store(false, Ordering::Release);
-                    let cancelled = calls.end();
+                    busy.fetch_sub(1, Ordering::AcqRel);
+                    let cancelled = calls.end(None);
 
                     if stale.marked_stale() && stale.relayed() {
+                        if lanes.as_ref().is_some_and(Lanes::running) {
+                            continue;
+                        }
                         return InstallLayout::MCP_RESTART_EXIT_CODE;
                     }
                     if let Some(reply) = reply
@@ -373,6 +568,9 @@ impl McpHost {
                         return 0;
                     }
                     if stale.marked_stale() || (!stale.relayed() && stale.is_stale_now()) {
+                        if lanes.as_ref().is_some_and(Lanes::running) {
+                            continue;
+                        }
                         let _ = output.flush();
                         return InstallLayout::MCP_RESTART_EXIT_CODE;
                     }

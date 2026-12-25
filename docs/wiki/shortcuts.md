@@ -24,6 +24,10 @@ These shortcuts work in any app while BetterRecall runs.
 
 Select the shortcut on the page and press the new keys. A shortcut needs Ctrl, Alt or Win. If Windows or another app already uses the keys, the page says so. BetterRecall tries a taken shortcut again every minute.
 
+## Keys on the settings pages
+
+Page Up, Page Down, Home and End scroll the page. Tab moves to the next control and scrolls to it. In a text box, a dropdown or a list these keys work there instead.
+
 ## The panic key
 
 The first press locks your history, pauses capture and clears memory. A second press within 10 seconds also deletes the last minutes, but only if you set **Panic purge (minutes)** in the [privacy settings](privacy.md). In the tray menu you have 30 seconds for the second click. That can't be undone. Capture stays paused until you unlock.

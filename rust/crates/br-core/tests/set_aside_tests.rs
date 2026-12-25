@@ -292,6 +292,50 @@ fn a_reused_row_number_does_not_keep_a_file_set_aside_st2() {
 }
 
 #[test]
+fn a_month_file_that_opens_again_gives_its_images_back_st5() {
+    let _why = br_testwhy::why!("ST-5: a month file that the key did not open for a while was set aside and never tried again, so its images were gone although the file was fine; the images go back to the captures that still exist, once, and never to a capture made afterwards or deleted meanwhile");
+    let mut m = month();
+    let second = m.t.store().add_screen_capture(&screen(m.now + Duration::milliseconds(50), "c.exe", "C", true)).unwrap();
+    m.t.store().settle_without_vector(&second).unwrap();
+    m.t.close();
+    let good = fs::read(&m.file).unwrap();
+    m.t.reopen();
+    m.scramble();
+    let new = m.add().unwrap();
+    let image = |m: &Month, id: &str| m.t.store().get_keyframe(id).unwrap().map(|k| k.bytes);
+    let own = image(&m, &new).unwrap();
+    let res = m.t.store().purge(&PurgeScope::for_id(&second));
+    assert!(matches!(res, Err(br_core::StoreError::ImagesLeft { unreadable: true, .. })), "{res:?}");
+    let aside = fs::read_dir(m.file.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.to_string_lossy().contains(".unreadable-") && p.to_string_lossy().ends_with(".db"))
+        .unwrap();
+    let mut s = Settings::default();
+    s.storage.min_free_gb = 0;
+    m.t.store().run_maintenance(&s, true).unwrap();
+    assert!(aside.exists() && image(&m, &m.first).is_none(), "not readable yet");
+
+    fs::write(&aside, &good).unwrap();
+    s.storage.max_gb = 0;
+    m.t.store().run_maintenance(&s, true).unwrap();
+    assert!(aside.exists(), "no room: it waits, nothing is deleted for it");
+    s.storage.max_gb = 20;
+    for again in [false, true] {
+        if again {
+            fs::write(&aside, &good).unwrap();
+        }
+        m.t.store().run_maintenance(&s, true).unwrap();
+        assert_eq!(0, m.named(".unreadable-"), "again {again}");
+        assert_eq!(Some(vec![1u8; 3000]), image(&m, &m.first));
+        assert_eq!(Some(own.clone()), image(&m, &new));
+        assert_eq!(41, m.t.store().keyframe_count_for_test().unwrap(), "40 are back, one is new, the deleted one stays deleted");
+    }
+    assert_eq!(41, m.t.store().stats().unwrap().rows);
+}
+
+#[test]
 fn a_month_file_set_aside_is_told_once_st5() {
     let _why = br_testwhy::why!("ST-5: when a month file was set aside its images disappeared from the app and only the log said so; the agent asks for such months and tells the user once for each file");
     let mut m = month();

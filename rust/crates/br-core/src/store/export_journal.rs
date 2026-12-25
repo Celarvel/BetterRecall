@@ -6,7 +6,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 
 use br_contracts::{DataPaths, full_path};
 
@@ -15,11 +15,19 @@ use crate::win32;
 
 const SUFFIX: &str = ".partial";
 const VOLUME_MARK: char = '>';
-static GATE: Mutex<Sweeps> = Mutex::new(Sweeps { sweeps: 0, started: Vec::new() });
+static GATE: Mutex<Sweeps> = Mutex::new(Sweeps { sweeps: 0, started: Vec::new(), deleting: Vec::new() });
+static DELETED: Condvar = Condvar::new();
 
 struct Sweeps {
     sweeps: usize,
     started: Vec<String>,
+    deleting: Vec<String>,
+}
+
+impl Sweeps {
+    fn is_deleting(&self, path: &str) -> bool {
+        self.deleting.iter().any(|d| d.eq_ignore_ascii_case(path))
+    }
 }
 
 pub struct ExportJournal;
@@ -61,7 +69,10 @@ impl ExportJournal {
             return;
         }
         let entry = Entry::of(&full);
-        let mut g = GATE.lock().expect("export journal gate");
+        // LOCK: only an export to the very file that is being deleted waits, so its new file is not the one that goes.
+        let mut g = DELETED
+            .wait_while(GATE.lock().expect("export journal gate"), |g| g.is_deleting(&entry.path))
+            .expect("export journal gate");
         if g.sweeps > 0 {
             g.started.push(entry.path.clone());
         }
@@ -106,9 +117,17 @@ impl ExportJournal {
         Self::begin_sweep(home, |p| p.parent() == Some(folder) && p.to_string_lossy().ends_with(ending)).map_or(0, |list| Self::finish_sweep(home, list))
     }
 
-    // LOCK: a network folder that is gone can take 20 s to answer, so the start does not wait for it, and GATE is free while a path is asked for.
     pub fn sweep_in_background(home: &Path) {
-        let Some(list) = Self::begin_sweep(home, |_| true) else {
+        Self::sweep_later(home, |_| true);
+    }
+
+    pub fn sweep_ending_in_background(home: &Path, ending: &str) {
+        Self::sweep_later(home, |p| p.to_string_lossy().ends_with(ending));
+    }
+
+    // LOCK: a network folder that is gone can take 20 s to answer, so the caller does not wait for it, and GATE is free while a path is asked for or deleted.
+    fn sweep_later(home: &Path, wanted: impl Fn(&Path) -> bool) {
+        let Some(list) = Self::begin_sweep(home, wanted) else {
             return;
         };
         let owned = home.to_path_buf();
@@ -152,11 +171,17 @@ impl ExportJournal {
                 continue;
             }
             // PRIVACY: an export that started meanwhile may write to the same name; its file is not a leftover.
-            let g = GATE.lock().expect("export journal gate");
-            if g.started.iter().any(|s| s.eq_ignore_ascii_case(&p.path)) {
-                continue;
+            {
+                let mut g = GATE.lock().expect("export journal gate");
+                if g.started.iter().any(|s| s.eq_ignore_ascii_case(&p.path)) || g.is_deleting(&p.path) {
+                    continue;
+                }
+                g.deleting.push(p.path.clone());
             }
-            match fs::remove_file(&path) {
+            let removed = fs::remove_file(&path);
+            GATE.lock().expect("export journal gate").deleting.retain(|d| *d != p.path);
+            DELETED.notify_all();
+            match removed {
                 Ok(()) => {
                     n += 1;
                     done.push(p);
@@ -274,6 +299,28 @@ mod tests {
         );
         assert_eq!(1, ExportJournal::sweep(&home), "the next start takes it if it was not finished");
         assert!(read_entries(&home).is_empty());
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn only_the_file_that_is_being_deleted_holds_its_own_export() {
+        let _why = br_testwhy::why!("0.8.0 r6 2: the list was locked while a file was deleted, so with a network folder that stopped answering another export or backup waited for it; only an export to the same file waits now");
+        let home = PathBuf::from(std::env::var("BR_TEST_TMP").unwrap_or_else(|_| std::env::temp_dir().display().to_string()))
+            .join(format!("deleting-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        let (slow, other) = (home.join("slow.partial"), home.join("other.partial"));
+        let name = full_path(&slow).unwrap().to_string_lossy().into_owned();
+        GATE.lock().unwrap().deleting.push(name.clone());
+        ExportJournal::add(Some(&home), &other);
+        ExportJournal::forget(Some(&home), &other);
+        let (h, s) = (home.clone(), slow.clone());
+        let same = std::thread::spawn(move || ExportJournal::add(Some(&h), &s));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!same.is_finished() && read_entries(&home).is_empty());
+        GATE.lock().unwrap().deleting.retain(|d| *d != name);
+        DELETED.notify_all();
+        same.join().unwrap();
+        assert_eq!(1, read_entries(&home).len());
         fs::remove_dir_all(&home).unwrap();
     }
 

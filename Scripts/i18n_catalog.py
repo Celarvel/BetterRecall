@@ -10,6 +10,10 @@
 #                                                         -> the same for Setup (br-installer/locales; keys are read from
 #                                                            br-installer/src/strings.rs and assets/tour/tour.json)
 #
+#   python -I -X utf8 Scripts/i18n_catalog.py agent-check | agent-merge DIR | agent-prune
+#                                                         -> the same for the agent's notifications (br-agent/locales; keys.json
+#                                                            there is kept by hand: a new notification text needs a line in it)
+#
 # Keys are the English strings: every literal passed to tr/trf/trn, every UI-looking literal in
 # br-ui (static tables are translated where shown), format!() strings as {0},{1}..., and the
 # br-contracts labels br-ui shows (edition feature labels, MCP tool titles, MCP approval prompt). Non-UI literals
@@ -25,6 +29,7 @@ SRC = os.path.join(UI, "src")
 LOC = os.path.join(UI, "locales")
 CONTRACTS = os.path.join(ROOT, "rust", "crates", "br-contracts", "src")
 SETUP = os.path.join(ROOT, "rust", "crates", "br-installer")
+AGENT = os.path.join(ROOT, "rust", "crates", "br-agent")
 CODES = ["ja", "ko", "de", "zh-CN", "es", "fr", "pt-BR", "vi", "ru"]
 SKIP_FILES = {os.path.join("mock", "access.rs"), os.path.join("mock", "agent.rs"), os.path.join("mock", "mod.rs")}
 SKIP_CALLS = ("assert", "assert_eq", "assert_ne", "eprintln", "panic", "unreachable", "env", "w", "json",
@@ -305,6 +310,9 @@ if __name__ == "__main__":
     if cmd.startswith("setup-") and cmd != "setup-extract":
         cmd = cmd[len("setup-"):]
         LOC = os.path.join(SETUP, "locales")
+    if cmd in ("agent-check", "agent-merge", "agent-prune"):
+        cmd = cmd[len("agent-"):]
+        LOC = os.path.join(AGENT, "locales")
     if cmd == "extract":
         print(f"{len(extract())} keys")
     elif cmd == "check":

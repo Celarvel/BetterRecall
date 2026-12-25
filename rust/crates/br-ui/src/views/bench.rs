@@ -1906,13 +1906,12 @@ impl Render for BenchView {
 
         let busy = self.running || self.checking || self.downloading;
 
-        let page = v_flex()
+        let page = crate::fluent::controls::page_scroll("bench-scroll", v_flex()
             .id("bench-scroll")
             .track_focus(&self.focus_handle)
             .size_full()
             .min_w_0()
             .min_h_0()
-            .overflow_y_scroll()
             .overflow_x_hidden()
             .child(
                 page_column()
@@ -2018,7 +2017,7 @@ impl Render for BenchView {
                     .when_some(hardware_card, |col, el| col.child(el))
                     .when_some(recs_card, |col, el| col.child(el))
                     .when_some(raw_expander, |col, el| col.child(el)),
-            );
+            ));
         div()
             .relative()
             .size_full()

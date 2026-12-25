@@ -5809,14 +5809,12 @@ impl SettingsShellView {
             .min_w_0()
             .min_h_0()
             .child(
-                div()
+                crate::fluent::controls::page_scroll("settings-group-scroll", div()
                     .id("settings-group-scroll")
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .min_w_0()
-                    .track_scroll(&self.group_scroll)
-                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
@@ -5825,7 +5823,7 @@ impl SettingsShellView {
                     .pb(px(PAGE_PAD_BOTTOM))
                     .children(cards.into_iter().map(|c| {
                         div().w_full().min_w_0().flex_shrink_0().child(c)
-                    })),
+                    }))).handle(&self.group_scroll),
             )
             .when(show_footer, |col| {
                 col.child(crate::motion::enter(
@@ -6318,6 +6316,7 @@ pub fn narrow_strip_categories(shell_w: f32, selected: usize) -> (Vec<usize>, Ve
 
 impl Render for SettingsShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::fluent::controls::forget_page_scroll(window);
         self.refresh_placeholders(window, cx);
         if std::mem::take(&mut self.local_sync_pending) {
             self.sync_input_keys(&["ai.model", "ai.endpoint"], window, cx);
@@ -6717,7 +6716,8 @@ impl Render for SettingsShellView {
                         this.search_narrow_open = false;
                     }
                     SettingsKey::None => {
-                        if key == "s" && m.control {
+                        let free = !st.dialog && !st.dropdown && !st.overflow && !st.search_list;
+                        if (key == "s" && m.control) || (free && crate::fluent::controls::scroll_page(ev, window)) {
                             cx.stop_propagation();
                         }
                         return;
