@@ -50,6 +50,7 @@ pub struct NsfwVerdict {
 pub struct EmbedderIdentity {
     pub model: String,
     pub revision: String,
+    pub index_version: Option<i32>,
     pub device: String,
 }
 

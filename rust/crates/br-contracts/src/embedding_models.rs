@@ -20,6 +20,18 @@ pub fn family_of_component(component: &str) -> Option<&'static str> {
 pub const MODEL_ID_BETTERRECALL_1_0: &str = "Celarvel/BetterRecall-Embedding-1.0";
 pub const MODEL_ID_STOCK_GEMMA2: &str = "google/embeddinggemma-2";
 
+pub const INDEX_VERSION: i32 = 1;
+
+const OWN_MODEL_PREFIX: &str = "Celarvel/BetterRecall-Embedding-";
+
+pub fn is_own_model(model_id: &str) -> bool {
+    model_id.trim().starts_with(OWN_MODEL_PREFIX)
+}
+
+pub fn index_version_of(model_id: &str, in_manifest: Option<i32>) -> Option<i32> {
+    is_own_model(model_id).then(|| in_manifest.unwrap_or(1))
+}
+
 pub const COMPONENT_FULL: &str = "embeddinggemma-2";
 pub const COMPONENT_LITE: &str = "embeddinggemma-2-lite";
 
@@ -160,6 +172,17 @@ pub fn display_name_for_release(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shipped_search_models_have_the_index_version_of_the_app() {
+        let _why = br_testwhy::why!("D-52: a release that raises INDEX_VERSION without new manifests, or ships a model with another number, would leave every history without a usable model; the catalog and the app must agree");
+        let catalog: serde_json::Value = serde_json::from_str(include_str!("../../br-fetch/models-catalog.json")).unwrap();
+        let of = |id: &str| {
+            let c = catalog["components"].as_array().unwrap().iter().find(|c| c["id"] == id).unwrap();
+            c.get("indexVersion").map_or(1, |v| v.as_i64().unwrap())
+        };
+        assert_eq!([i64::from(INDEX_VERSION); 2], [of(COMPONENT_FULL), of(COMPONENT_LITE)]);
+    }
 
     #[test]
     fn keep_files_prunes_unused_precision_when_wanted_is_ready() {

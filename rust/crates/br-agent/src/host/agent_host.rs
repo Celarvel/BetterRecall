@@ -17,7 +17,7 @@ use br_core::bypass::Bypass;
 use br_contracts::{
     AgentStatus, AudioState, BenchReport, BenchResult, CaptureDrops, CaptureMeta, DataPaths,
     Hotkey, HotkeySettings, InstallLayout, ModelsList, ModelsProgress, OsIntegrityState, PerfMode,
-    PipeNames, PrivacySettings, PurgeNotice, PurgeScope, QueueState, ReplayClip,
+    PAUSE_HISTORY_NEWER, PipeNames, PrivacySettings, PurgeNotice, PurgeScope, QueueState, ReplayClip,
     ReplayTextStatus, Settings, StorageSettings, StoreStats, UpdateProgress, UpdateStatus,
 };
 use br_contracts::notifications::{Notification, NotifyDecision};
@@ -2355,6 +2355,15 @@ impl AgentHost {
                     self.raise_status(true);
                     return;
                 }
+                // PRIVACY: nothing is tried again and nothing is touched; the history waits for a newer app or for "Delete everything".
+                Err(e @ StoreError::NewerIndex { .. }) => {
+                    AgentLog::error_err("store open failed", &e.to_string());
+                    self.pause.set(PAUSE_HISTORY_NEWER, None);
+                    self.pause.clear("keylocked");
+                    self.pause.clear("storeerror");
+                    self.raise_status(true);
+                    return;
+                }
                 Err(e) => {
                     AgentLog::error_err("store open failed", &e.to_string());
                     *self
@@ -2391,6 +2400,7 @@ impl AgentHost {
         self.pause.clear("keylocked");
         self.pause.clear("storeerror");
         self.pause.clear("keylost");
+        self.pause.clear(PAUSE_HISTORY_NEWER);
         *self
             .key_lost_detail
             .lock()
@@ -2981,8 +2991,8 @@ impl AgentHost {
         AgentLog::info(&format!("replay {id}: {n} frames queued for search"));
     }
 
-    pub const EMBEDDING_PAUSE_REASONS: [&'static str; 6] =
-        ["consent", "keylocked", "keylost", "storeerror", "panic", "bench"];
+    pub const EMBEDDING_PAUSE_REASONS: [&'static str; 7] =
+        ["consent", "keylocked", "keylost", "storeerror", PAUSE_HISTORY_NEWER, "panic", "bench"];
 
     pub fn embedding_paused(pause: &PauseController) -> bool {
         Self::EMBEDDING_PAUSE_REASONS.iter().any(|r| pause.has(r))
@@ -4858,6 +4868,7 @@ impl AgentHost {
         Self::sync_key_lock_pause(&self.pause, store_open, self.core.keys().needs_passphrase());
         if (self.pause.has("keylost")
             || self.pause.has("storeerror")
+            || self.pause.has(PAUSE_HISTORY_NEWER)
             || self.pause.has("keylocked"))
             && store_open
             && let Some(mut done) =
@@ -5078,6 +5089,7 @@ impl AgentHost {
             "keylocked" => "Locked: enter passphrase".to_string(),
             "keylost" => "Data key missing: purge all in Danger zone to start over".to_string(),
             "storeerror" => "Paused: storage could not be opened, retrying".to_string(),
+            PAUSE_HISTORY_NEWER => "Paused: the history was made by a newer version. Update BetterRecall".to_string(),
             "lock" => "Paused: session locked".to_string(),
             "panic" => "Paused after panic: unlock to resume".to_string(),
             "fullscreen" => "Paused: fullscreen".to_string(),
@@ -9524,6 +9536,49 @@ mod ocr_alert_tests {
 #[cfg(test)]
 mod gate_lock_tests {
     use super::*;
+
+    #[test]
+    fn a_history_of_a_newer_version_stops_capture_until_everything_is_deleted() {
+        let _why = br_testwhy::why!("D-53 e: an app with a lower index version than its history has to stop capture and indexing with its own state, keep lock and panic working, and start again after Delete everything");
+        let home = std::env::var_os("BR_TEST_TMP")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("history-newer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let settings = r#"{"security":{"keyProtection":"dpapi","requireUnlock":false},"capture":{"consented":true}}"#;
+        std::fs::write(br_contracts::DataPaths::settings_file(&home), settings).unwrap();
+        let options = || br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() };
+        let first = CoreHost::create_with_hello_probe(options(), false);
+        first.open_store(&CancelToken::none()).unwrap();
+        first.store().unwrap().set_meta(br_core::store::index_version::INDEX_VERSION_KEY, Some(&(br_contracts::embedding_models::INDEX_VERSION + 1).to_string())).unwrap();
+        first.shutdown();
+        drop(first);
+        let db = br_contracts::DataPaths::store_db(&home);
+        let before = std::fs::read(&db).unwrap();
+
+        let core = CoreHost::create_with_hello_probe(options(), false);
+        let host = AgentHost::new(core.clone(), AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false });
+        host.open_store_loop();
+        let st = host.get_status();
+        assert_eq!((true, false, Some(PAUSE_HISTORY_NEWER)), (st.paused, st.capturing, st.pause_reason.as_deref()));
+        assert!(AgentHost::embedding_paused(&host.pause) && host.pause.keyframes_paused() && host.store().is_none());
+        assert!(host.status_line().contains("newer version"));
+        AgentControl::resume(&*host, "user");
+        assert!(host.pause.has(PAUSE_HISTORY_NEWER), "Resume does not end it");
+        AgentControl::lock(&*host);
+        host.panic_lock();
+        host.status_tick();
+        assert_eq!(before, std::fs::read(&db).unwrap());
+        assert!(host.pause.has(PAUSE_HISTORY_NEWER) && host.store().is_none());
+
+        core.purge_all(&CancelToken::none());
+        host.status_tick();
+        assert!(!host.pause.has(PAUSE_HISTORY_NEWER) && host.store().is_some());
+        host.shutdown();
+        core.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     #[test]
     fn rules_are_held_as_soon_as_betterrecall_locks() {

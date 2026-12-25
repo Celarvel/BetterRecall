@@ -110,6 +110,8 @@ pub struct Index {
     pub created_ms: i64,
     pub automatic: bool,
     pub schema: i32,
+    #[serde(default = "first_index_version")]
+    pub index_version: i32,
     pub captures: i64,
     #[serde(default)]
     pub oldest_ms: Option<i64>,
@@ -118,6 +120,10 @@ pub struct Index {
     #[serde(default)]
     pub months_left_out: Vec<String>,
     pub entries: Vec<Entry>,
+}
+
+fn first_index_version() -> i32 {
+    1
 }
 
 impl Index {
@@ -456,6 +462,7 @@ impl ArchiveReader {
                 created_ms: 0,
                 automatic: false,
                 schema: 0,
+                index_version: 1,
                 captures: 0,
                 oldest_ms: None,
                 newest_ms: None,
@@ -581,6 +588,7 @@ mod tests {
             created_ms: 1_700_000_000_000,
             automatic: false,
             schema: 2,
+            index_version: 1,
             captures: 5,
             oldest_ms: Some(1),
             newest_ms: Some(2),
