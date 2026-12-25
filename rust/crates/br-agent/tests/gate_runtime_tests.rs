@@ -907,6 +907,21 @@ fn an_mcp_change_that_sends_or_starts_a_control_rule_needs_the_user() {
 }
 
 #[test]
+fn an_emit_reaches_only_the_rules_that_hear_it() {
+    let _why = br_testwhy::why!("r5 2 (0.8.0): the check of an AI rule counted every emit as heard by rules that listen only to other programs, and a computed name as heard by all, so harmless changes were refused; it follows the engine");
+    let pause = |name: &str, from: &str| format!("[[rule]]\nname = \"{name}\"\ntrigger = {{ message = {{ name = \"{name}\", from = \"{from}\" }} }}\nstep = [{{ ipc = \"pause 60\" }}]\n");
+    let rig = Rig::new(&[pause("a-out", "outside"), pause("b-mcp", "mcp"), pause("c-any", "any"), pause("d-rules", "rules")].concat());
+    let got: Vec<_> = [
+        ("a-out", false), ("b-mcp", false), ("c-any", true), ("d-rules", true),
+        ("a-{{ payload.x }}", false), ("d-{{ payload.x }}", true), ("x-{{ payload.x }}", false), ("{{ payload.x }}-out", true),
+    ].into_iter().filter(|(message, needs)| {
+        let rule = format!("[[rule]]\nname = \"ai\"\ntrigger = {{ manual = true }}\nstep = [{{ emit = \"{message}\" }}]\n");
+        mcp_change(&rig, "ai", |_| rule.clone()) != Ok(*needs)
+    }).map(|(message, _)| message).collect();
+    assert!(got.is_empty(), "wrong answer: {got:?}");
+}
+
+#[test]
 fn an_mcp_change_with_pause_steps_needs_the_user() {
     let _why = br_testwhy::why!("M6-1 (0.8.0): rules pause without the control switch, so an AI client could save a rule that pauses capture on a trigger after one approval; adding or changing pause, resume, replay save or gpu steps needs presence");
     let rig = Rig::new("[[rule]]\nname = \"p\"\ntrigger = { manual = true }\nstep = [{ notify = { text = \"hi\" } }]\n[[rule]]\nname = \"q\"\ntrigger = { manual = true }\ncooldown = \"5s\"\nstep = [{ ipc = \"pause 60\" }]\n");
