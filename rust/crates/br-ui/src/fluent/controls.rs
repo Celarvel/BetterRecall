@@ -2728,6 +2728,93 @@ pub fn modal_smoke_layer(t: &FluentTheme) -> impl IntoElement {
     .inset_0()
 }
 
+fn window_shift(area: Bounds<Pixels>, window: gpui::Size<Pixels>, vertical: bool) -> Point<Pixels> {
+    let mid = area.center();
+    let x = window.width / 2.0 - mid.x;
+    if !vertical {
+        return point(x, px(0.0));
+    }
+    let margin = area.size.height * 0.025;
+    let above = (area.top() - px(super::title_bar::FLUENT_TITLE_BAR_HEIGHT)).max(px(0.0));
+    point(x, (window.height / 2.0 - mid.y).max(-above - margin).min(margin))
+}
+
+pub struct WindowCentered {
+    child: AnyElement,
+    vertical: bool,
+}
+
+pub fn window_centered(child: impl IntoElement, vertical: bool) -> WindowCentered {
+    WindowCentered { child: child.into_any_element(), vertical }
+}
+
+pub fn dialog_place(card: impl IntoElement) -> WindowCentered {
+    window_centered(div().size_full().flex().items_center().justify_center().child(card), true)
+}
+
+impl IntoElement for WindowCentered {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl gpui::Element for WindowCentered {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let mut shift = window_shift(bounds, window.viewport_size(), self.vertical);
+        if !self.vertical {
+            let room = bounds.left() - window.content_mask().bounds.left() - px(8.0);
+            shift.x = shift.x.max(-room.max(px(0.0)));
+        }
+        window.with_element_offset(shift, |window| {
+            self.child.prepaint(window, cx);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_content_dialog(
     id_prefix: &'static str,
@@ -3123,9 +3210,6 @@ fn render_content_dialog_with(
         .absolute()
         .inset_0()
         .bg(t.smoke_fill_default)
-        .flex()
-        .items_center()
-        .justify_center()
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
@@ -3138,7 +3222,7 @@ fn render_content_dialog_with(
         .when(size == DialogSize::Wide, |d| d.occlude());
     if let Some((f, dy)) = exit {
         return backdrop
-            .child(card.top(px(dy)))
+            .child(dialog_place(card.top(px(dy))))
             .opacity(f)
             .child(
                 canvas(|_, _, _| {}, |_, _, window, _| window.request_animation_frame())
@@ -3203,13 +3287,13 @@ fn render_content_dialog_with(
         }
         backdrop = dialog_focus_trap_with(backdrop, id_prefix, handle_keys);
     }
-    let backdrop = backdrop.child(motion::rise_in(
+    let backdrop = backdrop.child(dialog_place(motion::rise_in(
         card,
         (id_prefix, 8usize),
         motion::DIALOG_ENTER_DY,
         motion::NORMAL,
         0.0,
-    ));
+    )));
     motion::fade_in(backdrop, (id_prefix, 9usize), motion::NORMAL).into_any_element()
 }
 
@@ -4902,6 +4986,22 @@ mod tests {
         assert_eq!(ring(5), Some(0.2));
         assert!((ring(55).unwrap() - 0.6).abs() < 0.001);
         assert_eq!(super::day_ring_opacity(3, &[3, 0], 0.2), Some(1.0));
+    }
+
+    #[test]
+    fn dialogs_sit_in_the_middle_of_the_window_and_below_the_title_bar() {
+        let _why = br_testwhy::why!("0.8.0 centred prompts: dialogs were centred on the page right of the navigation pane; the middle of the window counts, and a tall dialog must not cover the caption buttons");
+        use gpui::{point, px};
+        let at = |x: f32, y: f32, w: f32, h: f32| gpui::bounds(point(px(x), px(y)), gpui::size(px(w), px(h)));
+        let win = gpui::size(px(1200.0), px(800.0));
+        assert_eq!(super::window_shift(at(320.0, 48.0, 880.0, 724.0), win, true), point(px(-160.0), px(-10.0)));
+        assert_eq!(super::window_shift(at(320.0, 48.0, 880.0, 724.0), win, false), point(px(-160.0), px(0.0)));
+        assert_eq!(super::window_shift(at(0.0, 0.0, 1200.0, 800.0), win, true), point(px(0.0), px(0.0)));
+        let low = gpui::size(px(500.0), px(480.0));
+        for (top, height) in [(48.0, 432.0), (48.0, 400.0), (148.0, 300.0)] {
+            let shift = super::window_shift(at(48.0, top, 452.0, height), low, true);
+            assert!(top + height * 0.025 + f32::from(shift.y) >= 47.9, "{top} {height}");
+        }
     }
 
     #[test]

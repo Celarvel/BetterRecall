@@ -654,7 +654,7 @@ impl MainShell {
             gate_main,
             onboarding_view,
             whats_new_checked: false,
-            donate_open: false,
+            donate_open: args.mock_dialog,
             dev_machine_flag,
             donate_hide: false,
             donate_focus: DonateFocus::new(cx),

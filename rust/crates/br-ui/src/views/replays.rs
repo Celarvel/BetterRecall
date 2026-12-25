@@ -741,13 +741,10 @@ impl ReplaysView {
                         .absolute()
                         .inset_0()
                         .bg(t.smoke_fill_default)
-                        .flex()
-                        .items_center()
-                        .justify_center()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                             cx.stop_propagation();
                         })
-                        .child(
+                        .child(crate::fluent::controls::dialog_place(
                             v_flex()
                                 .w(px(player_w + 48.0))
                                 .max_w(px(1200.0))
@@ -817,8 +814,7 @@ impl ReplaysView {
                                                     this.close_in_app_player(window, cx);
                                                 })),
                                         ),
-                                ),
-                        ), "replay-inapp-backdrop")
+                                ))), "replay-inapp-backdrop")
                         .into_any_element(),
                 )
             }

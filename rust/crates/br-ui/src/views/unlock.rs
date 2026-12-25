@@ -618,7 +618,7 @@ impl Render for UnlockPanelView {
             .overflow_y_scroll()
             .track_scroll(&self.page_scroll)
             .child(div().h(px(top)).min_h_0().flex_shrink_1())
-            .child(crate::motion::rise_in(
+            .child(crate::fluent::controls::window_centered(crate::motion::rise_in(
                 v_flex()
                     .w_full()
                     .flex_shrink_0()
@@ -880,7 +880,7 @@ impl Render for UnlockPanelView {
                 crate::motion::SUBPAGE_ENTER_DY,
                 crate::motion::NORMAL,
                 crate::motion::PAGE_ENTER_FROM_OPACITY,
-            ));
+            ), false));
         let thumb = t.control_strong_fill_default;
         div()
             .relative()
