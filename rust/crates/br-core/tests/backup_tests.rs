@@ -1768,3 +1768,15 @@ fn a_file_in_use_brings_the_earlier_history_back_and_only_a_stuck_way_back_asks(
     restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
     assert_eq!(open(home, 2).stats().unwrap().rows, 2);
 }
+
+#[test]
+fn the_next_backup_removes_an_unfinished_one_first() {
+    let _why = br_testwhy::why!("Optiplex F2 of 0.8.0: the unfinished file of an interrupted backup stayed also after the next good backup");
+    let a = history(1, "alpha.exe", 2);
+    let folder = Folder::new("leftover");
+    let left = folder.0.join("BetterRecall 2026-01-02 030405.brarchive.partial");
+    br_core::store::ExportJournal::add(Some(a.home.path()), &left);
+    fs::write(&left, "unfinished").unwrap();
+    let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap().path;
+    assert_eq!(folder.files(), [made.file_name().unwrap().to_string_lossy().into_owned()]);
+}

@@ -736,7 +736,8 @@ impl BackupView {
                 } else {
                     buttons.push(button("backup-restored-ok", tr("OK"), vec![BackupCall::Seen, BackupCall::PasswordNoted, BackupCall::RulesNoted, BackupCall::RecoveryNoted, BackupCall::Forget], cx));
                 }
-                (trf("Restored: backup of {0}, {1} screens", &[&when(r.backup_ms), &r.captures]), buttons)
+                let title = if r.captures == 0 { tr("A backup was restored").to_string() } else { trf("Restored: backup of {0}, {1} screens", &[&when(r.backup_ms), &r.captures]) };
+                (title, buttons)
             }
             RestorePhase::Failed => {
                 lines.push(match &r.why {

@@ -23,7 +23,7 @@ BetterRecall asks who you are before it makes a backup, takes a backup password 
 
 They are off from the start. Choose a folder and set a password, then choose once a day, every 3 days or every 7 days. BetterRecall keeps the newest three. Backups you made yourself are never deleted.
 
-If an automatic backup fails, BetterRecall tells you once and tries again every hour. The Backup page shows why.
+If an automatic backup fails, BetterRecall tells you once and tries again every hour. The Backup page shows why. A file that was not finished is removed before the next backup.
 
 ## Good to know
 

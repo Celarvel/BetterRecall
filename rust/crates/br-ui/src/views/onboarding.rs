@@ -925,10 +925,10 @@ impl OnboardingView {
         self.leave_prompt = false;
         let first_guide = self.settings.ui.onboarded.is_empty();
         cx.background_spawn(async move {
+            let _ = agent.set_string_setting("ui.onboarded", env!("CARGO_PKG_VERSION").to_string());
             if first_guide {
                 let _ = agent.set_string_setting(crate::views::whats_new::SEEN_KEY, env!("CARGO_PKG_VERSION").to_string());
             }
-            let _ = agent.set_string_setting("ui.onboarded", env!("CARGO_PKG_VERSION").to_string());
         })
         .detach();
         cx.emit(OnboardingEvent::Done(to, param));

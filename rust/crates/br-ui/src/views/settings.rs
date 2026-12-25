@@ -1270,6 +1270,12 @@ impl SettingsShellView {
         self.show_route(to, window, cx);
     }
 
+    pub fn reload_backup(&mut self, cx: &mut Context<Self>) {
+        if self.active_group == "backup" {
+            self.backup_view.update(cx, |v, cx| v.reload(cx));
+        }
+    }
+
     pub fn on_settings_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let fresh = self.agent.settings();
         self.rebase_on(fresh, window, cx);

@@ -99,12 +99,16 @@ impl ExportJournal {
     }
 
     pub fn sweep(home: &Path) -> usize {
-        Self::begin_sweep(home).map_or(0, |list| Self::finish_sweep(home, list))
+        Self::begin_sweep(home, |_| true).map_or(0, |list| Self::finish_sweep(home, list))
+    }
+
+    pub fn sweep_in(home: &Path, folder: &Path, ending: &str) -> usize {
+        Self::begin_sweep(home, |p| p.parent() == Some(folder) && p.to_string_lossy().ends_with(ending)).map_or(0, |list| Self::finish_sweep(home, list))
     }
 
     // LOCK: a network folder that is gone can take 20 s to answer, so the start does not wait for it, and GATE is free while a path is asked for.
     pub fn sweep_in_background(home: &Path) {
-        let Some(list) = Self::begin_sweep(home) else {
+        let Some(list) = Self::begin_sweep(home, |_| true) else {
             return;
         };
         let owned = home.to_path_buf();
@@ -117,9 +121,10 @@ impl ExportJournal {
         }
     }
 
-    fn begin_sweep(home: &Path) -> Option<Vec<Entry>> {
+    fn begin_sweep(home: &Path, wanted: impl Fn(&Path) -> bool) -> Option<Vec<Entry>> {
         let mut g = GATE.lock().expect("export journal gate");
-        let list = read_entries(home);
+        let mut list = read_entries(home);
+        list.retain(|e| wanted(Path::new(&e.path)));
         if list.is_empty() {
             return None;
         }
@@ -259,7 +264,7 @@ mod tests {
             fs::write(p, "plain").unwrap();
             ExportJournal::add(Some(&home), p);
         }
-        let list = ExportJournal::begin_sweep(&home).unwrap();
+        let list = ExportJournal::begin_sweep(&home, |_| true).unwrap();
         ExportJournal::add(Some(&home), &again);
         assert_eq!(1, ExportJournal::finish_sweep(&home, list));
         assert!(!old.exists() && again.exists());
