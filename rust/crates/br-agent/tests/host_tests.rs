@@ -2555,3 +2555,87 @@ fn an_unknown_lock_state_or_a_late_burst_of_checks_is_no_unlock() {
     assert!(!paused());
     agent.shutdown();
 }
+
+#[test]
+fn panic_and_pause_count_until_the_agent_is_gone() {
+    let _why = br_testwhy::why!("PRIVACY: the window ended before the rest of the agent, so a panic key while BetterRecall quit was lost and the next start was neither locked nor paused; the loop now runs until the end");
+    use br_agent::host::MessageWindow;
+    for (name, locked, reason) in [("panic", true, "panic"), ("lock", true, ""), ("pause", false, "user")] {
+        let dir = TempDir::new("last-keys");
+        let (core, agent) = dpapi_host(dir.path());
+        let win = MessageWindow::new().unwrap();
+        agent.set_window_for_test(win.clone());
+        agent.request_quit_with_source("test");
+        let (a, c, w) = (agent.clone(), core.clone(), win.clone());
+        agent.wind_down(move || {
+            a.shutdown();
+            c.shutdown();
+            a.request_quit_with_source("again");
+            std::thread::sleep(Duration::from_millis(50));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let a = a.clone();
+            w.invoke(move || {
+                a.on_hotkey_for_test(name);
+                let _ = tx.send(());
+            });
+            rx.recv_timeout(Duration::from_secs(5)).expect("the loop must still run after everything else stopped");
+        });
+        assert_eq!(0, win.handle(), "the window goes last");
+        drop((agent, core));
+        let (core, next) = dpapi_host(dir.path());
+        assert_eq!(locked, user_locked(&dir), "{name}");
+        assert_eq!(!reason.is_empty(), next.pause_controller().has(reason), "{name}");
+        next.shutdown();
+        core.shutdown();
+    }
+}
+
+fn user_locked(dir: &TempDir) -> bool {
+    fs::read_to_string(DataPaths::holds_file(dir.path())).is_ok_and(|s| s.replace(' ', "").contains("\"locked\":true"))
+}
+
+#[test]
+fn a_panic_delete_while_quitting_is_owed_until_it_is_through() {
+    let _why = br_testwhy::why!("PRIVACY: L2, review of 430ce92f and 40fd29a2: a panic delete that took longer than the last 5 s of a quit was cut off and forgotten; it is written to holds.json before it starts, and doing it again deletes nothing else");
+    let dir = TempDir::new("owed_quit");
+    fs::write(
+        DataPaths::settings_file(dir.path()),
+        r#"{"security":{"keyProtection":"dpapi"},"privacy":{"panicPurgeMinutes":5}}"#,
+    )
+    .unwrap();
+    let owed = |text: &str| {
+        let v: serde_json::Value = serde_json::from_str(text).unwrap();
+        v["owedPurges"].as_array().map_or(0, Vec::len)
+    };
+    let (core, agent) = dpapi_host(dir.path());
+    core.open_store(&CancelToken::none()).unwrap();
+    let store = core.store().unwrap();
+    let mut old = new_screen_capture(vec![1]);
+    old.ts = Utc::now() - ChronoDuration::minutes(20);
+    let kept = store.add_screen_capture(&old).unwrap();
+    let recent = store.add_screen_capture(&new_screen_capture(vec![2])).unwrap();
+    let during = Arc::new(Mutex::new(String::new()));
+    let (seen, file) = (during.clone(), DataPaths::holds_file(dir.path()));
+    let id = store.on_purged(move |_| *seen.lock().unwrap() = fs::read_to_string(&file).unwrap());
+    agent.set_window_for_test(br_agent::host::MessageWindow::new().unwrap());
+    let a = agent.clone();
+    agent.wind_down(move || a.panic());
+    store.remove_purged_listener(id);
+    drop(store);
+    let during = during.lock().unwrap().clone();
+    assert_eq!(1, owed(&during), "on disk before the delete is through");
+    assert_eq!(0, owed(&fs::read_to_string(DataPaths::holds_file(dir.path())).unwrap()), "gone after it");
+    agent.shutdown();
+    core.shutdown();
+    drop((agent, core));
+
+    fs::write(DataPaths::holds_file(dir.path()), during).unwrap();
+    let (core, agent) = dpapi_host(dir.path());
+    core.open_store(&CancelToken::none()).unwrap();
+    agent.retry_owed_purges();
+    let there = |id: &str| core.store().unwrap().count_purge(&PurgeScope::for_id(id)).unwrap() == 1;
+    assert!(there(&kept) && !there(&recent), "as after a process that ended in the middle");
+    assert_eq!(0, owed(&fs::read_to_string(DataPaths::holds_file(dir.path())).unwrap()));
+    agent.shutdown();
+    core.shutdown();
+}
