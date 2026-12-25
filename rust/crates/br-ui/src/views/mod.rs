@@ -50,3 +50,4 @@ pub mod backup_page;
 pub mod os_integrity_page;
 pub mod update_page;
 pub mod whats_new;
+pub mod wiki_tree;

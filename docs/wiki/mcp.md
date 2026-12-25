@@ -23,6 +23,7 @@ Nothing is changed in another app until you select Add. Remove takes the entry o
 Each tool has its own switch in "MCP tools and approvals".
 
 - Tools that read text are on: search, one capture, apps and times, transcripts, the list of replays. E-mail addresses, phone numbers, passwords and similar are hidden in the text they get.
+- The tool `wiki` is on. It gives the AI app the pages of this user guide, so it can answer questions about BetterRecall. It never asks, because it reads nothing of yours, and it works while your history is locked.
 - Tools that send screenshots are off.
 - Tools that do something are off, such as saving a replay or pausing capture. The tool that locks your history is on.
 - The tool that changes settings is off. It asks every time and shows the change. It can change how often and how sharply the screen is captured, instant replay and the look, and keep captures longer. It can turn redaction on and sound recording off, never the other way round. It can't change the lock, the excluded apps, AI, or access for programs.

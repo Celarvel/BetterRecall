@@ -151,6 +151,7 @@ fn tools_list_is_one_line_with_the_default_tools() {
             "get_transcript",
             "list_replays",
             "capture_neighbors",
+            "wiki",
             "lock"
         ]
     );
@@ -221,6 +222,21 @@ fn tools_list_follows_agent_switches_and_announces_changes() {
 
 fn betterrecall_mcp_untrusted_note() -> &'static str {
     br_mcp::server::UNTRUSTED_NOTE
+}
+
+#[test]
+fn a_guide_page_arrives_as_plain_text_u7() {
+    let _why = br_testwhy::why!("verified behavior: the wiki tool gives the Markdown once, not as JSON text plus a structured copy, and without the note about captured text (0.8.0 U7)");
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let mut s = make_server(true, r##"{"text":"# Page\nline"}"##, Rc::clone(&sent));
+    let r = parse(s.handle(
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"wiki","arguments":{"page":"search"}}}"#,
+    ));
+    let request: Value = serde_json::from_str(sent.borrow().last().unwrap().strip_prefix("tool ").unwrap()).unwrap();
+    assert_eq!(request, serde_json::json!({"name": "wiki", "args": {"page": "search"}}));
+    assert_eq!(r["result"]["content"], serde_json::json!([{"type": "text", "text": "# Page\nline"}]));
+    assert!(r["result"].get("structuredContent").is_none());
+    assert_eq!(r["result"]["isError"].as_bool(), Some(false));
 }
 
 #[test]
@@ -719,8 +735,9 @@ fn tools_list_output_schema_depends_on_protocol_version() {
         )));
         let list = parse(s.handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#));
         let tools = list["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 9);
-        for t in tools {
+        assert_eq!(tools.len(), 10);
+        assert!(tools.iter().any(|t| t["name"] == "wiki" && t.get("outputSchema").is_none()), "the guide is plain text");
+        for t in tools.iter().filter(|t| t["name"] != "wiki") {
             assert_eq!(
                 t["outputSchema"]["type"].as_str(),
                 Some("object"),
@@ -737,8 +754,9 @@ fn tools_list_output_schema_depends_on_protocol_version() {
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#,
         ));
         let tools = list["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 9);
-        for t in tools {
+        assert_eq!(tools.len(), 10);
+        assert!(tools.iter().any(|t| t["name"] == "wiki" && t.get("outputSchema").is_none()), "the guide is plain text");
+        for t in tools.iter().filter(|t| t["name"] != "wiki") {
             assert_eq!(t["outputSchema"]["type"].as_str(), Some("object"));
         }
     }
@@ -751,7 +769,7 @@ fn tools_list_output_schema_depends_on_protocol_version() {
         )));
         let list = parse(s.handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#));
         let tools = list["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 10);
         for t in tools {
             assert!(
                 t.get("outputSchema").is_none(),

@@ -9,6 +9,7 @@ license = "AGPL-3.0-only"
 aes-gcm = "0.10"
 argon2 = "0.5"
 br-contracts = { path = "../br-contracts" }
+br-wiki = { path = "../br-wiki" }
 br-integrity = { path = "../br-integrity" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 fancy-regex = "0.14"

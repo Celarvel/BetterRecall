@@ -69,6 +69,38 @@ fn resume_capture_after_the_panic_key_is_an_error() {
 }
 
 #[test]
+fn the_guide_is_read_while_locked_and_logged_u7() {
+    let _why = br_testwhy::why!("verified behavior: the MCP tool wiki answers while the history is locked and without a question, writes one audit row a minute for all its calls, and stops with its switch (0.8.0 U7)");
+    let f = PortFixture::new();
+    let mut mcp = PortFixture::mcp();
+    f.set_settings(json!({"ipc": {"workWhileLocked": false}}));
+    f.agent.unlocked.store(false, Ordering::Release);
+    f.agent.status.lock().unwrap().locked = true;
+    *f.agent.pipes_unlocked.lock().unwrap() = Some(false);
+    let (ok, _, _) = f.call(&mut mcp, r#"tool {"name":"list_replays","args":{}}"#);
+    assert!(!ok, "the history is locked");
+    let (ok, data, err) = f.call(&mut mcp, r#"tool {"name":"wiki","args":{"page":"storage","section":"by-size"}}"#);
+    assert!(ok, "{err:?}");
+    let text = data.unwrap()["text"].as_str().unwrap().to_string();
+    assert!(text.contains("`storage.maxGb`") && !text.contains("`retention.days`"), "{text}");
+    let (ok, _, err) = f.call(&mut mcp, r#"tool {"name":"wiki","args":{"page":"storrage"}}"#);
+    assert!(!ok && err.unwrap().contains("storage"));
+    let (ok, _, err) = f.call(&mut mcp, r#"tool {"name":"wiki","args":{"page":5}}"#);
+    assert!(!ok && err.unwrap() == "page must be text.");
+    for _ in 0..40 {
+        assert!(f.call(&mut mcp, r#"tool {"name":"wiki","args":{}}"#).0);
+    }
+    let rows: Vec<_> = f.store.read_audit(500).unwrap().into_iter().filter(|a| a.verb.starts_with("mcp wiki")).collect();
+    assert_eq!(1, rows.len(), "U7 review 1: calls of the guide pushed real reads out of the list");
+    assert!(rows[0].verb.starts_with("mcp wiki ("), "{:?}", rows[0]);
+
+    f.set_settings(json!({"mcp": {"tools": {"wiki": false}}}));
+    let (ok, _, err) = f.call(&mut mcp, r#"tool {"name":"wiki","args":{}}"#);
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_TOOL_OFF, err.unwrap());
+}
+
+#[test]
 fn read_tools_on_the_store_with_period_limits() {
     let _why = br_testwhy::why!("documented: MCP read tools enforce valid period window bounds and return structured app_timeline/transcript results from the store (agents.md 3.4)");
     let f = PortFixture::new();
