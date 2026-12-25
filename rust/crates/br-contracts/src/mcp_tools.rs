@@ -67,6 +67,7 @@ pub const MCP_TOOLS: &[McpToolDef] = &[
     t("list_apps", "read", "Apps used", true, McpApproval::AskRead, "list the apps you used"),
     t("list_replays", "read", "Saved replays", true, McpApproval::AskRead, "list your saved replays"),
     t("capture_neighbors", "read", "Captures before and after", true, McpApproval::AskRead, "read the captures around one capture"),
+    t("wiki", "read", "User guide", true, McpApproval::None, "read the user guide of BetterRecall"),
     t("get_images", "images", "Screenshots from a period", false, McpApproval::AskImages, "get screenshots from your history"),
     t("get_app_screenshot", "images", "Latest screenshot of an app", false, McpApproval::AskImages, "get a screenshot of an app from your history"),
     t("capture_app_now", "images", "Capture an app now", false, McpApproval::AskImages, "take a screenshot of an app now"),

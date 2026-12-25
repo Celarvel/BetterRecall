@@ -789,6 +789,7 @@ dependencies = [
  "br-integrity",
  "br-testwhy",
  "br-trust",
+ "br-wiki",
  "chrono",
  "fancy-regex",
  "flate2",
