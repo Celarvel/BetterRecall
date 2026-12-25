@@ -4422,6 +4422,37 @@ fn uninstall_delete_data_keep_models_keeps_only_models() {
 }
 
 #[test]
+fn keeping_models_elsewhere_leaves_no_state_files_of_the_app_in_the_data_folder() {
+    let _why = br_testwhy::why!("r5 uninstaller 2: with the models in another folder, home\\models with selection.json and selection.lock stayed and Setup called them files that BetterRecall did not create; the app's own state files go, a file of the user stays and is named");
+    for foreign in [false, true] {
+        let env = TestEnv::new("keep-models-elsewhere");
+        let home = env.ctx.home.clone();
+        let models = env.root.join("mnew");
+        fs::create_dir_all(models.join("ocr")).unwrap();
+        fs::write(models.join("ocr").join("model.onnx"), b"weights").unwrap();
+        let exe = env.build_installer("setup", b"MZ-STUB", "0.4.3-dev", &[(InstallLayout::AGENT_EXE, b"agent")]);
+        install(&env.ctx, &exe, &InstallOpts::default()).expect("install");
+        let settings = serde_json::json!({ "inference": { "modelsDir": models } });
+        fs::write(DataPaths::settings_file(&home), settings.to_string()).unwrap();
+        let old = home.join("models");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("selection.json"), br#"{"excludeComponents":[],"excludeFiles":{}}"#).unwrap();
+        fs::write(old.join("selection.lock"), b"").unwrap();
+        if foreign {
+            fs::write(old.join("notes.txt"), b"mine").unwrap();
+        }
+        let out = uninstall(&env.ctx, &UninstallOpts { delete_data: true, keep_models: true, trust_root: None }).expect("uninstall");
+        let Outcome::Uninstalled { data_folder_kept, models_kept, .. } = out else { panic!("{out:?}") };
+        assert_eq!(Some(models.clone()), models_kept);
+        assert!(models.join("ocr").join("model.onnx").is_file());
+        assert_eq!(foreign.then(|| home.clone()), data_folder_kept);
+        assert_eq!(foreign, old.join("notes.txt").is_file());
+        assert!(!old.join("selection.json").exists() && !old.join("selection.lock").exists());
+        assert_eq!(foreign, home.exists());
+    }
+}
+
+#[test]
 fn sweep_home_removes_all_but_the_kept_models() {
     let _why = br_testwhy::why!("094986a: default-home sweep removes all BetterRecall files and folders except the kept models directory (agents.md 3.9)");
     use br_installer::install::{home_has_other_than, sweep_home};

@@ -1613,7 +1613,14 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<(Option<PathBuf>, 
 
     let mut kept = None;
     if keep_models {
-        let models = custom_models_dir.unwrap_or(default_models_dir);
+        let models = custom_models_dir.unwrap_or_else(|| default_models_dir.clone());
+        if !trim_trailing_seps(&models).eq_ignore_ascii_case(&trim_trailing_seps(&default_models_dir))
+            && !is_link(&default_models_dir)
+            && !has_folders(&default_models_dir)
+            && let Ok(cat) = Catalog::embedded()
+        {
+            br_fetch::remove_from_shared_folder(&default_models_dir, &cat);
+        }
         kept = models.is_dir().then_some(models);
     } else {
         if let Some(custom_models) = custom_models_dir {
@@ -1728,6 +1735,10 @@ fn is_empty_dir(dir: &Path) -> bool {
 
 fn has_entries(dir: &Path) -> bool {
     fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+fn has_folders(dir: &Path) -> bool {
+    fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|e| !e.file_type().is_ok_and(|t| t.is_file())))
 }
 
 // PRIVACY: a link is removed itself; what it points to is never touched.
