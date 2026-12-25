@@ -4,8 +4,8 @@ The localhost API lets scripts and tools that cannot use Windows named pipes tal
 
 ## Turn it on
 
-1. Open **Settings > Recall Gate** and turn on **Recall Gate** (`gate.enabled`).
-2. Open **Settings > Integrations** and turn on **Localhost API** (`integrations.localApi`).
+1. Open **Settings > Privacy & Security > Recall Gate** and turn on **Recall Gate** (`gate.enabled`).
+2. Open **Settings > Privacy & Security > Integrations** and turn on **Localhost API** (`integrations.localApi`).
    - Turning it on shows a warning explaining what opens up and asks for Windows Hello or your password.
    - Turning it off (or turning Recall Gate off) needs nothing and closes every open connection at once, including open event streams.
 3. Under **Localhost API token**, click **Create token**.
