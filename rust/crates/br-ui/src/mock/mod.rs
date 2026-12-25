@@ -456,6 +456,7 @@ pub trait AgentApi: Send + Sync {
         Ok(None)
     }
 
+    fn timeline_days(&self, starts: &[DateTime<Utc>]) -> Result<Vec<i64>, AgentError>;
     fn timeline(
         &self,
         from: DateTime<Utc>,

@@ -57,6 +57,7 @@ fn read_gate_closes_all_data_verbs_and_store_not_open_vs_locked() {
             (t - ChronoDuration::minutes(5)).to_rfc3339(),
             (t + ChronoDuration::minutes(5)).to_rfc3339()
         ),
+        &format!("timeline days {} {}", (t - ChronoDuration::days(1)).to_rfc3339(), t.to_rfc3339()),
         "facets",
         "history",
         "history delete x",

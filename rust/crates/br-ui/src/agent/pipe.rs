@@ -1190,6 +1190,13 @@ impl AgentApi for PipeAgent {
         Ok(Some(t.bytes))
     }
 
+    fn timeline_days(&self, starts: &[DateTime<Utc>]) -> Result<Vec<i64>, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).timeline_days(starts, &ct).inspect_err(|e| {
+            self.on_classified(e.kind, self.main_client.server_pid());
+        })
+    }
+
     fn timeline(
         &self,
         from: DateTime<Utc>,

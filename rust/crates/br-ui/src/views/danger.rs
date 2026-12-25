@@ -945,6 +945,7 @@ impl DangerZoneView {
                     cm,
                     self.selection(slot).date,
                     today,
+                    None,
                     t,
                     cx.listener(move |this, _, _, cx| {
                         this.cal_year = prev_ym.0;

@@ -3756,6 +3756,7 @@ pub fn render_calendar_popup(
     view_month: u32,
     selected: NaiveDate,
     today: NaiveDate,
+    counts: Option<Rc<Vec<i64>>>,
     t: &FluentTheme,
     on_prev_month: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_next_month: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -3768,6 +3769,7 @@ pub fn render_calendar_popup(
         view_month,
         selected,
         today,
+        counts,
         on_prev_month: Rc::new(on_prev_month),
         on_next_month: Rc::new(on_next_month),
         on_select: Rc::new(on_select),
@@ -3784,6 +3786,7 @@ struct CalendarPopup {
     view_month: u32,
     selected: NaiveDate,
     today: NaiveDate,
+    counts: Option<Rc<Vec<i64>>>,
     on_prev_month: ClickHandler,
     on_next_month: ClickHandler,
     on_select: DayHandler,
@@ -3861,6 +3864,7 @@ impl RenderOnce for CalendarPopup {
                 view.1,
                 self.selected,
                 today,
+                self.counts.as_ref().map(|c| c.as_slice()),
                 &t,
                 (&focus, ring),
                 move |ev, window, cx| prev(ev, window, cx),
@@ -3898,6 +3902,14 @@ impl RenderOnce for CalendarPopup {
     }
 }
 
+fn day_ring_opacity(count: i64, month: &[i64], floor: f32) -> Option<f32> {
+    let days = month.iter().copied().filter(|n| *n > 0);
+    let (min, max) = (days.clone().min()?, days.max()?);
+    (count > 0).then(|| {
+        if max == min { 1.0 } else { floor + (1.0 - floor) * (count - min) as f32 / (max - min) as f32 }
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn calendar_popup_div(
     id: &'static str,
@@ -3905,6 +3917,7 @@ fn calendar_popup_div(
     view_month: u32,
     selected: NaiveDate,
     today: NaiveDate,
+    counts: Option<&[i64]>,
     t: &FluentTheme,
     (focus, ring): (&FocusHandle, Option<NaiveDate>),
     on_prev_month: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -3926,6 +3939,7 @@ fn calendar_popup_div(
     let active_bg = t.subtle_fill_tertiary;
     let accent_bg = t.accent_fill_default;
     let accent_fg = t.text_on_accent_primary;
+    let ring_floor = if t.is_high_contrast() { 0.5 } else { 0.2 };
 
     let mut rows: Vec<AnyElement> = Vec::with_capacity(6);
     for week in 0..6i64 {
@@ -3936,12 +3950,17 @@ fn calendar_popup_div(
             let is_today = day == today;
             let is_selected = day == selected;
             let is_future = day > today;
+            let is_filled = if counts.is_some() { is_selected } else { is_today };
+            let count = counts.filter(|_| in_month).and_then(|c| c.get(day.day0() as usize).copied()).unwrap_or(0);
+            let day_ring = counts.and_then(|c| day_ring_opacity(count, c, ring_floor)).filter(|_| !is_filled);
             let cb = on_select.clone();
 
-            let text_col = if is_today {
+            let text_col = if is_filled {
                 accent_fg
             } else if is_future {
                 t.text_disabled
+            } else if is_today && counts.is_some() {
+                t.accent_text_primary
             } else if in_month {
                 t.text_primary
             } else {
@@ -3951,7 +3970,15 @@ fn calendar_popup_div(
             let mut cell = div()
                 .id((id, (week * 7 + dow) as usize))
                 .role(Role::GridCell)
-                .aria_label(crate::i18n::long_date(day))
+                .aria_label(if count > 0 {
+                    format!(
+                        "{}, {}",
+                        crate::i18n::long_date(day),
+                        crate::i18n::trn(count, "{0} capture this day", "{0} captures this day")
+                    )
+                } else {
+                    crate::i18n::long_date(day)
+                })
                 .aria_selected(is_selected)
                 .aria_disabled(is_future)
                 .when(ring == Some(day), |d| d.shadow(focus_visual_shadows(t)))
@@ -3961,19 +3988,28 @@ fn calendar_popup_div(
                 .flex()
                 .items_center()
                 .justify_center()
-                .border_1()
-                .border_color(if is_selected && !is_today {
+                .when_else(day_ring.is_some(), |d| d.border_2(), |d| d.border_1())
+                .border_color(if let Some(a) = day_ring {
+                    gpui::Hsla { alpha: accent_bg.alpha * a, ..accent_bg }
+                } else if is_selected && !is_filled {
                     accent_bg
                 } else {
                     t.subtle_fill_transparent
                 })
-                .bg(if is_today { accent_bg } else { motion::clear_of(hover_bg) })
-                .child(body(day.day().to_string()).text_color(text_col));
+                .bg(if is_filled { accent_bg } else { motion::clear_of(hover_bg) })
+                .child(
+                    if is_today && counts.is_some() {
+                        body_strong(day.day().to_string())
+                    } else {
+                        body(day.day().to_string())
+                    }
+                    .text_color(text_col),
+                );
 
             if !is_future {
                 cell = cell
                     .cursor_pointer()
-                    .when(!is_today, |d| {
+                    .when(!is_filled, |d| {
                         d.transitions(motion::brushes).hover(move |s| s.bg(hover_bg))
                             .active(move |s| s.bg(active_bg))
                     })
@@ -4854,6 +4890,18 @@ mod tests {
         m.forget(editor);
         assert!(m.closing.is_empty(), "a closed window leaves no closing dialog behind");
         assert!(!m.frame(editor).dialog);
+    }
+
+    #[test]
+    fn day_rings_run_from_the_fullest_to_the_emptiest_day() {
+        let _why = br_testwhy::why!("0.8.0 calendar rings: 1.0 for the day with the most captures of the month, 0.2 for the fewest, no ring without captures");
+        let month = [0, 5, 105, 55];
+        let ring = |n| super::day_ring_opacity(n, &month, 0.2);
+        assert_eq!(ring(0), None);
+        assert_eq!(ring(105), Some(1.0));
+        assert_eq!(ring(5), Some(0.2));
+        assert!((ring(55).unwrap() - 0.6).abs() < 0.001);
+        assert_eq!(super::day_ring_opacity(3, &[3, 0], 0.2), Some(1.0));
     }
 
     #[test]

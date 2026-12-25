@@ -507,6 +507,18 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         Self { client }
     }
 
+    pub fn timeline_days(&self, starts: &[DateTime<Utc>], ct: &CancelToken) -> Result<Vec<i64>, AgentError> {
+        let mut line = ["timeline", "days"].join(" ");
+        for s in starts {
+            line.push(' ');
+            line.push_str(&convert::iso_utc(*s));
+        }
+        self.client.send(&line, ct).into_typed(|d| {
+            let r: c::ItemsReply<i64> = serde_json::from_value(d.clone()).map_err(|_| ())?;
+            Ok(r.items)
+        })
+    }
+
     pub fn timeline(
         &self,
         from: DateTime<Utc>,

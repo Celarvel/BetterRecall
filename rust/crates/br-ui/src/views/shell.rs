@@ -315,7 +315,10 @@ impl MainShell {
         });
 
         let weak_timeline_unlock = cx.entity().downgrade();
-        timeline_view.update(cx, |v, _| {
+        timeline_view.update(cx, |v, cx| {
+            if args.mock_calendar {
+                v.toggle_calendar(cx);
+            }
             v.set_on_unlock(Rc::new(move |window, cx| {
                 let _ = weak_timeline_unlock
                     .update(cx, |this, cx| this.show_unlock_overlay(window, cx));

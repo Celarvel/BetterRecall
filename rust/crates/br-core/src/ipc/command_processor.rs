@@ -509,7 +509,7 @@ impl CommandProcessor {
     pub const USAGE_THUMB: &'static str = "Usage: thumb <id> [width]";
     pub const USAGE_KEYFRAME: &'static str = "Usage: keyframe <id>";
     pub const USAGE_INFO: &'static str = "Usage: info <id>";
-    pub const USAGE_TIMELINE: &'static str = "Usage: timeline <from> <to> [limit]";
+    pub const USAGE_TIMELINE: &'static str = "Usage: timeline <from> <to> [limit] | timeline days <start> <start> ...";
     pub const USAGE_SETTINGS: &'static str =
         "Usage: settings get | settings effective | settings set <json> | settings reset";
     pub const ERR_NOTHING_TO_RESET: &'static str =
@@ -2739,7 +2739,28 @@ impl CommandProcessor {
         }
     }
 
+    fn timeline_days(&self, s: &ClientSession, starts: &[&str]) -> Reply {
+        let parsed: Option<Vec<_>> = starts.iter().map(|a| Self::try_iso(a)).collect();
+        let Some(starts) = parsed.filter(|v| (2..=32).contains(&v.len()) && v.is_sorted_by(|a, b| a < b)) else {
+            return Reply::err(Self::USAGE_TIMELINE);
+        };
+        if let Some(locked) = self.lock_error_for(s) {
+            return Reply::err(locked);
+        }
+        let Some(store) = (self.d.store)() else {
+            return Reply::err(self.not_open_error());
+        };
+        let Ok(items) = store.timeline_counts(&starts) else {
+            return Reply::err(Self::ERR_INTERNAL);
+        };
+        self.audit(s, "timeline", 0, "");
+        Reply::ok(CoreJson::to_string(&ItemsReply { items }).unwrap())
+    }
+
     fn timeline(&self, s: &ClientSession, args: &[&str]) -> Reply {
+        if let Some((&"days", starts)) = args.split_first() {
+            return self.timeline_days(s, starts);
+        }
         if !(2..=3).contains(&args.len()) {
             return Reply::err(Self::USAGE_TIMELINE);
         }
