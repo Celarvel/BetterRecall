@@ -23,7 +23,7 @@ Lists bind only those steps. PowerShell or program steps can reach any website, 
 `gate.screenshotsOut` "Let rules send screenshots": default off. `gate.screenshotsOutConfirm` "Ask before each screenshot is sent": default on, no answer in 60 seconds = not sent. Excluded apps, private windows, explicit images never sent.
 
 ## Other programs
-`gate.allowOutsideTrigger` "Let other programs run rules": default off. Only rules that allow it. First time asks, pins program; changed script asks again. Lists: `gate.outsideClients` allowed, `gate.outsideBlocked` blocked.
+`gate.allowOutsideTrigger` "Let other programs run rules": default off. Only rules that allow it. First time asks, pins program; changed script asks again. Lists: `gate.outsideClients` allowed (default empty), `gate.outsideBlocked` blocked (default empty).
 
 ## Rules from others
 Import shows what each rule can do. Rules file changed outside BetterRecall: not loaded until reviewed.

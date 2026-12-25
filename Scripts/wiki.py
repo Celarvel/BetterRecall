@@ -148,7 +148,97 @@ def ascii_text(*page):
     return run.stdout
 
 
+def check_structure(name, text, bad):
+    """What a reader loses without a message: cells, headings without text, open code blocks."""
+    lines, plain, fence = text.split("\n"), [], 0
+    for n, line in enumerate(lines, 1):
+        if line.lstrip().startswith("```"):
+            fence = 0 if fence else n
+            plain.append("```")
+        else:
+            plain.append("x" if fence else re.sub(r"`[^`]*`", "`x`", line))
+    if fence:
+        bad.append(f"{name}: the code block that starts with {lines[fence - 1].strip()!r} has no end")
+    cells = lambda line: len(re.sub(r"\\\|", "x", line).strip().strip("|").split("|"))
+    head, in_list = None, False
+    for line in plain:
+        if line.startswith("|"):
+            head = head or cells(line)
+            if cells(line) != head:
+                bad.append(f"{name}: {line[:50]!r}: the row has {cells(line)} cells, the head {head}")
+        else:
+            head = None
+        if re.match(r"\s*(- |\d+\. )", line):
+            in_list = True
+        elif line.strip() and not line.startswith(" "):
+            in_list = False
+        if re.match(r"    |\t", line) and not in_list:
+            bad.append(f"{name}: {line.strip()[:50]!r}: code stands between ``` lines, not behind 4 spaces")
+    heads = [(i, len(m[1]), m[2]) for i, m in ((i, re.match(r"(#+) (.+)", line)) for i, line in enumerate(plain)) if m]
+    for k, (i, level, title) in enumerate(heads):
+        after = heads[k + 1] if k + 1 < len(heads) else (len(plain), 0, "")
+        if level > 1 and after[1] <= level and not "".join(plain[i + 1:after[0]]).strip():
+            bad.append(f"{name}: nothing stands below the heading {title!r}")
+    names = [anchor(title) for _, level, title in heads if level > 1]
+    bad += [f"{name}: the heading {n!r} is there more than once" for n in sorted({n for n in names if names.count(n) > 1})]
+
+
+def says(value, text):
+    """Whether a default of Settings.json is what the text names."""
+    if isinstance(value, bool):
+        return text.lower() == ("on" if value else "off")
+    if isinstance(value, (int, float)):
+        try:
+            return float(text.replace(",", "")) == value
+        except ValueError:
+            return False
+    return text in ((value, f"`{value}`") if value else ("empty", "none", "off")) if isinstance(value, str) else True
+
+
+def default_of(key):
+    if key.startswith("notifications.show."):
+        return True
+    value = json.loads(read(ROOT, "tests", "fixtures", "contracts", "Settings.json"))
+    for part in key.split("."):
+        value = value[part]
+    return value
+
+
+def check_defaults(p, keys, bad):
+    for key in p["keys"]:
+        label = keys.get(key)
+        item = label and re.search(rf"^- \*\*{re.escape(label)}\*\*.*$", p["body"], re.M)
+        if not item or re.match(r"- \*\*[^*]+\*\* and \*\*", item[0]):
+            continue
+        value = default_of(key)
+        if isinstance(value, bool):
+            named = re.findall(r"\b(on|off) by default", item[0])
+        elif isinstance(value, (int, float)):
+            named = re.findall(r"[Dd]efault is (\d[\d.,]*\d|\d)", item[0]) + re.findall(r"(?<![\d.,])(\d[\d.,]*\d|\d)(?: [A-Za-z]+){0,3} by default", item[0])
+        else:
+            continue
+        for text in named:
+            if not says(value, text):
+                bad.append(f"{p['id']}.md: **{label}**: the text names the default {text}, the app has {json.dumps(value)}")
+
+
+def check_groups(shown, bad):
+    glyphs = re.findall(r'^\s+"([^"]+)" => \w+,$', block(read(UI, "views", "help.rs"), "match page.group {", "\n    }\n"), re.M)
+    names = {f: json.loads(read(UI, "..", "locales", f)) for f in os.listdir(os.path.join(UI, "..", "locales")) if f.endswith(".json")}
+    order = [p["group"] for p in shown]
+    for group in dict.fromkeys(order):
+        if group not in glyphs:
+            bad.append(f"the group {group!r} has no icon: add it to page_glyph in br-ui/src/views/help.rs, then run python Scripts/i18n_catalog.py extract")
+        missing = [f.removesuffix(".json") for f in sorted(names) if group not in names[f]]
+        if missing:
+            bad.append(f"the group {group!r} is not in br-ui/locales: {', '.join(missing)}")
+        at = [i for i, g in enumerate(order) if g == group]
+        if at[-1] - at[0] >= len(at):
+            bad.append(f"the pages of the group {group!r} do not stand together: change 'order:'")
+
+
 def check_markdown(p, bad):
+    check_structure(p["id"] + ".md", p["body"], bad)
     prose = re.sub(r"`[^`\n]*`", "`x`", p["prose"])
     for rule, why in NOT_ALLOWED:
         for m in re.finditer(rule, prose, re.M):
@@ -208,9 +298,20 @@ def check_ai(shown, keys, bad):
         for h in re.findall(r"^#{2,3} (.+)$", prose, re.M):
             if h not in p["anchors"]:
                 bad.append(f"{name}: the full page has no heading {h!r}: use the same headings")
+        check_structure(name, text, bad)
         for key in p["keys"]:
-            if not re.search(rf"\b{re.escape(key.rsplit('.', 1)[-1])}\b", text):
-                bad.append(f"{name}: does not name the setting {key}")
+            line = re.search(rf"^.*?`{re.escape(key)}`(.*)$", prose, re.M)
+            own = line and re.split(r"`(?:" + "|".join(map(re.escape, p["keys"])) + ")`", line[1])[0]
+            own = own and re.sub(r'^ "[^"]*"', "", own)
+            value = default_of(key)
+            if not line:
+                bad.append(f"{name}: does not name the setting `{key}`")
+            elif not re.search(r"\bdefault\b", own, re.I):
+                bad.append(f"{name}: the line of `{key}` does not give its default, {json.dumps(value, ensure_ascii=False)[:60]}")
+            elif isinstance(value, (bool, int, float, str)):
+                named = re.search(r"\bdefault (`[^`]*`|[\d.,]*\d|[\w+]+)", own, re.I) or re.search(r"(`[^`]*`|\d[\d.]*)(?: = [\w ]+)? \(default", own)
+                if not named or not says(value, named[1]):
+                    bad.append(f"{name}: `{key}`: write 'default {json.dumps(value) if not isinstance(value, bool) else 'on' if value else 'off'}', the text has {named[0] if named else 'none'!r}")
         for key in re.findall(r"`([a-z]\w*(?:\.\w+)+)`", prose):
             if key.split(".")[0] in parts and key not in keys:
                 bad.append(f"{name}: the app has no setting {key!r}")
@@ -265,8 +366,10 @@ def check(pages, bad):
             if to and part and part not in map(anchor, to["anchors"]):
                 bad.append(f"{p['id']}.md: the link {link} leads to no heading")
         bad += [f"{p['id']}.md: related page {r!r} does not exist" for r in p["related"] if r not in {q["id"] for q in pages}]
+    check_groups(shown, bad)
     for p in shown:
         check_markdown(p, bad)
+        check_defaults(p, keys, bad)
     check_ascii(shown, bad)
     check_ai(shown, keys, bad)
     path = os.path.join(WIKI, "README.md")

@@ -5,9 +5,9 @@ full: d834acbaf6de
 Settings > Privacy & Security > Privacy. Surest way: pause before sensitive work.
 
 ## Excluded apps
-- `privacy.denyProcesses` "Never capture these apps": program names, such as KeePass.exe. Preset: password managers, Remote Desktop, Windows password prompts.
+- `privacy.denyProcesses` "Never capture these apps": program names, such as KeePass.exe. Default: password managers, Remote Desktop, Windows password prompts.
 - `privacy.denyPathPrefixes` "Never capture apps in these folders": every program below the folder. Default empty.
-- `privacy.denyTitlePatterns` "Never capture windows whose title contains": text. Preset: InPrivate, Incognito, Private Browsing.
+- `privacy.denyTitlePatterns` "Never capture windows whose title contains": text. Default: InPrivate, Incognito, Private Browsing.
 
 Effects:
 - Excluded window visible on a screen: that screen not saved. In front, or visible on all captured screens: nothing saved, Home says so.

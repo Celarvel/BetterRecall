@@ -14,16 +14,16 @@ Protects against: stolen drive, other accounts on this PC. Not against: malware 
 No Windows Hello: set a password, else anyone using the Windows account can set one.
 
 ## When it locks again
-- `security.foregroundRelockMin` "Relock while open after": minutes without input, 15, 30 (default), 60.
-- `security.backgroundRelockMin` "Relock after closing or minimizing": 0 = at once (default), 5, 10, 15, 30, 60.
+- `security.foregroundRelockMin` "Relock while open after": minutes without input, default 30, 15, 60.
+- `security.backgroundRelockMin` "Relock after closing or minimizing": default 0 = at once, 5, 10, 15, 30, 60.
 - `security.lockOnSessionLock` "Lock when the PC is locked": default on.
 - `security.unlockTimeoutMin` "MCP and command line stay unlocked for (minutes)": default 15, 1 to 1440. Decides how long programs read only when `ipc.workWhileLocked` is off; when on, its end stops running requests and ends "Allow for 15 minutes".
 
 `ipc.workWhileLocked` default on: allowed programs go on reading after automatic lock. Lock button and panic key always stop them.
 
 ## The encryption key
-`security.keyProtection` "Key protection":
-- `auto` (default): TPM if present.
+`security.keyProtection` "Key protection", default `auto`:
+- `auto`: TPM if present.
 - `tpm`: always TPM.
 - `passphrase`: asked at each start, 8 to 1024 characters, not the unlock password.
 - `dpapi`: Windows. Anyone signed in to the account could open the history.

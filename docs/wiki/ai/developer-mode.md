@@ -13,4 +13,4 @@ full: ba161a6e01a2
 Warning, confirm it is you, Windows administrator prompt. Red banner while on. After: yellow banner until all data deleted and BetterRecall reinstalled.
 
 ## Fake inference
-`inference.fake` "Fake inference": only in Developer Mode. Test results instead of real ones: search and text recognition do not work.
+`inference.fake` "Fake inference": default off, only in Developer Mode. Test results instead of real ones: search and text recognition do not work.

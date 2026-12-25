@@ -19,14 +19,14 @@ Player: Space play/pause, arrows 5 seconds, M mute, F fill. "Open in default pla
 - `replay.resolution` "Resolution": `native` (default), `2160p` to `540p`, `scale`. Never enlarged.
 - `replay.scalePercent` "Scale (%)": default 100, 25 to 100. Only with `scale`.
 - `replay.encoder` "Encoder": `auto` (default: AV1, then HEVC, then H.264), `av1`, `hevc`, `h264`.
-- `replay.encoderAdapter` "Encoder graphics adapter": `auto` = card with the monitors.
+- `replay.encoderAdapter` "Encoder graphics adapter": default `auto` = card with the monitors.
 - `replay.bitrateKbps` "Bitrate per encoded video (kbps)": default 6000, 500 to 50000.
 - `replay.audio` "Include desktop audio": default on. Excluded apps muted.
 - `replay.duringFullscreen` "Keep recording in full-screen apps": default on.
 
 ## Settings for saved replays
 - `replay.encryptExports` "Encrypt saved replays": default on. Off: plain MP4.
-- `replay.exportDir` "Folder for unencrypted replays": only with encryption off.
+- `replay.exportDir` "Folder for unencrypted replays": default empty, only with encryption off.
 - `replay.searchable` "Search saved replays": default on. Frames added to search.
 - `replay.sampleSeconds` "Seconds between replay frames": default 5, 2 to 60. Smaller: more moments, more space.
 

@@ -2,7 +2,7 @@
 about: providers, Local AI, sharing, limits
 full: 75411f6300ae
 ---
-`ai.enabled` "AI Features": default off. Normal search does not need it. `ai.askEnabled` "AI Ask", `ai.ruleAssist` "AI Rule Assist": default on once enabled. Also Describe. Settings > Inference & Performance > AI Features.
+`ai.enabled` "AI Features": default off. Normal search does not need it. `ai.askEnabled` "AI Ask": default on. `ai.ruleAssist` "AI Rule Assist": default on. Both and Describe need "AI Features". Settings > Inference & Performance > AI Features.
 
 ## What is sent
 - Describe: picture, only after Send in preview.
@@ -14,7 +14,7 @@ Cloud provider: leaves the PC, provider terms, no-network guarantee off. Each se
 ## Set up a cloud provider
 1. `ai.provider` "Provider": `gemini` (default), `claude`, `openai-compatible`.
 2. API key: encrypted for Windows account, never shown again.
-3. `ai.model` "Model", `ai.endpoint` "Endpoint": empty = provider default.
+3. `ai.model` "Model": default empty. `ai.endpoint` "Endpoint": default empty. Empty = provider default.
 
 Provider may charge.
 

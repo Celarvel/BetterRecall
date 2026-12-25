@@ -3,7 +3,7 @@ about: consent, first choices, PC test
 full: bb04dc94ef27
 ---
 ## Consent
-Nothing captured before "I agree, start capturing". `capture.consented` "Consent given": read-only. Updates and automatic model downloads wait for consent plus finished first pages, or one day of use after consent. Models chosen in Setup download in Setup.
+Nothing captured before "I agree, start capturing". `capture.consented` "Consent given": default off, read-only. Updates and automatic model downloads wait for consent plus finished first pages, or one day of use after consent. Models chosen in Setup download in Setup.
 
 ## The guide
 Choices: language, look, capture, replay, redaction, unlock, sound, AI, updates. Skippable; all also in settings. Again: Help > "Set up BetterRecall again".

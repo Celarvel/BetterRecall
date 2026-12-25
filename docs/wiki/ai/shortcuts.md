@@ -4,15 +4,13 @@ full: db15ce80a565
 ---
 Work in every app while BetterRecall runs.
 
-| Key | Action | Default |
-|---|---|---|
-| `hotkeys.search` | open or hide search | Ctrl+Shift+Space |
-| `hotkeys.timeline` | open Timeline | none |
-| `hotkeys.home` | open Home | none |
-| `hotkeys.pause` | pause or resume capture | Ctrl+Alt+P |
-| `hotkeys.replay` | save instant replay | Ctrl+Alt+R |
-| `hotkeys.lock` | lock history until unlock | none |
-| `hotkeys.panic` | lock, pause, clear memory | Ctrl+Alt+Shift+X |
+- `hotkeys.search`: open or hide search. Default Ctrl+Shift+Space.
+- `hotkeys.timeline`: open Timeline. Default none.
+- `hotkeys.home`: open Home. Default none.
+- `hotkeys.pause`: pause or resume capture. Default Ctrl+Alt+P.
+- `hotkeys.replay`: save instant replay. Default Ctrl+Alt+R.
+- `hotkeys.lock`: lock history until unlock. Default none.
+- `hotkeys.panic`: lock, pause, clear memory. Default Ctrl+Alt+Shift+X.
 
 ## Change a shortcut
 Settings > Appearance & Behavior > Keyboard shortcuts: select it, press new keys. Needs Ctrl, Alt or Win. Keys taken by Windows or another app: page says so, retried every minute.

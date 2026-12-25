@@ -8,7 +8,7 @@ Settings > Inference & Performance.
 Throttled, Low, Normal, High, Highest, Full Steam Ahead. Sets many values: capture rate, quality, when to wait.
 - `performance.mode` plugged in: default `normal`.
 - `performance.batteryMode` on battery: default `low`.
-- `performance.custom`: values you changed; they win over the mode, page offers reset.
+- `performance.custom`: values you changed, default empty; they win over the mode, page offers reset.
 
 Never changes privacy settings.
 
@@ -17,7 +17,7 @@ Never changes privacy settings.
 - `inference.gpuAdapter` "Graphics card": with `gpu`. Default `auto`.
 - `inference.laptopMode` "Laptop without a graphics card": `npuElseCpu` (default), `igpuOnAcOnly`, `npuElseWindowsOcr`.
 - `inference.amdExperimental` "AMD NPU and GPU (Experimental)": default off. Windows 11 24H2. Untested on AMD hardware. May download packages from Microsoft.
-- `inference.modelDir` "Model folder": empty = data folder.
+- `inference.modelDir` "Model folder": default empty = data folder.
 - `inference.imageTokens` "Image detail": 0 = automatic (default), 70 fastest, 140, 280 most detail.
 - `inference.cpuThreads` "CPU threads for background AI": 0 = auto (default), 1 to 64.
 - `inference.idleExitS` "Stop the model process after idle (seconds)": default 120, 10 to 3600. Frees memory.

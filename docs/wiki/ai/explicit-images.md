@@ -1,13 +1,25 @@
 ---
 about: nudity filter, strength, device
-full: 52c6256ac29a
+full: d42f8bf51f7b
 ---
-`privacy.nsfwFilter` "Filter explicit images": default on. Explicit screen deleted before it appears in history. Check on this PC. Never deletes a screen already visible in history, also after change of level, model, edition. Settings > Privacy & Security > Explicit images.
+`privacy.nsfwFilter` "Filter explicit images": default on. Explicit screen deleted before it appears in history or search. Check on this PC. Never deletes a screen already visible in history, also after change of level, model, edition. Settings > Privacy & Security > Explicit images.
 
-- `privacy.nsfwLevel` "Filter strength": `strongest` (default: two checks, either drops), `balanced` (image filter only), `fast` (search model data only). Lite: `balanced`.
-- `privacy.nsfwThreshold` "Sensitivity of the search-vector check": default 0.8, 0.3 to 0.95. Lower drops more.
-- `privacy.nsfwPrecision` "Image filter precision": `auto` (default, benchmark), `fp32`, `fp16`, `int8` (smallest, catches a little less).
-- `privacy.nsfwDevice` "Filter device": `auto` (default), `npu`, `igpu`, `gpu`, `cpu`. Failure: processor.
-- `privacy.nsfwGpuAdapter` "Graphics card for the filter": only with `gpu`.
+`privacy.nsfwLevel`: default `fast`. Levels in the list:
+- Off: `privacy.nsfwFilter` off, no check.
+- Normal, `fast`: search model checks while indexing. No extra model.
+- High, `balanced`: separate image filter model.
+- Strictest, `strongest`: both, either drops.
 
-Makes mistakes: misses images; strongest drops some harmless plain pages. Pages missing: lower level.
+High, Strictest need the image filter model: asks before download, shows size; old level stays until downloaded and checked. Lower level does not delete the model.
+
+Lite, and PC indexing by text or with SigLIP 2: always the image filter model, only On and Off. Installation from before 0.8.0 keeps its level: Fast is Normal, Balanced is High, Strongest is Strictest.
+
+Model needed but missing (offline): new screens stored, not shown in Timeline and Search until checked.
+
+Shown only where they have an effect:
+- `privacy.nsfwThreshold` "Sensitivity of the search-vector check": default 0.8, 0.3 to 0.95. Normal, Strictest. Lower drops more.
+- `privacy.nsfwPrecision` "Image filter precision": default `auto` (benchmark), `fp32`, `fp16`, `int8` (smallest, catches a little less).
+- `privacy.nsfwDevice` "Filter device": default `auto`, `npu`, `igpu`, `gpu`, `cpu`. Failure: processor.
+- `privacy.nsfwGpuAdapter` "Graphics card for the filter": default `auto`. Only with `gpu`.
+
+Makes mistakes: misses images, drops harmless screens. Pages missing: lower level.

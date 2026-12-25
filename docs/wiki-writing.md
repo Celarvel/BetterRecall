@@ -30,7 +30,7 @@ related: search, privacy
 | Line | Needed | What it is |
 |---|---|---|
 | `title` | yes | Name of the page. |
-| `group` | yes | Branch of the contents. Use an existing one unless there are three pages for a new one. |
+| `group` | yes | Branch of the contents. Use an existing one unless there are three pages for a new one. A new group also needs an icon in `page_glyph` (`rust/crates/br-ui/src/views/help.rs`) and its name in all languages (`Scripts/i18n_catalog.py extract`, then `delta` and `merge`). |
 | `order` | yes | Place in the contents. The pages of a group stand together. |
 | `summary` | yes | One sentence, shown below the title and in the contents. |
 | `pages` | if there is one | Pages of the app that this page explains ("Learn more" there opens it). |
@@ -144,7 +144,7 @@ Rules:
 - Caveman ultra: fragments, each fact once, no filler. No invented abbreviations. Never drop "not", "only", "never", a number or a unit.
 - Keep: what it does, setting keys, defaults, limits, values, menu paths, commands, what can go wrong, what can't be undone.
 - Leave out: greetings, reasons, repeated things, how something looks.
-- Name every key of the page's `keys` line. A setting is one line: key in code marks, name in "quotes", values, default, limits.
+- Name every key of the page's `keys` line. A setting is one line: key in code marks, name in "quotes", default, values, limits. The default stands behind the key as "default X", because a search for the key gives only this line: `on`, `off`, a number, `empty`, or the value in code marks.
 - Nothing that isn't in the page or in the code. Defaults and limits: `tests/fixtures/contracts/Settings.json` and `settings_schema.rs`. If the page is wrong, correct the page first.
 - Use the headings of the full page, spelled the same. Leave out a heading when nothing below it remains.
 - No links and no list of pages at the end. Name another page by its id ("page recovery"). The tool adds sections, previous, next and related pages.
@@ -173,8 +173,8 @@ What the tool answers:
 | no arguments | The list of pages with `about`, nothing else |
 | `page` | The AI text and the way on. Above 6000 characters only the first part and the names of the sections |
 | `page` and `section` | That section with the parts below it |
-| `query` | Up to 8 places with page and section. A setting key gives its line |
-| wrong page or section | An error that names near pages, or the sections there are |
+| `query` | Up to 8 places with page and section. A setting key gives its line. Without a place that has all words: the closest ones |
+| wrong page or section | An error that names near pages, or the sections there are. A part of a name that fits several sections names those |
 
 When the text is written, record that it belongs to the present full page:
 
@@ -200,7 +200,7 @@ python -I -X utf8 Scripts/wiki.py check
 cargo test -p br-wiki
 ```
 
-`write` renews the contents list `docs/wiki/README.md`. `check` fails when a setting or page of the app has no guide page, a name is not the one in the app, a link leads nowhere, Markdown is used that is not allowed, a page does not become clean ASCII, or an AI text is missing or older than its page. It needs cargo.
+`write` renews the contents list `docs/wiki/README.md`. `check` fails when a setting or page of the app has no guide page, a name is not the one in the app, a link leads nowhere, Markdown is used that is not allowed, a page does not become clean ASCII, or an AI text is missing or older than its page. It also finds what a reader loses without a message: table rows with more or fewer cells than the head, a heading with nothing below it, two headings with the same name, a code block without its end, code behind 4 spaces, a default that is not the one in the program, and a group without an icon or translation. It needs cargo.
 
 ## Checklist for a page
 

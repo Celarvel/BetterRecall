@@ -2,29 +2,28 @@
 about: switches per kind, quiet in full screen
 full: 80da8972db3b
 ---
-Settings > Appearance & Behavior > Notifications. One switch per kind, all on by default. Off stops only the Windows notification; banners and Home still show it. Stored: ids of switched-off kinds in `notifications.muted`.
+Settings > Appearance & Behavior > Notifications. One switch per kind. Off stops only the Windows notification; banners and Home still show it. Stored: ids of switched-off kinds in `notifications.muted` (default empty).
 
 `notifications.quietFullscreen` "Quiet during full screen": default on. Holds notifications during full-screen game, video, presentation; afterwards one says how many.
 
-Switches (`notifications.show.<name>`):
-
 ## Capture
-- `capturePaused`: drive almost full or storage limit reached.
-- `captureStalled`: Windows gives no screen pictures.
-- `ocrDropped`: text recognition keeps failing, new screens not saved.
-- `replaySaved`, `replayFailed`: result of saving a replay.
+- `notifications.show.capturePaused`: default on. Drive almost full or storage limit reached.
+- `notifications.show.captureStalled`: default on. Windows gives no screen pictures.
+- `notifications.show.ocrDropped`: default on. Text recognition keeps failing, new screens not saved.
+- `notifications.show.replaySaved`: default on. Replay saved.
+- `notifications.show.replayFailed`: default on. Replay not saved.
 
 ## Fallbacks
-- `fallbackCapture`: other Windows capture method.
-- `fallbackOcr`: Windows text recognition instead of BetterRecall OCR.
-- `fallbackWhisper`: speech model does not load, no speech to text.
-- `fallbackDevice`: AI model moved to other device.
-- `fallbackOther`: another part.
+- `notifications.show.fallbackCapture`: default on. Other Windows capture method.
+- `notifications.show.fallbackOcr`: default on. Windows text recognition instead of BetterRecall OCR.
+- `notifications.show.fallbackWhisper`: default on. Speech model does not load, no speech to text.
+- `notifications.show.fallbackDevice`: default on. AI model moved to other device.
+- `notifications.show.fallbackOther`: default on. Another part.
 
 ## Privacy and security
-- `privacy`: privacy setting changed outside BetterRecall and put back, or protection lowered.
-- `panic`: what the panic key did.
-- `bypassHint`: same program approved 5 times in a minute; offers block, or allow for 5 minutes.
-- `developerMode`: turned on or off.
-- `securityUpdate`: update replacing a withdrawn signing key downloads on metered connection.
-- `recallGate`: messages from rules, rules blocked or restored.
+- `notifications.show.privacy`: default on. Privacy setting changed outside BetterRecall and put back, or protection lowered.
+- `notifications.show.panic`: default on. What the panic key did.
+- `notifications.show.bypassHint`: default on. Same program approved 5 times in a minute; offers block, or allow for 5 minutes.
+- `notifications.show.developerMode`: default on. Turned on or off.
+- `notifications.show.securityUpdate`: default on. Update replacing a withdrawn signing key downloads on metered connection.
+- `notifications.show.recallGate`: default on. Messages from rules, rules blocked or restored.

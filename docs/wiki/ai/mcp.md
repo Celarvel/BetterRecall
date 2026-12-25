@@ -10,7 +10,7 @@ AI apps read history through tools. Cloud assistant sends what it reads to its p
 3. Add writes the entry into that app's settings; some apps: copy and paste. Remove takes it out.
 
 ## Tools
-Switch per tool: "MCP tools and approvals" (`mcp.tools`).
+Switch per tool: "MCP tools and approvals" (`mcp.tools`, default as here).
 - On: reading text (search, one capture, apps and times, transcripts, replay list; private details hidden), status, `lock`, `wiki`.
 - Off: screenshots, actions (save replay, pause), `change_settings`, Recall Gate rules.
 - `wiki`: this guide. Never asks, nothing of the user in it, works while locked.
