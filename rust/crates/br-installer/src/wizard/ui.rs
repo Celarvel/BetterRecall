@@ -1917,15 +1917,10 @@ impl FluentApp {
             y += nh;
         }
 
-        if !self.hw_issues.is_empty() {
+        let can_install = self.model.install_choice != InstallChoice::Refuse;
+        if let Some(warn_text) = strings::syscheck_warning(&self.hw_issues, can_install) {
             y += self.px(14.0);
             let avail_h = (bottom - self.px(12.0) - y).max(self.px(56.0));
-            let warn_text = format!(
-                "{}\r\n{}\r\n\r\n{}",
-                t(strings::SYSCHECK_INTRO),
-                strings::hw_issue_lines(&self.hw_issues),
-                t(strings::SYSCHECK_NOTE)
-            );
             let card = RectF::new(x, y, w, avail_h);
             self.build_caution_scroll_card(
                 PageId::SystemCheck,

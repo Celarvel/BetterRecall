@@ -84,6 +84,11 @@ pub const SYSCHECK_HEADER: &str = "System Check";
 pub const SYSCHECK_INTRO: &str = "This PC is below what BetterRecall is built for:";
 pub const SYSCHECK_NOTE: &str = "You can still install BetterRecall, but the experience is not guaranteed. Expect a performance impact while it records and searches.";
 
+pub fn syscheck_warning(issues: &[HwIssue], can_install: bool) -> Option<String> {
+    (can_install && !issues.is_empty())
+        .then(|| format!("{}\r\n{}\r\n\r\n{}", t(SYSCHECK_INTRO), hw_issue_lines(issues), t(SYSCHECK_NOTE)))
+}
+
 pub const SYSCHECK_EDITION_FULL: &str = "BetterRecall (full)";
 pub const SYSCHECK_EDITION_FULL_DESC: &str =
     "Everything, including search by picture, sound, and instant replay, which keeps the last 2 minutes of screen and sound in memory.";
@@ -167,11 +172,6 @@ pub const UNINSTALL_KEEP_MODELS: &str = "Delete my data, keep the downloaded mod
 pub const UNINSTALL_DELETE: &str = "Delete everything";
 pub const UNINSTALL_WARNING: &str = "This permanently deletes your screen history, replays, AI chats, Recall Gate rules, settings, keys and downloaded models. It cannot be undone.";
 pub const UNINSTALL_WARNING_KEEP_MODELS: &str = "This permanently deletes your screen history, replays, AI chats, Recall Gate rules, settings and keys. It cannot be undone.";
-pub const UNINSTALL_UNDERSTAND: &str = "I understand";
-
-pub const PROGRESS_HEADER_INSTALL: &str = "Installing BetterRecall";
-pub const PROGRESS_HEADER_UPGRADE: &str = "Upgrading BetterRecall";
-pub const PROGRESS_HEADER_MODIFY: &str = "Modifying BetterRecall";
 pub fn uninstall_warning(keep_models: bool, models_elsewhere: Option<&Path>) -> String {
     let text = t(if keep_models { UNINSTALL_WARNING_KEEP_MODELS } else { UNINSTALL_WARNING });
     match models_elsewhere.filter(|_| !keep_models) {
@@ -183,6 +183,11 @@ pub fn uninstall_warning(keep_models: bool, models_elsewhere: Option<&Path>) -> 
     }
 }
 
+pub const UNINSTALL_UNDERSTAND: &str = "I understand";
+
+pub const PROGRESS_HEADER_INSTALL: &str = "Installing BetterRecall";
+pub const PROGRESS_HEADER_UPGRADE: &str = "Upgrading BetterRecall";
+pub const PROGRESS_HEADER_MODIFY: &str = "Modifying BetterRecall";
 pub const PROGRESS_HEADER_UNINSTALL: &str = "Uninstalling BetterRecall";
 pub const PROGRESS_CANCELLING: &str = "Cancelling...";
 pub const PROGRESS_STOPPING_DOWNLOAD: &str = "Stopping the download...";
