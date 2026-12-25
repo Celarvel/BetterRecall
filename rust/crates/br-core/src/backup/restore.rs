@@ -22,6 +22,7 @@ use super::container::{ArchiveReader, CHUNK_BYTES, Entry, MAX_SMALL_BYTES, Packi
 use super::target::at_target;
 use super::{BackupError, GIB, known_name, small_file};
 use crate::crypto::KeyVault;
+use crate::crypto::key_vault::recovery_identity;
 use crate::crypto::key_vault::STORE_LABEL;
 use crate::gate_guard::GateGuard;
 use crate::log::Log;
@@ -106,8 +107,8 @@ pub fn read_info(home: &Path, path: &Path, password: &str, present: &Settings, s
     let bytes = file.metadata()?.len();
     let mut r = ArchiveReader::open(file, &Secret::Password(password), stop)?;
     check_version(&r)?;
-    let [had_password, recovery_code] = [UNLOCK_FILE, RECOVERY_FILE].map(|f| r.index.entries.iter().any(|e| e.name == f));
-    let theirs = settings_in(&mut r)?;
+    let had_password = r.index.entries.iter().any(|e| e.name == UNLOCK_FILE);
+    let (theirs, their_code) = small_parts(&mut r)?;
     let (no_password, password_was_asked) = password_gone(home, had_password, &theirs, present);
     let passphrase_off = passphrase_off(&theirs, present);
     let (settings, _) = for_this_pc(theirs, present);
@@ -123,19 +124,24 @@ pub fn read_info(home: &Path, path: &Path, password: &str, present: &Settings, s
         passphrase_off,
         no_password,
         password_was_asked,
-        recovery_code,
+        recovery: recovery_change(fs::read(small_file(home, RECOVERY_FILE)).ok().as_deref(), their_code.as_ref().map(|c| c.as_slice())),
     })
 }
 
-fn settings_in(r: &mut ArchiveReader) -> Result<Settings, BackupError> {
+type SmallParts = (Settings, Option<Zeroizing<Vec<u8>>>);
+
+fn small_parts(r: &mut ArchiveReader) -> Result<SmallParts, BackupError> {
     let entries = std::mem::take(&mut r.index.entries);
+    let (mut settings, mut code) = (Settings::default(), None);
     for e in entries.iter().take_while(|e| e.name != "store.db" && e.size <= MAX_SMALL_BYTES) {
         let raw = unpack_small(r, e)?;
         if e.name == "settings.json" {
-            return serde_json::from_slice(&raw).map_err(|_| BackupError::Damaged);
+            settings = serde_json::from_slice(&raw).map_err(|_| BackupError::Damaged)?;
+        } else if e.name == RECOVERY_FILE {
+            code = Some(raw);
         }
     }
-    Ok(Settings::default())
+    Ok((settings, code))
 }
 
 fn numbers(v: &str) -> [u64; 3] {
@@ -297,11 +303,8 @@ fn build_inner(
         fs::copy(&own, DataPaths::unlock_password_file(&new))?;
     }
     // PRIVACY: a recovery code belongs to its history. Whoever wrote down the one of this PC must learn that it no longer opens anything.
-    let recovery = match [req.home, new.as_path()].map(|h| fs::read(small_file(h, RECOVERY_FILE)).ok()) {
-        [Some(_), None] => RecoveryCode::Gone,
-        [Some(own), Some(theirs)] if own != theirs => RecoveryCode::Other,
-        _ => RecoveryCode::Same,
-    };
+    let [own_code, their_code] = [req.home, new.as_path()].map(|h| fs::read(small_file(h, RECOVERY_FILE)).ok());
+    let recovery = recovery_change(own_code.as_deref(), their_code.as_deref());
     let state = RestoreState {
         recovery,
         recovery_mark: recovery_mark(&new),
@@ -648,8 +651,16 @@ fn failed(s: &mut RestoreState, why: &str) {
     (s.earlier_kept, s.rules_off, s.no_password, s.password_was_asked, s.passphrase_off) = (false, false, false, false, false);
 }
 
+fn recovery_change(own: Option<&[u8]>, theirs: Option<&[u8]>) -> RecoveryCode {
+    match (own, theirs) {
+        (Some(_), None) => RecoveryCode::Gone,
+        (Some(own), Some(theirs)) if recovery_identity(own) != recovery_identity(theirs) => RecoveryCode::Other,
+        _ => RecoveryCode::Same,
+    }
+}
+
 fn recovery_mark(home: &Path) -> String {
-    fs::read(small_file(home, RECOVERY_FILE)).map(|b| hex_lower(&Sha256::digest(&b))).unwrap_or_default()
+    fs::read(small_file(home, RECOVERY_FILE)).map(|b| hex_lower(&Sha256::digest(recovery_identity(&b)))).unwrap_or_default()
 }
 
 pub fn recovery_to_tell(home: &Path, s: &RestoreState) -> RecoveryCode {

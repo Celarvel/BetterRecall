@@ -1822,6 +1822,11 @@ fn write_pass_throttle(path: &Path, failures: i32, locked_until_ms: i64) -> io::
     atomic_file::write_secret(path, &b, true, win32::move_replace)
 }
 
+// PRIVACY: the count of failed tries at the end changes without a new code, so it is not part of the comparison.
+pub(crate) fn recovery_identity(file: &[u8]) -> &[u8] {
+    if parse_recovery_record(file).is_some() { &file[..92] } else { file }
+}
+
 fn read_recovery_record(path: &Path) -> io::Result<Option<RecoveryRecord>> {
     match fs::read(path) {
         Ok(b) => Ok(parse_recovery_record(&b)),

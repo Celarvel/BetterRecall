@@ -131,6 +131,9 @@ impl BackupService {
 
     pub fn status(&self) -> BackupStatus {
         let mut out = BackupStatus { restore: restore::state(&self.home), ..Default::default() };
+        if let Some(s) = &mut out.restore {
+            s.recovery = restore::recovery_to_tell(&self.home, s);
+        }
         {
             let w = locked(&self.work);
             out.running = w.running.clone();

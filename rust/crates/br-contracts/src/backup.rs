@@ -140,7 +140,7 @@ pub struct BackupInfo {
     pub no_password: bool,
     pub password_was_asked: bool,
     #[serde(default)]
-    pub recovery_code: bool,
+    pub recovery: RecoveryCode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

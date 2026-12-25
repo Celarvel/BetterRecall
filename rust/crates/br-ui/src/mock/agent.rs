@@ -2695,6 +2695,14 @@ impl AgentApi for MockAgent {
         use br_contracts::backup::{BackupMade, BackupPhase, BackupRunning};
         let mut st = self.state.lock().unwrap();
         let now = Utc::now().timestamp_millis();
+        let guarded = match call {
+            C::SetPassword(_) | C::Folder(_) | C::Now(_) | C::Restore { .. } | C::Undo(_) | C::Forget => true,
+            C::Every(d) => *d > 0,
+            _ => false,
+        };
+        if guarded {
+            need_presence(&st, "backup")?;
+        }
         match call {
             C::Status | C::Restart => {}
             C::SetPassword(p) => {
@@ -2749,6 +2757,7 @@ impl AgentApi for MockAgent {
     }
 
     fn backup_read(&self, _: &str, password: &str) -> Result<br_contracts::backup::BackupInfo, AgentError> {
+        need_presence(&self.state.lock().unwrap(), "backup")?;
         if password != "password" {
             return Err(AgentError::server("The password is wrong."));
         }
@@ -2765,7 +2774,7 @@ impl AgentApi for MockAgent {
             passphrase_off: true,
             no_password: true,
             password_was_asked: true,
-            recovery_code: false,
+            recovery: br_contracts::backup::RecoveryCode::Gone,
         })
     }
 

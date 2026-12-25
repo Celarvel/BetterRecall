@@ -39,7 +39,7 @@ A restore works on another PC too. It replaces the history, the settings and the
 
 - Recall Gate rules come back turned off until you have looked at them.
 - Approvals of programs and AI clients do not come back. Settings that protect you never become weaker than they are on this PC.
-- The recovery code comes from the backup too. The one from before the restore no longer works. If the backup had none, or you do not have it, create a new one. A message reminds you until you do or close it.
+- The recovery code comes from the backup too. If it is a different one, the one from before the restore no longer works. If the backup had none, or you do not have it, create a new one. A message reminds you until you do or close it.
 - The unlock password of the backup is not taken over. If this PC has none, a message says so until you set one or close it.
 - If you used a passphrase, turn it on again in Settings > Privacy & Security > Security.
 - Automatic backup is off after a restore.
@@ -47,6 +47,6 @@ A restore works on another PC too. It replaces the history, the settings and the
 
 ## Go back
 
-BetterRecall keeps the history from before the restore for 7 days. Select "Go back" on the Backup page to return to it. Screens saved since the restore are then deleted, and the recovery code from before the restore works again. If the earlier history had its own passphrase, you need it for this.
+BetterRecall keeps the history from before the restore for 7 days. Select "Go back" on the Backup page to return to it. Screens saved since the restore are then deleted, and the recovery code from before the restore is the valid one again. If the earlier history had its own passphrase, you need it for this.
 
 "Delete the earlier history" frees the space sooner. After that you can't go back.

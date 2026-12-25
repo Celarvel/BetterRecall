@@ -1539,15 +1539,17 @@ fn an_unreadable_restore_state_always_has_a_way_out() {
     }
 }
 
+fn wrong_code(code: &str) -> String {
+    format!("{}{}", if code.starts_with('A') { "B" } else { "A" }, &code[1..])
+}
+
 #[test]
 fn a_recovery_code_that_no_longer_works_is_said_before_and_after() {
     let _why = br_testwhy::why!("review E1: a restore silently replaced the recovery code, and whoever trusted the old one was shut out when the TPM or the passphrase was lost");
     let here = SettingsStore::read_only(TempHome::new(None).path());
     for (theirs, own, told) in [(true, true, RecoveryCode::Other), (false, true, RecoveryCode::Gone), (true, false, RecoveryCode::Same), (false, false, RecoveryCode::Same)] {
         let a = history(1, "alpha.exe", 3);
-        if theirs {
-            a.keys.create_recovery_code().unwrap();
-        }
+        let code = theirs.then(|| a.keys.create_recovery_code().unwrap());
         let folder = Folder::new(&format!("code-{theirs}-{own}"));
         let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap().path;
         let b = history(2, "own.exe", 2);
@@ -1555,12 +1557,18 @@ fn a_recovery_code_that_no_longer_works_is_said_before_and_after() {
         if own {
             b.keys.create_recovery_code().unwrap();
         }
-        assert_eq!(restore::read_info(home, &made, PASSWORD, &here, &|| false).unwrap().recovery_code, theirs);
+        assert_eq!(restore::read_info(home, &made, PASSWORD, &here, &|| false).unwrap().recovery, told);
         stage(home, &made, PASSWORD, 2).unwrap();
         b.store.close();
         restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
         let tell = || restore::state(home).map_or(RecoveryCode::Same, |s| restore::recovery_to_tell(home, &s));
         assert_eq!(tell(), told);
+        if let Some(code) = code {
+            let keys = vault(home, 2);
+            assert!(!matches!(keys.check_recovery_code(&wrong_code(&code)), Ok(true)));
+            let service = BackupService::new(home, keys, Arc::new(SettingsStore::load(home)), Arc::new(|| None));
+            assert_eq!(service.status().restore.unwrap().recovery, told, "the page says the same as the message");
+        }
         restore::close(home).unwrap();
         assert_eq!(tell(), told, "the message outlives the way back");
         if told == RecoveryCode::Gone {
@@ -1570,6 +1578,27 @@ fn a_recovery_code_that_no_longer_works_is_said_before_and_after() {
         restore::recovery_noted(home).unwrap();
         assert!(restore::state(home).is_none());
     }
+}
+
+#[test]
+fn the_same_recovery_code_is_not_called_a_different_one() {
+    let _why = br_testwhy::why!("review E3: a backup of this PC with the same recovery code was said to end the old code, because a failed try changes the counter in recovery.bin; and the page still said so after a new code was made");
+    let a = history(2, "alpha.exe", 3);
+    let code = a.keys.create_recovery_code().unwrap();
+    let folder = Folder::new("same-code");
+    let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap().path;
+    let home = a.home.path();
+    let file = DataPaths::recovery_key_file(home);
+    let (own, here) = (fs::read(&file).unwrap(), SettingsStore::read_only(home));
+    let wrong = wrong_code(&code);
+    assert!(!matches!(a.keys.check_recovery_code(&wrong), Ok(true)));
+    assert_ne!(fs::read(&file).unwrap(), own, "the failed try is counted in the file");
+    assert_eq!(restore::read_info(home, &made, PASSWORD, &here, &|| false).unwrap().recovery, RecoveryCode::Same);
+    stage(home, &made, PASSWORD, 2).unwrap();
+    a.store.close();
+    restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+    assert_eq!(restore::state(home).unwrap().recovery, RecoveryCode::Same);
+    assert!(vault(home, 2).check_recovery_code(&code).unwrap(), "the old code still works");
 }
 
 #[test]

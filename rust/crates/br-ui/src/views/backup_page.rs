@@ -13,7 +13,7 @@ use br_contracts::backup::{
 };
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, IntoElement, ParentElement as _,
-    PathPromptOptions, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    PathPromptOptions, Render, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState};
@@ -22,7 +22,7 @@ use gpui_component::{h_flex, v_flex};
 use crate::agent_text::agent_text;
 use crate::fluent::controls::{
     DialogHandler, FluentButton, FluentInfoBar, FluentProgressBar, FluentToggleButton, InfoBarSeverity, dialog_error,
-    fluent_card, render_content_dialog_async, render_fluent_text_box,
+    fluent_card, render_content_dialog_async, render_named_text_box, spoken,
 };
 use crate::fluent::icons::{COPY, glyph_icon};
 use crate::fluent::page::{page_column, row_width};
@@ -30,8 +30,8 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption};
 use crate::i18n::{tr, trf};
 use crate::mock::types::format_date_time_g;
-use crate::mock::{AgentApi, AgentError, BackupCall, friendly_error_text};
-use crate::views::presence::{PresencePrompt, escape_cancels};
+use crate::mock::{AgentApi, BackupCall, friendly_error_text};
+use crate::views::presence::{PRESENCE_CANCEL_TEXT, PresenceCall, PresenceDone, PresencePrompt, escape_cancels};
 use crate::views::settings_schema::format_decimal_size;
 
 const PASSWORD_LETTERS: &[u8; 46] = b"abcdefghjkmnpqrtuvwxyACDEFGHJKMNPQRTUVWXY34679";
@@ -57,6 +57,33 @@ pub fn make_password() -> String {
         made += 1;
     }
     out
+}
+
+type Found = Arc<Mutex<Option<(String, String, BackupInfo)>>>;
+
+fn work(calls: Vec<BackupCall>) -> PresenceCall {
+    Arc::new(move |a: &dyn AgentApi| calls.iter().try_for_each(|c| a.backup(c).map(drop)))
+}
+
+fn open_work(path: String, password: String, found: Found) -> PresenceCall {
+    Arc::new(move |a: &dyn AgentApi| {
+        let info = a.backup_read(&path, &password)?;
+        *found.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.clone(), password.clone(), info));
+        Ok(())
+    })
+}
+
+#[derive(Debug, PartialEq)]
+enum After {
+    Closed,
+    Stays(Option<String>),
+}
+
+fn after(asking: bool, res: &Result<(), String>) -> After {
+    match res {
+        Err(e) if asking => After::Stays((e != tr(PRESENCE_CANCEL_TEXT)).then(|| agent_text(e))),
+        _ => After::Closed,
+    }
 }
 
 #[derive(Clone)]
@@ -97,7 +124,7 @@ pub struct BackupView {
     made: bool,
     copied: bool,
     opened_with: String,
-    found: Arc<Mutex<Option<(String, String, BackupInfo)>>>,
+    found: Found,
     banner: Option<(InfoBarSeverity, String)>,
 }
 
@@ -206,19 +233,18 @@ impl BackupView {
     }
 
     fn call(&mut self, calls: Vec<BackupCall>, window: &mut Window, cx: &mut Context<Self>) {
+        self.send(calls, Self::called, window, cx);
+    }
+
+    fn send(&mut self, calls: Vec<BackupCall>, done: PresenceDone<Self>, window: &mut Window, cx: &mut Context<Self>) {
         self.busy = true;
         self.banner = None;
         cx.notify();
         PresencePrompt::call_with_presence(
             |v: &mut Self| &mut v.presence,
             self.agent.clone(),
-            Arc::new(move |a: &dyn AgentApi| {
-                for c in &calls {
-                    a.backup(c)?;
-                }
-                Ok::<(), AgentError>(())
-            }),
-            Self::called,
+            work(calls),
+            done,
             window,
             cx,
         );
@@ -338,12 +364,35 @@ impl BackupView {
             Ask::CheckPassword => return self.check(password, window, cx),
             Ask::RemovePassword => vec![BackupCall::RemovePassword],
             Ask::OpenBackup(path) => return self.read(path, password, window, cx),
-            Ask::Restore(path, _) => vec![BackupCall::Restore { path, password: std::mem::take(&mut self.opened_with) }],
-            Ask::GoBack(_) => return self.go_back(password, window, cx),
+            Ask::Restore(path, _) => vec![BackupCall::Restore { path, password: self.opened_with.clone() }],
+            Ask::GoBack(_) => vec![BackupCall::Undo(password), BackupCall::Restart],
             Ask::DeleteEarlier => vec![BackupCall::Forget],
         };
-        self.close(window, cx);
-        self.call(calls, window, cx);
+        if self.busy {
+            return;
+        }
+        self.ask_error = None;
+        self.send(calls, Self::asked, window, cx);
+    }
+
+    // PRIVACY: the dialog stays until the answer is there, also behind the question who it is, so nothing typed is lost and no answer goes to the wrong place.
+    fn asked(&mut self, res: Result<(), String>, window: &mut Window, cx: &mut Context<Self>) {
+        match after(self.ask.is_some(), &res) {
+            After::Closed => {
+                self.close(window, cx);
+                self.called(res, window, cx);
+            }
+            After::Stays(error) => self.stay(error, window, cx),
+        }
+    }
+
+    fn stay(&mut self, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.busy = false;
+        self.ask_error = error;
+        if self.ask.as_ref().is_some_and(|a| a.new_password() || a.one_password()) {
+            self.first.update(cx, |i, cx| i.focus(window, cx));
+        }
+        cx.notify();
     }
 
     fn check(&mut self, password: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -374,34 +423,6 @@ impl BackupView {
         .detach();
     }
 
-    fn go_back(&mut self, passphrase: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        self.busy = true;
-        self.ask_error = None;
-        cx.notify();
-        PresencePrompt::call_with_presence(
-            |v: &mut Self| &mut v.presence,
-            self.agent.clone(),
-            Arc::new(move |a: &dyn AgentApi| {
-                a.backup(&BackupCall::Undo(passphrase.clone()))?;
-                a.backup(&BackupCall::Restart).map(drop)
-            }),
-            |this, res, window, cx| {
-                if res.is_ok() || !matches!(this.ask, Some(Ask::GoBack(_))) {
-                    this.close(window, cx);
-                    return this.called(res, window, cx);
-                }
-                this.busy = false;
-                this.ask_error = res.err().map(|e| agent_text(&e));
-                cx.notify();
-            },
-            window,
-            cx,
-        );
-    }
-
     fn read(&mut self, path: String, password: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy || password.is_empty() {
             return;
@@ -409,33 +430,35 @@ impl BackupView {
         self.busy = true;
         self.ask_error = None;
         cx.notify();
-        let found = self.found.clone();
+        let work = open_work(path, password, self.found.clone());
         PresencePrompt::call_with_presence(
             |v: &mut Self| &mut v.presence,
             self.agent.clone(),
-            Arc::new(move |a: &dyn AgentApi| {
-                let info = a.backup_read(&path, &password)?;
-                *found.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.clone(), password.clone(), info));
-                Ok::<(), AgentError>(())
-            }),
-            |this, res, window, cx| {
-                this.busy = false;
-                let found = this.found.lock().unwrap_or_else(|e| e.into_inner()).take();
-                if matches!(this.ask, Some(Ask::OpenBackup(_))) {
-                    match (res, found) {
-                        (Ok(()), Some((path, password, info))) => {
-                            this.empty_inputs(window, cx);
-                            this.opened_with = password;
-                            this.ask = Some(Ask::Restore(path, Box::new(info)));
-                        }
-                        (res, _) => this.ask_error = res.err().map(|e| agent_text(&e)),
-                    }
-                }
-                cx.notify();
-            },
+            work,
+            Self::opened,
             window,
             cx,
         );
+    }
+
+    fn opened(&mut self, res: Result<(), String>, window: &mut Window, cx: &mut Context<Self>) {
+        let found = self.found.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if !matches!(self.ask, Some(Ask::OpenBackup(_))) {
+            self.busy = false;
+            cx.notify();
+            return;
+        }
+        match (after(true, &res), found) {
+            (After::Stays(error), _) => self.stay(error, window, cx),
+            (After::Closed, Some((path, password, info))) => {
+                self.busy = false;
+                self.empty_inputs(window, cx);
+                self.opened_with = password;
+                self.ask = Some(Ask::Restore(path, Box::new(info)));
+                cx.notify();
+            }
+            (After::Closed, None) => self.stay(None, window, cx),
+        }
     }
 
     fn pick(&mut self, file: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -488,7 +511,7 @@ impl BackupView {
         let empty = self.first.read(cx).value().is_empty();
         let label = |text: &'static str| caption(tr(text)).text_color(t.text_primary);
         let boxed = |id: &'static str, name: &'static str, input: &Entity<InputState>| {
-            render_fluent_text_box(id, input, false, true, None, window, cx).aria_label(tr(name)).flex_1().min_w_0()
+            render_named_text_box(id, tr(name), input, false, true, None, window, cx).flex_1().min_w_0()
         };
         v_flex()
             .gap(px(8.0))
@@ -563,11 +586,11 @@ impl BackupView {
                 }
                 say(&trf("This replaces the history, settings and Recall Gate rules on this PC. What is here now is kept for {0} days, so you can go back.", &[&EARLIER_HISTORY_DAYS]));
                 say(tr("Restored rules and automatic backup are off afterwards."));
-                say(if i.recovery_code {
-                    tr("After the restore only the recovery code of the backup works, not the one of this PC.")
-                } else {
-                    tr("This backup has no recovery code, so no recovery code works after the restore. Create a new one then.")
-                });
+                match i.recovery {
+                    RecoveryCode::Same => {}
+                    RecoveryCode::Other => say(tr("After the restore only the recovery code of the backup works, not the one of this PC.")),
+                    RecoveryCode::Gone => say(tr("This backup has no recovery code, so no recovery code works after the restore. Create a new one then.")),
+                }
                 if i.password_was_asked {
                     say(tr("The backup asked for a password to unlock BetterRecall. It is not taken over and this PC has none, so set one in Security."));
                 } else if i.no_password {
@@ -603,7 +626,7 @@ impl BackupView {
             .min_w(px(320.0))
             .gap(px(8.0))
             .children(lines.into_iter().enumerate().map(|(n, l)| {
-                let line = body(l).text_color(t.text_primary);
+                let line = spoken(("backup-dlg-line", n), l.clone(), body(l)).text_color(t.text_primary);
                 if listed.is_none_or(|from| n < from) {
                     return line.into_any_element();
                 }
@@ -910,6 +933,8 @@ impl Render for BackupView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mock::{MockAgent, MockOptions};
+    use crate::views::presence::through_password;
 
     #[test]
     fn a_made_password_is_strong_and_easy_to_read() {
@@ -927,5 +952,41 @@ mod tests {
             seen.extend(make_password().bytes());
         }
         assert_eq!(seen.len(), PASSWORD_LETTERS.len() + 1, "every letter can come");
+    }
+
+    #[test]
+    fn every_action_goes_on_after_the_unlock_password_f4() {
+        let _why = br_testwhy::why!("F4 gate on the Optiplex: right backup password, then the unlock password, and the dialog was back with nothing opened; a wrong backup password was written on the page behind the dialog");
+        let agent = || MockAgent::new(MockOptions { password_unlock: true, backup: Some("restored".to_string()), ..MockOptions::default() });
+        let same = |a: PresenceDone<BackupView>, b: PresenceDone<BackupView>| std::ptr::fn_addr_eq(a, b);
+        let (asked, called): (PresenceDone<BackupView>, PresenceDone<BackupView>) = (BackupView::asked, BackupView::called);
+        let restore = BackupCall::Restore { path: "x".to_string(), password: "password".to_string() };
+        for (name, calls, done) in [
+            ("back up now", vec![BackupCall::Now("password".to_string())], asked),
+            ("set the password", vec![BackupCall::SetPassword("password".to_string())], asked),
+            ("restore", vec![restore], asked),
+            ("go back", vec![BackupCall::Undo("password".to_string()), BackupCall::Restart], asked),
+            ("delete the earlier history", vec![BackupCall::Forget], asked),
+            ("folder", vec![BackupCall::Folder(r"D:\Backups".to_string())], called),
+            ("automatic on", vec![BackupCall::Every(3)], called),
+        ] {
+            let (told, res) = through_password(&agent(), work(calls), done);
+            assert!(same(told, done), "{name}: the answer goes to the one who asked");
+            assert_eq!(after(true, &res), After::Closed, "{name}");
+        }
+        let undo = work(vec![BackupCall::Undo("something else".to_string())]);
+        let (told, res) = through_password(&agent(), undo, asked);
+        assert!(same(told, asked) && matches!(after(true, &res), After::Stays(Some(_))), "a wrong passphrase is said in the dialog");
+
+        let opened: PresenceDone<BackupView> = BackupView::opened;
+        for (password, right) in [("password", true), ("something else", false)] {
+            let found = Found::default();
+            let (told, res) = through_password(&agent(), open_work("x".to_string(), password.to_string(), found.clone()), opened);
+            assert!(same(told, opened));
+            assert_eq!(found.lock().unwrap().is_some(), right);
+            assert_eq!(matches!(after(true, &res), After::Closed), right);
+        }
+        assert_eq!(after(true, &Err(tr(PRESENCE_CANCEL_TEXT).to_string())), After::Stays(None), "Cancel leaves the dialog as it was");
+        assert_eq!(after(false, &Err("x".to_string())), After::Closed);
     }
 }
