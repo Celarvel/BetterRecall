@@ -391,10 +391,13 @@ pub fn run_with_args(args: &[String]) -> i32 {
     }
 
     let sw = Instant::now();
-    let host_bg = host.clone();
-    crate::host::agent_host::run_bounded("shutdown", Duration::from_secs(10), move || host_bg.shutdown());
-    let core_bg = core.clone();
-    crate::host::agent_host::run_bounded("core shutdown", Duration::from_secs(10), move || core_bg.shutdown());
+    let (host_bg, core_bg) = (host.clone(), core.clone());
+    host.wind_down(move || {
+        let host = host_bg.clone();
+        crate::host::agent_host::run_bounded("shutdown", Duration::from_secs(10), move || host.shutdown());
+        let core = core_bg.clone();
+        crate::host::agent_host::run_bounded("core shutdown", Duration::from_secs(10), move || core.shutdown());
+    });
     AgentLog::info(&format!("agent stopped in {} ms", sw.elapsed().as_millis()));
     AgentLog::flush();
 
