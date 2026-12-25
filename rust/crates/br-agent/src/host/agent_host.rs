@@ -1353,8 +1353,9 @@ impl AgentHost {
                 StartupRegistration::clear_setup_value(SETUP_THEME_VALUE);
             }
         }
-        self.settle_update_models();
-        self.finish_model_updates();
+        if self.settle_update_models() {
+            self.finish_model_updates();
+        }
         self.prune_stale_models();
         if s.security.memory_isolation && !self.early_isolation_done.swap(true, Ordering::AcqRel) {
             MemoryIsolation::apply_early(&self.opt.install_dir);
@@ -2109,8 +2110,9 @@ impl AgentHost {
             let _ = thread::Builder::new()
                 .name("update-models".into())
                 .spawn(move || {
-                    me.finish_update_models(plan);
-                    me.start_other_model_fetches();
+                    if me.finish_update_models(plan) {
+                        me.start_other_model_fetches();
+                    }
                 });
             return;
         }
@@ -6615,9 +6617,9 @@ impl AgentHost {
     }
 
     #[doc(hidden)]
-    pub fn settle_update_models(&self) {
+    pub fn settle_update_models(&self) -> bool {
         let Ok((catalog, _)) = self.effective_catalog() else {
-            return;
+            return true;
         };
         let models_dir = DataPaths::models_dir(&self.opt.home, &self.core.settings().current());
         let running = self.updater.running_version();
@@ -6631,50 +6633,59 @@ impl AgentHost {
                 *self.models_to_finish.lock().unwrap_or_else(|e| e.into_inner()) = Some(plan);
             }
             Ok(other) => AgentLog::info(&format!("models: staged for an update: {other:?}")),
-            Err(e) => AgentLog::warn(&format!("models: the new ones from the update were not switched in: {e}")),
+            Err(e) => {
+                AgentLog::warn(&format!("models: the new ones from the update were not switched in: {e}"));
+                return !models_dir.join(br_fetch::STAGED_DIR).exists();
+            }
         }
+        true
     }
 
     #[doc(hidden)]
-    pub fn finish_update_models(&self, mut plan: br_fetch::ModelPlan) {
+    pub fn start_model_fetches_for_test(self: &Arc<Self>) {
+        self.start_model_fetches();
+    }
+
+    #[doc(hidden)]
+    pub fn finish_update_models(&self, mut plan: br_fetch::ModelPlan) -> bool {
         plan.install_bytes = 0;
         let ct = self.cts.token();
         let mut failures = 0;
         loop {
             let models_dir = DataPaths::models_dir(&self.opt.home, &self.core.settings().current());
             if br_fetch::staged_plan(&models_dir).is_none_or(|(p, _)| p.version != plan.version) {
-                return;
+                return true;
             }
             let Ok((catalog, _)) = self.effective_catalog() else {
-                return;
+                return true;
             };
             let (set, selection) = (self.edition_model_set(), br_fetch::Selection::load(&models_dir));
             plan.components.retain(|c| br_fetch::wants_staged(&catalog, set, &selection, &c.id));
             let Some(first) = plan.components.first().map(|c| c.id.clone()) else {
                 self.drop_update_models(&models_dir);
-                return;
+                return true;
             };
             let metered = self.updater.metered();
             if metered.holds(&first) {
                 if !metered.wait(&first, &ct) {
-                    return;
+                    return true;
                 }
                 continue;
             }
             match self.load_update_models(&models_dir, &plan, &first) {
-                Ok(_) => return,
-                Err(br_fetch::FetchError::Cancelled) if ct.is_cancelled() => return,
+                Ok(loaded) => return loaded,
+                Err(br_fetch::FetchError::Cancelled) if ct.is_cancelled() => return true,
                 Err(br_fetch::FetchError::Cancelled) => {}
                 Err(e) if e.may_pass() => {
                     AgentLog::warn(&format!("models: the update's new models were not loaded, trying again later: {e}"));
                     if !self.fetch_later(&first, &mut failures) {
-                        return;
+                        return true;
                     }
                 }
                 Err(e) => {
                     AgentLog::warn(&format!("models: the update's new models were not loaded, the old ones stay: {e}"));
                     self.drop_update_models(&models_dir);
-                    return;
+                    return true;
                 }
             }
         }
@@ -6735,6 +6746,9 @@ impl AgentHost {
         if stop == AgentStop::User && res.is_err() {
             AgentLog::info("models: the user stopped the update's new models; the next start loads the rest");
             self.updater.metered().set_user_started(target, false);
+            let edition = br_contracts::Edition::parse(&self.core.settings().current().inference.edition);
+            *self.edition_fetch_cancelled.lock().unwrap_or_else(|e| e.into_inner()) = Some(edition.as_str());
+            self.filter_download_cancelled.store(true, Ordering::Release);
             return Ok(false);
         }
         res?;

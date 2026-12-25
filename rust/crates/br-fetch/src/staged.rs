@@ -421,7 +421,18 @@ pub fn discard_staged(models_dir: &Path, _lock: &ModelsDirLock) -> Result<(), Fe
     if !dir.exists() {
         return Ok(());
     }
-    gone(fs::remove_file(dir.join(PLAN_FILE)))
+    let unready = read_plan(&dir)
+        .iter()
+        .flat_map(|p| &p.components)
+        .map(|c| models_dir.join(&c.id))
+        .filter(|d| !is_link(d))
+        .flat_map(|d| crate::selection::update_dirs(&d))
+        .filter(|d| !d.join(UPDATE_READY_FILE).exists())
+        .collect::<Vec<_>>();
+    unready
+        .iter()
+        .try_for_each(|d| gone(remove_dir_patiently(d, REMOVE_WAIT)))
+        .and_then(|()| gone(fs::remove_file(dir.join(PLAN_FILE))))
         .and_then(|()| gone(remove_dir_patiently(&dir, REMOVE_WAIT)))
         .map_err(|e| FetchError::io(format!("removing {}", dir.display()), e))
 }
@@ -489,6 +500,12 @@ pub fn switch_staged(
         whole = whole && found && !is_link(&now);
     }
     if !whole {
+        for comp in plan.components.iter().filter_map(|c| catalog.component(&c.id)) {
+            let now = models_dir.join(&comp.id);
+            if !is_link(&now) {
+                undo_update(&now, comp)?;
+            }
+        }
         discard_staged(models_dir, lock)?;
         return Err(FetchError::Verify { path: dir });
     }

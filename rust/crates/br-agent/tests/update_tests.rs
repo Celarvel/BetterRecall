@@ -3109,6 +3109,7 @@ const U1_FILES: [(&str, &[u8], &[u8]); 2] =
     [("weights.bin", b"old weights", b"the new weights"), ("manifest.json", br#"{"id":"m-1.0"}"#, br#"{"id":"m-1.1"}"#)];
 
 struct U1 {
+    id: &'static str,
     server: LocalHttpServer,
     models: PathBuf,
     catalog: Catalog,
@@ -3117,16 +3118,20 @@ struct U1 {
 
 impl U1 {
     fn new(dir: &TempDir) -> Self {
+        Self::with_model(dir, "m")
+    }
+
+    fn with_model(dir: &TempDir, id: &'static str) -> Self {
         let (priv_pem, root) = gen_keypair();
         let server = LocalHttpServer::start(HashMap::new());
         let rel = make_signed_release("0.8.0", "Setup.exe", vec![0x5A; 8192], &priv_pem);
         let entry = populate_release(&server, "v0.8.0", &rel, ReleaseOpts::signed());
         server.set_file("/releases", serde_json::to_vec(&vec![entry]).unwrap());
         let models = DataPaths::models_dir(&dir.path().join("home"), &br_contracts::Settings::default());
-        fs::create_dir_all(models.join("m")).unwrap();
+        fs::create_dir_all(models.join(id)).unwrap();
         for (name, old, new) in U1_FILES {
-            fs::write(models.join("m").join(name), old).unwrap();
-            server.set_file(&format!("/m/{name}"), new.to_vec());
+            fs::write(models.join(id).join(name), old).unwrap();
+            server.set_file(&format!("/{id}/{name}"), new.to_vec());
         }
         let rev = "0123456789abcdef0123456789abcdef01234567";
         let file = |(name, _, new): &(&str, &[u8], &[u8])| CatalogFile {
@@ -3140,13 +3145,13 @@ impl U1 {
             revision: rev.to_string(),
             base_url: format!("https://huggingface.co/test/models/resolve/{rev}/"),
             components: vec![Component {
-                id: "m".to_string(),
+                id: id.to_string(),
                 sets: vec!["full".to_string()],
                 bytes: 0,
                 files: U1_FILES.iter().map(file).collect(),
             }],
         };
-        Self { server, models, catalog, root }
+        Self { id, server, models, catalog, root }
     }
 
     fn plan(&self, version: &str) -> br_fetch::ModelPlan {
@@ -3185,7 +3190,7 @@ impl U1 {
     fn model_is(&self, new: bool) -> bool {
         U1_FILES
             .iter()
-            .all(|(n, o, w)| fs::read(self.models.join("m").join(n)).is_ok_and(|b| b == if new { *w } else { *o }))
+            .all(|(n, o, w)| fs::read(self.models.join(self.id).join(n)).is_ok_and(|b| b == if new { *w } else { *o }))
     }
 }
 
@@ -3297,40 +3302,106 @@ fn u1_slow_model_download_ends_at_the_time_limit_and_the_update_goes_on() {
 }
 
 #[test]
-fn u1_model_time_limit_counts_from_the_first_try_of_a_version() {
-    let _why = br_testwhy::why!("U1 re-check A: the 30 min limit started again on every try, so a slow model server held an update back on a PC that is on for short times; it counts from the first try, also after a restart, and a clock that was moved does not hold the update either");
+fn u1_model_time_limit_adds_up_the_loading_time_of_all_tries() {
+    let _why = br_testwhy::why!("U1 re-check A and port review 3 (04ec7242): the 30 min limit started again on every try, then it counted clock time, so a try stopped after a minute left no time the next day; only the time spent loading counts, also after a restart");
     let t0 = Utc.with_ymd_and_hms(2026, 12, 25, 10, 0, 0).unwrap();
-    for (minutes, loads_on) in [(10, true), (31, false), (60 * 24 * 365, false), (-60 * 24, true)] {
-        let dir = TempDir::new("u1-limit");
-        let u = U1::new(&dir);
-        let step = |now, ct: &CancelToken| {
-            let host = u.host(&dir, "0.7.1");
-            let plan = u.plan("0.8.0");
-            host.updater().set_model_hooks_for_test(Some(br_agent::host::ModelTestHooks {
-                planner: Arc::new(move |_| Ok(Some(plan.clone()))),
-                base_url: u.server.base_url(),
-                time_limit: Duration::from_secs(30 * 60),
-            }));
-            let out = host.updater().auto_step_telling(now, &|| (60_000, false), true, &|_, _| {}, &|_, _, _| true, ct);
-            host.shutdown();
-            out
-        };
+    let dir = TempDir::new("u1-limit");
+    let u = U1::new(&dir);
+    let step = |days: i64, ct: &CancelToken| {
+        let host = u.host(&dir, "0.7.1");
+        let plan = u.plan("0.8.0");
+        host.updater().set_model_hooks_for_test(Some(br_agent::host::ModelTestHooks {
+            planner: Arc::new(move |_| Ok(Some(plan.clone()))),
+            base_url: u.server.base_url(),
+            time_limit: Duration::from_secs(30 * 60),
+        }));
+        let now = t0 + chrono::Duration::days(days);
+        let out = host.updater().auto_step_telling(now, &|| (60_000, false), true, &|_, _| {}, &|_, _, _| true, ct);
+        host.shutdown();
+        out
+    };
+    let state = DataPaths::updates_dir(&dir.path().join("home")).join("state.json");
+    let spent = || {
+        let v: serde_json::Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+        v["modelsTryMs"].as_u64().unwrap()
+    };
+    let mut before = 0;
+    for days in [0, 1] {
         let cts = CancelSource::new();
         u.server.set_slow("/m/weights.bin", 1, Duration::from_secs(3));
+        let loads = u.loads("/m/");
         thread::scope(|s| {
             s.spawn(|| {
-                assert!(until(|| u.loads("/m/") > 0, Duration::from_secs(20)));
+                assert!(until(|| u.loads("/m/") > loads, Duration::from_secs(20)));
+                thread::sleep(Duration::from_millis(300));
                 cts.cancel();
             });
-            assert_ne!(AutoStepOutcome::Downloaded, step(t0, &cts.token()));
+            assert_ne!(AutoStepOutcome::Downloaded, step(days, &cts.token()));
         });
-        u.server.clear_slow();
-        let before = u.loads("/m/");
-        assert_eq!(AutoStepOutcome::Downloaded, step(t0 + chrono::Duration::minutes(minutes), &CancelToken::none()));
-        assert_eq!(loads_on, u.loads("/m/") > before, "after {minutes} minutes");
-        assert_eq!(loads_on, br_fetch::staged_plan(&u.models).expect("the plan stays").1, "after {minutes} minutes");
-        assert!(u.model_is(false));
+        assert!((before + 300..before + 60_000).contains(&spent()), "day {days}: {} after {before}", spent());
+        before = spent();
     }
+    u.server.clear_slow();
+    let used_up = fs::read_to_string(&state).unwrap().replace(&format!("\"modelsTryMs\":{before}"), "\"modelsTryMs\":1800000");
+    let kept = fs::read(&state).unwrap();
+    assert_ne!(kept, used_up.as_bytes());
+    fs::write(&state, used_up).unwrap();
+    let loads = u.loads("/m/");
+    assert_eq!(AutoStepOutcome::Downloaded, step(2, &CancelToken::none()));
+    assert_eq!(loads, u.loads("/m/"), "the time is used up");
+    assert!(!br_fetch::staged_plan(&u.models).expect("the plan stays").1);
+    assert!(u.model_is(false));
+}
+
+#[test]
+fn a_short_try_leaves_time_for_the_new_models_a_year_later_r3() {
+    let _why = br_testwhy::why!("U1 port review 3 (04ec7242): the time limit for the new models counted clock time from the first try, so the next day none was left and they came only after the update");
+    let dir = TempDir::new("r3-later");
+    let u = U1::new(&dir);
+    let t0 = Utc.with_ymd_and_hms(2026, 12, 25, 10, 0, 0).unwrap();
+    let host = u.host(&dir, "0.7.1");
+    let step = |now, ct: &CancelToken| {
+        host.updater().auto_step_telling(now, &|| (60_000, false), true, &|_, _| {}, &|_, _, _| true, ct)
+    };
+    let cts = CancelSource::new();
+    u.server.set_slow("/m/weights.bin", 1, Duration::from_secs(3));
+    thread::scope(|s| {
+        s.spawn(|| {
+            assert!(until(|| u.loads("/m/") > 0, Duration::from_secs(20)));
+            cts.cancel();
+        });
+        assert_ne!(AutoStepOutcome::Downloaded, step(t0, &cts.token()));
+    });
+    u.server.clear_slow();
+    assert_eq!(AutoStepOutcome::Downloaded, step(t0 + chrono::Duration::days(365), &CancelToken::none()));
+    assert!(br_fetch::staged_plan(&u.models).expect("the plan stays").1, "the new models are ready");
+    host.shutdown();
+}
+
+#[test]
+fn stopping_the_models_of_an_update_stops_the_other_model_downloads_too_r2() {
+    let _why = br_testwhy::why!("U1 port review 2 (04ec7242): after Stop on the update's new models the next automatic download started at once and loaded the same outdated model; nothing is loaded by itself until the next start");
+    let dir = TempDir::new("r2-stop");
+    let u = U1::with_model(&dir, "nsfw-filter");
+    fs::write(dir.path().join("home/settings.json"), br#"{"privacy":{"nsfwFilter":true,"nsfwLevel":"strongest"}}"#).unwrap();
+    let host = u.host(&dir, "0.7.1");
+    host.updater().metered().set_probe_for_test(Arc::new(|| br_agent::host::metered::Connection::Metered), Duration::from_millis(10));
+    host.update_download(&mut |_| {}, &CancelToken::none()).unwrap();
+    host.shutdown();
+    drop(host);
+
+    let host = u.host(&dir, "0.8.0");
+    host.settle_update_models();
+    u.server.set_slow("/nsfw-filter/weights.bin", 1, Duration::from_secs(1));
+    host.start_model_fetches_for_test();
+    let running = || host.models_list().unwrap().agent_download.is_some();
+    assert!(until(|| running() && u.loads("/nsfw-filter/") > 0, Duration::from_secs(20)));
+    host.models_cancel().unwrap();
+    assert!(until(|| !running(), Duration::from_secs(20)));
+    let loads = u.loads("/nsfw-filter/");
+    assert!(!until(|| running() || u.loads("/nsfw-filter/") > loads, Duration::from_secs(3)), "nothing starts by itself");
+    assert!(u.model_is(false));
+    host.shutdown();
 }
 
 #[test]

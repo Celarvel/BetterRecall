@@ -2228,8 +2228,52 @@ fn staged_switch_stopped_at_any_move_ends_in_a_whole_model() {
             assert_eq!(is_damaged, res.is_err(), "moves={moves} {res:?}");
             assert!(f.model_is(!is_damaged), "moves={moves} damaged={is_damaged}");
             assert!(!f.staged().exists(), "moves={moves}");
-            assert_eq!(is_damaged, update.exists(), "moves={moves}");
+            assert!(!update.exists(), "moves={moves}");
         }
+    }
+}
+
+#[test]
+fn staged_switch_that_was_cut_with_a_damaged_moved_file_keeps_the_old_model_r1() {
+    let _why = br_testwhy::why!("U1 port review 1 (04ec7242): a power cut after the update folder was marked ready left a damaged file in it; the plan was dropped but the folder stayed, and the next step switched the damaged file in without a check and deleted the old model; the update is undone first");
+    for cut in 0..3usize {
+        let f = StagedFixture::new(&format!("staged-moved-damage-{cut}"));
+        f.stage("0.7.2").unwrap();
+        let (update, m) = (f.update_dir(), f.models.join("m"));
+        fs::create_dir_all(update.join(".old")).unwrap();
+        for name in ["weights.bin", "manifest.json"] {
+            fs::rename(f.staged().join("m").join(name), update.join(name)).unwrap();
+        }
+        fs::write(update.join("weights.bin"), b"\0\0\0 new weights").unwrap();
+        fs::write(update.join("ready"), b"").unwrap();
+        if cut > 0 {
+            fs::rename(m.join("weights.bin"), update.join(".old/weights.bin")).unwrap();
+        }
+        if cut > 1 {
+            fs::rename(update.join("weights.bin"), m.join("weights.bin")).unwrap();
+        }
+        assert!(matches!(f.settle("0.7.2"), Err(FetchError::Verify { .. })), "cut={cut}");
+        assert_eq!(Vec::<String>::new(), br_fetch::finish_model_updates(&f.models, &f.catalog).unwrap(), "cut={cut}");
+        assert!(f.model_is(false), "cut={cut}");
+        assert!(!update.exists() && !f.staged().exists(), "cut={cut}");
+    }
+}
+
+#[test]
+fn a_dropped_plan_takes_its_unfinished_update_folder_along_r4() {
+    let _why = br_testwhy::why!("U1 port review 4 (04ec7242): a switch cut before the update folder was marked ready left that folder behind for good when the plan was dropped; a ready one stays, it may hold the old files");
+    for ready in [false, true] {
+        let f = StagedFixture::new(&format!("staged-unready-{ready}"));
+        f.stage("0.7.2").unwrap();
+        let update = f.update_dir();
+        fs::create_dir_all(&update).unwrap();
+        fs::rename(f.staged().join("m/weights.bin"), update.join("weights.bin")).unwrap();
+        if ready {
+            fs::write(update.join("ready"), b"").unwrap();
+        }
+        br_fetch::discard_staged(&f.models, &f.lock()).unwrap();
+        assert_eq!(ready, update.exists());
+        assert!(f.model_is(false) && !f.staged().exists());
     }
 }
 
