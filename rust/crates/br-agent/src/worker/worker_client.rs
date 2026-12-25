@@ -193,12 +193,14 @@ impl WorkerClient {
         let conn = self.supervisor.ensure(ct)?;
         let reply = conn.send_in(req, payload, ct, lane)?;
         if !reply.header.ok {
-            return Err(WorkerError::Reply(
+            let refusal = WorkerError::Reply(
                 reply
                     .header
                     .error
                     .unwrap_or_else(|| "Internal error.".to_string()),
-            ));
+            );
+            self.supervisor.note_refusal(&refusal);
+            return Err(refusal);
         }
         self.supervisor.mark_healthy();
         self.supervisor.note_embedder(&reply.header);

@@ -2217,6 +2217,7 @@
  "The earlier history is not protected by a passphrase. Turn the passphrase off first, then go back.": "之前的历史记录没有密码短语保护。请先关闭密码短语，然后再返回。",
  "The export is not encrypted": "导出文件未加密",
  "The file could not be read or written.": "无法读取或写入文件。",
+ "The filter setting stays as it was.": "过滤设置保持不变。",
  "The first press locks at once. A second press within 10 seconds deletes recent history only if Panic purge is set in Settings.": "按第一下立即锁定。只有在设置中指定了紧急清理的分钟数，10 秒内按第二下才会删除近期历史。",
  "The free space check is off, but the data drive is nearly full. Capture resumes when 200 MB are free.": "可用空间检查已关闭，但数据驱动器快满了。有 200 MB 可用空间后恢复捕获。",
  "The full edition needs {0} or later.": "完整版需要 {0} 或更高版本。",

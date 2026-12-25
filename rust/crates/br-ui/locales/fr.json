@@ -2217,6 +2217,7 @@
  "The earlier history is not protected by a passphrase. Turn the passphrase off first, then go back.": "L'historique précédent n'est pas protégé par une phrase secrète. Désactivez d'abord la phrase secrète, puis revenez en arrière.",
  "The export is not encrypted": "L'export n'est pas chiffré",
  "The file could not be read or written.": "Impossible de lire ou d'écrire le fichier.",
+ "The filter setting stays as it was.": "Le réglage du filtre reste inchangé.",
  "The first press locks at once. A second press within 10 seconds deletes recent history only if Panic purge is set in Settings.": "Un premier appui verrouille aussitôt. Un second sous 10 s supprime l'historique récent seulement si la purge d'urgence est définie dans les paramètres.",
  "The free space check is off, but the data drive is nearly full. Capture resumes when 200 MB are free.": "Le contrôle de l'espace libre est désactivé, mais le lecteur de données est presque plein. La capture reprend dès que 200 Mo sont libres.",
  "The full edition needs {0} or later.": "L'édition complète requiert {0} ou ultérieur.",
