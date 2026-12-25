@@ -902,7 +902,8 @@ mod tests {
         assert_eq!(weakened_keys(&strongest, &fast), vec!["privacy.nsfwLevel"]);
         assert_eq!(weakened_keys(&strongest, &balanced), vec!["privacy.nsfwLevel"]);
         assert!(weakened_keys(&fast, &balanced).is_empty());
-        assert!(weakened_keys(&balanced, &fast).is_empty());
+        assert_eq!(weakened_keys(&balanced, &fast), vec!["privacy.nsfwLevel"]);
+        assert!(weakened_keys(&fast, &balanced).is_empty());
         assert!(weakened_keys(&balanced, &strongest).is_empty());
 
         let auto_p = s();
