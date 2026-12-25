@@ -2415,6 +2415,10 @@ impl Render for MainShell {
                     .closable(w.closable)
                     .available_width(bar_avail_w)
                     .on_close(cx.listener(move |this, _, _window, cx| {
+                        if code == "fallback:restore-unread" {
+                            let agent = this.agent.clone();
+                            cx.background_spawn(async move { agent.backup(&crate::mock::BackupCall::Seen).map(drop) }).detach();
+                        }
                         if code == "key-protection-dpapi" {
                             let agent = this.agent.clone();
                             cx.background_spawn(async move { agent.notice_dismiss("key-protection-dpapi") })
@@ -2512,6 +2516,7 @@ impl Render for MainShell {
                     let opens = match w.code.as_str() {
                         "fallback:no-unlock-password" => Some((tr("Set a password"), "security")),
                         "fallback:backup-failed" | "fallback:restore-unread" => Some((tr("Open Backup"), "backup")),
+                        "fallback:recovery-code" => Some((tr("Create a recovery code"), "security")),
                         "fallback:restored-rules" => Some((tr("Open Recall Gate"), "gate")),
                         _ => None,
                     };
@@ -2526,6 +2531,7 @@ impl Render for MainShell {
                     let noted = match w.code.as_str() {
                         "fallback:no-unlock-password" => Some(crate::mock::BackupCall::PasswordNoted),
                         "fallback:restored-rules" => Some(crate::mock::BackupCall::RulesNoted),
+                        "fallback:recovery-code" => Some(crate::mock::BackupCall::RecoveryNoted),
                         "fallback:restore-unread" => Some(crate::mock::BackupCall::Seen),
                         _ => None,
                     };
@@ -3558,6 +3564,8 @@ pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningB
                 "backup-failed" => tr("The automatic backup was not made. Settings > Backup shows why. This goes away by itself when a backup works again.").to_string(),
                 "no-unlock-password" if f.fallback == "asked" => tr("This PC has no unlock password. The one from the backup was not taken over. The backup asked for a password to unlock BetterRecall; this PC does not.").to_string(),
                 "no-unlock-password" => tr("This PC has no unlock password. The one from the backup was not taken over.").to_string(),
+                "recovery-code" if f.fallback == "gone" => tr("The recovery code from before the restore no longer works, and the backup had none. Create a new one.").to_string(),
+                "recovery-code" => tr("The recovery code from before the restore no longer works, only the one of the backup does. Create a new one if you do not have it.").to_string(),
                 "restore-unread" => tr("BetterRecall could not read its notes about a restore, so it started with the history that is complete. Nothing is recorded until you close this message.").to_string(),
                 "restored-rules" => tr("A backup was restored. Restored rules are off until you review them in Recall Gate.").to_string(),
                 "local-ai" => tr("Your local AI server keeps failing, so AI Ask and AI Rule Assist cannot get answers. Check that the server is running and the model is loaded. This goes away by itself when a request works again.").to_string(),
@@ -3585,6 +3593,7 @@ pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningB
                 c if c.starts_with("isolation-") => tr("A protection could not be turned on"),
                 "backup-failed" => tr("The automatic backup was not made"),
                 "restored-rules" => tr("A backup was restored"),
+                "recovery-code" => tr("Recovery code changed"),
                 "restore-unread" => tr("Check your history"),
                 "no-unlock-password" => tr("No unlock password"),
                 _ => tr("Running on a fallback"),

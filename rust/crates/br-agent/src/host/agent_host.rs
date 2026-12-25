@@ -102,6 +102,7 @@ fn version_triple(v: &str) -> Option<(u32, u32, u32)> {
 pub static SHOW_UI_AT_START: AtomicBool = AtomicBool::new(false);
 const BACKUP_FALLBACK: &str = "backup-failed";
 const RESTORED_RULES: &str = "restored-rules";
+const RECOVERY_CHANGED: &str = "recovery-code";
 const RESTORE_UNREAD: &str = "restore-unread";
 const NO_PASSWORD: &str = "no-unlock-password";
 
@@ -3382,6 +3383,12 @@ impl AgentHost {
         match state.as_ref().filter(|s| s.no_password && !DataPaths::unlock_password_file(home).exists()) {
             Some(s) => super::fallbacks::set(NO_PASSWORD, if s.password_was_asked { "asked" } else { "" }, None, 1),
             None => super::fallbacks::clear(NO_PASSWORD),
+        }
+        use br_contracts::backup::RecoveryCode;
+        match state.as_ref().map(|s| br_core::backup::restore::recovery_to_tell(home, s)).unwrap_or_default() {
+            RecoveryCode::Same => super::fallbacks::clear(RECOVERY_CHANGED),
+            RecoveryCode::Other => super::fallbacks::set(RECOVERY_CHANGED, "", None, 1),
+            RecoveryCode::Gone => super::fallbacks::set(RECOVERY_CHANGED, "gone", None, 1),
         }
         let waiting = state
             .is_some_and(|s| s.rules_off)

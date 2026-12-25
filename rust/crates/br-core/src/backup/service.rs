@@ -555,6 +555,10 @@ impl BackupService {
         self.noted(restore::rules_noted)
     }
 
+    pub fn recovery_noted(&self) -> Result<(), BackupError> {
+        self.noted(restore::recovery_noted)
+    }
+
     pub fn restore_seen(&self) -> Result<(), BackupError> {
         self.noted(restore::seen)
     }

@@ -2730,6 +2730,11 @@ impl AgentApi for MockAgent {
                     r.rules_off = false;
                 }
             }
+            C::RecoveryNoted => {
+                if let Some(r) = &mut st.backup.restore {
+                    r.recovery = Default::default();
+                }
+            }
             C::Seen => {
                 if let Some(r) = &mut st.backup.restore {
                     r.unread = false;
@@ -2760,6 +2765,7 @@ impl AgentApi for MockAgent {
             passphrase_off: true,
             no_password: true,
             password_was_asked: true,
+            recovery_code: false,
         })
     }
 
@@ -4027,6 +4033,8 @@ fn mock_backup(state: &str) -> br_contracts::backup::BackupStatus {
         password_was_asked: true,
         closed: false,
         earlier_passphrase: true,
+        recovery: br_contracts::backup::RecoveryCode::Gone,
+        recovery_mark: String::new(),
         unread: false,
         why: why.map(str::to_string),
         before: String::new(),

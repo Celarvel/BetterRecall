@@ -63,6 +63,15 @@ pub enum RestorePhase {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RecoveryCode {
+    #[default]
+    Same,
+    Other,
+    Gone,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RestoreState {
@@ -89,6 +98,10 @@ pub struct RestoreState {
     pub earlier_passphrase: bool,
     #[serde(default)]
     pub unread: bool,
+    #[serde(default)]
+    pub recovery: RecoveryCode,
+    #[serde(default)]
+    pub recovery_mark: String,
     #[serde(default)]
     pub why: Option<String>,
     #[serde(default)]
@@ -126,6 +139,8 @@ pub struct BackupInfo {
     pub passphrase_off: bool,
     pub no_password: bool,
     pub password_was_asked: bool,
+    #[serde(default)]
+    pub recovery_code: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

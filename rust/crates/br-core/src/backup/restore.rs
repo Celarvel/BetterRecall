@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use br_contracts::backup::{BackupInfo, EARLIER_HISTORY_DAYS, RestorePhase, RestoreState};
+use br_contracts::backup::{BackupInfo, EARLIER_HISTORY_DAYS, RecoveryCode, RestorePhase, RestoreState};
 use br_contracts::privacy_guard::{extract_guarded_values, restore_weakened_keys};
 use br_contracts::{AuditEntry, DataPaths, Settings, atomic_file};
 use chrono::Utc;
@@ -37,6 +37,7 @@ const HOLDS: &str = "holds.json";
 const NOT_OPENED: &str = "The restored history did not open, so your history is as it was before.";
 const GAVE_UP: &str = "The restore could not be finished, so your history is as it was before.";
 const UNLOCK_FILE: &str = "keys/unlock.bin";
+const RECOVERY_FILE: &str = "keys/recovery.bin";
 pub const CHANGED: &str = "Settings, rules or the unlock password were changed after the backup was read, so nothing was replaced. Restore the backup again.";
 pub const CHANGED_SINCE: &str = "Settings, rules or the unlock password were changed at the last moment, so the restored history stays. Go back again.";
 pub const NOT_BACK: &str = "The earlier history could not be brought back, so the restored history stays.";
@@ -105,7 +106,7 @@ pub fn read_info(home: &Path, path: &Path, password: &str, present: &Settings, s
     let bytes = file.metadata()?.len();
     let mut r = ArchiveReader::open(file, &Secret::Password(password), stop)?;
     check_version(&r)?;
-    let had_password = r.index.entries.iter().any(|e| e.name == UNLOCK_FILE);
+    let [had_password, recovery_code] = [UNLOCK_FILE, RECOVERY_FILE].map(|f| r.index.entries.iter().any(|e| e.name == f));
     let theirs = settings_in(&mut r)?;
     let (no_password, password_was_asked) = password_gone(home, had_password, &theirs, present);
     let passphrase_off = passphrase_off(&theirs, present);
@@ -122,6 +123,7 @@ pub fn read_info(home: &Path, path: &Path, password: &str, present: &Settings, s
         passphrase_off,
         no_password,
         password_was_asked,
+        recovery_code,
     })
 }
 
@@ -294,7 +296,15 @@ fn build_inner(
     if own.exists() {
         fs::copy(&own, DataPaths::unlock_password_file(&new))?;
     }
+    // PRIVACY: a recovery code belongs to its history. Whoever wrote down the one of this PC must learn that it no longer opens anything.
+    let recovery = match [req.home, new.as_path()].map(|h| fs::read(small_file(h, RECOVERY_FILE)).ok()) {
+        [Some(_), None] => RecoveryCode::Gone,
+        [Some(own), Some(theirs)] if own != theirs => RecoveryCode::Other,
+        _ => RecoveryCode::Same,
+    };
     let state = RestoreState {
+        recovery,
+        recovery_mark: recovery_mark(&new),
         phase: RestorePhase::Ready,
         backup_ms: index.created_ms,
         captures: index.captures,
@@ -401,7 +411,7 @@ fn fingerprint_of(home: &Path, mut s: Settings) -> String {
     s.security.bypass = Default::default();
     s.ui = Default::default();
     let mut h = Sha256::new();
-    let files = [DataPaths::gate_rules_file(home), DataPaths::unlock_password_file(home), small_file(home, "keys/recovery.bin")].map(|p| fs::read(p).unwrap_or_default());
+    let files = [DataPaths::gate_rules_file(home), DataPaths::unlock_password_file(home), small_file(home, RECOVERY_FILE)].map(|p| fs::read(p).unwrap_or_default());
     for part in [serde_json::to_vec(&s).unwrap_or_default()].iter().chain(&files) {
         h.update((part.len() as u64).to_le_bytes());
         h.update(part);
@@ -615,7 +625,8 @@ pub fn apply_at_start(home: &Path, prepare: Option<&dyn Fn(&KeyVault)>) -> io::R
             Ok(())
         }
         RestorePhase::Failed => {
-            if !s.unread {
+            // PRIVACY: after unreadable notes the other files go only when the history in place opens.
+            if !s.unread && (s.why.as_deref() != Some(UNREADABLE) || asks_passphrase(home) || opens(home, 0, prepare)) {
                 clean(home);
             }
             Ok(())
@@ -633,7 +644,16 @@ fn put_all_back(home: &Path, mut s: RestoreState, why: &str) -> io::Result<()> {
 fn failed(s: &mut RestoreState, why: &str) {
     s.phase = RestorePhase::Failed;
     s.why = Some(why.to_string());
+    s.recovery = RecoveryCode::Same;
     (s.earlier_kept, s.rules_off, s.no_password, s.password_was_asked, s.passphrase_off) = (false, false, false, false, false);
+}
+
+fn recovery_mark(home: &Path) -> String {
+    fs::read(small_file(home, RECOVERY_FILE)).map(|b| hex_lower(&Sha256::digest(&b))).unwrap_or_default()
+}
+
+pub fn recovery_to_tell(home: &Path, s: &RestoreState) -> RecoveryCode {
+    if s.recovery_mark == recovery_mark(home) { s.recovery } else { RecoveryCode::Same }
 }
 
 fn stay(home: &Path, mut s: RestoreState, why: &str) -> io::Result<()> {
@@ -661,7 +681,13 @@ fn decide_from_files(home: &Path, prepare: Option<&dyn Fn(&KeyVault)>) -> io::Re
     let moved = PARTS.iter().filter(|n| part(&aside, n).exists() || marker(&aside, n).exists()).count();
     let swapped = moved == PARTS.len();
     let whole = home.join("store.db").exists() && (moved == 0 || swapped && !new_dir(home).join("store.db").exists());
-    let stays = whole && (asks_passphrase(home) || opens(home, 0, prepare));
+    let in_order = || asks_passphrase(home) || opens(home, 0, prepare);
+    let deleted = moved > 0
+        && !swapped
+        && [home.join("store.db"), DataPaths::key_file(home)].iter().all(|p| p.exists())
+        && !DataPaths::key_file(&dropped_dir(home)).exists()
+        && !new_dir(home).join("store.db").exists();
+    let stays = (whole || deleted) && in_order();
     if !stays && moved > 0 {
         if swapped && home.join("settings.json").exists() {
             let settings = SettingsStore::load(&aside);
@@ -672,7 +698,8 @@ fn decide_from_files(home: &Path, prepare: Option<&dyn Fn(&KeyVault)>) -> io::Re
         put_back(home)?;
         owed_again(home)?;
     }
-    let restored = stays && swapped;
+    let gone = stays && deleted;
+    let restored = stays && swapped || gone;
     Log::warn(if restored {
         "restore: the restored history stays"
     } else if stays {
@@ -689,13 +716,15 @@ fn decide_from_files(home: &Path, prepare: Option<&dyn Fn(&KeyVault)>) -> io::Re
         backup_ms: now,
         captures: 0,
         restored_ms: restored.then_some(now),
-        earlier_kept: restored && earlier_kept(home),
+        earlier_kept: restored && !gone && earlier_kept(home),
         not_taken: Vec::new(),
         rules_off: false,
         passphrase_off: false,
         no_password: false,
         password_was_asked: false,
-        closed: false,
+        closed: gone,
+        recovery: RecoveryCode::Same,
+        recovery_mark: String::new(),
         earlier_passphrase: restored && asks_passphrase(&aside),
         unread: true,
         why: Some(UNREADABLE.to_string()),
@@ -869,7 +898,7 @@ pub fn expire(home: &Path) -> io::Result<()> {
 // PRIVACY: the earlier history counts as gone before the first file of it is deleted.
 pub fn close(home: &Path) -> io::Result<()> {
     match read_state(home)? {
-        Some(mut s) if s.phase == RestorePhase::Restored && (s.no_password || s.rules_off || s.unread) => {
+        Some(mut s) if s.phase == RestorePhase::Restored && (s.no_password || s.rules_off || s.unread || s.recovery != RecoveryCode::Same) => {
             s.earlier_kept = false;
             s.closed = true;
             save_state(home, &s)?;
@@ -890,6 +919,10 @@ pub fn rules_noted(home: &Path) -> io::Result<()> {
     noted(home, |s| s.rules_off = false)
 }
 
+pub fn recovery_noted(home: &Path) -> io::Result<()> {
+    noted(home, |s| s.recovery = RecoveryCode::Same)
+}
+
 pub fn seen(home: &Path) -> io::Result<()> {
     noted(home, |s| s.unread = false)
 }
@@ -899,7 +932,7 @@ fn noted(home: &Path, clear: fn(&mut RestoreState)) -> io::Result<()> {
         return Ok(());
     };
     clear(&mut s);
-    if s.closed && !s.no_password && !s.rules_off && !s.unread {
+    if s.closed && !s.no_password && !s.rules_off && !s.unread && s.recovery == RecoveryCode::Same {
         return discard(home);
     }
     save_state(home, &s)

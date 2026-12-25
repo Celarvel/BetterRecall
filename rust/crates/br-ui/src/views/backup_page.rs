@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use br_contracts::backup::{
-    BACKUP_DAYS, BACKUP_EXTENSION, BackupInfo, BackupPhase, BackupStatus, EARLIER_HISTORY_DAYS, RestorePhase, RestoreState,
+    BACKUP_DAYS, BACKUP_EXTENSION, BackupInfo, BackupPhase, BackupStatus, EARLIER_HISTORY_DAYS, RecoveryCode, RestorePhase, RestoreState,
     backup_password_ok,
 };
 use gpui::{
@@ -335,7 +335,7 @@ impl BackupView {
         let calls = match ask {
             Ask::BackUpNow => vec![BackupCall::Now(password)],
             Ask::SetPassword => vec![BackupCall::SetPassword(password)],
-            Ask::CheckPassword => return self.check(password, cx),
+            Ask::CheckPassword => return self.check(password, window, cx),
             Ask::RemovePassword => vec![BackupCall::RemovePassword],
             Ask::OpenBackup(path) => return self.read(path, password, window, cx),
             Ask::Restore(path, _) => vec![BackupCall::Restore { path, password: std::mem::take(&mut self.opened_with) }],
@@ -346,7 +346,7 @@ impl BackupView {
         self.call(calls, window, cx);
     }
 
-    fn check(&mut self, password: String, cx: &mut Context<Self>) {
+    fn check(&mut self, password: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
@@ -354,16 +354,16 @@ impl BackupView {
         self.ask_error = None;
         cx.notify();
         let agent = self.agent.clone();
-        cx.spawn(async move |weak, cx| {
+        cx.spawn_in(window, async move |weak, cx| {
             let res = cx.background_spawn(async move { agent.backup(&BackupCall::CheckPassword(password)) }).await;
-            let _ = weak.update(cx, |this, cx| {
+            let _ = weak.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 if !matches!(this.ask, Some(Ask::CheckPassword)) {
                     return;
                 }
                 match res {
                     Ok(_) => {
-                        this.ask = None;
+                        this.close(window, cx);
                         this.banner = Some((InfoBarSeverity::Success, tr("The password is right.").to_string()));
                     }
                     Err(e) => this.ask_error = Some(agent_text(&e.message)),
@@ -531,6 +531,7 @@ impl BackupView {
     fn render_ask(&self, ask: &Ask, t: &FluentTheme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let mut lines: Vec<String> = Vec::new();
         let mut say = |s: &str| lines.push(s.to_string());
+        let listed = matches!(ask, Ask::Restore(..)).then_some(2);
         let (title, primary, danger) = match ask {
             Ask::BackUpNow => {
                 say(tr("This password is only for this backup. BetterRecall does not keep it."));
@@ -560,23 +561,28 @@ impl BackupView {
                     (Some(a), Some(b)) => say(&trf("{0} screens from {1} to {2}", &[&i.captures, &when(a), &when(b)])),
                     _ => say(tr("This backup has no screens.")),
                 }
-                if i.months_left_out > 0 {
-                    say(tr("Some images were damaged when the backup was made and are not in it."));
+                say(&trf("This replaces the history, settings and Recall Gate rules on this PC. What is here now is kept for {0} days, so you can go back.", &[&EARLIER_HISTORY_DAYS]));
+                say(tr("Restored rules and automatic backup are off afterwards."));
+                say(if i.recovery_code {
+                    tr("After the restore only the recovery code of the backup works, not the one of this PC.")
+                } else {
+                    tr("This backup has no recovery code, so no recovery code works after the restore. Create a new one then.")
+                });
+                if i.password_was_asked {
+                    say(tr("The backup asked for a password to unlock BetterRecall. It is not taken over and this PC has none, so set one in Security."));
+                } else if i.no_password {
+                    say(tr("This PC has no unlock password. The one from the backup is not taken over."));
+                }
+                if i.passphrase_off {
+                    say(tr("BetterRecall will no longer ask for a passphrase at start. Turn it on again in Security after the restore."));
                 }
                 let day = 24 * 60 * 60 * 1000i64;
                 if i.oldest_ms.is_some_and(|o| chrono::Utc::now().timestamp_millis() - o > i64::from(i.retention_days) * day) {
                     say(&trf("Screens older than {0} days are deleted about a day after the restore.", &[&i.retention_days]));
                 }
-                if i.no_password {
-                    say(tr("This PC has no unlock password. The one from the backup is not taken over."));
+                if i.months_left_out > 0 {
+                    say(tr("Some images were damaged when the backup was made and are not in it."));
                 }
-                if i.password_was_asked {
-                    say(tr("The backup asked for a password to unlock BetterRecall. This PC does not; you can set one in Security."));
-                }
-                if i.passphrase_off {
-                    say(tr("BetterRecall will no longer ask for a passphrase at start. Turn it on again in Security after the restore."));
-                }
-                say(&trf("This replaces the history on this PC. The history of now is kept for {0} days, so you can go back.", &[&EARLIER_HISTORY_DAYS]));
                 say(tr("BetterRecall restarts by itself when the backup is ready. Leave the settings as they are until then."));
                 (tr("Restore this backup?"), tr("Restore"), true)
             }
@@ -596,7 +602,13 @@ impl BackupView {
         let body_el = v_flex()
             .min_w(px(320.0))
             .gap(px(8.0))
-            .children(lines.into_iter().map(|l| body(l).text_color(t.text_primary)))
+            .children(lines.into_iter().enumerate().map(|(n, l)| {
+                let line = body(l).text_color(t.text_primary);
+                if listed.is_none_or(|from| n < from) {
+                    return line.into_any_element();
+                }
+                h_flex().w_full().items_start().gap(px(8.0)).child(body("•").text_color(t.text_secondary)).child(line.flex_1().min_w_0()).into_any_element()
+            }))
             .when(with_password, |d| d.child(self.password_boxes(ask, t, window, cx)))
             .when(self.busy, |d| d.child(caption(tr("Checking…")).text_color(t.text_secondary)))
             .when_some(self.ask_error.clone(), |d, e| d.child(dialog_error(e, t)))
@@ -673,6 +685,11 @@ impl BackupView {
                 if r.rules_off {
                     lines.push(tr("Restored rules are off until you review them. Turn on each one in Recall Gate.").to_string());
                 }
+                match r.recovery {
+                    RecoveryCode::Same => {}
+                    RecoveryCode::Other => lines.push(tr("The recovery code from before the restore no longer works, only the one of the backup does. Create a new one if you do not have it.").to_string()),
+                    RecoveryCode::Gone => lines.push(tr("The recovery code from before the restore no longer works, and the backup had none. Create a new one.").to_string()),
+                }
                 if r.passphrase_off {
                     lines.push(tr("BetterRecall no longer asks for a passphrase at start. Turn it on again in Security.").to_string());
                 }
@@ -688,7 +705,7 @@ impl BackupView {
                     buttons.push(self.ask_button("backup-go-back", tr("Go back"), true, Ask::GoBack(r.earlier_passphrase), cx));
                     buttons.push(self.ask_button("backup-drop-earlier", tr("Delete the earlier history"), true, Ask::DeleteEarlier, cx));
                 } else {
-                    buttons.push(button("backup-restored-ok", tr("OK"), vec![BackupCall::Seen, BackupCall::PasswordNoted, BackupCall::RulesNoted, BackupCall::Forget], cx));
+                    buttons.push(button("backup-restored-ok", tr("OK"), vec![BackupCall::Seen, BackupCall::PasswordNoted, BackupCall::RulesNoted, BackupCall::RecoveryNoted, BackupCall::Forget], cx));
                 }
                 (trf("Restored: backup of {0}, {1} screens", &[&when(r.backup_ms), &r.captures]), buttons)
             }
@@ -821,7 +838,7 @@ impl Render for BackupView {
             .map(|&d| {
                 let label = match d {
                     0 => tr("Off").to_string(),
-                    1 => tr("Every day").to_string(),
+                    1 => tr("Once a day").to_string(),
                     d => trf("Every {0} days", &[&d]),
                 };
                 FluentToggleButton::new(("backup-every", d as usize), st.every_days == d)
@@ -876,6 +893,7 @@ impl Render for BackupView {
                 .child(body_strong(tr("Good to know")).text_color(t.text_primary))
                 .children(
                     [
+                        tr("Anyone who has the file and its password can read the whole history."),
                         tr("Without the password nobody can open a backup, not even us."),
                         tr("Screens that you delete stay in older backups."),
                         tr("Delete everything does not delete backups. Delete those files yourself."),

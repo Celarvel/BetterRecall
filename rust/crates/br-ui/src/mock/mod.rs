@@ -390,6 +390,7 @@ pub enum BackupCall {
     Forget,
     PasswordNoted,
     RulesNoted,
+    RecoveryNoted,
     Seen,
     Restart,
 }
@@ -412,6 +413,7 @@ impl BackupCall {
             Self::Forget => "backup forget".to_string(),
             Self::PasswordNoted => "backup password-noted".to_string(),
             Self::RulesNoted => "backup rules-noted".to_string(),
+            Self::RecoveryNoted => "backup recovery-noted".to_string(),
             Self::Seen => "backup seen".to_string(),
             Self::Restart => "backup restart".to_string(),
         }

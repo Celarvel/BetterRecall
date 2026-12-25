@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use br_contracts::backup::{BackupMade, RestorePhase};
+use br_contracts::backup::{BackupMade, RecoveryCode, RestorePhase};
 use br_contracts::privacy_guard::{apply_guarded_key, extract_guarded_values, guarded_keys, weakened_keys};
 use br_contracts::{DataPaths, PurgeScope, SearchMode, Settings};
 use br_core::backup::container::{ArchiveReader, MasterKey, Secret};
@@ -1536,6 +1536,65 @@ fn an_unreadable_restore_state_always_has_a_way_out() {
             restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
             assert_eq!(open(home, 2).stats().unwrap().rows, 2, "the way back still works");
         }
+    }
+}
+
+#[test]
+fn a_recovery_code_that_no_longer_works_is_said_before_and_after() {
+    let _why = br_testwhy::why!("review E1: a restore silently replaced the recovery code, and whoever trusted the old one was shut out when the TPM or the passphrase was lost");
+    let here = SettingsStore::read_only(TempHome::new(None).path());
+    for (theirs, own, told) in [(true, true, RecoveryCode::Other), (false, true, RecoveryCode::Gone), (true, false, RecoveryCode::Same), (false, false, RecoveryCode::Same)] {
+        let a = history(1, "alpha.exe", 3);
+        if theirs {
+            a.keys.create_recovery_code().unwrap();
+        }
+        let folder = Folder::new(&format!("code-{theirs}-{own}"));
+        let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap().path;
+        let b = history(2, "own.exe", 2);
+        let home = b.home.path();
+        if own {
+            b.keys.create_recovery_code().unwrap();
+        }
+        assert_eq!(restore::read_info(home, &made, PASSWORD, &here, &|| false).unwrap().recovery_code, theirs);
+        stage(home, &made, PASSWORD, 2).unwrap();
+        b.store.close();
+        restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+        let tell = || restore::state(home).map_or(RecoveryCode::Same, |s| restore::recovery_to_tell(home, &s));
+        assert_eq!(tell(), told);
+        restore::close(home).unwrap();
+        assert_eq!(tell(), told, "the message outlives the way back");
+        if told == RecoveryCode::Gone {
+            vault(home, 2).create_recovery_code().unwrap();
+            assert_eq!(tell(), RecoveryCode::Same, "a new code settles it");
+        }
+        restore::recovery_noted(home).unwrap();
+        assert!(restore::state(home).is_none());
+    }
+}
+
+#[test]
+fn unreadable_notes_after_a_deletion_that_was_cut_off_keep_the_restored_history() {
+    let _why = br_testwhy::why!("review of D1: with an unreadable restore.json and a half-deleted earlier history the rest of it was moved in, and the restored history was deleted afterwards");
+    let a = history(1, "alpha.exe", 3);
+    let folder = Folder::new("cut");
+    let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap().path;
+    for gone in [&["keys"][..], &["store.db"], &["keys", "settings.json", "store.db"], &["keyframes"]] {
+        let b = history(2, "own.exe", 2);
+        let home = b.home.path();
+        stage(home, &made, PASSWORD, 2).unwrap();
+        b.store.close();
+        restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+        for g in gone {
+            let p = home.join("restore").join("earlier").join(g);
+            if p.is_dir() { fs::remove_dir_all(p).unwrap() } else if p.exists() { fs::remove_file(p).unwrap() }
+        }
+        fs::write(home.join("restore").join("restore.json"), b"").unwrap();
+        assert!(restore::apply_at_start(home, Some(&on_pc(2))).is_err());
+        restore::give_up(home, Some(&on_pc(2))).unwrap();
+        assert!(ask_undo(home).is_err());
+        restore::seen(home).unwrap();
+        restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+        assert_eq!(open(home, 2).stats().unwrap().rows, 3, "{gone:?}");
     }
 }
 

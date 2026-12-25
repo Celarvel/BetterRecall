@@ -135,32 +135,46 @@ pub fn copy_text_excluded(text: &str) -> Result<(), String> {
 }
 
 const SECRET_STAYS: std::time::Duration = std::time::Duration::from_secs(60);
+static SECRET: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 // PRIVACY: a copied password leaves the clipboard after a minute, unless something else was copied meanwhile.
 pub fn copy_secret(text: &str) -> Result<(), String> {
     copy_text_excluded(text)?;
     // SAFETY: GetClipboardSequenceNumber has no preconditions.
     let ours = unsafe { GetClipboardSequenceNumber() };
+    SECRET.store(ours, std::sync::atomic::Ordering::Release);
     let _ = std::thread::Builder::new().name("clipboard".into()).spawn(move || {
         std::thread::sleep(SECRET_STAYS);
-        for _ in 0..50 {
-            // SAFETY: the clipboard is opened, emptied only when nobody wrote to it since, and closed on the same thread.
-            unsafe {
-                if GetClipboardSequenceNumber() != ours {
-                    return;
-                }
-                if OpenClipboard(None).is_ok() {
-                    if GetClipboardSequenceNumber() == ours {
-                        let _ = EmptyClipboard();
-                    }
-                    let _ = CloseClipboard();
-                    return;
-                }
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
+        clear_copy(ours, 50);
     });
     Ok(())
+}
+
+// PRIVACY: the clearing thread ends with this process, so the process does it itself when it ends first.
+pub fn clear_secret() {
+    match SECRET.load(std::sync::atomic::Ordering::Acquire) {
+        0 => {}
+        ours => clear_copy(ours, 3),
+    }
+}
+
+fn clear_copy(ours: u32, tries: usize) {
+    for _ in 0..tries {
+        // SAFETY: the clipboard is opened, emptied only when nobody wrote to it since, and closed on the same thread.
+        unsafe {
+            if GetClipboardSequenceNumber() != ours {
+                return;
+            }
+            if OpenClipboard(None).is_ok() {
+                if GetClipboardSequenceNumber() == ours {
+                    let _ = EmptyClipboard();
+                }
+                let _ = CloseClipboard();
+                return;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 pub fn copy_png_excluded(png_bytes: &[u8]) -> Result<(), String> {

@@ -219,6 +219,7 @@ fn main() {
     gpui_platform::application()
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
+            cx.on_app_quit(|_| async { platform::clipboard::clear_secret() }).detach();
             gpui_component::init(cx);
             theme::apply_system_theme(cx);
             i18n::set_current(i18n::resolve("auto"));
