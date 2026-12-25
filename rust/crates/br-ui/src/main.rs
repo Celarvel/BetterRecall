@@ -572,7 +572,7 @@ fn main() {
                                     });
                                 } else if parsed.page_explicit || parsed.replay_link.is_some() {
                                     let may_hide = parsed.may_hide();
-                                    let param = parsed.settings_group.or(parsed.replay_link);
+                                    let param = parsed.settings_group.or(parsed.replay_link).or(parsed.help_target);
                                     let hide = main_win
                                         .try_with(cx, |s, window, cx| {
                                             let same_page = may_hide && s.page() == parsed.page;

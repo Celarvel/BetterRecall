@@ -186,6 +186,8 @@ impl RenderOnce for FluentSettingsCard {
         let shadows = focus_visual_shadows(&t);
         let hover_bg = t.control_fill_secondary;
         let active_bg = t.control_fill_tertiary;
+        let hover_fg = if t.is_high_contrast() { t.text_on_accent_primary } else { t.text_primary };
+        let second_fg = (!t.is_high_contrast()).then_some(t.text_secondary);
         let line = self.disabled_note.clone().or(self.description.clone());
         let on_click_mouse = self.on_click.clone();
         let on_click_key = self.on_click;
@@ -206,12 +208,13 @@ impl RenderOnce for FluentSettingsCard {
             .border_1()
             .border_color(t.card_stroke_default)
             .rounded(px(8.0))
+            .text_color(t.text_primary)
             .cursor_pointer()
             .track_focus(&focus)
             .focus_visible(move |s| s.shadow(shadows.clone()))
             .transitions(motion::brushes)
-            .hover(move |s| s.bg(hover_bg))
-            .active(move |s| s.bg(active_bg))
+            .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+            .active(move |s| s.bg(active_bg).text_color(hover_fg))
             .when_some(on_click_mouse, |d, cb| {
                 d.on_click(move |ev, window, cx| {
                     if !ev.is_keyboard() {
@@ -229,11 +232,7 @@ impl RenderOnce for FluentSettingsCard {
                     }
                 })
             })
-            .child(
-                glyph_icon(self.glyph, 20.0)
-                    .flex_none()
-                    .text_color(t.text_primary),
-            )
+            .child(glyph_icon(self.glyph, 20.0).flex_none())
             .child(
                 div()
                     .flex()
@@ -241,11 +240,11 @@ impl RenderOnce for FluentSettingsCard {
                     .flex_1()
                     .min_w_0()
                     .gap(px(2.0))
-                    .child(body(self.header).text_color(t.text_primary))
-                    .when_some(line, |d, l| d.child(caption(l).text_color(t.text_secondary))),
+                    .child(body(self.header))
+                    .when_some(line, |d, l| d.child(caption(l).when_some(second_fg, |d, c| d.text_color(c)))),
             )
             .when_some(self.action_glyph, |d, g| {
-                d.child(glyph_icon(g, 13.0).flex_none().text_color(t.text_secondary))
+                d.child(glyph_icon(g, 13.0).flex_none().when_some(second_fg, |d, c| d.text_color(c)))
             })
     }
 }
@@ -618,8 +617,11 @@ impl RenderOnce for FluentHyperlinkButton {
         if !self.disabled {
             let hover_bg = t.subtle_fill_secondary;
             let active_bg = t.subtle_fill_tertiary;
-            let hover_fg = t.accent_text_secondary;
-            let active_fg = t.accent_text_tertiary;
+            let (hover_fg, active_fg) = if t.is_high_contrast() {
+                (t.text_on_accent_primary, t.text_on_accent_primary)
+            } else {
+                (t.accent_text_secondary, t.accent_text_tertiary)
+            };
 
             base = base
                 .cursor_pointer()
@@ -4094,21 +4096,22 @@ fn calendar_popup_div(
                     t.subtle_fill_transparent
                 })
                 .bg(if is_filled { accent_bg } else { motion::clear_of(hover_bg) })
+                .text_color(text_col)
                 .child(
                     if is_today && counts.is_some() {
                         body_strong(day.day().to_string())
                     } else {
                         body(day.day().to_string())
-                    }
-                    .text_color(text_col),
+                    },
                 );
 
             if !is_future {
+                let hover_fg = if t.is_high_contrast() { t.text_on_accent_primary } else { text_col };
                 cell = cell
                     .cursor_pointer()
                     .when(!is_filled, |d| {
-                        d.transitions(motion::brushes).hover(move |s| s.bg(hover_bg))
-                            .active(move |s| s.bg(active_bg))
+                        d.transitions(motion::brushes).hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                            .active(move |s| s.bg(active_bg).text_color(hover_fg))
                     })
                     .on_click(move |_, window, cx| {
                         cb(day, window, cx);

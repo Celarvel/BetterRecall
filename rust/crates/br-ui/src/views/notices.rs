@@ -134,10 +134,11 @@ pub fn guarantee_status(s: &Settings, agent: AgentExits) -> GuaranteeStatus {
     if !off.is_empty() {
         return GuaranteeStatus { on: false, lines: off };
     }
-    let line = if s.update.auto {
-        tr("On, except updates and model downloads")
-    } else {
-        tr("On, except model downloads")
+    let line = match (s.update.auto, s.inference.amd_experimental) {
+        (true, true) => tr("On, except updates, model downloads and AMD packages"),
+        (true, false) => tr("On, except updates and model downloads"),
+        (false, true) => tr("On, except model downloads and AMD packages"),
+        (false, false) => tr("On, except model downloads"),
     };
     GuaranteeStatus { on: true, lines: vec![(line, "privacy")] }
 }

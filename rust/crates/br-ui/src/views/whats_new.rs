@@ -152,6 +152,8 @@ impl WhatsNewView {
         let items = self.releases.iter().enumerate().map(|(i, r)| {
             let on = i == self.selected;
             let hover = t.subtle_fill_secondary;
+            let hover_fg = t.text_on_subtle_selected();
+            let second_fg = (!t.is_high_contrast()).then_some(t.text_secondary);
             v_flex()
                 .id(("whats-new-release", i))
                 .role(gpui::Role::ListBoxOption)
@@ -162,8 +164,9 @@ impl WhatsNewView {
                 .py(px(8.0))
                 .rounded(px(4.0))
                 .cursor_pointer()
-                .when(on, |d| d.bg(t.subtle_fill_secondary))
-                .hover(move |s| s.bg(hover))
+                .text_color(t.text_primary)
+                .when(on, |d| d.bg(t.subtle_fill_secondary).text_color(hover_fg))
+                .hover(move |s| s.bg(hover).text_color(hover_fg))
                 .relative()
                 .when(on, |d| {
                     d.child(
@@ -177,11 +180,9 @@ impl WhatsNewView {
                             .bg(t.accent_fill_default),
                     )
                 })
-                .child(
-                    body(r.date.map_or_else(|| r.version.clone(), i18n::month_year)).text_color(t.text_primary),
-                )
+                .child(body(r.date.map_or_else(|| r.version.clone(), i18n::month_year)))
                 .when(r.date.is_some(), |d| {
-                    d.child(caption(r.version.clone()).text_color(t.text_secondary))
+                    d.child(caption(r.version.clone()).when_some(second_fg, |d, c| d.text_color(c)))
                 })
                 .on_click(cx.listener(move |this, _, _, cx| this.select(i, cx)))
         });
@@ -282,8 +283,11 @@ impl WhatsNewView {
                         d.child(body(i18n::long_date(date)).text_color(t.text_primary))
                             .child(body("\u{2022}").text_color(t.text_primary))
                     })
-                    .child(link),
+                    .child(div().when(r.date.is_none(), |d| d.ml(px(-5.0))).child(link)),
             )
+            .when(i18n::current() != "en", |d| {
+                d.child(caption(tr("Release notes are in English only.")).text_color(t.text_secondary))
+            })
             .children(self.error.as_ref().map(|e| dialog_error(e.clone(), t)))
             .when(!r.summary.text.is_empty(), |d| {
                 d.child(subtitle(tr("Highlights")).mt(px(12.0)).text_color(t.text_primary))

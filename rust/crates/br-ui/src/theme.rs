@@ -166,6 +166,9 @@ fn install_fluent(
         c.muted = fluent.solid_bg_secondary;
         c.muted_foreground = fluent.text_secondary;
 
+        c.table_head = fluent.solid_bg_secondary;
+        c.table_head_foreground = fluent.text_primary;
+
         c.group_box = fluent.card_bg_default;
         c.group_box_foreground = fluent.text_primary;
         c.popover = fluent.solid_bg_tertiary;
