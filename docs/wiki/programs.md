@@ -50,4 +50,4 @@ The program is not on the search path of Windows. In PowerShell:
 & "$env:LOCALAPPDATA\BetterRecall\app\bin\betterrecall.cmd" ipc help
 ```
 
-`ipc help` lists the commands that your settings allow. Other commands are `mcp clients`, `mcp add`, `mcp remove`, `mcp snippet`, `os-check` and `--version`.
+`ipc help` lists the commands that your settings allow. Other commands are `mcp clients`, `mcp add`, `mcp remove`, `mcp snippet`, `os-check`, `wiki` and `--version`.

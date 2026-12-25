@@ -12,11 +12,11 @@ related: privacy, models, performance
 The list has four levels:
 
 - **Off**: no check.
-- **Normal**: the search model checks each screen while it indexes it. This is the level of a new installation. It needs no extra model.
+- **Normal**: the search model checks each screen while it indexes it. This is the level of a new installation. It needs no extra model, unless the search model on your PC cannot check images. Then BetterRecall downloads the image filter model by itself.
 - **High**: a separate image filter model checks each screen.
 - **Strictest**: both check, and the screen is dropped when one of them finds something.
 
-High and Strictest need the image filter model. If it is not installed, BetterRecall asks before the download and shows the size. The old level stays until the model is downloaded and checked. A lower level does not delete the model.
+High and Strictest need the image filter model. If it is not installed, BetterRecall asks before the download and shows the size. The old level stays until the model is downloaded and checked. If you change the setting again before the download ends, your last choice counts. A lower level does not delete the model.
 
 BetterRecall Lite, and a PC that indexes screens by text or with SigLIP 2, always use the image filter model. There you see only **On** and **Off**. An installation from before 0.8.0 keeps its level: "Fast" is now Normal, "Balanced" is High and "Strongest" is Strictest.
 

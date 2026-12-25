@@ -466,18 +466,27 @@ pub fn stale_components(models_dir: &Path, catalog: &Catalog, edition: Edition) 
     }
 }
 
-// PRIVACY: Nothing is fetched on its own on a PC where models were left for later, and a model the user removed stays removed.
-pub fn filter_fetch_wanted(models_dir: &Path, catalog: &Catalog) -> bool {
-    let filter = br_contracts::nsfw::FILTER_COMPONENT;
-    let state = installed_state(models_dir, catalog);
-    let present = |id: &str| state.iter().any(|(c, s)| c == id && *s != ComponentState::Missing);
-    let others = state
+// PRIVACY: Nothing is fetched on its own on a PC where models were left for later.
+pub fn any_model_here(models_dir: &Path, catalog: &Catalog) -> bool {
+    installed_state(models_dir, catalog)
         .iter()
-        .any(|(c, s)| c != filter && *s != ComponentState::Missing);
-    let removed = br_fetch::Selection::load(models_dir)
-        .removed_components
-        .contains(filter);
-    present(filter) || (others && !removed)
+        .any(|(_, s)| *s != ComponentState::Missing)
+}
+
+// PRIVACY: A filter model the user removed stays removed.
+pub fn filter_removed(models_dir: &Path, catalog: &Catalog) -> bool {
+    let filter = br_contracts::nsfw::FILTER_COMPONENT;
+    let missing = installed_state(models_dir, catalog)
+        .iter()
+        .any(|(c, s)| c == filter && *s == ComponentState::Missing);
+    missing && br_fetch::Selection::load(models_dir).removed_components.contains(filter)
+}
+
+pub fn search_model_without_head(models_dir: &Path, s: &br_contracts::Settings) -> bool {
+    let usable = |id: &str| models_dir.join(id).join("manifest.json").is_file();
+    s.privacy.nsfw_filter
+        && br_contracts::nsfw::head_possible(s)
+        && (usable(br_contracts::embedding_models::COMPONENT_FULL) || usable(br_fetch::selection::SIGLIP))
 }
 
 pub fn head_update(models_dir: &Path, catalog: &Catalog) -> Option<Component> {

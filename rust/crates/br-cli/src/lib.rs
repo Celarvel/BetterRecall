@@ -4,6 +4,8 @@
 //! BetterRecall CLI (`betterrecall.exe`): sends one command on the public IPC pipe, handles
 //! single-connection two-step purge (`--yes` or console prompt), and streams `subscribe` lines.
 
+pub mod wiki;
+
 use std::io::Write;
 
 use br_contracts::gate_names::{ends_with_json, gate_rule_wire};
@@ -12,7 +14,7 @@ use br_core::ipc::read_access;
 use br_core::{CancelToken, CliPurge, CliPurgeOptions, PipeClient, PipeConnectResult};
 use br_mcp_clients::{Change, ChangeKind, ClientEnv, ClientKind, EntryState, McpTarget};
 
-pub const USAGE: &str = "Usage: betterrecall ipc <words...>\n       betterrecall mcp <clients|add <id>|remove <id>|snippet <id>>\n       betterrecall os-check [--json]\n       betterrecall --version";
+pub const USAGE: &str = "Usage: betterrecall ipc <words...>\n       betterrecall mcp <clients|add <id>|remove <id>|snippet <id>>\n       betterrecall os-check [--json]\n       betterrecall wiki [<page> [section]|--search <words...>]\n       betterrecall --version";
 
 pub fn version_text(signed_by: Option<&str>) -> String {
     let signer = match signed_by.filter(|s| !s.trim().is_empty()) {

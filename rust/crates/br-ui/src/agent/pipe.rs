@@ -2046,7 +2046,12 @@ impl AgentApi for PipeAgent {
         self.refresh_models_list();
         res?;
         match final_phase.as_deref() {
-            Some("done") | None => Ok(self.models_list()),
+            Some("done") | None => {
+                if br_contracts::nsfw::level_after_download(target).1.is_some() {
+                    let _ = self.refresh_settings();
+                }
+                Ok(self.models_list())
+            }
             Some("cancelled") => Err(AgentError::server(
                 crate::i18n::tr("Download cancelled. Partial files were kept so you can resume later."),
             )),

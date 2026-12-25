@@ -19,6 +19,7 @@ br-core = { path = "../br-core" }
 br-integrity = { path = "../br-integrity" }
 br-mcp-clients = { path = "../br-mcp-clients" }
 br-osintegrity = { path = "../br-osintegrity" }
+br-wiki = { path = "../br-wiki" }
 serde_json = "1.0"
 
 [dependencies.windows]

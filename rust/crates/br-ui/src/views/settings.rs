@@ -648,6 +648,8 @@ impl SettingsShellView {
         let search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr("Find a setting")));
         let models_view = cx.new(|cx| ModelsView::new(agent.clone(), window, cx));
+        cx.observe_in(&models_view, window, |this: &mut Self, _, window, cx| this.level_download_ended(window, cx))
+            .detach();
         let weak_self = cx.entity().downgrade();
         models_view.update(cx, |v, _| {
             v.set_on_open_setting(Rc::new(move |key, window, cx| {
@@ -1501,10 +1503,19 @@ impl SettingsShellView {
         }
     }
 
+    fn drop_older_level_choice(&self, fresh: &crate::mock::Settings, cx: &mut Context<Self>) {
+        let choice = br_contracts::nsfw::filter_state;
+        if choice(&self.editor.original.privacy) != choice(&fresh.privacy) {
+            let now = choice(&fresh.privacy);
+            self.models_view.update(cx, |v, _| v.drop_level_downloads(Some(now)));
+        }
+    }
+
     fn rebase_on(&mut self, fresh: crate::mock::Settings, window: &mut Window, cx: &mut Context<Self>) {
         if self.sent.is_some() {
             return;
         }
+        self.drop_older_level_choice(&fresh, cx);
         let focused = self
             .inputs
             .iter()
@@ -1517,6 +1528,25 @@ impl SettingsShellView {
             let pending = self.editor.refresh(fresh);
             self.sync_inputs_skipping(&pending, focused, window, cx);
         }
+    }
+
+    fn level_download_ended(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::views::models_page::LevelResult;
+        let Some(result) = self.models_view.update(cx, |v, _| v.take_level_result()) else {
+            return;
+        };
+        self.rebase_on(self.agent.settings(), window, cx);
+        self.save_bar = Some(match result {
+            LevelResult::Finished => {
+                (self.on_settings_changed)(window, cx);
+                (InfoBarSeverity::Success, tr("Settings saved.").to_string())
+            }
+            LevelResult::Failed(severity, text) => {
+                let stays = tr(crate::views::engine_choice::NSFW_DOWNLOAD_FAILED);
+                (severity, format!("{text} {stays}"))
+            }
+        });
+        cx.notify();
     }
 
     fn sync_blurred_input(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
@@ -2025,8 +2055,13 @@ impl SettingsShellView {
                     this.reembed_confirmed = None;
                     this.filter_model = FilterModel::Unknown;
                     if let Some(level) = level_later {
-                        let target = br_contracts::nsfw::download_then_level(&level);
-                        this.models_view.update(cx, |v, cx| v.execute_download(&target, cx));
+                        let now = this.agent.settings();
+                        let chosen_at = br_contracts::nsfw::filter_state(&now.privacy);
+                        let target = br_contracts::nsfw::download_then_level(&level, chosen_at);
+                        this.models_view.update(cx, |v, cx| {
+                            v.drop_level_downloads(None);
+                            v.execute_download(&target, cx);
+                        });
                         this.save_bar = Some((
                             InfoBarSeverity::Informational,
                             tr(crate::views::engine_choice::NSFW_DOWNLOAD_SAVED).to_string(),
@@ -2062,6 +2097,7 @@ impl SettingsShellView {
         match res {
             Ok(_) => {
                 let saved = self.agent.settings();
+                self.drop_older_level_choice(&saved, cx);
                 let new_theme = saved.ui.clone();
                 let done_text = saved_text(&self.editor.original, &saved);
                 let sent = sent.unwrap_or_else(|| self.editor.clone());

@@ -1,19 +1,37 @@
 #!/usr/bin/env python3
-# User guide (docs/wiki): one Markdown file per page, built into the app by br-ui/build.rs and usable for a website.
+# User guide (docs/wiki): one Markdown file per page, built into the app and the command line by br-wiki/build.rs and usable
+# for a website. docs/wiki/ai: the short version of each page for the MCP tool `wiki`. How to write a page: docs/wiki-writing.md.
+# `check` and `text` need cargo: the ASCII text comes from br-wiki.
 #   python -I -X utf8 Scripts/wiki.py check        -> every setting, settings page and app page is covered, links work, README.md is current
 #   python -I -X utf8 Scripts/wiki.py write        -> writes the contents list docs/wiki/README.md
+#   python -I -X utf8 Scripts/wiki.py text PAGE    -> the page as `betterrecall wiki PAGE` shows it
+#   python -I -X utf8 Scripts/wiki.py stamp PAGE.. -> the AI text of the page was written again: puts the hash of the full page into its header
 #   python -I -X utf8 Scripts/wiki.py index [OUT]  -> page, title, group, summary, headings, settings and app pages as JSON
 
+import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WIKI = os.path.join(ROOT, "docs", "wiki")
+AI = os.path.join(WIKI, "ai")
 UI = os.path.join(ROOT, "rust", "crates", "br-ui", "src")
 FIELDS = {"title", "group", "order", "summary", "pages", "settings", "keys", "related", "source", "draft"}
 LISTS = ("pages", "settings", "keys", "related")
+# Settings that the guide leaves out on purpose (D-66): docs/developer-mode.md is for people who read the source.
+NOT_IN_GUIDE = {"developer.mode", "inference.fake", "notifications.show.developerMode"}
+NOT_ALLOWED = (
+    (r"^#{4,} ", "headings go down to ### only"),
+    (r"!\[[^\]]*\]\(", "pictures have no form on the command line"),
+    (r"</?[a-zA-Z!][^>]*>", "no HTML; put <placeholders> in `code`"),
+    (r"^\s*[*+] ", "list items start with '- '"),
+    (r"\*\*\*|__|~~", "only **bold**, *slanted* and `code`"),
+    (r"^(-{3,}|\*{3,}|={3,})$", "no lines between parts and no underlined headings"),
+    (r"^\[[^\]]+\]:", "links are written in place: [text](page.md)"),
+)
 
 
 def read(*parts):
@@ -55,6 +73,8 @@ def load():
         page["draft"] = page.get("draft") == "true"
         prose = re.sub(r"^```.*?^```", "", page["body"], flags=re.S | re.M)
         page["headings"] = re.findall(r"^## (.+)$", prose, re.M)
+        page["anchors"] = re.findall(r"^###? (.+)$", prose, re.M)
+        page["prose"] = prose
         page["links"] = re.findall(r"\]\(([^)\s]+)\)", prose)
         pages.append(page)
     pages.sort(key=lambda p: int(p["order"]))
@@ -100,7 +120,10 @@ def app():
     nav = re.findall(r'^\s+"(\w+)" => Self::\w+,$', block(read(UI, "args.rs"), "fn from_nav_id", "\n    }\n"), re.M)
     if not groups or not nav:
         sys.exit("wiki.py can't read the pages of the app any more: fix app() in Scripts/wiki.py")
-    return {k: v for k, v in keys.items() if k not in hidden}, groups, nav
+    gone = NOT_IN_GUIDE - set(keys)
+    if gone:
+        sys.exit(f"the app has no setting {', '.join(sorted(gone))} any more: take it out of NOT_IN_GUIDE in Scripts/wiki.py")
+    return {k: v for k, v in keys.items() if k not in hidden | NOT_IN_GUIDE}, groups, nav
 
 
 def readme(pages):
@@ -116,6 +139,209 @@ def readme(pages):
             out += ["", f"## {group}", ""]
         out.append(f"- [{p['title']}]({p.get('source') or p['id'] + '.md'}): {p['summary']}")
     return "\n".join(out) + "\n"
+
+
+def ascii_text(*page):
+    """The text of the command line, from the same code as betterrecall.exe."""
+    cmd = ["cargo", "run", "-q", "-p", "br-wiki", "--example", "wiki_text", "--", *page]
+    try:
+        run = subprocess.run(cmd, cwd=os.path.join(ROOT, "rust"), capture_output=True, encoding="utf-8", errors="replace")
+    except OSError as e:
+        sys.exit(f"cargo did not start ({e}): the command line text of the user guide needs it")
+    if run.returncode:
+        sys.exit(run.stderr.strip() or "br-wiki failed")
+    return run.stdout
+
+
+def check_structure(name, text, bad):
+    """What a reader loses without a message: cells, headings without text, open code blocks."""
+    lines, plain, fence = text.split("\n"), [], 0
+    for n, line in enumerate(lines, 1):
+        if line.lstrip().startswith("```"):
+            fence = 0 if fence else n
+            plain.append("```")
+        else:
+            plain.append("x" if fence else re.sub(r"`[^`]*`", "`x`", line))
+    if fence:
+        bad.append(f"{name}: the code block that starts with {lines[fence - 1].strip()!r} has no end")
+    cells = lambda line: len(re.sub(r"\\\|", "x", line).strip().strip("|").split("|"))
+    head, in_list = None, False
+    for line in plain:
+        if line.startswith("|"):
+            head = head or cells(line)
+            if cells(line) != head:
+                bad.append(f"{name}: {line[:50]!r}: the row has {cells(line)} cells, the head {head}")
+        else:
+            head = None
+        if re.match(r"\s*(- |\d+\. )", line):
+            in_list = True
+        elif line.strip() and not line.startswith(" "):
+            in_list = False
+        if re.match(r"    |\t", line) and not in_list:
+            bad.append(f"{name}: {line.strip()[:50]!r}: code stands between ``` lines, not behind 4 spaces")
+    heads = [(i, len(m[1]), m[2]) for i, m in ((i, re.match(r"(#+) (.+)", line)) for i, line in enumerate(plain)) if m]
+    for k, (i, level, title) in enumerate(heads):
+        after = heads[k + 1] if k + 1 < len(heads) else (len(plain), 0, "")
+        if level > 1 and after[1] <= level and not "".join(plain[i + 1:after[0]]).strip():
+            bad.append(f"{name}: nothing stands below the heading {title!r}")
+    names = [anchor(title) for _, level, title in heads if level > 1]
+    bad += [f"{name}: the heading {n!r} is there more than once" for n in sorted({n for n in names if names.count(n) > 1})]
+
+
+def says(value, text):
+    """Whether a default of Settings.json is what the text names."""
+    if isinstance(value, bool):
+        return text.lower() == ("on" if value else "off")
+    if isinstance(value, (int, float)):
+        try:
+            return float(text.replace(",", "")) == value
+        except ValueError:
+            return False
+    return text in ((value, f"`{value}`") if value else ("empty", "none", "off")) if isinstance(value, str) else True
+
+
+def default_of(key):
+    if key.startswith("notifications.show."):
+        return True
+    value = json.loads(read(ROOT, "tests", "fixtures", "contracts", "Settings.json"))
+    for part in key.split("."):
+        value = value[part]
+    return value
+
+
+def check_defaults(p, keys, bad):
+    for key in p["keys"]:
+        label = keys.get(key)
+        item = label and re.search(rf"^- \*\*{re.escape(label)}\*\*.*$", p["body"], re.M)
+        if not item or re.match(r"- \*\*[^*]+\*\* and \*\*", item[0]):
+            continue
+        value = default_of(key)
+        if isinstance(value, bool):
+            named = re.findall(r"\b(on|off) by default", item[0])
+        elif isinstance(value, (int, float)):
+            named = re.findall(r"[Dd]efault is (\d[\d.,]*\d|\d)", item[0]) + re.findall(r"(?<![\d.,])(\d[\d.,]*\d|\d)(?: [A-Za-z]+){0,3} by default", item[0])
+        else:
+            continue
+        for text in named:
+            if not says(value, text):
+                bad.append(f"{p['id']}.md: **{label}**: the text names the default {text}, the app has {json.dumps(value)}")
+
+
+def check_groups(shown, bad):
+    arms = block(read(UI, "views", "help.rs"), "match page.id {", "\n    }\n")
+    glyphs = {name: icon for ids, icon in re.findall(r'^\s+("[^=]+") => (\w+),$', arms, re.M) for name in re.findall(r'"([^"]+)"', ids)}
+    used = {}
+    for p in shown:
+        icon = glyphs.pop(p["id"], None)
+        if not icon:
+            bad.append(f"{p['id']}.md: no icon: add the page to page_glyph in br-ui/src/views/help.rs")
+        elif (p["group"], icon) in used:
+            bad.append(f"{p['id']}.md: has the icon {icon} of {used[p['group'], icon]}.md in the same group: choose another in page_glyph")
+        used[p["group"], icon] = p["id"]
+    bad += [f"page_glyph in br-ui/src/views/help.rs names {name!r}, which is no page" for name in glyphs]
+    names = {f: json.loads(read(UI, "..", "locales", f)) for f in os.listdir(os.path.join(UI, "..", "locales")) if f.endswith(".json")}
+    order = [p["group"] for p in shown]
+    for group in dict.fromkeys(order):
+        missing = [f.removesuffix(".json") for f in sorted(names) if group not in names[f]]
+        if missing:
+            bad.append(f"the group {group!r} is not in br-ui/locales: {', '.join(missing)}: run python Scripts/i18n_catalog.py extract, then delta and merge")
+        at = [i for i, g in enumerate(order) if g == group]
+        if at[-1] - at[0] >= len(at):
+            bad.append(f"the pages of the group {group!r} do not stand together: change 'order:'")
+
+
+def check_markdown(p, bad):
+    check_structure(p["id"] + ".md", p["body"], bad)
+    prose = re.sub(r"`[^`\n]*`", "`x`", p["prose"])
+    for rule, why in NOT_ALLOWED:
+        for m in re.finditer(rule, prose, re.M):
+            bad.append(f"{p['id']}.md: {m[0].strip()!r}: {why} (docs/wiki-writing.md)")
+
+
+def check_ascii(shown, bad):
+    parts = re.split(r"^@@ (\S+)\n", ascii_text(), flags=re.M)
+    texts = dict(zip(parts[1::2], parts[2::2]))
+    titles = {p["id"]: p["title"] for p in shown}
+    for p in shown:
+        text = texts.get(p["id"])
+        if text is None:
+            bad.append(f"{p['id']}.md: the command line has no such page")
+            continue
+        source = "".join([p["title"], p["summary"], p["body"], *(titles.get(r, "") for r in p["related"])])
+        if not text.isascii() or text.count("?") > source.count("?"):
+            odd = sorted({c for c in source if not c.isascii()})
+            bad.append(f"{p['id']}.md: a character has no ASCII form, one of {' '.join(odd)}: use another or add it to FOLDS in br-wiki/src/ascii.rs")
+        for line in text.split("\n"):
+            left = re.search(r"\*\*|`|\]\(|^#+ |^\|", line)
+            if left and not line.startswith("    "):
+                bad.append(f"{p['id']}.md: Markdown is left on the command line: {line.strip()!r}")
+
+
+def full_hash(p):
+    text = "\n".join([p.get("title", ""), p.get("summary", ""), ",".join(p["keys"]), p["body"]])
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+def ai_text(page):
+    """Header lines and text of the short version, or None."""
+    path = os.path.join(AI, page + ".md")
+    m = re.match(r"---\n(.*?)\n---\n(.*)", read(path), re.S) if os.path.exists(path) else None
+    if not m:
+        return None
+    head = {k.strip(): v.strip() for k, _, v in (line.partition(":") for line in m[1].split("\n"))}
+    return head, read(AI, head["source"]) if head.get("source") else m[2]
+
+
+def check_ai(shown, keys, bad):
+    ids = {p["id"] for p in shown}
+    parts = {k.split(".")[0] for k in keys}
+    bad += [f"ai/{f}: there is no page {f}: remove or rename it" for f in sorted(os.listdir(AI)) if f.removesuffix(".md") not in ids]
+    for p in shown:
+        name = f"ai/{p['id']}.md"
+        found = ai_text(p["id"])
+        if not found:
+            bad.append(f"{name}: missing, or no header: write the short version of the page (docs/wiki-writing.md, step 3)")
+            continue
+        head, text = found
+        if head.get("full") != full_hash(p):
+            bad.append(f"{name}: {p['id']}.md changed since this text was written: change it to match, then run python Scripts/wiki.py stamp {p['id']}")
+        if not 0 < len(head.get("about", "")) <= 60:
+            bad.append(f"{name}: 'about:' needs a few words, 60 characters at most")
+        prose = re.sub(r"^```.*?^```", "", text, flags=re.S | re.M)
+        for h in re.findall(r"^#{2,3} (.+)$", prose, re.M):
+            if h not in p["anchors"]:
+                bad.append(f"{name}: the full page has no heading {h!r}: use the same headings")
+        check_structure(name, text, bad)
+        for key in p["keys"]:
+            line = re.search(rf"^.*?`{re.escape(key)}`(.*)$", prose, re.M)
+            own = line and re.split(r"`(?:" + "|".join(map(re.escape, p["keys"])) + ")`", line[1])[0]
+            own = own and re.sub(r'^ "[^"]*"', "", own)
+            value = default_of(key)
+            if not line:
+                bad.append(f"{name}: does not name the setting `{key}`")
+            elif not re.search(r"\bdefault\b", own, re.I):
+                bad.append(f"{name}: the line of `{key}` does not give its default, {json.dumps(value, ensure_ascii=False)[:60]}")
+            elif isinstance(value, (bool, int, float, str)):
+                named = re.search(r"\bdefault (`[^`]*`|[\d.,]*\d|[\w+]+)", own, re.I) or re.search(r"(`[^`]*`|\d[\d.]*)(?: = [\w ]+)? \(default", own)
+                if not named or not says(value, named[1]):
+                    bad.append(f"{name}: `{key}`: write 'default {json.dumps(value) if not isinstance(value, bool) else 'on' if value else 'off'}', the text has {named[0] if named else 'none'!r}")
+        for key in re.findall(r"`([a-z]\w*(?:\.\w+)+)`", prose):
+            if key.split(".")[0] in parts and key not in keys:
+                bad.append(f"{name}: the app has no setting {key!r}")
+
+
+def stamp(pages, names):
+    known = {p["id"]: p for p in pages}
+    for name in names:
+        if name not in known or not ai_text(name):
+            sys.exit(f"no page {name}, or no docs/wiki/ai/{name}.md with a header")
+        path = os.path.join(AI, name + ".md")
+        text, found = re.subn(r"^full:.*$", f"full: {full_hash(known[name])}", read(path), count=1, flags=re.M)
+        if not found:
+            sys.exit(f"ai/{name}.md: no line 'full:' in the header")
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        print(f"ai/{name}.md stamped")
 
 
 def check(pages, bad):
@@ -150,9 +376,15 @@ def check(pages, bad):
                 bad.append(f"{p['id']}.md: the link {link} leads to no page")
             elif to is not p and to["id"] not in p["related"]:
                 bad.append(f"{p['id']}.md: add {to['id']} to 'related:': links in the text need the mouse, 'See also' works with the keyboard")
-            if to and part and part not in map(anchor, to["headings"]):
+            if to and part and part not in map(anchor, to["anchors"]):
                 bad.append(f"{p['id']}.md: the link {link} leads to no heading")
         bad += [f"{p['id']}.md: related page {r!r} does not exist" for r in p["related"] if r not in {q["id"] for q in pages}]
+    check_groups(shown, bad)
+    for p in shown:
+        check_markdown(p, bad)
+        check_defaults(p, keys, bad)
+    check_ascii(shown, bad)
+    check_ai(shown, keys, bad)
     path = os.path.join(WIKI, "README.md")
     if not os.path.exists(path) or read(path) != readme(pages):
         bad.append("docs/wiki/README.md is not current: run python Scripts/wiki.py write")
@@ -177,6 +409,10 @@ if __name__ == "__main__":
     elif cmd == "write":
         with open(os.path.join(WIKI, "README.md"), "w", encoding="utf-8", newline="\n") as f:
             f.write(readme(found))
+    elif cmd == "text" and len(sys.argv) == 3:
+        sys.stdout.write(ascii_text(sys.argv[2]))
+    elif cmd == "stamp" and len(sys.argv) > 2:
+        stamp(found, sys.argv[2:])
     elif cmd == "index":
         text = json.dumps(index(found), ensure_ascii=False, indent=1)
         if len(sys.argv) > 2:
@@ -185,4 +421,4 @@ if __name__ == "__main__":
         else:
             print(text)
     else:
-        sys.exit("check | write | index [OUT]")
+        sys.exit("check | write | text PAGE | stamp PAGE.. | index [OUT]")

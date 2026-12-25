@@ -1021,7 +1021,7 @@ impl FluentInfoBar {
     }
 }
 
-fn measure_text_px(text: &SharedString, weight: FontWeight, window: &Window) -> f32 {
+pub(crate) fn measure_text_px(text: &SharedString, weight: FontWeight, window: &Window) -> f32 {
     if text.is_empty() {
         return 0.0;
     }

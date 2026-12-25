@@ -1,0 +1,14 @@
+[package]
+name = "br-wiki"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license = "AGPL-3.0-only"
+
+[dependencies]
+
+[dev-dependencies]
+br-testwhy = { path = "../br-testwhy" }
+
+[lints]
+workspace = true

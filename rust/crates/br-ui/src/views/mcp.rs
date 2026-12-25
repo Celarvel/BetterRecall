@@ -1522,12 +1522,12 @@ mod tests {
 
     #[test]
     fn tools_summary_counts_defaults_and_captions_name_the_rule() {
-        let _why = br_testwhy::why!("documented: MCP page counts 9 default-on of 26 tools (v061 gate_* tools, 0.7.0 s17 gate_run/gate_emit/gate_status/gate_history default off) and displays each tool's approval tier rule (None/Ask/AskImages/AskEveryCall) (agents.md 3.8, 3.12)");
+        let _why = br_testwhy::why!("documented: MCP page counts 10 default-on of 27 tools (v061 gate_* tools, 0.8.0 wiki default on, 0.7.0 s17 gate_run/gate_emit/gate_status/gate_history default off) and displays each tool's approval tier rule (None/Ask/AskImages/AskEveryCall) (agents.md 3.8, 3.12)");
         let mut m = crate::mock::McpSettings::default();
-        assert_eq!("Choose which tools AI clients can use. 9 of 26 on.", tools_summary(&m));
+        assert_eq!("Choose which tools AI clients can use. 10 of 27 on.", tools_summary(&m));
         m.tools.insert("get_images".into(), true);
         m.tools.insert("lock".into(), false);
-        assert_eq!("Choose which tools AI clients can use. 9 of 26 on.", tools_summary(&m));
+        assert_eq!("Choose which tools AI clients can use. 10 of 27 on.", tools_summary(&m));
         let cap = |n| tool_caption(br_contracts::mcp_tools::mcp_tool(n).unwrap());
         assert_eq!("search_history: asks once", cap("search_history"));
         assert_eq!("save_replay: asks until you choose Always allow", cap("save_replay"));

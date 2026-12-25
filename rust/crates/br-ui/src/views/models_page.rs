@@ -231,12 +231,36 @@ impl OcrPickQueue {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LevelDownload {
+    None,
+    Running,
+    Dropped,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum LevelResult {
+    Finished,
+    Failed(InfoBarSeverity, String),
+}
+
+fn is_level_target(target: &str) -> bool {
+    br_contracts::nsfw::level_after_download(target).1.is_some()
+}
+
+fn outdated_level_target(target: &str, now: Option<&str>) -> bool {
+    br_contracts::nsfw::level_after_download(target).1.is_some_and(|a| Some(a.level) != now)
+}
+
 pub struct ModelsView {
     agent: Arc<dyn AgentApi>,
     list: ModelsList,
     busy: bool,
     downloading: bool,
     queued_downloads: Vec<String>,
+    level_download: LevelDownload,
+    level_target: String,
+    level_result: Option<LevelResult>,
     failed_download: Option<(InfoBarSeverity, String)>,
     polling: bool,
     drawn: bool,
@@ -357,6 +381,9 @@ impl ModelsView {
             busy: false,
             downloading: false,
             queued_downloads: Vec::new(),
+            level_download: LevelDownload::None,
+            level_target: String::new(),
+            level_result: None,
             failed_download: None,
             polling: false,
             drawn: true,
@@ -1275,6 +1302,20 @@ impl ModelsView {
         self.on_open_setting = Some(f);
     }
 
+    pub(crate) fn drop_level_downloads(&mut self, now: Option<&str>) {
+        self.queued_downloads.retain(|t| !outdated_level_target(t, now));
+        if self.level_download == LevelDownload::Running && outdated_level_target(&self.level_target, now) {
+            self.level_download = LevelDownload::Dropped;
+            if let Some(cancel) = &self.download_cancel {
+                cancel.cancel();
+            }
+        }
+    }
+
+    pub(crate) fn take_level_result(&mut self) -> Option<LevelResult> {
+        self.level_result.take()
+    }
+
     pub(crate) fn execute_download(&mut self, target: &str, cx: &mut Context<Self>) {
         self.confirm_dialog = None;
         self.result_banner = None;
@@ -2007,6 +2048,8 @@ impl ModelsView {
         let ct = source.token();
         self.download_cancel = Some(source);
         self.downloading = true;
+        self.level_download = if is_level_target(&target) { LevelDownload::Running } else { LevelDownload::None };
+        self.level_target.clone_from(&target);
         self.progress = None;
         self.bytes_per_second = 0.0;
         cx.notify();
@@ -2062,8 +2105,18 @@ impl ModelsView {
                         ),
                     }
                 };
+                let level = std::mem::replace(&mut this.level_download, LevelDownload::None);
+                let dropped = level == LevelDownload::Dropped;
+                if level == LevelDownload::Running {
+                    this.level_result = Some(if !cancelled && result.0 == InfoBarSeverity::Success {
+                        LevelResult::Finished
+                    } else {
+                        LevelResult::Failed(result.0, result.1.clone())
+                    });
+                }
+                let cancelled = cancelled && !dropped;
                 let result = with_earlier_failure(this.failed_download.take(), result);
-                this.result_banner = Some(result.clone());
+                this.result_banner = (!dropped).then(|| result.clone());
                 if let Ok(list) = res {
                     this.show_list(list);
                 } else {
@@ -2399,6 +2452,17 @@ mod download_queue_tests {
     use super::{InfoBarSeverity, next_queued, retry_while_busy, with_earlier_failure};
     use crate::mock::AgentError;
     use std::time::Duration;
+
+    #[test]
+    fn a_reached_level_does_not_drop_its_own_download() {
+        let _why = br_testwhy::why!("U6 review N3: the settings refresh after a finished level download counted as a new choice, so Settings kept saying the model is downloading");
+        let target = br_contracts::nsfw::download_then_level("balanced", "fast");
+        assert!(!super::outdated_level_target(&target, Some("balanced")));
+        assert!(super::outdated_level_target(&target, Some("off")));
+        assert!(super::outdated_level_target(&target, None));
+        assert!(!super::outdated_level_target("ocr", None));
+        assert!(!super::is_level_target("nsfw-filter@balanced"));
+    }
 
     #[test]
     fn cancel_drops_the_queued_downloads_d37_a() {
