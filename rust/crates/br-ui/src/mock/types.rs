@@ -597,6 +597,7 @@ pub struct AgentStatus {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AgentExits {
     pub gate_programs: bool,
+    pub gate_program_ran: bool,
     pub network_folder: Option<&'static str>,
 }
 

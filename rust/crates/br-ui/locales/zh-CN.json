@@ -1349,6 +1349,7 @@
  "OS Integrity check": "OS 完整性检查",
  "OS Integrity found a sign of a backdoor on this PC. Open OS Integrity to see what was found and what you can do, or ignore it if you made this change yourself.": "OS 完整性在此电脑上发现了后门迹象。请打开“OS 完整性”查看详情和处理方法，如果是你自己的修改可选择忽略。",
  "Off": "关",
+ "Off until BetterRecall restarts: a Recall Gate rule started a program or script that may still be running": "关闭，直到 BetterRecall 重新启动：某条 Recall Gate 规则启动的程序或脚本可能仍在运行",
  "Off while Developer Mode is on (saved: On)": "开发者模式开启时关闭（已保存：开）",
  "Off: AI assistants (MCP) are allowed": "关闭：已允许 AI 助手 (MCP)",
  "Off: Allow scripts (IPC) is off, so other programs cannot reach BetterRecall.": "关闭：“允许脚本 (IPC)”已关闭，因此其他程序无法连接 BetterRecall。",

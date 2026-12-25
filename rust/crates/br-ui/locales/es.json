@@ -1349,6 +1349,7 @@
  "OS Integrity check": "Revisión Integridad SO",
  "OS Integrity found a sign of a backdoor on this PC. Open OS Integrity to see what was found and what you can do, or ignore it if you made this change yourself.": "Integridad del SO halló un indicio de puerta trasera en este PC. Abre Integridad del SO para ver qué se encontró y qué hacer, o ignóralo si fue tu propio cambio.",
  "Off": "Desactivado",
+ "Off until BetterRecall restarts: a Recall Gate rule started a program or script that may still be running": "Desactivada hasta que se reinicie BetterRecall: una regla de Recall Gate inició un programa o script que quizá siga en ejecución",
  "Off while Developer Mode is on (saved: On)": "Desactivado mientras el modo de desarrollador está activado (guardado: activado)",
  "Off: AI assistants (MCP) are allowed": "Desactivada: se permiten asistentes de IA (MCP)",
  "Off: Allow scripts (IPC) is off, so other programs cannot reach BetterRecall.": "Desactivado: Permitir scripts (IPC) está desactivado, así que otros programas no pueden llegar a BetterRecall.",

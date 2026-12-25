@@ -567,11 +567,7 @@ impl RuleSet {
     }
 
     pub fn runs_programs(&self) -> bool {
-        self.runs_programs_with(&HashSet::new())
-    }
-
-    pub fn runs_programs_with(&self, run_by_hand: &HashSet<String>) -> bool {
-        self.rules.iter().any(|r| (r.enabled || run_by_hand.contains(&r.name)) && steps_run_programs(&r.steps))
+        self.rules.iter().any(|r| r.enabled && steps_run_programs(&r.steps))
     }
 
     pub fn powerful_summary(&self, names: &[String]) -> Vec<String> {

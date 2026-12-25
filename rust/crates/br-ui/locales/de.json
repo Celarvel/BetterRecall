@@ -1349,6 +1349,7 @@
  "OS Integrity check": "OS-Integritätsprüfung",
  "OS Integrity found a sign of a backdoor on this PC. Open OS Integrity to see what was found and what you can do, or ignore it if you made this change yourself.": "OS-Integrität hat auf diesem PC Hinweise auf eine Backdoor gefunden. Öffnen Sie OS-Integrität für Details und Maßnahmen oder ignorieren Sie eigene Änderungen.",
  "Off": "Aus",
+ "Off until BetterRecall restarts: a Recall Gate rule started a program or script that may still be running": "Aus bis zum Neustart von BetterRecall: Eine Recall-Gate-Regel hat ein Programm oder Skript gestartet, das vielleicht noch läuft",
  "Off while Developer Mode is on (saved: On)": "Aus, solange der Entwicklermodus aktiv ist (gespeichert: Ein)",
  "Off: AI assistants (MCP) are allowed": "Aus: KI-Assistenten (MCP) sind zugelassen",
  "Off: Allow scripts (IPC) is off, so other programs cannot reach BetterRecall.": "Aus: Skripte erlauben (IPC) ist aus, daher können andere Programme BetterRecall nicht erreichen.",

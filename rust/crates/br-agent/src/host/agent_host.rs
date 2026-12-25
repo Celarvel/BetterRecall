@@ -7323,6 +7323,7 @@ impl AgentControl for AgentHost {
             bypass: Some(self.core.settings().bypass().active()).filter(|b| !b.is_empty()),
             bypass_programs: Some(self.core.settings().bypass().programs()).filter(|b| !b.is_empty()),
             gate_programs: self.gate_rt().is_some_and(|g| g.runs_programs()),
+            gate_program_ran: self.gate_rt().is_some_and(|g| g.program_ran()),
             network_folder: network_folder_key(&s).map(str::to_string),
         }
     }

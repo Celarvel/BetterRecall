@@ -936,13 +936,33 @@ fn an_mcp_change_with_pause_steps_needs_the_user() {
 }
 
 #[test]
-fn a_rule_that_is_off_counts_for_the_guarantee_once_it_ran() {
-    let _why = br_testwhy::why!("r5 3 (0.8.0): the no-network guarantee stayed on when the user ran a rule by hand that is off and starts a program; a run counts, a dry run does not");
-    let rig = Rig::new("[[rule]]\nname = \"off\"\nenabled = false\ntrigger = { manual = true }\nstep = [{ pipe = { name = \"\\\\\\\\.\\\\pipe\\\\br-r5-nobody\", send = \"x\" } }]\n");
-    let run = |dry| rig.rt.call(GateCall::Run { rule: "off".to_string(), dry, source: GateSource::Ui, payload: None, caller: None }, true);
-    assert!(!rig.rt.runs_programs());
-    run(true).unwrap();
-    assert!(!rig.rt.runs_programs(), "a dry run starts nothing");
-    run(false).unwrap();
-    assert!(rig.rt.runs_programs());
+fn a_started_program_counts_until_the_agent_ends() {
+    let _why = br_testwhy::why!("r5 3 and M1 (0.8.0): the no-network guarantee came back while a program that a rule started could still run, after the rule was off, renamed, deleted or edited, or Recall Gate was off; a real start counts until the agent ends, a dry run does not");
+    let rule = |name: &str, enabled: bool, trigger: &str| format!("[[rule]]\nname = \"{name}\"\nenabled = {enabled}\ntrigger = {trigger}\nstep = [{{ pipe = {{ name = \"\\\\\\\\.\\\\pipe\\\\br-r5-nobody\", send = \"x\" }} }}]\n");
+    let manual = "{ manual = true }";
+    for case in ["off", "turned off", "renamed", "deleted", "edited", "gate off", "by a trigger"] {
+        let trigger = if case == "by a trigger" { "{ idle = true }" } else { manual };
+        let rig = Rig::new(&rule("a", case != "off", trigger));
+        let run = |dry| rig.rt.call(GateCall::Run { rule: "a".to_string(), dry, source: GateSource::Ui, payload: None, caller: None }, true).unwrap();
+        let state = || (rig.rt.runs_programs(), rig.rt.program_ran());
+        run(true);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!((case != "off", false), state(), "{case}: a dry run starts nothing");
+        if case == "by a trigger" { rig.rt.event(GateEvent::Idle) } else { run(false); }
+        let t = std::time::Instant::now();
+        while !rig.rt.program_ran() {
+            assert!(t.elapsed() < Duration::from_secs(20), "{case}: a real start counts");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let set = |toml: String| { rig.rt.call(GateCall::Set { toml: format!("version = 1\n{toml}"), base: None, presence_ok: true }, true).unwrap(); };
+        match case {
+            "turned off" => set(rule("a", false, manual)),
+            "renamed" => set(rule("b", false, manual)),
+            "deleted" => { rig.rt.call(GateCall::DeleteRule { rule: "a".to_string(), presence_ok: true, dry: false }, true).unwrap(); }
+            "edited" => set("[[rule]]\nname = \"a\"\ntrigger = { manual = true }\nstep = [{ notify = { text = \"x\" } }]\n".to_string()),
+            "gate off" => rig.rt.set_enabled(false),
+            _ => {}
+        }
+        assert_eq!((case == "by a trigger", true), state(), "{case}");
+    }
 }

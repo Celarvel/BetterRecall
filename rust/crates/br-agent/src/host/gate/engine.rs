@@ -107,6 +107,7 @@ pub trait GateHost: Send + Sync + 'static {
     }
     fn shot_audit(&self, _rule: &str, _dest: &ShotDest, _bytes: usize, _outcome: &str) {}
     fn public_event(&self, _line: &str) {}
+    fn program_starts(&self) {}
     fn wall_ms(&self) -> i64 {
         now_ms()
     }
@@ -967,17 +968,20 @@ fn deliver_shot(
             Some(reason) => Err(format!("blocked by Recall Gate protection: it {reason}")),
             None => super::actions::run_write_bytes(&path, &image.bytes, false, &live_cfg, super::shots::MAX_SHOT_BYTES),
         },
-        ShotOut::Pipe { name, read, server, timeout_ms } => super::pipe_action::run_pipe_bytes(
-            &name,
-            &image.bytes,
-            super::shots::MAX_SHOT_BYTES,
-            read,
-            server.as_ref(),
-            timeout_ms,
-            Some(image.epoch),
-            cancel,
-            shutdown,
-        ),
+        ShotOut::Pipe { name, read, server, timeout_ms } => {
+            host.program_starts();
+            super::pipe_action::run_pipe_bytes(
+                &name,
+                &image.bytes,
+                super::shots::MAX_SHOT_BYTES,
+                read,
+                server.as_ref(),
+                timeout_ms,
+                Some(image.epoch),
+                cancel,
+                shutdown,
+            )
+        }
         ShotOut::Reply { run_id, replies, .. } => {
             if n > super::shots::MAX_REPLY_BYTES {
                 Err("reply image is larger than 8 MB; set a smaller max_px or use jpg".to_string())
@@ -1088,15 +1092,18 @@ fn action_worker(
                 };
                 match hit {
                     Some(reason) => protect_blocked(&*host, &job.rule_name, reason),
-                    None => run_powershell(
-                        file.as_deref(),
-                        command.as_deref(),
-                        &args,
-                        timeout_ms,
-                        &job.cfg,
-                        &combined_cancel,
-                        &shutdown,
-                    ),
+                    None => {
+                        host.program_starts();
+                        run_powershell(
+                            file.as_deref(),
+                            command.as_deref(),
+                            &args,
+                            timeout_ms,
+                            &job.cfg,
+                            &combined_cancel,
+                            &shutdown,
+                        )
+                    }
                 }
             }
             ActionJobKind::Program {
@@ -1111,15 +1118,18 @@ fn action_worker(
                 .flatten()
             {
                 Some(reason) => protect_blocked(&*host, &job.rule_name, reason),
-                None => run_program_outbound(
-                    &path,
-                    &args,
-                    &io,
-                    timeout_ms,
-                    job.cfg.protect_system,
-                    &combined_cancel,
-                    &shutdown,
-                ),
+                None => {
+                    host.program_starts();
+                    run_program_outbound(
+                        &path,
+                        &args,
+                        &io,
+                        timeout_ms,
+                        job.cfg.protect_system,
+                        &combined_cancel,
+                        &shutdown,
+                    )
+                }
             },
             ActionJobKind::WriteFile { path, text, append } => match job
                 .cfg
@@ -1210,15 +1220,18 @@ fn action_worker(
                 read,
                 server,
                 timeout_ms,
-            } => super::pipe_action::run_pipe(
-                &name,
-                &send,
-                read,
-                server.as_ref(),
-                timeout_ms,
-                &combined_cancel,
-                &shutdown,
-            ),
+            } => {
+                host.program_starts();
+                super::pipe_action::run_pipe(
+                    &name,
+                    &send,
+                    read,
+                    server.as_ref(),
+                    timeout_ms,
+                    &combined_cancel,
+                    &shutdown,
+                )
+            }
         }))
         .unwrap_or_else(|_| Err("action panicked".to_string()));
 

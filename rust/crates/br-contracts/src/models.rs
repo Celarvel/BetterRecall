@@ -540,6 +540,8 @@ pub struct AgentStatus {
     pub excluded_visible: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub gate_programs: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub gate_program_ran: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_folder: Option<String>,
 }
