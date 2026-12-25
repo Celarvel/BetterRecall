@@ -2496,7 +2496,7 @@ impl Render for MainShell {
                             }),
                         );
                     }
-                    if w.code.starts_with("ocr-missing") {
+                    if w.code.starts_with("ocr-missing") || w.code == br_contracts::FILTER_MODEL_MISSING {
                         bar = bar.action(
                             tr("Open Models"),
                             cx.listener(|this, _, window, cx| {
@@ -3302,7 +3302,7 @@ pub fn is_informational_warning(code: &str) -> bool {
 }
 
 pub fn is_diagnostics_only_warning(code: &str) -> bool {
-    code == "capture-wgc"
+    matches!(code, "capture-wgc" | br_contracts::SEARCH_MODEL_MISSING)
 }
 
 fn border_switch(code: &str) -> Option<&'static str> {
@@ -3594,6 +3594,12 @@ pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
                 ),
                 true,
                 true,
+            ),
+            br_contracts::FILTER_MODEL_MISSING => (
+                tr("The picture filter model is not installed").to_string(),
+                tr("\"Filter explicit images\" is on, so new screens do not show in Timeline and Search until its model is installed. Download it in Settings > Inference & Performance > Models.").to_string(),
+                false,
+                false,
             ),
             "ner-unavailable" => (
                 tr("Names and addresses are saved readable").to_string(),
@@ -3937,6 +3943,16 @@ mod warning_banner_tests {
         }
         assert!(!in_settings(Page::Home));
         assert!(!in_settings(Page::Mcp));
+    }
+
+    #[test]
+    fn a_missing_index_model_never_shows_a_bare_code() {
+        let _why = br_testwhy::why!("0.8.0 r5 review 1: the main window showed 'Warning code: search-model-missing' beside the bar that Home already has, and a missing picture filter model was called a search model; the first has no banner here, the second its own text");
+        let shown = |c: &str| warning_banners(&[c.to_string()], 26100);
+        assert!(shown(br_contracts::SEARCH_MODEL_MISSING).is_empty());
+        let b = shown(br_contracts::FILTER_MODEL_MISSING);
+        assert_eq!("The picture filter model is not installed", b[0].title);
+        assert!(!b[0].message.contains("Warning code"));
     }
 
     #[test]

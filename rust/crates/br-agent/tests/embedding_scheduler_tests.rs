@@ -488,6 +488,47 @@ fn lite_check_model_missing_keeps_job() {
 }
 
 #[test]
+fn a_missing_picture_filter_is_not_called_a_search_model() {
+    let _why = br_testwhy::why!("0.8.0 r5 review 1: indexing that waits for the picture filter model was reported as a missing search model; the reason names the filter");
+    let store = FakeStore::new();
+    let mut settings = Settings::default();
+    settings.inference.edition = "lite".to_string();
+    let settings = br_contracts::edition::effective_settings(&settings, 26100);
+    let mut cap = new_screen_capture(vec![1, 2, 3]);
+    cap.text = Some("invoice 42".to_string());
+    let cap = store.add_screen(cap);
+    let launcher = FakeWorker::new();
+    launcher.set_handler(|req, _| {
+        if req.op == "nsfw_check" {
+            return Some((resp_err(req.id, &format!("Model not installed: {}.", br_contracts::nsfw::FILTER_COMPONENT)), Vec::new()));
+        }
+        None
+    });
+    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from("x"), || 120);
+    let st_cb = store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(move || settings.clone()),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(|| gov_in(5.0, Some(0.0), false, UserNotificationState::AcceptsNotifications, 0)),
+        Arc::new(|| false),
+        None,
+    );
+    let wait = sched.step(&CancelToken::none());
+    assert_eq!(Duration::from_secs(600), wait);
+    assert_eq!(br_contracts::FILTER_MODEL_MISSING, sched.last_decision());
+    let g = store.inner.lock().unwrap();
+    assert!(g.dropped.is_empty());
+    assert!(g.failed.is_empty());
+    assert!(!g.vectors.contains_key(&cap));
+    assert!(g.screens.contains_key(&cap), "fail closed: capture stays pending");
+    assert_eq!(0, launcher.seen_count("embed_text", None));
+    drop(g);
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
 fn embedding_space_is_ensured_on_a_new_store_after_purge_all() {
     let _why = br_testwhy::why!("77a1eb7: after purge_all opens a new store, EmbeddingScheduler must re-apply ensure_embedding_space on the replacement store instead of assuming prior state (agents.md 5)");
     let first = FakeStore::new();
