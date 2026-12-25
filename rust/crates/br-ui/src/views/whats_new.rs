@@ -7,31 +7,44 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, FocusHandle, Global, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
-    WindowBounds, WindowHandle, WindowsWindowBackground, Window, div, px, size,
+    AnyElement, App, AppContext as _, Bounds, Context, Div, FocusHandle, FontWeight, Global, HighlightStyle, Image, ImageFormat, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, StyledText,
+    WindowBounds, WindowHandle, WindowsWindowBackground, Window, div, img, px, size,
 };
 use gpui_component::{Root, TitleBar, h_flex, v_flex};
 
-use crate::fluent::controls::{FluentButton, dialog_error, keyboard_target, list_step};
+use crate::args::Page;
+use crate::fluent::controls::{FluentButton, FluentHyperlinkButton, dialog_error, keyboard_target, list_step};
+use crate::fluent::icons::{SETTINGS, glyph_icon};
 use crate::fluent::title_bar::FluentTitleBar;
 use crate::fluent::tokens::FluentTheme;
-use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
+use crate::fluent::typography::{body, caption, subtitle, title};
 use crate::i18n::{self, tr, trf, trn};
 use crate::mock::AgentApi;
+use crate::views::launcher::ShowMainCallback;
 use crate::views::onboarding::parse_version;
-use crate::views::release_notes::{Release, releases};
+use crate::views::release_notes::{NewsText, Release, releases};
 use crate::{motion, platform, theme};
 
 pub const FULL_CHANGELOG_URL: &str = "https://celarvel.com/BetterRecall/Changelogs";
 pub const SEEN_KEY: &str = "ui.whatsNewSeen";
 const TWO_PANES_FROM: f32 = 720.0;
+const LIST_W: f32 = 200.0;
+const COLUMN_MAX_W: f32 = 1000.0;
+const COLUMN_MARGIN: f32 = 24.0;
+const BANNER_RATIO: f32 = 0.186;
+const BANNER_MIN_H: f32 = 120.0;
 const PER_GROUP: usize = 6;
 
 #[derive(Default)]
 struct OpenGlobal(Option<WindowHandle<Root>>);
 
 impl Global for OpenGlobal {}
+
+pub struct ShowMain(pub ShowMainCallback);
+
+impl Global for ShowMain {}
 
 pub fn due(seen: &str, onboarded: &str, current: &str) -> bool {
     let Some(now) = parse_version(current) else {
@@ -94,6 +107,7 @@ pub fn apply_capturable(capturable: bool, cx: &mut App) {
 
 struct WhatsNewView {
     releases: Vec<Release>,
+    banners: Vec<Option<Arc<Image>>>,
     selected: usize,
     no_shell: bool,
     error: Option<String>,
@@ -103,8 +117,13 @@ struct WhatsNewView {
 
 impl WhatsNewView {
     fn new(agent: Arc<dyn AgentApi>, cx: &mut Context<Self>) -> Self {
+        let releases = releases(agent.ui_exe_dir().as_deref(), env!("CARGO_PKG_VERSION"));
         Self {
-            releases: releases(agent.ui_exe_dir().as_deref(), env!("CARGO_PKG_VERSION")),
+            banners: releases
+                .iter()
+                .map(|r| r.banner.map(|png| Arc::new(Image::from_bytes(ImageFormat::Png, png.to_vec()))))
+                .collect(),
+            releases,
             selected: 0,
             no_shell: !agent.is_live(),
             error: None,
@@ -145,8 +164,25 @@ impl WhatsNewView {
                 .cursor_pointer()
                 .when(on, |d| d.bg(t.subtle_fill_secondary))
                 .hover(move |s| s.bg(hover))
-                .when_some(r.date, |d, date| d.child(caption(i18n::month_year(date)).text_color(t.text_secondary)))
-                .child(if on { body_strong(r.version.to_string()) } else { body(r.version.to_string()) }.text_color(t.text_primary))
+                .relative()
+                .when(on, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px(10.0))
+                            .w(px(3.0))
+                            .h(px(16.0))
+                            .rounded(px(2.0))
+                            .bg(t.accent_fill_default),
+                    )
+                })
+                .child(
+                    body(r.date.map_or_else(|| r.version.clone(), i18n::month_year)).text_color(t.text_primary),
+                )
+                .when(r.date.is_some(), |d| {
+                    d.child(caption(r.version.clone()).text_color(t.text_secondary))
+                })
                 .on_click(cx.listener(move |this, _, _, cx| this.select(i, cx)))
         });
         let list = keyboard_target(
@@ -171,73 +207,162 @@ impl WhatsNewView {
         }))
         .children(items);
         if two_panes {
-            list.flex_col().w(px(220.0)).flex_shrink_0().h_full().overflow_y_scroll().into_any_element()
+            list.flex_col().w_full().flex_1().min_h_0().overflow_y_scroll().into_any_element()
         } else {
             list.w_full().flex_shrink_0().overflow_x_scroll().into_any_element()
         }
     }
 
-    fn release_page(&self, r: &Release, t: &FluentTheme) -> AnyElement {
-        let banner = v_flex()
+    fn settings_button(&self, t: &FluentTheme) -> AnyElement {
+        FluentButton::new("whats-new-settings")
+            .subtle()
+            .accessible_name(tr("Settings"))
+            .content(
+                h_flex()
+                    .gap(px(12.0))
+                    .items_center()
+                    .text_color(t.text_primary)
+                    .child(glyph_icon(SETTINGS, 16.0))
+                    .child(body(tr("Settings"))),
+            )
+            .on_click(|_, window, cx| {
+                if let Some(show) = cx.try_global::<ShowMain>().map(|g| g.0.clone()) {
+                    show(Page::Settings, None, window, cx);
+                }
+            })
+            .into_any_element()
+    }
+
+    fn banner(&self, r: &Release, width: f32, t: &FluentTheme) -> AnyElement {
+        let image = self.banners.get(self.selected).cloned().flatten();
+        let short = r.version.split('-').next().unwrap_or(&r.version).to_string();
+        let heading = tr("What's new in {0}");
+        let (before, after) = heading.split_once("{0}").unwrap_or((heading, ""));
+        let line = |text: &str| (!text.trim().is_empty()).then(|| title(text.trim().to_string()));
+        div()
+            .relative()
             .w_full()
-            .p(px(24.0))
-            .gap(px(4.0))
-            .rounded(px(8.0))
+            .h(px((width * BANNER_RATIO).max(BANNER_MIN_H)))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .rounded_t(px(8.0))
             .bg(t.accent_fill_default)
-            .text_color(t.text_on_accent_primary)
-            .child(title(trf("What's new in {0}", &[&r.version])));
+            .when_some(image, |d, image| {
+                d.child(img(image).absolute().inset_0().size_full().rounded_t(px(8.0)).object_fit(ObjectFit::Cover))
+            })
+            .child(
+                v_flex()
+                    .absolute()
+                    .inset_0()
+                    .justify_center()
+                    .px(px(COLUMN_MARGIN))
+                    .text_color(t.text_on_accent_primary)
+                    .children(line(before))
+                    .child(title(short).text_size(px(40.0)).line_height(px(48.0)))
+                    .children(line(after)),
+            )
+            .into_any_element()
+    }
+
+    fn release_page(&self, r: &Release, width: f32, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let link = FluentHyperlinkButton::new("whats-new-full", tr("For complete changelog"))
+            .padding(px(2.0), px(4.0), px(2.0), px(4.0))
+            .on_click(cx.listener(|this, _, _, cx| this.open_full(cx)));
         let mut page = v_flex()
             .w_full()
+            .p(px(COLUMN_MARGIN))
             .gap(px(12.0))
-            .child(banner)
-            .child(subtitle(r.title.clone()).text_color(t.text_primary))
-            .when_some(r.date, |d, date| d.child(caption(i18n::long_date(date)).text_color(t.text_secondary)))
-            .when(!r.summary.is_empty(), |d| d.child(body(r.summary.clone()).text_color(t.text_primary)));
+            .child(title(trf("Release v{0}", &[&r.version])).text_color(t.text_primary))
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(4.0))
+                    .when_some(r.date, |d, date| {
+                        d.child(body(i18n::long_date(date)).text_color(t.text_primary))
+                            .child(body("\u{2022}").text_color(t.text_primary))
+                    })
+                    .child(link),
+            )
+            .children(self.error.as_ref().map(|e| dialog_error(e.clone(), t)))
+            .when(!r.summary.text.is_empty(), |d| {
+                d.child(subtitle(tr("Highlights")).mt(px(12.0)).text_color(t.text_primary))
+                    .child(rich(&r.summary, t))
+            });
         for g in &r.groups {
             let more = g.items.len().saturating_sub(PER_GROUP);
             page = page.child(
                 v_flex()
                     .w_full()
+                    .mt(px(8.0))
                     .gap(px(6.0))
-                    .child(body_strong(g.name.clone()).text_color(t.text_primary))
+                    .child(subtitle(g.name.clone()).text_color(t.text_primary))
                     .children(g.items.iter().take(PER_GROUP).map(|text| {
                         h_flex()
                             .w_full()
                             .items_start()
                             .gap(px(6.0))
-                            .pl(px(8.0))
                             .child(body("\u{2022}").text_color(t.text_primary))
-                            .child(body(text.clone()).text_color(t.text_primary).flex_1().min_w_0())
+                            .child(rich(text, t).flex_1().min_w_0())
                     }))
                     .when(more > 0, |d| {
                         d.child(
                             caption(trn(more as i64, "{0} more in the complete changelog", "{0} more in the complete changelog"))
-                                .pl(px(8.0))
                                 .text_color(t.text_secondary),
                         )
                     }),
             );
         }
-        page.into_any_element()
+        v_flex()
+            .w(px(width))
+            .min_h_full()
+            .flex_shrink_0()
+            .rounded_t(px(8.0))
+            .bg(t.card_bg_default)
+            .child(self.banner(r, width, t))
+            .child(page)
+            .into_any_element()
     }
+}
+
+fn rich(text: &NewsText, t: &FluentTheme) -> Div {
+    let strong = HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
+    body("").text_color(t.text_primary).child(
+        StyledText::new(text.text.clone()).with_highlights(text.bold.iter().map(|r| (r.clone(), strong))),
+    )
+}
+
+fn column_width(viewport_w: f32) -> f32 {
+    let room = if viewport_w >= TWO_PANES_FROM { viewport_w - LIST_W } else { viewport_w };
+    (room - 2.0 * COLUMN_MARGIN).clamp(0.0, COLUMN_MAX_W)
 }
 
 impl Render for WhatsNewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
-        let two_panes = f32::from(window.viewport_size().width) >= TWO_PANES_FROM;
-        let page = self.releases.get(self.selected).map(|r| self.release_page(r, &t));
+        let viewport_w = f32::from(window.viewport_size().width);
+        let two_panes = viewport_w >= TWO_PANES_FROM;
+        let width = column_width(viewport_w);
+        let page = self.releases.get(self.selected).map(|r| self.release_page(r, width, &t, cx));
         let list = self.release_list(two_panes, &t, cx);
-        let content = div()
+        let settings = div().flex_shrink_0().p(px(8.0)).child(self.settings_button(&t));
+        let content = v_flex()
             .id("whats-new-page")
             .flex_1()
             .min_w_0()
             .min_h_0()
+            .items_center()
             .track_scroll(&self.scroll)
             .overflow_y_scroll()
-            .p(px(24.0))
             .children(page);
-        let main = if two_panes { h_flex().items_stretch() } else { v_flex() };
+        let main = if two_panes {
+            h_flex()
+                .items_stretch()
+                .child(v_flex().w(px(LIST_W)).flex_shrink_0().h_full().child(list).child(settings))
+                .child(content)
+        } else {
+            v_flex().child(list).child(content).child(settings)
+        };
         v_flex()
             .id("whats-new-root")
             .size_full()
@@ -251,27 +376,7 @@ impl Render for WhatsNewView {
                 }
             }))
             .child(FluentTitleBar::new(tr("What's new in BetterRecall").to_string()))
-            .child(main.flex_1().min_h_0().w_full().child(list).child(content))
-            .child(
-                h_flex()
-                    .w_full()
-                    .flex_shrink_0()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(12.0))
-                    .px(px(24.0))
-                    .py(px(12.0))
-                    .bg(t.layer_fill_default)
-                    .border_t_1()
-                    .border_color(t.card_stroke_default)
-                    .children(self.error.as_ref().map(|e| dialog_error(e.clone(), &t).flex_1().min_w_0()))
-                    .child(
-                        FluentButton::new("whats-new-full")
-                            .label(tr("For complete changelog"))
-                            .on_click(cx.listener(|this, _, _, cx| this.open_full(cx))),
-                    ),
-            )
+            .child(main.flex_1().w_full().min_h_0())
     }
 }
 

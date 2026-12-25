@@ -4,6 +4,7 @@
 //! Release notes for the "What's new" window: the last releases are built in, the installed one is
 //! read from `RELEASE-NOTES.md` (bundled by `Scripts/release_layout.py`) when it is there.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use chrono::NaiveDate;
@@ -37,48 +38,75 @@ pub fn load_notes(ui_exe_dir: Option<&Path>) -> Option<String> {
 
 pub const RELEASES_BEFORE: usize = 10;
 
-type BuiltIn = (&'static str, Option<(i32, u32, u32)>, &'static str);
+type BuiltIn = (&'static str, Option<(i32, u32, u32)>, &'static str, Option<&'static [u8]>);
 
 const BUILT_IN: &[BuiltIn] = &[
-    ("0.8.0-beta", None, include_str!("../../../../../docs/releases/v0.8.0-beta-release-notes.md")),
-    ("0.7.1-beta", None, include_str!("../../../../../docs/releases/v0.7.1-beta-release-notes.md")),
-    ("0.7.0-beta", None, include_str!("../../../../../docs/releases/v0.7.0-beta-release-notes.md")),
-    ("0.6.1-beta", Some((2026, 12, 20)), include_str!("../../../../../docs/releases/v0.6.1-beta-release-notes.md")),
-    ("0.6.0-beta", Some((2026, 12, 20)), include_str!("../../../../../docs/releases/v0.6.0-beta-release-notes.md")),
-    ("0.5.3-beta", Some((2026, 12, 15)), include_str!("../../../../../docs/releases/v0.5.3-beta-release-notes.md")),
-    ("0.5.2-beta", Some((2026, 12, 11)), include_str!("../../../../../docs/releases/v0.5.2-beta-release-notes.md")),
-    ("0.5.1-beta", Some((2026, 12, 10)), include_str!("../../../../../docs/releases/v0.5.1-beta-release-notes.md")),
-    ("0.5.0-beta", Some((2026, 12, 10)), include_str!("../../../../../docs/releases/v0.5.0-beta-release-notes.md")),
-    ("0.4.5-beta.part3.hf2", Some((2026, 12, 6)), include_str!("../../../../../docs/releases/v0.4.5-beta.part3.hf2-release-notes.md")),
-    ("0.4.5-beta.part3.hf1", Some((2026, 12, 6)), include_str!("../../../../../docs/releases/v0.4.5-beta.part3.hf1-release-notes.md")),
+    ("0.8.0-beta", None, include_str!("../../../../../docs/releases/v0.8.0-beta-release-notes.md"), None),
+    ("0.7.1-beta", None, include_str!("../../../../../docs/releases/v0.7.1-beta-release-notes.md"), None),
+    ("0.7.0-beta", None, include_str!("../../../../../docs/releases/v0.7.0-beta-release-notes.md"), None),
+    ("0.6.1-beta", Some((2026, 12, 20)), include_str!("../../../../../docs/releases/v0.6.1-beta-release-notes.md"), None),
+    ("0.6.0-beta", Some((2026, 12, 20)), include_str!("../../../../../docs/releases/v0.6.0-beta-release-notes.md"), None),
+    ("0.5.3-beta", Some((2026, 12, 15)), include_str!("../../../../../docs/releases/v0.5.3-beta-release-notes.md"), None),
+    ("0.5.2-beta", Some((2026, 12, 11)), include_str!("../../../../../docs/releases/v0.5.2-beta-release-notes.md"), None),
+    ("0.5.1-beta", Some((2026, 12, 10)), include_str!("../../../../../docs/releases/v0.5.1-beta-release-notes.md"), None),
+    ("0.5.0-beta", Some((2026, 12, 10)), include_str!("../../../../../docs/releases/v0.5.0-beta-release-notes.md"), None),
+    ("0.4.5-beta.part3.hf2", Some((2026, 12, 6)), include_str!("../../../../../docs/releases/v0.4.5-beta.part3.hf2-release-notes.md"), None),
+    ("0.4.5-beta.part3.hf1", Some((2026, 12, 6)), include_str!("../../../../../docs/releases/v0.4.5-beta.part3.hf1-release-notes.md"), None),
 ];
 
 const NOT_NEWS_FIRST_WORDS: &[&str] = &["reporting", "virustotal", "downloads", "not", "needs"];
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NewsText {
+    pub text: String,
+    pub bold: Vec<Range<usize>>,
+}
+
+impl NewsText {
+    fn push(&mut self, md: &str) {
+        if !self.text.is_empty() {
+            self.text.push(' ');
+        }
+        for (i, part) in md.split("**").enumerate() {
+            let from = self.text.len();
+            self.text.push_str(&inline_text(part));
+            if i % 2 == 1 && self.text.len() > from {
+                self.bold.push(from..self.text.len());
+            }
+        }
+    }
+
+    fn of(md: &str) -> Self {
+        let mut out = Self::default();
+        out.push(md);
+        out
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewsGroup {
     pub name: String,
-    pub items: Vec<String>,
+    pub items: Vec<NewsText>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
     pub version: String,
     pub date: Option<NaiveDate>,
-    pub title: String,
-    pub summary: String,
+    pub banner: Option<&'static [u8]>,
+    pub summary: NewsText,
     pub groups: Vec<NewsGroup>,
 }
 
 pub fn releases(ui_exe_dir: Option<&Path>, current: &str) -> Vec<Release> {
-    let from = BUILT_IN.iter().position(|(v, _, _)| *v == current).unwrap_or(0);
+    let from = BUILT_IN.iter().position(|(v, ..)| *v == current).unwrap_or(0);
     BUILT_IN[from..]
         .iter()
         .take(RELEASES_BEFORE + 1)
-        .map(|(version, date, built_in)| {
+        .map(|(version, date, built_in, banner)| {
             let installed = (*version == current).then(|| load_notes(ui_exe_dir)).flatten();
             let date = date.and_then(|(y, m, d)| NaiveDate::from_ymd_opt(y, m, d));
-            release(version, date, installed.as_deref().unwrap_or(built_in))
+            Release { banner: *banner, ..release(version, date, installed.as_deref().unwrap_or(built_in)) }
         })
         .collect()
 }
@@ -87,12 +115,12 @@ fn release(version: &str, date: Option<NaiveDate>, md: &str) -> Release {
     let mut out = Release {
         version: version.to_string(),
         date,
-        title: version.to_string(),
-        summary: String::new(),
+        banner: None,
+        summary: NewsText::default(),
         groups: Vec::new(),
     };
     let mut news = true;
-    let mut texts: Vec<Vec<String>> = Vec::new();
+    let mut texts: Vec<Vec<NewsText>> = Vec::new();
     for line in md.lines().map(str::trim_end) {
         if let Some(name) = line.strip_prefix("## ") {
             let name = inline_text(name.trim());
@@ -101,17 +129,15 @@ fn release(version: &str, date: Option<NaiveDate>, md: &str) -> Release {
                 out.groups.push(NewsGroup { name, items: Vec::new() });
                 texts.push(Vec::new());
             }
-        } else if let Some(name) = line.strip_prefix("# ") {
-            out.title = inline_text(name.trim());
         } else if line.is_empty() || line.starts_with(['#', '|', ' ']) || !news {
             continue;
         } else if let Some((group, text)) = out.groups.last_mut().zip(texts.last_mut()) {
             match line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
-                Some(item) => group.items.push(inline_text(item.trim())),
-                None => text.push(inline_text(line)),
+                Some(item) => group.items.push(NewsText::of(item.trim())),
+                None => text.push(NewsText::of(line)),
             }
         } else {
-            out.summary = format!("{} {}", out.summary, inline_text(line)).trim().to_string();
+            out.summary.push(line);
         }
     }
     for (group, text) in out.groups.iter_mut().zip(texts) {
@@ -175,8 +201,7 @@ mod tests {
         assert_eq!(all[0].version, current, "add this version and its release notes to BUILT_IN");
         assert_eq!(all.len(), RELEASES_BEFORE + 1);
         for r in &all {
-            assert!(r.title.contains(&r.version), "{}: title {}", r.version, r.title);
-            assert!(!r.summary.is_empty(), "{}: summary", r.version);
+            assert!(!r.summary.text.is_empty(), "{}: summary", r.version);
             assert!(!r.groups.is_empty(), "{}: groups", r.version);
             for g in &r.groups {
                 assert!(!g.name.starts_with("Needs testing") && !g.name.starts_with("Downloads"), "{}: {}", r.version, g.name);
@@ -195,10 +220,11 @@ mod tests {
         let current = env!("CARGO_PKG_VERSION");
         let all = releases(Some(&ui), current);
         let _ = std::fs::remove_dir_all(&root);
-        assert_eq!(all[0].title, "Installed");
-        assert_eq!(all[0].summary, "First line second line");
+        assert_eq!(all[0].summary.text, "First line second line");
         assert_eq!(all[0].groups.len(), 1);
-        assert_eq!(all[0].groups[0].items, ["One x", "Two"]);
+        let items: Vec<&str> = all[0].groups[0].items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(items, ["One x", "Two"]);
+        assert_eq!(all[0].groups[0].items[0].bold.first(), Some(&(0..3)));
         assert_eq!(all[1..], releases(None, current)[1..]);
     }
 }
