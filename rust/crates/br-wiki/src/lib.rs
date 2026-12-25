@@ -3,6 +3,7 @@
 
 //! The user guide: the pages of `docs/wiki` built in, their index, the way between them and the search over them.
 
+pub mod ai;
 pub mod ascii;
 pub mod markdown;
 
@@ -14,7 +15,7 @@ const SOURCES: &[(&str, &str, Option<&str>)] = include!(concat!(env!("OUT_DIR"),
 
 static TRANSLATED: &[(&str, &str, &str)] = include!(concat!(env!("OUT_DIR"), "/wiki_translated.rs"));
 
-static SHORT: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/wiki_short.rs"));
+static SHORT: &[(&str, &str, Option<&str>)] = include!(concat!(env!("OUT_DIR"), "/wiki_short.rs"));
 
 #[derive(Debug, Clone)]
 pub struct WikiSection {
@@ -129,12 +130,12 @@ pub fn page_of_key(key: &str) -> Option<&'static WikiPage> {
 }
 
 pub fn short_text(id: &str) -> Option<(&'static str, &'static str)> {
-    let text = SHORT.iter().find(|(page, _)| *page == id)?.1;
+    let (_, text, source) = *SHORT.iter().find(|(page, ..)| *page == id)?;
     let Some(rest) = text.strip_prefix("---").and_then(|t| t.strip_prefix("\r\n").or_else(|| t.strip_prefix('\n'))) else {
         return Some(("", text));
     };
     let end = rest.find("\n---").unwrap_or(rest.len());
-    let body = rest.get(end + 4..).unwrap_or("");
+    let body = source.unwrap_or_else(|| rest.get(end + 4..).unwrap_or(""));
     Some((rest[..end].trim_end(), body.trim_start_matches(['\r', '\n'])))
 }
 

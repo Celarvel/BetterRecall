@@ -29,7 +29,14 @@ fn main() {
         let ai = dir.join("ai").join(format!("{id}.md"));
         if ai.is_file() {
             println!("cargo:rerun-if-changed={}", ai.display());
-            short.push_str(&format!("({id:?}, {}),\n", include(&ai)));
+            let short_text = std::fs::read_to_string(&ai).unwrap();
+            let source = short_text.lines().skip(1).take_while(|l| *l != "---").find_map(|l| l.strip_prefix("source:"));
+            let body = source.map_or("None".to_string(), |s| {
+                let path = dir.join("ai").join(s.trim());
+                println!("cargo:rerun-if-changed={}", path.display());
+                format!("Some({})", include(&path))
+            });
+            short.push_str(&format!("({id:?}, {}, {body}),\n", include(&ai)));
         }
     }
     pages.push(']');

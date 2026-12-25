@@ -1,0 +1,33 @@
+---
+about: last minutes in memory, save, watch, settings
+full: ee6295cb16c0
+---
+Last minutes of screen and PC sound kept in memory; nothing on drive until saved. Save: Ctrl+Alt+R, or "Save replay now" on Replays page. Not in Lite. Settings > Capture & Search > Instant replay.
+
+## Watch and export
+Player: Space play/pause, arrows 5 seconds, M mute, F fill. "Open in default player" writes unencrypted MP4 where you choose: anyone with folder access can watch, delete it after.
+
+## Private text in replays
+- Text blacked out only after the screen was read. New text readable until then: seconds, much longer on slow PC or dense small text. Check before sharing.
+- After start or new monitor: black until screen read. Excluded app open there: black until closed or minimized. Otherwise only its windows are black.
+
+## Settings for recording
+- `replay.enabled` "Instant replay": default on (full).
+- `replay.seconds` "Length (seconds)": default 120, 15 to 600. Longer: more memory.
+- `replay.fps` "Frame rate": default 30, 10 to 240. More: memory, graphics load.
+- `replay.layout` "Layout": `composited` (default, one video, least load), `perMonitor`.
+- `replay.resolution` "Resolution": `native` (default), `2160p` to `540p`, `scale`. Never enlarged.
+- `replay.scalePercent` "Scale (%)": default 100, 25 to 100. Only with `scale`.
+- `replay.encoder` "Encoder": `auto` (default: AV1, then HEVC, then H.264), `av1`, `hevc`, `h264`.
+- `replay.encoderAdapter` "Encoder graphics adapter": `auto` = card with the monitors.
+- `replay.bitrateKbps` "Bitrate per encoded video (kbps)": default 6000, 500 to 50000.
+- `replay.audio` "Include desktop audio": default on. Excluded apps muted.
+- `replay.duringFullscreen` "Keep recording in full-screen apps": default on.
+
+## Settings for saved replays
+- `replay.encryptExports` "Encrypt saved replays": default on. Off: plain MP4.
+- `replay.exportDir` "Folder for unencrypted replays": only with encryption off.
+- `replay.searchable` "Search saved replays": default on. Frames added to search.
+- `replay.sampleSeconds` "Seconds between replay frames": default 5, 2 to 60. Smaller: more moments, more space.
+
+Saved replays: outside storage limit, stay until deleted.

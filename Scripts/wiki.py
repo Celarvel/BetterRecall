@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 # User guide (docs/wiki): one Markdown file per page, built into the app and the command line by br-wiki/build.rs and usable
-# for a website. How to write a page: docs/wiki-writing.md. `check` and `text` need cargo: the ASCII text comes from br-wiki.
+# for a website. docs/wiki/ai: the short version of each page for the MCP tool `wiki`. How to write a page: docs/wiki-writing.md.
+# `check` and `text` need cargo: the ASCII text comes from br-wiki.
 #   python -I -X utf8 Scripts/wiki.py check        -> every setting, settings page and app page is covered, links work, README.md is current
 #   python -I -X utf8 Scripts/wiki.py write        -> writes the contents list docs/wiki/README.md
 #   python -I -X utf8 Scripts/wiki.py text PAGE    -> the page as `betterrecall wiki PAGE` shows it
+#   python -I -X utf8 Scripts/wiki.py stamp PAGE.. -> the AI text of the page was written again: puts the hash of the full page into its header
 #   python -I -X utf8 Scripts/wiki.py index [OUT]  -> page, title, group, summary, headings, settings and app pages as JSON
 
+import hashlib
 import json
 import os
 import re
@@ -14,6 +17,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WIKI = os.path.join(ROOT, "docs", "wiki")
+AI = os.path.join(WIKI, "ai")
 UI = os.path.join(ROOT, "rust", "crates", "br-ui", "src")
 FIELDS = {"title", "group", "order", "summary", "pages", "settings", "keys", "related", "source", "draft"}
 LISTS = ("pages", "settings", "keys", "related")
@@ -170,6 +174,62 @@ def check_ascii(shown, bad):
                 bad.append(f"{p['id']}.md: Markdown is left on the command line: {line.strip()!r}")
 
 
+def full_hash(p):
+    text = "\n".join([p.get("title", ""), p.get("summary", ""), ",".join(p["keys"]), p["body"]])
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+def ai_text(page):
+    """Header lines and text of the short version, or None."""
+    path = os.path.join(AI, page + ".md")
+    m = re.match(r"---\n(.*?)\n---\n(.*)", read(path), re.S) if os.path.exists(path) else None
+    if not m:
+        return None
+    head = {k.strip(): v.strip() for k, _, v in (line.partition(":") for line in m[1].split("\n"))}
+    return head, read(AI, head["source"]) if head.get("source") else m[2]
+
+
+def check_ai(shown, keys, bad):
+    ids = {p["id"] for p in shown}
+    parts = {k.split(".")[0] for k in keys}
+    bad += [f"ai/{f}: there is no page {f}: remove or rename it" for f in sorted(os.listdir(AI)) if f.removesuffix(".md") not in ids]
+    for p in shown:
+        name = f"ai/{p['id']}.md"
+        found = ai_text(p["id"])
+        if not found:
+            bad.append(f"{name}: missing, or no header: write the short version of the page (docs/wiki-writing.md, step 3)")
+            continue
+        head, text = found
+        if head.get("full") != full_hash(p):
+            bad.append(f"{name}: {p['id']}.md changed since this text was written: change it to match, then run python Scripts/wiki.py stamp {p['id']}")
+        if not 0 < len(head.get("about", "")) <= 60:
+            bad.append(f"{name}: 'about:' needs a few words, 60 characters at most")
+        prose = re.sub(r"^```.*?^```", "", text, flags=re.S | re.M)
+        for h in re.findall(r"^#{2,3} (.+)$", prose, re.M):
+            if h not in p["anchors"]:
+                bad.append(f"{name}: the full page has no heading {h!r}: use the same headings")
+        for key in p["keys"]:
+            if not re.search(rf"\b{re.escape(key.rsplit('.', 1)[-1])}\b", text):
+                bad.append(f"{name}: does not name the setting {key}")
+        for key in re.findall(r"`([a-z]\w*(?:\.\w+)+)`", prose):
+            if key.split(".")[0] in parts and key not in keys:
+                bad.append(f"{name}: the app has no setting {key!r}")
+
+
+def stamp(pages, names):
+    known = {p["id"]: p for p in pages}
+    for name in names:
+        if name not in known or not ai_text(name):
+            sys.exit(f"no page {name}, or no docs/wiki/ai/{name}.md with a header")
+        path = os.path.join(AI, name + ".md")
+        text, found = re.subn(r"^full:.*$", f"full: {full_hash(known[name])}", read(path), count=1, flags=re.M)
+        if not found:
+            sys.exit(f"ai/{name}.md: no line 'full:' in the header")
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        print(f"ai/{name}.md stamped")
+
+
 def check(pages, bad):
     keys, groups, nav = app()
     shown = [p for p in pages if not p["draft"]]
@@ -208,6 +268,7 @@ def check(pages, bad):
     for p in shown:
         check_markdown(p, bad)
     check_ascii(shown, bad)
+    check_ai(shown, keys, bad)
     path = os.path.join(WIKI, "README.md")
     if not os.path.exists(path) or read(path) != readme(pages):
         bad.append("docs/wiki/README.md is not current: run python Scripts/wiki.py write")
@@ -234,6 +295,8 @@ if __name__ == "__main__":
             f.write(readme(found))
     elif cmd == "text" and len(sys.argv) == 3:
         sys.stdout.write(ascii_text(sys.argv[2]))
+    elif cmd == "stamp" and len(sys.argv) > 2:
+        stamp(found, sys.argv[2:])
     elif cmd == "index":
         text = json.dumps(index(found), ensure_ascii=False, indent=1)
         if len(sys.argv) > 2:
@@ -242,4 +305,4 @@ if __name__ == "__main__":
         else:
             print(text)
     else:
-        sys.exit("check | write | text PAGE | index [OUT]")
+        sys.exit("check | write | text PAGE | stamp PAGE.. | index [OUT]")

@@ -124,14 +124,65 @@ A new rule needs a new row in the table above and in the test `each_element_has_
 
 ## Step 3: the AI text
 
-`docs/wiki/ai/<page>.md`, for the MCP tool `wiki`. Open the Markdown page from step 1, not the text from step 2, and write a short version by hand:
+`docs/wiki/ai/<page>.md`, for the MCP tool `wiki`. Open the Markdown page from step 1, not the text from step 2, and write a short version by hand. An AI client pays for every word, so only facts stay.
 
-- Caveman ultra: facts only, no articles and filler, no full sentences needed.
-- Keep: what it does, setting keys, defaults, limits, values, menu path, what can't be undone.
+```
+---
+about: age and size limits, full drive
+full: 0123456789ab
+---
+```
+
+| Line | What it is |
+|---|---|
+| `about` | A few words for the list of pages, 60 characters at most. |
+| `full` | Hash of the full page (title, summary, keys and text) when this text was written. `stamp` fills it in; write `-` in a new file. |
+| `source` | Only when the text comes from another file, such as `../../recall-gate/code.mcp.md`. |
+
+Rules:
+
+- Caveman ultra: fragments, each fact once, no filler. No invented abbreviations. Never drop "not", "only", "never", a number or a unit.
+- Keep: what it does, setting keys, defaults, limits, values, menu paths, commands, what can go wrong, what can't be undone.
 - Leave out: greetings, reasons, repeated things, how something looks.
-- Markdown is allowed. Keep the headings of the full page where a part remains, so sections have the same names.
-- No list of pages at the end. The tool adds sections, previous, next and related pages.
-- The header names the full page's state (a hash), so the check finds an AI text that is older than its page.
+- Name every key of the page's `keys` line. A setting is one line: key in code marks, name in "quotes", values, default, limits.
+- Nothing that isn't in the page or in the code. Defaults and limits: `tests/fixtures/contracts/Settings.json` and `settings_schema.rs`. If the page is wrong, correct the page first.
+- Use the headings of the full page, spelled the same. Leave out a heading when nothing below it remains.
+- No links and no list of pages at the end. Name another page by its id ("page recovery"). The tool adds sections, previous, next and related pages.
+
+Example. From the full page:
+
+```
+## By size
+
+- **Maximum size (GB)**: the database and the pictures. The default is 20 GB. Saved replays don't count.
+- **Overwrite oldest**: what happens at a limit. When off, capture pauses. When on, the oldest captures are deleted to make room. They can't be brought back.
+```
+
+to the AI text:
+
+```
+## By size
+- `storage.maxGb` "Maximum size (GB)": default 20, 1 to 20000. Database plus pictures, no saved replays.
+- `storage.overwrite` "Overwrite oldest": default off = capture pauses at a limit. On: oldest captures deleted, can't be undone.
+```
+
+What the tool answers:
+
+| Call | Answer |
+|---|---|
+| no arguments | The list of pages with `about`, nothing else |
+| `page` | The AI text and the way on. Above 6000 characters only the first part and the names of the sections |
+| `page` and `section` | That section with the parts below it |
+| `query` | Up to 8 places with page and section. A setting key gives its line |
+| wrong page or section | An error that names near pages, or the sections there are |
+
+When the text is written, record that it belongs to the present full page:
+
+```
+python -I -X utf8 Scripts/wiki.py stamp storage
+```
+
+`check` fails from then on when `storage.md` changes. Read what changed, correct the AI text, and stamp again. Never stamp a page without reading it: the hash is the only sign that the two texts agree.
 
 ## Translations
 
@@ -149,13 +200,13 @@ python -I -X utf8 Scripts/wiki.py check
 cargo test -p br-wiki
 ```
 
-`write` renews the contents list `docs/wiki/README.md`. `check` fails when a setting or page of the app has no guide page, a name is not the one in the app, a link leads nowhere, Markdown is used that is not allowed, or a page does not become clean ASCII. It needs cargo.
+`write` renews the contents list `docs/wiki/README.md`. `check` fails when a setting or page of the app has no guide page, a name is not the one in the app, a link leads nowhere, Markdown is used that is not allowed, a page does not become clean ASCII, or an AI text is missing or older than its page. It needs cargo.
 
 ## Checklist for a page
 
 1. Facts checked in the code, names as in the app.
 2. Header complete, every linked page in `related`, every key in one page only.
 3. `wiki.py text <page>` read from top to bottom, Markdown corrected.
-4. AI text written again from the Markdown.
+4. AI text written again from the Markdown, then `wiki.py stamp <page>`.
 5. `wiki.py write` and `wiki.py check` without problems.
 6. Page looked at in the window: `--page help:<page>`.
