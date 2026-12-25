@@ -431,6 +431,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 latest_signed_by: None,
                 waits_for_unmetered: false,
                 metered_download: false,
+                model_bytes: None,
             }),
         ),
         (

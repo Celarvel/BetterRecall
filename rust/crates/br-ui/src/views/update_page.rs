@@ -35,6 +35,13 @@ fn says_up_to_date(st: &UpdateStatus) -> bool {
     !st.available && st.last_check.is_some() && st.state != "error"
 }
 
+fn models_line(st: &UpdateStatus) -> String {
+    match st.model_bytes.filter(|&b| b > 0) {
+        Some(b) => trf("New AI models: {0}. They replace the old ones.", &[&format_decimal_size(b)]),
+        None => tr("If this version has new AI models, they are downloaded too and replace the old ones.").to_string(),
+    }
+}
+
 pub(crate) fn busy_poll_delay(polls: u32) -> std::time::Duration {
     std::time::Duration::from_secs(if polls < 30 { 1 } else { 5 })
 }
@@ -313,6 +320,11 @@ impl UpdateView {
             return (None, tr("Checking for updates\u{2026}").to_string());
         }
         let text = transfer_text(p.done_bytes, p.total_bytes, self.bytes_per_second);
+        let text = if p.phase == "models" {
+            trf("New AI models, they replace the old ones: {0}", &[&text])
+        } else {
+            text
+        };
         (Some(p.done_bytes.min(p.total_bytes) as f32 / p.total_bytes as f32), text)
     }
 
@@ -390,6 +402,7 @@ impl UpdateView {
             .gap(px(6.0))
             .child(body(tr("Source: github.com/Celarvel/BetterRecall")).text_color(t.text_primary))
             .child(body(trf("Download size: {0}", &[&size_text])).text_color(t.text_primary))
+            .child(body(models_line(&self.status)).text_color(t.text_primary))
             .child(
                 body(tr("The update's signature and checksum are checked before it runs."))
                     .text_color(t.text_primary),
@@ -468,6 +481,7 @@ impl Render for UpdateView {
             (String::new(), None)
         };
 
+        let models_detail = (st.available && st.can_install && !self.applying && st.state != "applying").then(|| models_line(st));
         let show_download = st.available && st.state != "applying";
         let in_progress = self.downloading || self.applying;
         let downloading = self.downloading;
@@ -545,6 +559,9 @@ impl Render for UpdateView {
                 })
                 .when_some(detail, |d, det| {
                     d.child(caption(det).text_color(t.text_secondary))
+                })
+                .when_some(models_detail, |d, line| {
+                    d.child(caption(line).text_color(t.text_secondary))
                 })
                 .when(st.waits_for_unmetered && !busy, |d| {
                     d.child(

@@ -3469,6 +3469,7 @@ fn build_update_status(st: &MockState) -> UpdateStatus {
         latest_signed_by: Some("Jane Doe (@jdoe)".to_string()),
         waits_for_unmetered: false,
         metered_download: false,
+        model_bytes: None,
     }
 }
 

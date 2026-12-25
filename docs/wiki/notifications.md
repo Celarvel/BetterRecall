@@ -4,7 +4,7 @@ group: Every day
 order: 180
 summary: Choose which Windows notifications BetterRecall may send.
 settings: notifications
-keys: notifications.muted, notifications.quietFullscreen, notifications.show.capturePaused, notifications.show.captureStalled, notifications.show.replaySaved, notifications.show.replayFailed, notifications.show.privacy, notifications.show.ocrDropped, notifications.show.fallbackCapture, notifications.show.fallbackOcr, notifications.show.fallbackWhisper, notifications.show.fallbackDevice, notifications.show.fallbackOther, notifications.show.recallGate, notifications.show.bypassHint, notifications.show.panic, notifications.show.developerMode, notifications.show.securityUpdate
+keys: notifications.muted, notifications.quietFullscreen, notifications.show.capturePaused, notifications.show.captureStalled, notifications.show.replaySaved, notifications.show.replayFailed, notifications.show.privacy, notifications.show.ocrDropped, notifications.show.fallbackCapture, notifications.show.fallbackOcr, notifications.show.fallbackWhisper, notifications.show.fallbackDevice, notifications.show.fallbackOther, notifications.show.recallGate, notifications.show.bypassHint, notifications.show.panic, notifications.show.developerMode, notifications.show.securityUpdate, notifications.show.modelUpdate
 related: troubleshooting, bypass, home
 ---
 Each kind of notification has its own switch. Turning one off stops only the Windows notification. Banners in the window and the state on Home still show the event.
@@ -35,4 +35,5 @@ These tell you that something keeps failing and a second way is in use.
 - **A program asks often**: you approved the same program 5 times in a minute. The notification offers to block it, or to allow it for 5 minutes.
 - **Developer Mode**: it was turned on or off.
 - **Security update**: an update that replaces a withdrawn signing key is downloading on a metered connection.
+- **New AI models**: an automatic update downloads new AI models.
 - **Recall Gate**: messages from your rules, and rules that were blocked or restored.

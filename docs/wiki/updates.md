@@ -16,6 +16,12 @@ When automatic updates are off, BetterRecall goes to GitHub only when you select
 
 On a metered connection the automatic download waits. An update that replaces a withdrawn signing key does not wait, and a notification tells you.
 
+## New AI models
+
+If a new version has new AI models, BetterRecall downloads them together with the update, before it installs. An automatic update first shows a notification with both sizes. Only changed files of models you have are downloaded. The old models keep working until the new ones replace them.
+
+The update does not wait for the models for long. Without internet, on a metered connection, or when the models take longer than 30 minutes, the new version downloads the rest later. When you cancel, the files that are already here are used at the next try.
+
 ## The About page
 
 About shows the version, who signed it, the state of the no-network guarantee, the licences, and a button to report a problem. That button opens a page on GitHub in your browser with only the version of BetterRecall and of Windows filled in.

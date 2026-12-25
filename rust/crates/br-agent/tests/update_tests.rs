@@ -3103,3 +3103,444 @@ fn a_release_refuses_an_update_and_trust_file_of_the_evaluation_chain() {
     assert!(host.update_apply().is_err());
     host.shutdown();
 }
+
+const U1_FILES: [(&str, &[u8], &[u8]); 2] =
+    [("weights.bin", b"old weights", b"the new weights"), ("manifest.json", br#"{"id":"m-1.0"}"#, br#"{"id":"m-1.1"}"#)];
+
+struct U1 {
+    server: LocalHttpServer,
+    models: PathBuf,
+    catalog: Catalog,
+    root: TrustRoot,
+}
+
+impl U1 {
+    fn new(dir: &TempDir) -> Self {
+        let (priv_pem, root) = gen_keypair();
+        let server = LocalHttpServer::start(HashMap::new());
+        let rel = make_signed_release("0.8.0", "Setup.exe", vec![0x5A; 8192], &priv_pem);
+        let entry = populate_release(&server, "v0.8.0", &rel, ReleaseOpts::signed());
+        server.set_file("/releases", serde_json::to_vec(&vec![entry]).unwrap());
+        let models = DataPaths::models_dir(&dir.path().join("home"), &br_contracts::Settings::default());
+        fs::create_dir_all(models.join("m")).unwrap();
+        for (name, old, new) in U1_FILES {
+            fs::write(models.join("m").join(name), old).unwrap();
+            server.set_file(&format!("/m/{name}"), new.to_vec());
+        }
+        let rev = "0123456789abcdef0123456789abcdef01234567";
+        let file = |(name, _, new): &(&str, &[u8], &[u8])| CatalogFile {
+            path: name.to_string(),
+            size: new.len() as u64,
+            sha256: sha256_hex(new),
+            backend: None,
+        };
+        let catalog = Catalog {
+            repo: "test/models".to_string(),
+            revision: rev.to_string(),
+            base_url: format!("https://huggingface.co/test/models/resolve/{rev}/"),
+            components: vec![Component {
+                id: "m".to_string(),
+                sets: vec!["full".to_string()],
+                bytes: 0,
+                files: U1_FILES.iter().map(file).collect(),
+            }],
+        };
+        Self { server, models, catalog, root }
+    }
+
+    fn plan(&self, version: &str) -> br_fetch::ModelPlan {
+        let sel = br_fetch::Selection::default();
+        let mut p =
+            br_fetch::plan_for_installed(&self.models, &self.catalog, br_fetch::ModelSet::Full, &sel, version).unwrap();
+        p.models_dir = Some(self.models.clone());
+        p
+    }
+
+    fn host(&self, dir: &TempDir, version: &str) -> Arc<br_agent::host::AgentHost> {
+        let host = make_test_host(dir);
+        host.set_update_test_config(Some(UpdateTestConfig {
+            feed_url: self.server.feed_url(),
+            allowed_prefix: self.server.release_prefix(),
+            trust_root: Some(self.root.clone()),
+            current_version: Some(version.to_string()),
+            fast_retries: true,
+            launcher: Some(make_launcher().1),
+            now_override: None,
+        }));
+        let plan = self.plan("0.8.0");
+        host.updater().set_model_hooks_for_test(Some(br_agent::host::ModelTestHooks {
+            planner: Arc::new(move |_| Ok(Some(plan.clone()))),
+            base_url: self.server.base_url(),
+            time_limit: Duration::from_secs(60),
+        }));
+        host.set_catalog_for_test(Some(self.catalog.clone().with_base_url_for_test(self.server.base_url())));
+        host
+    }
+
+    fn loads(&self, part: &str) -> usize {
+        self.server.requests().iter().filter(|r| r.path.contains(part)).count()
+    }
+
+    fn model_is(&self, new: bool) -> bool {
+        U1_FILES
+            .iter()
+            .all(|(n, o, w)| fs::read(self.models.join("m").join(n)).is_ok_and(|b| b == if new { *w } else { *o }))
+    }
+}
+
+#[test]
+fn u1_automatic_update_tells_first_then_loads_the_new_models() {
+    let _why = br_testwhy::why!("U1 (D-52/D-53) verified 2026-12-25: an automatic update loads new models only after the notification with both sizes was shown, once per version; while it can't be shown nothing is loaded (24 h at most) and Setup is not loaded twice");
+    let dir = TempDir::new("u1-auto");
+    let u = U1::new(&dir);
+    let host = u.host(&dir, "0.7.1");
+    let bytes: u64 = U1_FILES.iter().map(|f| f.2.len() as u64).sum();
+    let step = |now, shown: bool, told: &Mutex<Vec<(String, u64, u64, usize)>>| {
+        host.updater().auto_step_telling(
+            now,
+            &|| (60_000, false),
+            true,
+            &|_, _| {},
+            &|v, app, models| {
+                told.lock().unwrap().push((v.to_string(), app, models, u.loads("/m/")));
+                shown
+            },
+            &CancelToken::none(),
+        )
+    };
+    let t0 = Utc.with_ymd_and_hms(2026, 12, 25, 10, 0, 0).unwrap();
+    let told = Mutex::new(Vec::new());
+    assert_eq!(AutoStepOutcome::Deferred, step(t0, false, &told));
+    assert_eq!(vec![("0.8.0".to_string(), 8192, bytes, 0)], *told.lock().unwrap());
+    assert_eq!(0, u.loads("/m/"));
+    assert_eq!(AutoStepOutcome::Downloaded, step(t0 + chrono::Duration::minutes(15), true, &told));
+    assert_eq!(2, u.loads("/m/"));
+    assert_eq!(1, u.loads("Setup.exe"));
+    assert_eq!(0, told.lock().unwrap()[1].3, "told before the first model byte");
+    let st = host.updater().status(true);
+    assert_eq!((Some(bytes), "ready"), (st.model_bytes, st.state.as_str()));
+    assert!(u.model_is(false));
+    assert!(br_fetch::staged_plan(&u.models).unwrap().1);
+    host.settle_update_models();
+    assert!(br_fetch::staged_plan(&u.models).unwrap().1, "kept for the offered update");
+    host.shutdown();
+
+    let dir = TempDir::new("u1-auto-wait");
+    let u = U1::new(&dir);
+    let host = u.host(&dir, "0.7.1");
+    let silent = |now| host.updater().auto_step_telling(now, &|| (60_000, false), true, &|_, _| {}, &|_, _, _| false, &CancelToken::none());
+    assert_eq!(AutoStepOutcome::Deferred, silent(t0));
+    assert_eq!(AutoStepOutcome::Downloaded, silent(t0 + chrono::Duration::hours(25)));
+    host.shutdown();
+}
+
+#[test]
+fn u1_held_notice_does_not_run_setup_again() {
+    let _why = br_testwhy::why!("U1 review 5: while full screen held the notice, every 15 min step hashed Setup and ran it for its models again; the known sizes are used until the notice was shown");
+    let dir = TempDir::new("u1-held");
+    let u = U1::new(&dir);
+    let host = u.host(&dir, "0.7.1");
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (plan, count) = (u.plan("0.8.0"), asked.clone());
+    host.updater().set_model_hooks_for_test(Some(br_agent::host::ModelTestHooks {
+        planner: Arc::new(move |_| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Some(plan.clone()))
+        }),
+        base_url: u.server.base_url(),
+        time_limit: Duration::from_secs(60),
+    }));
+    let t0 = Utc.with_ymd_and_hms(2026, 12, 25, 10, 0, 0).unwrap();
+    let step = |minutes, shown: bool| {
+        let now = t0 + chrono::Duration::minutes(minutes);
+        host.updater().auto_step_telling(now, &|| (60_000, false), true, &|_, _| {}, &|_, _, _| shown, &CancelToken::none())
+    };
+    for minutes in [0, 15, 30, 45] {
+        assert_eq!(AutoStepOutcome::Deferred, step(minutes, false));
+    }
+    assert_eq!(1, asked.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(AutoStepOutcome::Downloaded, step(60, true));
+    assert_eq!(2, asked.load(std::sync::atomic::Ordering::SeqCst));
+    host.shutdown();
+}
+
+#[test]
+fn u1_slow_model_download_ends_at_the_time_limit_and_the_update_goes_on() {
+    let _why = br_testwhy::why!("U1 review 2: a slow model download held the update back for hours, by hand with no way around it; at the time limit the update goes on and the new version loads the rest from where it stopped");
+    let dir = TempDir::new("u1-slow");
+    let u = U1::new(&dir);
+    let host = u.host(&dir, "0.7.1");
+    u.server.set_slow("/m/weights.bin", 1, Duration::from_secs(3));
+    let plan = u.plan("0.8.0");
+    host.updater().set_model_hooks_for_test(Some(br_agent::host::ModelTestHooks {
+        planner: Arc::new(move |_| Ok(Some(plan.clone()))),
+        base_url: u.server.base_url(),
+        time_limit: Duration::from_secs(1),
+    }));
+    let mut last = String::new();
+    host.update_download(&mut |p| last = p.phase, &CancelToken::none()).unwrap();
+    assert_eq!("done", last);
+    assert_eq!(Some("0.8.0"), host.updater().status(true).downloaded_version.as_deref());
+    assert!(!br_fetch::staged_plan(&u.models).expect("the plan stays").1);
+    assert!(u.model_is(false));
+    host.shutdown();
+    drop(host);
+
+    u.server.clear_slow();
+    let host = u.host(&dir, "0.8.0");
+    host.settle_update_models();
+    let (plan, _) = br_fetch::staged_plan(&u.models).unwrap();
+    host.finish_update_models(plan);
+    assert!(u.model_is(true));
+    host.shutdown();
+}
+
+#[test]
+fn u1_model_time_limit_counts_from_the_first_try_of_a_version() {
+    let _why = br_testwhy::why!("U1 re-check A: the 30 min limit started again on every try, so a slow model server held an update back on a PC that is on for short times; it counts from the first try, also after a restart, and a clock that was moved does not hold the update either");
+    let t0 = Utc.with_ymd_and_hms(2026, 12, 25, 10, 0, 0).unwrap();
+    for (minutes, loads_on) in [(10, true), (31, false), (60 * 24 * 365, false), (-60 * 24, true)] {
+        let dir = TempDir::new("u1-limit");
+        let u = U1::new(&dir);
+        let step = |now, ct: &CancelToken| {
+            let host = u.host(&dir, "0.7.1");
+            let plan = u.plan("0.8.0");
+            host.updater().set_model_hooks_for_test(Some(br_agent::host::ModelTestHooks {
+                planner: Arc::new(move |_| Ok(Some(plan.clone()))),
+                base_url: u.server.base_url(),
+                time_limit: Duration::from_secs(30 * 60),
+            }));
+            let out = host.updater().auto_step_telling(now, &|| (60_000, false), true, &|_, _| {}, &|_, _, _| true, ct);
+            host.shutdown();
+            out
+        };
+        let cts = CancelSource::new();
+        u.server.set_slow("/m/weights.bin", 1, Duration::from_secs(3));
+        thread::scope(|s| {
+            s.spawn(|| {
+                assert!(until(|| u.loads("/m/") > 0, Duration::from_secs(20)));
+                cts.cancel();
+            });
+            assert_ne!(AutoStepOutcome::Downloaded, step(t0, &cts.token()));
+        });
+        u.server.clear_slow();
+        let before = u.loads("/m/");
+        assert_eq!(AutoStepOutcome::Downloaded, step(t0 + chrono::Duration::minutes(minutes), &CancelToken::none()));
+        assert_eq!(loads_on, u.loads("/m/") > before, "after {minutes} minutes");
+        assert_eq!(loads_on, br_fetch::staged_plan(&u.models).expect("the plan stays").1, "after {minutes} minutes");
+        assert!(u.model_is(false));
+    }
+}
+
+#[test]
+fn u1_update_for_a_withdrawn_key_does_not_wait_for_its_models() {
+    let _why = br_testwhy::why!("U1 review 1: an update that replaces a withdrawn signing key waited up to 24 h for the model notice while an app was full screen; it is ready at once and the new version loads the models");
+    let dir = TempDir::new("u1-revoked");
+    let u = U1::new(&dir);
+    let (a, b) = (KeyPair::generate(), KeyPair::generate());
+    let install = dir.path().join("install");
+    fs::create_dir_all(&install).unwrap();
+    let files = br#"{"format":1,"version":"0.2.0","files":[]}"#;
+    fs::write(install.join(br_integrity::INTEGRITY_JSON), files).unwrap();
+    fs::write(install.join(br_integrity::INTEGRITY_SIG_JSON), sign_manifest(files, &a.priv_pem).unwrap()).unwrap();
+    let mut chain = TestChain::new(&[(&a, "Alice (@alice)"), (&b, "Bob (@bob)")], FAR);
+    let root = root_of(&chain);
+    chain.next(FAR, |tf| set_status(tf, &a.id, KeyStatus::Revoked));
+    let server = LocalHttpServer::start(HashMap::new());
+    serve_trust(&server, &chain, 2, 2);
+    serve_release(&server, "0.3.0", &b, false);
+    let now = Utc.with_ymd_and_hms(2026, 11, 22, 12, 0, 0).unwrap();
+    for by_hand in [false, true] {
+        let host = make_test_host(&dir);
+        host.set_update_test_config(Some(k3_config(&server, &root, "0.2.0", None)));
+        let plan = u.plan("0.3.0");
+        host.updater().set_model_hooks_for_test(Some(br_agent::host::ModelTestHooks {
+            planner: Arc::new(move |_| Ok(Some(plan.clone()))),
+            base_url: u.server.base_url(),
+            time_limit: Duration::from_secs(60),
+        }));
+        if by_hand {
+            host.update_download(&mut |_| {}, &CancelToken::none()).unwrap();
+        } else {
+            let out = host.updater().auto_step_telling(now, &|| (60_000, false), true, &|_, _| {}, &|_, _, _| false, &CancelToken::none());
+            assert_eq!(AutoStepOutcome::Downloaded, out);
+        }
+        assert!(host.updater().installed_key_revoked());
+        assert_eq!(Some("0.3.0"), host.updater().status(true).downloaded_version.as_deref(), "by_hand={by_hand}");
+        assert_eq!(0, u.loads("/m/"));
+        assert!(!br_fetch::staged_plan(&u.models).expect("planned for the new version").1);
+        host.shutdown();
+        fs::remove_dir_all(DataPaths::updates_dir(&dir.path().join("home"))).unwrap();
+    }
+}
+
+#[test]
+fn u1_models_wait_on_a_metered_connection_and_are_loaded_by_the_new_version() {
+    use br_agent::host::metered::Connection;
+    let _why = br_testwhy::why!("U1 (D-52/D-53) verified 2026-12-25: on a metered connection the update comes without models; the new version loads the planned ones on a free connection and switches them in");
+    let dir = TempDir::new("u1-metered");
+    let u = U1::new(&dir);
+    let host = u.host(&dir, "0.7.1");
+    host.updater().metered().set_probe_for_test(Arc::new(|| Connection::Metered), Duration::from_millis(10));
+    let mut last = String::new();
+    host.update_download(&mut |p| last = p.phase, &CancelToken::none()).unwrap();
+    assert_eq!("done", last);
+    assert_eq!(0, u.loads("/m/"));
+    assert!(!br_fetch::staged_plan(&u.models).unwrap().1);
+    host.shutdown();
+    drop(host);
+
+    let host = u.host(&dir, "0.8.0");
+    host.settle_update_models();
+    let (plan, _) = br_fetch::staged_plan(&u.models).expect("the rest is still planned");
+    host.finish_update_models(plan);
+    assert!(u.model_is(true));
+    assert!(!u.models.join(br_fetch::STAGED_DIR).exists());
+    host.shutdown();
+}
+
+#[test]
+fn u1_cancel_or_failure_while_models_load_keeps_the_old_model() {
+    let _why = br_testwhy::why!("U1 (D-52/D-53) verified 2026-12-25, U1 review 4: Cancel, a closed window or a lost pipe while models load deleted what was loaded; it stays with Setup for the next try and goes with the update; models that can't be loaded don't stop the update; a plan for another folder is not used");
+    let dir = TempDir::new("u1-cancel");
+    let u = U1::new(&dir);
+    let host = u.host(&dir, "0.7.1");
+    let cts = CancelSource::new();
+    let mut phases = Vec::new();
+    host.update_download(
+        &mut |p| {
+            if p.phase == "models" {
+                cts.cancel();
+            }
+            phases.push(p.phase);
+        },
+        &cts.token(),
+    )
+    .unwrap();
+    assert_eq!(Some("cancelled"), phases.last().map(String::as_str), "{phases:?}");
+    assert!(!br_fetch::staged_plan(&u.models).expect("kept for the next try").1);
+    assert!(host.updater().status(true).downloaded_version.is_none());
+    host.settle_update_models();
+    assert!(br_fetch::staged_plan(&u.models).is_some(), "the update is still offered");
+    fs::remove_dir_all(DataPaths::updates_dir(&dir.path().join("home")).join("0.8.0")).unwrap();
+    host.settle_update_models();
+    assert!(!u.models.join(br_fetch::STAGED_DIR).exists(), "gone with the update");
+
+    let cts = CancelSource::new();
+    u.server.set_slow("/m/manifest.json", 1, Duration::from_secs(3));
+    let mut seen = 0;
+    host.update_download(
+        &mut |p| {
+            if p.phase == "models" && p.done_bytes > 0 {
+                seen = p.done_bytes;
+                cts.cancel();
+            }
+        },
+        &cts.token(),
+    )
+    .unwrap();
+    assert!(seen > 0);
+    u.server.clear_slow();
+    let mut last = String::new();
+    host.update_download(&mut |p| last = p.phase, &CancelToken::none()).unwrap();
+    assert_eq!("done", last);
+    assert!(br_fetch::staged_plan(&u.models).unwrap().1);
+    assert_eq!(1, u.loads("/m/weights.bin"), "the loaded file is used again");
+    host.shutdown();
+
+    let dir = TempDir::new("u1-bad-file");
+    let u = U1::new(&dir);
+    let host = u.host(&dir, "0.7.1");
+    u.server.set_file("/m/weights.bin", b"bad new weights".to_vec());
+    host.update_download(&mut |p| last = p.phase, &CancelToken::none()).unwrap();
+    assert_eq!("done", last);
+    assert_eq!(1, u.loads("Setup.exe"));
+    assert!(!u.models.join(br_fetch::STAGED_DIR).exists());
+    assert!(u.model_is(false));
+    host.shutdown();
+
+    let dir = TempDir::new("u1-other-folder");
+    let u = U1::new(&dir);
+    let host = u.host(&dir, "0.7.1");
+    let mut plan = u.plan("0.8.0");
+    plan.models_dir = Some(dir.path().to_path_buf());
+    host.updater().set_model_hooks_for_test(Some(br_agent::host::ModelTestHooks {
+        planner: Arc::new(move |_| Ok(Some(plan.clone()))),
+        base_url: u.server.base_url(),
+        time_limit: Duration::from_secs(60),
+    }));
+    host.update_download(&mut |p| last = p.phase, &CancelToken::none()).unwrap();
+    assert_eq!(("done", 0), (last.as_str(), u.loads("/m/")));
+    host.shutdown();
+}
+
+#[test]
+fn u1_new_version_needs_no_room_for_an_app_it_already_has() {
+    let _why = br_testwhy::why!("U1 review 6: the new version still counted the size of its own Setup when it loaded the rest of the models, so a nearly full drive kept the old models");
+    let dir = TempDir::new("u1-room");
+    let u = U1::new(&dir);
+    let mut plan = u.plan("0.8.0");
+    plan.install_bytes = u64::MAX / 2;
+    let lock = br_fetch::ModelsDirLock::try_acquire(&u.models).unwrap().unwrap();
+    br_fetch::stage_later(&u.models, &plan, &lock).unwrap();
+    drop(lock);
+    let host = u.host(&dir, "0.8.0");
+    host.settle_update_models();
+    let (plan, _) = br_fetch::staged_plan(&u.models).unwrap();
+    let me = host.clone();
+    let done = thread::spawn(move || me.finish_update_models(plan));
+    let loaded = until(|| u.model_is(true), Duration::from_secs(20));
+    host.shutdown();
+    done.join().unwrap();
+    assert!(loaded);
+}
+
+#[test]
+fn u1_another_models_folder_leaves_no_staged_models_in_the_old_one() {
+    let _why = br_testwhy::why!("U1 review 10: after the models folder was changed while an update waited, the loaded files stayed in the old folder for good");
+    let dir = TempDir::new("u1-moved");
+    let u = U1::new(&dir);
+    let (home, install_dir) = (dir.path().join("home"), dir.path().join("install"));
+    fs::create_dir_all(&install_dir).unwrap();
+    let core = br_core::CoreHost::create_with_hello_probe(
+        br_contracts::CoreHostOptions { home: home.clone(), install_dir: install_dir.clone() },
+        false,
+    );
+    let host = br_agent::host::AgentHost::new(
+        core.clone(),
+        br_agent::host::AgentOptions { install_dir, home, autostart: false },
+    );
+    let lock = br_fetch::ModelsDirLock::try_acquire(&u.models).unwrap().unwrap();
+    br_fetch::stage_later(&u.models, &u.plan("0.8.0"), &lock).unwrap();
+    drop(lock);
+    host.leave_models_dir(&u.models);
+    assert!(br_fetch::staged_plan(&u.models).is_some(), "still the folder in use");
+    let other = dir.path().join("other models");
+    fs::create_dir_all(&other).unwrap();
+    assert!(core.settings().try_update(&serde_json::json!({"inference": {"modelDir": other}})).is_none());
+    host.leave_models_dir(&u.models);
+    assert!(!u.models.join(br_fetch::STAGED_DIR).exists());
+    assert!(u.model_is(false));
+    host.shutdown();
+}
+
+#[test]
+fn u1_model_notice_names_both_sizes_and_follows_the_notification_rules() {
+    let _why = br_testwhy::why!("U1 (D-52/D-53) verified 2026-12-25: the notice names app and model size; full screen holds it, a muted one lets the download go on");
+    let dir = TempDir::new("u1-notice");
+    let host = make_test_host(&dir);
+    let shown = Mutex::new(Vec::new());
+    let tell = |full: bool| {
+        host.notify_model_update_with("0.8.0", 1_100_000_000, 57_000_000, &|| full, &|_, body| {
+            shown.lock().unwrap().push(body.to_string());
+            true
+        })
+    };
+    assert!(!tell(true));
+    assert!(shown.lock().unwrap().is_empty());
+    assert!(tell(false));
+    let text = shown.lock().unwrap()[0].clone();
+    assert!(text.contains("0.8.0") && text.contains("1100 MB") && text.contains("57 MB") && text.contains("replace the old ones"), "{text}");
+    assert!(text.encode_utf16().count() < 256);
+    host.shutdown();
+}

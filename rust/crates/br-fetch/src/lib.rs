@@ -7,6 +7,7 @@ pub mod catalog;
 pub mod download;
 pub mod error;
 pub mod selection;
+pub mod staged;
 
 pub use catalog::{Catalog, CatalogFile, Component, LITE_EMBEDDER, ModelSet};
 pub use download::{
@@ -18,4 +19,8 @@ pub use download::{
 pub use error::FetchError;
 pub use selection::{
     Backend, HardwareProfile, SELECTION_FILE, Selection, prune_unwanted, remove_from_shared_folder, remove_old_models,
+};
+pub use staged::{
+    Leftover, MAX_PLAN_BYTES, ModelPlan, PLAN_FORMAT, PlanComponent, STAGE_TIME_LIMIT, STAGED_DIR, Staged, discard_staged,
+    plan_for_installed, plan_for_set, settle_staged, stage, stage_later, stage_within, staged_plan, switch_staged, wants_staged,
 };

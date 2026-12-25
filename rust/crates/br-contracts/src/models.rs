@@ -1741,6 +1741,8 @@ pub struct UpdateStatus {
     pub waits_for_unmetered: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub metered_download: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

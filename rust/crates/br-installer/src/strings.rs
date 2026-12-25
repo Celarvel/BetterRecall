@@ -144,6 +144,8 @@ pub const UPGRADE_EDITION_NOTE: &str =
 
 pub const READY_CHECKING_MODELS: &str = "Checking which models to download...";
 
+pub const UPGRADE_MODELS_NOTE: &str = "New models replace the old ones. BetterRecall keeps running while they download.";
+
 pub fn upgrade_download_summary(remaining: u64) -> String {
     if remaining == 0 {
         t("Models to download: Nothing to download").to_string()
@@ -218,6 +220,7 @@ pub const FINISH_CANCELLED: &str = "Setup was cancelled. Nothing was changed.";
 pub const FINISH_NOTHING_TO_DO: &str = "Nothing to modify.";
 
 pub const FINISH_MODELS_OFFLINE: &str = "Models were not downloaded because there is no internet connection. Add them later in Settings > Models or by running Setup again.";
+pub const FINISH_MODELS_LATER: &str = "The new models could not be downloaded now. BetterRecall downloads them when this PC is online and uses the old ones until then.";
 pub const FINISH_MODELS_CANCELLED: &str = "The model download was stopped. BetterRecall is installed and your model choice was saved. Partly downloaded models are kept: Settings > Models in the app resumes them, or run Setup again (Apps > Installed apps > Modify).";
 
 pub const HINT_IN_USE: &str = "Quit BetterRecall from the tray and run Setup again.";
@@ -532,6 +535,7 @@ pub fn step_label(step: Step) -> &'static str {
         Step::Swapping => "Moving files into place...",
         Step::Registering => "Registering BetterRecall...",
         Step::DownloadingModels => "Downloading models...",
+        Step::StagingModels => "Downloading the new models. BetterRecall keeps running...",
         Step::RemovingModels => "Removing unused models...",
         Step::CheckingSpeed => "Measuring how fast this PC runs the AI models...",
         Step::SavingSettings => "Saving model selection...",

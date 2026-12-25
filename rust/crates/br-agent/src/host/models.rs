@@ -531,7 +531,7 @@ impl Drop for DownloadFlagGuard<'_> {
     }
 }
 
-struct ThrottledSink<'a> {
+pub(crate) struct ThrottledSink<'a> {
     emit: RefCell<&'a mut dyn FnMut(ModelsProgress)>,
     done: RefCell<u64>,
     total: RefCell<u64>,
@@ -541,7 +541,7 @@ struct ThrottledSink<'a> {
 }
 
 impl<'a> ThrottledSink<'a> {
-    fn new(emit: &'a mut dyn FnMut(ModelsProgress)) -> Self {
+    pub(crate) fn new(emit: &'a mut dyn FnMut(ModelsProgress)) -> Self {
         Self {
             emit: RefCell::new(emit),
             done: RefCell::new(0),

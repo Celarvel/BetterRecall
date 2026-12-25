@@ -710,6 +710,9 @@ impl FluentApp {
     fn ready_summary(&self) -> String {
         if let Some(check) = self.current_remaining_check() {
             return match check.bytes.get() {
+                Some(&remaining) if remaining > 0 && self.installed_version.is_some() => {
+                    format!("{}\r\n{}", strings::upgrade_download_summary(remaining), t(strings::UPGRADE_MODELS_NOTE))
+                }
                 Some(&remaining) => strings::upgrade_download_summary(remaining),
                 None => t(strings::READY_CHECKING_MODELS).to_string(),
             };
@@ -861,7 +864,7 @@ impl FluentApp {
 
     fn on_step(&mut self, step: Step) {
         self.model.on_step(step);
-        if step == Step::DownloadingModels {
+        if matches!(step, Step::DownloadingModels | Step::StagingModels) {
             if self.tour.is_none() {
                 self.tour = TourPlayer::load(&self.exe, self.model.edition, self.reduced_motion);
             }
@@ -908,7 +911,7 @@ impl FluentApp {
         self.progress_marquee = false;
         self.stop_marquee_timer();
         self.progress_pos = pos.min(1000);
-        if self.model.current_step == Some(Step::DownloadingModels) {
+        if matches!(self.model.current_step, Some(Step::DownloadingModels | Step::StagingModels)) {
             let done = self.bytes_done.load(Ordering::Relaxed);
             let total = self.bytes_total.load(Ordering::Relaxed);
             let elapsed = self
