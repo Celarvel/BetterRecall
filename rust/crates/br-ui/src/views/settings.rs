@@ -996,6 +996,10 @@ impl SettingsShellView {
         self.group_extras.push((group, view));
     }
 
+    pub fn remember_page(&mut self, next: &'static str) {
+        self.back.push(self.route, SettingsRoute::Sub(next));
+    }
+
     pub fn show_page_group(
         &mut self,
         group: &'static str,
@@ -6341,7 +6345,19 @@ impl Render for SettingsShellView {
                     .flex_shrink_0()
                     .pt(px(PAGE_PAD_TOP))
                     .px(px(PAGE_PAD_X))
-                    .child(self.render_breadcrumb(cx)),
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_start()
+                            .gap(px(12.0))
+                            .child(div().flex_1().min_w_0().child(self.render_breadcrumb(cx)))
+                            .children(crate::wiki::learn_more(
+                                "settings-learn-more",
+                                self.route.sub().and_then(crate::wiki::page_of_settings).filter(|_| self.active_group != "help"),
+                                cx,
+                            )),
+                    ),
             )
             .child(
                 div()
