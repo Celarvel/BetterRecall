@@ -1822,12 +1822,11 @@ impl Render for ModelsView {
                 }
             }))
             .child(
-                v_flex()
+                crate::fluent::controls::page_scroll("models-scroll", v_flex()
                     .id("models-scroll")
                     .size_full()
                     .min_w_0()
                     .min_h_0()
-                    .overflow_y_scroll()
                     .overflow_x_hidden()
                     .child(
                         page_column()
@@ -1906,7 +1905,7 @@ impl Render for ModelsView {
                                 crate::motion::FAST,
                             ))
                             .child(folder_card),
-                    ),
+                    )),
             )
             .when_some(dropdown_overlay, |d, el| d.child(el))
             .when_some(dialog_overlay, |d, el| d.child(el))

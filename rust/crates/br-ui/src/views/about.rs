@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div,
+    ParentElement as _, Render, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, input::InputState, v_flex};
@@ -674,10 +674,9 @@ impl Render for AboutView {
             }
         })
         .child(
-            div()
+            crate::fluent::controls::page_scroll("about-scroll", div()
                 .id("about-scroll")
                 .size_full()
-                .overflow_y_scroll()
                 .child(
                     page_column()
                         .gap(px(8.0))
@@ -913,7 +912,7 @@ impl Render for AboutView {
                                 })),
                             )
                         }),
-                ),
+                )),
         )
         .when_some(dialog_elapsed, |el, elapsed| {
             let err_msg = self.dev_dialog_error.clone();
