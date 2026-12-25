@@ -179,6 +179,22 @@ fn images(s: &EncryptedStore) -> usize {
 }
 
 #[test]
+fn a_leftover_in_an_earlier_backup_folder_goes_with_the_next_backup() {
+    let _why = br_testwhy::why!("0.8.0 r6 2: after a change of the backup folder an unfinished backup in the old folder stayed until the next start; the next backup deletes it too");
+    let h = history(1, "alpha.exe", 1);
+    let (old, new) = (Folder::new("old"), Folder::new("new"));
+    let left = old.0.join("BetterRecall 2026-01-02 030405.brarchive.partial");
+    fs::write(&left, "unfinished").unwrap();
+    br_core::ExportJournal::add(Some(h.home.path()), &left);
+    let made = h.back_up(&new.0, &mut |_, _, _| {}).unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while left.exists() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!left.exists() && made.path.exists());
+}
+
+#[test]
 fn a_backup_opens_on_another_pc_with_a_new_key_wrap() {
     let _why = br_testwhy::why!("F4 a copy of the data folder opens only on the PC that made it; a backup brings history, images, replays and the recovery code to another one");
     let a = history(1, "alpha.exe", 60);

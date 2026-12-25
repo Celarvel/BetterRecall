@@ -319,7 +319,9 @@ fn create_inner(
     if !at_target(|| job.folder.is_dir()) {
         return Err(BackupError::FolderMissing);
     }
-    at_target(|| ExportJournal::sweep_in(job.home, job.folder, &format!(".{BACKUP_EXTENSION}.partial")));
+    let ending = format!(".{BACKUP_EXTENSION}.partial");
+    at_target(|| ExportJournal::sweep_in(job.home, job.folder, &ending));
+    ExportJournal::sweep_ending_in_background(job.home, &ending);
     let snap = job.store.snapshot()?;
     let user_deleted = snap.user_deleted();
     let ends = || if user_deleted() { Err(BackupError::HistoryChanged) } else if stop() { Err(BackupError::Cancelled) } else { Ok(()) };
