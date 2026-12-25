@@ -1207,7 +1207,13 @@ impl CaptureService {
                 ));
             }
             LogEvent::Cleared(secs) => {
-                AgentLog::info(&format!("replay text checked again after {secs} s"));
+                if self.pipeline.as_ref().is_some_and(|p| p.masks_unchecked()) {
+                    AgentLog::info(&format!(
+                        "replay text warning ended after {secs} s, the text is still unchecked"
+                    ));
+                } else {
+                    AgentLog::info(&format!("replay text checked again after {secs} s"));
+                }
             }
         }
 

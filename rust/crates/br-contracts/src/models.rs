@@ -458,6 +458,9 @@ pub struct IndexQueueStatus {
     pub long: bool,
 }
 
+pub const SEARCH_MODEL_MISSING: &str = "search-model-missing";
+pub const FILTER_MODEL_MISSING: &str = "filter-model-missing";
+
 pub const INDEX_QUEUE_LONG_SECS: i64 = 600;
 pub const INDEX_QUEUE_CLEAR_SECS: i64 = 300;
 pub const INDEX_QUEUE_LONG_COUNT: i64 = 500;
@@ -1674,6 +1677,8 @@ pub struct NeededModel {
     pub title: String,
     pub files: Vec<String>,
     pub bytes: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub later: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

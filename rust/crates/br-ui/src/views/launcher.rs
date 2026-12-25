@@ -3226,7 +3226,7 @@ impl Render for LauncherView {
                 d.child(div().px(px(16.0)).pb(px(6.0)).child(bar))
             })
             .when(
-                !is_offline && !locked && self.agent.models_list().search_models_missing(),
+                !is_offline && !locked && crate::mock::types::search_models_missing(&self.agent.models_list(), &self.agent.status()),
                 |d| {
                     let show_main = self.show_main_cb.clone();
                     d.child(

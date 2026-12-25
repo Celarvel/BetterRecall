@@ -441,6 +441,10 @@ impl PauseController {
         paused
     }
 
+    pub fn transcripts_paused(&self) -> bool {
+        self.continuous_paused(true) || self.has("storage")
+    }
+
     pub fn current(&self) -> (Option<String>, Option<DateTime<Utc>>) {
         let (expired, result) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());

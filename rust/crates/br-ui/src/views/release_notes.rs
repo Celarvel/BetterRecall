@@ -1,21 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! In-app copy of the installed version's release notes (0.4.6 S9): `RELEASE-NOTES.md` bundled
-//! by `Scripts/release_layout.py`, shown as plain text (headings, bullets, paragraphs).
+//! Release notes for the "What's new" window: the last releases are built in, the installed one is
+//! read from `RELEASE-NOTES.md` (bundled by `Scripts/release_layout.py`) when it is there.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+
+use chrono::NaiveDate;
 
 pub const RELEASE_NOTES_FILE: &str = "RELEASE-NOTES.md";
 pub const MAX_NOTES_BYTES: usize = 256 * 1024;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NotesLine {
-    Heading(String),
-    Bullet { depth: usize, text: String },
-    Text(String),
-    Blank,
-}
 
 fn candidates(ui_exe_dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::with_capacity(2);
@@ -41,48 +36,116 @@ pub fn load_notes(ui_exe_dir: Option<&Path>) -> Option<String> {
     None
 }
 
-pub fn notes_lines(ui_exe_dir: Option<&Path>, not_included: &str) -> Vec<NotesLine> {
-    match load_notes(ui_exe_dir) {
-        Some(text) => markdown_lines(&text),
-        None => vec![NotesLine::Text(not_included.to_string())],
+pub const RELEASES_BEFORE: usize = 10;
+
+type BuiltIn = (&'static str, Option<(i32, u32, u32)>, &'static str, Option<&'static [u8]>);
+
+const BUILT_IN: &[BuiltIn] = &[
+    ("0.8.0-beta", None, include_str!("../../../../../docs/releases/v0.8.0-beta-release-notes.md"), None),
+    ("0.7.1-beta", None, include_str!("../../../../../docs/releases/v0.7.1-beta-release-notes.md"), None),
+    ("0.7.0-beta", None, include_str!("../../../../../docs/releases/v0.7.0-beta-release-notes.md"), None),
+    ("0.6.1-beta", Some((2026, 12, 20)), include_str!("../../../../../docs/releases/v0.6.1-beta-release-notes.md"), None),
+    ("0.6.0-beta", Some((2026, 12, 20)), include_str!("../../../../../docs/releases/v0.6.0-beta-release-notes.md"), None),
+    ("0.5.3-beta", Some((2026, 12, 15)), include_str!("../../../../../docs/releases/v0.5.3-beta-release-notes.md"), None),
+    ("0.5.2-beta", Some((2026, 12, 11)), include_str!("../../../../../docs/releases/v0.5.2-beta-release-notes.md"), None),
+    ("0.5.1-beta", Some((2026, 12, 10)), include_str!("../../../../../docs/releases/v0.5.1-beta-release-notes.md"), None),
+    ("0.5.0-beta", Some((2026, 12, 10)), include_str!("../../../../../docs/releases/v0.5.0-beta-release-notes.md"), None),
+    ("0.4.5-beta.part3.hf2", Some((2026, 12, 6)), include_str!("../../../../../docs/releases/v0.4.5-beta.part3.hf2-release-notes.md"), None),
+    ("0.4.5-beta.part3.hf1", Some((2026, 12, 6)), include_str!("../../../../../docs/releases/v0.4.5-beta.part3.hf1-release-notes.md"), None),
+];
+
+const NOT_NEWS_FIRST_WORDS: &[&str] = &["reporting", "virustotal", "downloads", "not", "needs"];
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NewsText {
+    pub text: String,
+    pub bold: Vec<Range<usize>>,
+}
+
+impl NewsText {
+    fn push(&mut self, md: &str) {
+        if !self.text.is_empty() {
+            self.text.push(' ');
+        }
+        for (i, part) in md.split("**").enumerate() {
+            let from = self.text.len();
+            self.text.push_str(&inline_text(part));
+            if i % 2 == 1 && self.text.len() > from {
+                self.bold.push(from..self.text.len());
+            }
+        }
+    }
+
+    fn of(md: &str) -> Self {
+        let mut out = Self::default();
+        out.push(md);
+        out
     }
 }
 
-pub fn markdown_lines(md: &str) -> Vec<NotesLine> {
-    let mut out: Vec<NotesLine> = Vec::new();
-    for raw in md.lines() {
-        let line = raw.trim_end();
-        let trimmed = line.trim_start();
-        if trimmed.is_empty() {
-            if !matches!(out.last(), None | Some(NotesLine::Blank)) {
-                out.push(NotesLine::Blank);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewsGroup {
+    pub name: String,
+    pub items: Vec<NewsText>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Release {
+    pub version: String,
+    pub date: Option<NaiveDate>,
+    pub banner: Option<&'static [u8]>,
+    pub summary: NewsText,
+    pub groups: Vec<NewsGroup>,
+}
+
+pub fn releases(ui_exe_dir: Option<&Path>, current: &str) -> Vec<Release> {
+    let from = BUILT_IN.iter().position(|(v, ..)| *v == current).unwrap_or(0);
+    BUILT_IN[from..]
+        .iter()
+        .take(RELEASES_BEFORE + 1)
+        .map(|(version, date, built_in, banner)| {
+            let installed = (*version == current).then(|| load_notes(ui_exe_dir)).flatten();
+            let date = date.and_then(|(y, m, d)| NaiveDate::from_ymd_opt(y, m, d));
+            Release { banner: *banner, ..release(version, date, installed.as_deref().unwrap_or(built_in)) }
+        })
+        .collect()
+}
+
+fn release(version: &str, date: Option<NaiveDate>, md: &str) -> Release {
+    let mut out = Release {
+        version: version.to_string(),
+        date,
+        banner: None,
+        summary: NewsText::default(),
+        groups: Vec::new(),
+    };
+    let mut news = true;
+    let mut texts: Vec<Vec<NewsText>> = Vec::new();
+    for line in md.lines().map(str::trim_end) {
+        if let Some(name) = line.strip_prefix("## ") {
+            let name = inline_text(name.trim());
+            news = !name.split(' ').next().is_some_and(|w| NOT_NEWS_FIRST_WORDS.contains(&w.to_lowercase().as_str()));
+            if news {
+                out.groups.push(NewsGroup { name, items: Vec::new() });
+                texts.push(Vec::new());
             }
+        } else if line.is_empty() || line.starts_with(['#', '|', ' ']) || !news {
             continue;
+        } else if let Some((group, text)) = out.groups.last_mut().zip(texts.last_mut()) {
+            match line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+                Some(item) => group.items.push(NewsText::of(item.trim())),
+                None => text.push(NewsText::of(line)),
+            }
+        } else {
+            out.summary.push(line);
         }
-        if trimmed.starts_with('#') {
-            let text = trimmed.trim_start_matches('#').trim();
-            out.push(NotesLine::Heading(inline_text(text)));
-            continue;
-        }
-        if let Some(rest) = trimmed
-            .strip_prefix("- ")
-            .or_else(|| trimmed.strip_prefix("* "))
-        {
-            let indent = line.len() - trimmed.len();
-            out.push(NotesLine::Bullet {
-                depth: indent / 2,
-                text: inline_text(rest.trim()),
-            });
-            continue;
-        }
-        if trimmed.chars().all(|c| c == '-' || c == '*' || c == '_') {
-            continue;
-        }
-        out.push(NotesLine::Text(inline_text(trimmed)));
     }
-    while matches!(out.last(), Some(NotesLine::Blank)) {
-        out.pop();
+    for (group, text) in out.groups.iter_mut().zip(texts) {
+        if group.items.is_empty() {
+            group.items = text;
+        }
     }
+    out.groups.retain(|g| !g.items.is_empty());
     out
 }
 
@@ -128,5 +191,40 @@ mod tests {
         let text = load_notes(Some(&ui)).unwrap();
         assert_eq!(text.len(), MAX_NOTES_BYTES);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn built_in_list_starts_at_the_running_version_and_every_release_has_news() {
+        let _why = br_testwhy::why!("0.8.0 What's new window: the list holds this release and the 10 before it; a version without an entry in BUILT_IN would show the newest older release as its own news");
+        let current = env!("CARGO_PKG_VERSION");
+        let all = releases(None, current);
+        assert_eq!(all[0].version, current, "add this version and its release notes to BUILT_IN");
+        assert_eq!(all.len(), RELEASES_BEFORE + 1);
+        for r in &all {
+            assert!(!r.summary.text.is_empty(), "{}: summary", r.version);
+            assert!(!r.groups.is_empty(), "{}: groups", r.version);
+            for g in &r.groups {
+                assert!(!g.name.starts_with("Needs testing") && !g.name.starts_with("Downloads"), "{}: {}", r.version, g.name);
+            }
+        }
+    }
+
+    #[test]
+    fn installed_notes_replace_the_built_in_text_of_the_running_version_only() {
+        let _why = br_testwhy::why!("0.8.0 What's new window: a hotfix ships its own RELEASE-NOTES.md, which wins over the built-in text; the older releases keep theirs");
+        let root = std::env::temp_dir().join(format!("br-ui-whats-new-{}", std::process::id()));
+        let ui = root.join("ui");
+        std::fs::create_dir_all(&ui).unwrap();
+        let md = "# Installed\n\nFirst line\nsecond line\n\n## New\n\n- **One** `x`\n  - inner\n\n### Part\n\n- Two\n\n## Needs testing\n\n- Hidden\n";
+        std::fs::write(root.join(RELEASE_NOTES_FILE), md).unwrap();
+        let current = env!("CARGO_PKG_VERSION");
+        let all = releases(Some(&ui), current);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(all[0].summary.text, "First line second line");
+        assert_eq!(all[0].groups.len(), 1);
+        let items: Vec<&str> = all[0].groups[0].items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(items, ["One x", "Two"]);
+        assert_eq!(all[0].groups[0].items[0].bold.first(), Some(&(0..3)));
+        assert_eq!(all[1..], releases(None, current)[1..]);
     }
 }

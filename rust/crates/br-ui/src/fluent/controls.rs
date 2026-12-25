@@ -2604,11 +2604,12 @@ fn ensure_dialog_trap(id_prefix: &'static str, use_default_btn: bool, window: &m
     if TOP_TRAP.with(|t| t.borrow_mut().insert(win, (trap, initial))).is_some() {
         return;
     }
+    let drawn_with = window.focused(cx);
     window.defer(cx, move |window, cx| {
         let Some((trap, initial)) = TOP_TRAP.with(|t| t.borrow_mut().remove(&win)) else {
             return;
         };
-        if !trap.contains_focused(window, cx) {
+        if !trap.contains_focused(window, cx) && window.focused(cx) == drawn_with {
             if let Some(scroll) = DIALOG_SCROLLS.with(|m| m.borrow().get(id_prefix).cloned()) {
                 scroll.set_offset(gpui::Point::default());
             }
@@ -3034,7 +3035,11 @@ fn render_content_dialog_with(
     });
 
     let close_btn = (!close_label_empty).then_some(close_btn);
+    let title_text: SharedString = title_text.into();
     let card = v_flex()
+        .id((id_prefix, 10usize))
+        .role(gpui::Role::Dialog)
+        .aria_label(title_text.clone())
         .rounded(px(8.0))
         .border_1()
         .border_color(t.surface_stroke_default)

@@ -1416,7 +1416,45 @@ fn a_nearly_full_drive_pauses_also_with_the_free_space_check_off() {
     assert_eq!(0, store.inner.lock().unwrap().delete_calls);
 
     assert!(!guard(0, None, gb).0.check().pause, "free space unknown");
-    assert!(!guard(1, Some(0), gb).0.check().pause, "with the check on, free pages count as before");
+    assert!(!guard(1, Some(100 * mb), gb).0.check().pause, "with the check on, free pages count as before");
+}
+
+#[test]
+fn a_nearly_full_drive_pauses_with_the_free_space_check_on() {
+    let _why = br_testwhy::why!("R5 capture 4: with the free space check on, free pages in the store hid a full data drive and capture went on; below 100 MB it pauses with the check on too");
+    let gb = StorageGuard::GB;
+    let mb = gb / 1024;
+    let (g, store, free) = make_storage_guard(100 * mb, 35 * gb, 30 * gb, true);
+    assert!(!g.check().pause, "100 MB and 30 GB of free pages are enough");
+    *free.lock().unwrap() = 100 * mb - 1;
+    let d = g.check();
+    assert!(d.pause && d.notify && g.paused());
+    assert_eq!(("disk", 0), (d.why, d.deleted));
+    assert!(!g.at_floor(), "the text about a check that is off does not fit");
+    assert_eq!(0, store.inner.lock().unwrap().delete_calls);
+    *free.lock().unwrap() = 200 * mb - 1;
+    assert!(g.check().pause);
+    *free.lock().unwrap() = 200 * mb;
+    assert!(!g.check().pause);
+}
+
+#[test]
+fn a_storage_pause_stops_transcripts_and_not_the_replay() {
+    let _why = br_testwhy::why!("R5 capture 4: a storage pause stopped screens only and transcripts went on filling the drive; transcripts now follow it, the replay does not need the drive");
+    let p = PauseController::new();
+    let mut s = Settings::default();
+    s.capture.consented = true;
+    s.replay.enabled = false;
+    s.audio.mic = true;
+    assert!(!p.transcripts_paused());
+    assert!(!AgentHost::guard_probes_paused(&s, &p, true));
+    p.set("storage", None);
+    assert!(p.transcripts_paused());
+    assert!(!p.continuous_paused(true));
+    assert!(AgentHost::guard_probes_paused(&s, &p, true));
+    p.clear("storage");
+    p.set("battery", None);
+    assert!(!p.transcripts_paused());
 }
 
 #[test]

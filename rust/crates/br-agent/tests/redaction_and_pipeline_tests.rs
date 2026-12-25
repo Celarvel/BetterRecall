@@ -411,6 +411,38 @@ fn a_card_number_with_one_lost_digit_is_found() {
 }
 
 #[test]
+fn an_iban_with_one_lost_digit_is_found() {
+    let _why = br_testwhy::why!("R5 capture 2: an IBAN read with one digit missing failed its check number and got no black bar; the length per country, the groups of four and the digits now decide");
+    let d = RedactionOptions::from_privacy(&PrivacySettings::default());
+    let read = |t: &str| Redactor::apply(&[ocr_line(t, 0, 0, 20, None)], &[], d, "").text;
+    for (t, want) in [
+        ("jungle DE89 3704 0044 0532 013 00 kettle", "jungle kettle"),
+        ("jungle DE89 370 0044 0532 0130 00 kettle", "jungle kettle"),
+        ("jungle DE8 3704 0044 0532 0130 00 kettle", "jungle kettle"),
+        ("jungle DE89 3704 0044 0532 0130 0 kettle", "jungle kettle"),
+        ("jungle DE8937040044053201300 kettle", "jungle kettle"),
+        ("jungle DE89 3704 0044 0532 013 00 BIC COBADEFF", "jungle BIC COBADEFF"),
+        ("jungle GB82 WEST 1234 5698 765 32 kettle", "jungle kettle"),
+        ("jungle FR14 2004 1010 0505 000 3M02 606 kettle", "jungle kettle"),
+        ("jungle NO93 8601 111 947 kettle", "jungle kettle"),
+    ] {
+        assert_eq!(want, read(t), "{t}");
+    }
+    for t in [
+        "order DE123456789 total",
+        "track LV123456789CN total",
+        "sum DE12 3456 7890 1234 5678 total",
+        "row NO1 23 45 67 89 01 23 total",
+        "room SE25 NEXT TRAIN DEPARTS FROM HERE",
+        "part DE89370400440532013000417 total",
+        "hash BE3C9A7710F24D5 total",
+        "code XX89 3704 0044 0532 013 00 total",
+    ] {
+        assert_eq!(t, read(t), "stays readable");
+    }
+}
+
+#[test]
 fn entities_redact_names_and_addresses_by_setting() {
     let _why = br_testwhy::why!("PRIVACY: NER person and address spans must be redacted only when privacy.redactNames or privacy.redactAddresses is enabled (agents.md 3.2)");
     let d = RedactionOptions::from_privacy(&PrivacySettings::default());
@@ -1735,6 +1767,21 @@ fn missing_entities_are_reported_only_when_names_or_addresses_were_asked() {
     assert!(!h.read(true, true));
     let _ = h.read(true, false);
     assert!(!h.entities_missing());
+}
+
+#[test]
+fn a_screen_without_text_says_nothing_about_the_name_detector() {
+    let _why = br_testwhy::why!("D-36 (0.8.0): the worker answers entitiesMissing=false for a screen without text, so a blank screen ended the warning about readable names and would have ended Ignore; only a read with text counts as a working detector");
+    let h = OcrHealth::default();
+    let with_text = |missing| card_ocr_result(0, 0, missing);
+    let blank = || OcrResult { lines: Vec::new(), ..with_text(false) };
+    let _ = h.read_result(true, &with_text(true));
+    let _ = h.read_result(true, &blank());
+    assert!(h.entities_missing() && !h.take_entities_worked());
+    let _ = h.read_result(true, &with_text(false));
+    assert!(!h.entities_missing() && h.take_entities_worked() && !h.take_entities_worked());
+    let _ = h.read_result(false, &with_text(false));
+    assert!(!h.take_entities_worked(), "nobody asked the detector");
 }
 
 #[test]

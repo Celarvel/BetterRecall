@@ -57,6 +57,7 @@ pub trait KeyframeSubsystem: Send + Sync {
     fn drop_counts(&self) -> KeyframeDropCounts;
     fn ocr_failing(&self) -> bool;
     fn entities_missing(&self) -> bool;
+    fn take_entities_worked(&self) -> bool;
     fn budget_status(&self) -> Option<String>;
     fn diagnostics(&self) -> Option<String>;
     fn stop(&self);

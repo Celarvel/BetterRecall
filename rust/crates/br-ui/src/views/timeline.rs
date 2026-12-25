@@ -1711,7 +1711,7 @@ impl Render for TimelineView {
         let today = self.agent.now().with_timezone(&Local).date_naive();
 
         let ai_enabled = self.agent.settings().ai.enabled;
-        let models_missing = self.agent.models_list().search_models_missing();
+        let models_missing = crate::mock::types::search_models_missing(&self.agent.models_list(), &self.agent.status());
         let index_queue_text = {
             let st = self.agent.status();
             let offline = matches!(

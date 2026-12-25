@@ -241,6 +241,7 @@ pub struct OcrHealth {
     now_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
     streak: AtomicI64,
     entities_missing: AtomicBool,
+    entities_worked: AtomicBool,
     log_gate: Mutex<(i64, i64)>,
 }
 
@@ -259,6 +260,7 @@ impl OcrHealth {
             now_ms,
             streak: AtomicI64::new(0),
             entities_missing: AtomicBool::new(false),
+            entities_worked: AtomicBool::new(false),
             log_gate: Mutex::new((i64::MIN, i64::MIN)),
         }
     }
@@ -269,6 +271,22 @@ impl OcrHealth {
 
     pub fn entities_missing(&self) -> bool {
         self.entities_missing.load(Ordering::Acquire)
+    }
+
+    // PRIVACY: the detector does not run on a screen without text, so such a screen says nothing about it and does not end the warning.
+    pub fn read_result(&self, entities_asked: bool, res: &OcrResult) -> bool {
+        if entities_asked && res.lines.is_empty() {
+            self.streak.store(0, Ordering::Release);
+            return false;
+        }
+        if entities_asked && !res.entities_missing {
+            self.entities_worked.store(true, Ordering::Release);
+        }
+        self.read(entities_asked, res.entities_missing)
+    }
+
+    pub fn take_entities_worked(&self) -> bool {
+        self.entities_worked.swap(false, Ordering::AcqRel)
     }
 
     pub fn read(&self, entities_asked: bool, entities_missing: bool) -> bool {
@@ -1765,6 +1783,10 @@ impl KeyframeSubsystem for KeyframePipeline {
         self.inner.ocr_health.entities_missing()
     }
 
+    fn take_entities_worked(&self) -> bool {
+        self.inner.ocr_health.take_entities_worked()
+    }
+
     fn budget_status(&self) -> Option<String> {
         let (_, _, waiting, level) = self.budget();
         if level != EncodeLevel::Normal || waiting > 0 {
@@ -2182,7 +2204,7 @@ fn process_grab(
             if !p.grab.request.keyframe {
                 inner.sample_ocr_reads.fetch_add(1, Ordering::AcqRel);
             }
-            if inner.ocr_health.read(red.entities(), res.entities_missing) {
+            if inner.ocr_health.read_result(red.entities(), &res) {
                 AgentLog::warn(
                     "name and address detector unavailable (model not installed or failed to load): names and addresses are not redacted (pattern redaction still runs)",
                 );
@@ -2307,7 +2329,7 @@ fn retry_held_frame(
             return;
         }
         if let Some(res) = outcome.result {
-            if inner.ocr_health.read(red.entities(), res.entities_missing) {
+            if inner.ocr_health.read_result(red.entities(), &res) {
                 AgentLog::warn(
                     "name and address detector unavailable (model not installed or failed to load): names and addresses are not redacted (pattern redaction still runs)",
                 );
