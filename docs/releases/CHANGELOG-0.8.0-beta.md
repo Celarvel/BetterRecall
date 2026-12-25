@@ -2,7 +2,7 @@
 
 Covers `v080` after 0.7.1-beta. Contains all of 0.7.1 (`docs\releases\CHANGELOG-0.7.1-beta.md`); fixes that 0.7.1 also has are listed there (here as `85cc0db7` settings after a crash and `3d0f3642` "Delete everything" without Windows Hello). The passphrase without Windows Hello, the recovery code on the locked screen and the fixes of dialogs, lists, text wrap and the search shortcut are there too, and so are the new passphrase that is asked for twice, the pages after a passphrase unlock, the menus and the Timeline filter text. Sources: `docs\v0.8.0-plan.md`, the commit log, the measurements and the reviews of 2026-12-22 and 2026-12-23.
 
-Status is "fixed" unless an entry says otherwise. "Review" marks a correction the second agent asked for. IDs start again in every sweep and batch. Optimization and duplicate IDs are those of `docs\v0.8.0-plan.md` section 3.
+Entries that a later round replaced say so. Status is "fixed" unless an entry says otherwise. "Review" marks a correction the second agent asked for. IDs start again in every sweep and batch. Optimization and duplicate IDs are those of `docs\v0.8.0-plan.md` section 3.
 
 ## New
 
@@ -371,6 +371,83 @@ Decisions of the user (D-24 to D-34), and a check of features that contradict ea
 - `aa490708`: From 0.7.1: the "What's new" guide stays away until the first guide is done.
 - `eeab29ff`: The Backup page scrolls (medium: its lower part could not be reached in a small window or at 150 %). The card after a restore says "Nothing is recorded" and "Automatic backup is off" only while it is true.
 
+## Round 6: updates, user guide, search and Setup (2026-12-25)
+
+Decisions of the user D-51 to D-79. Each part had a review, and the faults it found are fixed unless "Not done or deferred" names them.
+
+### Models with the update
+
+- `04ec7242` (D-52, the port of 0.7.1 `76ca5867` to `94d534e0`, details in `docs\releases\CHANGELOG-0.7.1-beta.md`): The app asks the verified Setup which models it needs, downloads the changed files first, installs, and switches the models in one step. Setup does the same on an upgrade. In 0.8.0 the switch is the one of F8, and the rest of the models loads as a visible download with a Cancel button. `04b0b7c1`: The filter model is planned only where its level uses it.
+- **Review** `1fbdcfd6` `6b9f14a0` `24c8e6c3`: Stopping the new models stops the other automatic model downloads too. The 30 minutes count loading time, not clock time (0.7.1 counts clock time), and are saved every minute. A damaged file is not switched in. A dropped update takes its unfinished folder along.
+- `73b37703` (D-57): With automatic updates off, the page says that BetterRecall can't tell about security fixes and shows the address of the releases page with a Copy button.
+- `b73c1b7e` (D-57): Setup takes model files from a folder `models` beside it, after a check of every file.
+
+### Update notice and emergency updates
+
+- `2f543ad6` (D-52, D-54): Banner on every page, yellow dot on the tray and taskbar icon, and one notification per start while an update waits. `dfe6c99b`: The dot follows window events; whether the program is pinned is looked at every 5 minutes.
+- `0079681b` `d8cc03a2` (D-54 to D-56): Emergency updates. `emergency.json` is a signed file beside `update.json`, bound to its SHA-256, with a class (privacy, data-loss, security, other-critical), a reason and `emergencySince`. It counts only inside the same major and minor version and only with automatic updates on. It installs without waiting for an idle PC, also on a metered connection and with notifications muted. A running save, export, backup, restore, delete or model download is not interrupted. Automatic checks run every 4 hours, before every 12. CI and the signing script refuse one without class and reason, with a new major or minor number, or with anything but critical fixes in the changelog.
+- **Review** `263e93cc`: A mark carried on from an earlier release needs a valid signature and a typed yes. `480112a8`: The patch number must rise, and the reason holds no web address or hidden character. `533a1bd1`: A known mark stays when it can't be read again. `2b1b005d`: New work is refused until the urgent step has ended. `2a1d4b03`: A Setup that ends without a result counts as a failure (before, the update could start again and again). After 3 failures one notification asks the user to install it, and later tries wait until he is away. After the last review: a Setup that hangs holds up saving and backups for about 10 minutes at most, and an update can be installed by hand even if the state of the update can't be written.
+
+### Explicit-image filter and Embedding 1.2
+
+- `70b591a5` `be726be1` (D-58, D-59, D-63): One list with Off, Normal, High and Strictest instead of a switch and a list. New installs start at Normal, which uses the check in the search model and needs no filter model. Existing installs keep their level: fast is Normal, balanced is High, strongest is Strictest. Lite, and a PC that indexes by text or with SigLIP 2, show On and Off.
+- `c2afa0ec` `be726be1`: The filter model is downloaded only where the level uses it. High and Strictest ask first and show the size. The old level stays until the model is there and checked.
+- **Review** `d207e3e4` `7fba19c3` `8d22d653`: The agent fetches the filter model when the search model can't check images at run time, or when a level is raised outside Settings. The last choice wins, a cancelled download stays cancelled, a failed one is reported. Unreadable settings check at the strongest level.
+- `565e17d2` `3c476017` `d5b2a6a7` (D-51): BetterRecall Embedding 1.2 in the catalog, with a new check for explicit images. Its vectors are those of 1.1, so nothing is indexed again. An installed 1.1 fetches only the new check and the manifest, 3 to 6 MB.
+- Plain pages: The explicit-image check in BetterRecall Embedding 1.2 no longer drops a plain test page that version 1.1 took for explicit. The filter can still make mistakes.
+
+### Index version
+
+- `44a5c76b` `2d4a6e54` `50cf7f44` (D-52, D-53): The history stores an index version. Embedding 1.0, 1.1 and 1.2 are version 1. A higher version indexes the history again by itself. A BetterRecall with a lower number than the history saves and changes nothing and offers "Update" or "Delete everything". Backups and exports carry the number, and a backup with a higher one is refused.
+- **Review** `1f6c487c`: The earlier history is kept longer than 7 days while the restored one doesn't open. `2bce9294`: A damaged or missing number is taken from the labels of the index. `9b202ce4`: A banner says when the installed search model doesn't fit the history, or when the history is damaged.
+
+### User guide
+
+- `87fc0a42` `d2410a89` `4e6ba34f` `9f395e58` (D-60, D-61): 44 pages with a contents tree, headings and links between pages. The contents are in 9 languages, the pages in English.
+- `989227a3`: `betterrecall wiki` shows the guide as plain text, also while BetterRecall doesn't run.
+- `bf2caa12` `03c5ae29`: The MCP tool `wiki` gives AI apps a short text per page. It asks nothing and reads nothing of the user.
+- `b7f9530a` `a1bd232c` (D-66): An icon for each page. The group "Help" is now "Problems and updates". Developer Mode is not in the guide any more.
+- **Review** `463b82da` `8d962037` `000d1279` `a97c245a` `4fb70c55`: Guide calls are one audit row a minute. Questions find their page. The AI texts give every default. Help opens at the top, and Down opens the contents in a narrow window.
+
+### Search by meaning, and the order of the settings
+
+- `c68f4c17` `784fb99f` `ebdc7f27` (D-67 to D-69, D-71): The search in Settings and in the guide also finds by meaning. Word matches come at once and are complete; "What you might want" adds up to 5. The vectors of our texts are built in, only the typed words are computed on the PC, and only if the search model is loaded already. Settings in the results show the same state as their card on the settings page.
+- `6fb1b9b9` `32fda964` `bc545963` `838afc7f` (D-77, D-79): Settings lists names first, then pages about the word, then descriptions. The guide lists pages with all words, then pages by meaning, then pages with only some of the words. Example questions per page help the search by meaning. After the last review: "export" and "copy" no longer lead to the feedback page.
+- `6f8b6355` `ed98fdbe` `3bf7af7f` (D-72 to D-76): User guide and About are at the top level of the settings, Benchmark is in Inference & Performance. Logs, diagnostics and "Report a problem" are on the guide page "Diagnostics & feedback", with warnings about private data, a link to GitHub issues and the address br-feedback@celarvel.com. The settings search ends with a card to the guide.
+
+### Setup
+
+- `6b0d29da`: Setup and the uninstaller work with a screen reader, follow the text size of Windows and use the button colours of the contrast theme. **Review** `b3fe74c1`: Larger text fits the monitor the window moves to.
+
+### Notifications and panic key
+
+- `c0730744` `8e30c599`: Notifications and the question about an unfinished restore use the language of the app (9 languages).
+- `dc6a1389` `fb7de4db` (B16): A click on the notification on the screen opens its own page.
+- `e1724dac` (D-70): The panic key texts say that the saved history is not deleted, and explain the two presses.
+
+### Privacy, data and models
+
+- `11959f0a` `35b7092f` `c4ed1100` (ST-5, D-65): Images of a month that was set aside come back when the file can be read again. Images that were never read stay hidden until they are. The review found one high fault in the first version, where images could be lost; it never shipped.
+- `43fbc72a`: Card numbers are found when Windows text recognition reads digits as letters or drops some from a run of equal digits.
+- `bf0bad4a`: On integrated graphics, text recognition reads the widest lines one at a time. Eight at once took 1.3 GB and kept it, one takes 0.25 GB, with the same text and no loss of speed.
+- `dc0248d9`: A restart after a restore also happens when the window hangs at the end. **Review** `5650f887` `af511660`: The new agent opens the history only after the old one has ended.
+- `53ac6f66`: A network folder that stops answering no longer holds up another export or backup.
+
+### AI clients
+
+- `ebe3d856` `9b750773` (E7): Up to 3 requests that only read the history run side by side. A read waits for a change that was sent before it.
+
+### Window
+
+- `40b4b16e`: Page Up, Page Down, Home and End scroll the settings pages, and Tab brings the focused control into view.
+- `5bbc8d0a`: The open Backup page loads again when a restore notice goes away.
+- `bf5eb79e`: Screen readers get the text of the backup dialogs.
+- `098d1eec`: The first-start guide links to backups.
+
+### Build and release
+
+- `f0b05739` `2f8a5df7` `dcf065ed`: Release pack attests `build-info.json`, Setup is packed from its signed copy, and the public trust pins are in the repository.
+
 ## Tests and texts
 
 - `50cc8af8` `fa95d31f` `cd321d03` `f4d87e76` `10fb80b9` `9915b2b7` `d2a8f43b` `97d92812` `f80c0c18`: Tests no longer depend on the load of the PC.
@@ -379,18 +456,20 @@ Decisions of the user (D-24 to D-34), and a check of features that contradict ea
 
 ## Not done or deferred
 
-- Backup: Setup's first-start guide has no entry for it; time asleep counts for its limits; message box and notifications are in English.
+- Backup: time asleep counts for its limits.
 - K5, K6 and M9 of section 3: not built.
-- Windows notifications are in English only, also those about images that are not deleted yet.
+- The tray menu, its tooltip and the fallback approval dialog of the MCP server are in English only. Translation of the user guide pages and the other texts is planned for later in 0.8.0 (D-64). The hidden example questions of the guide are English only.
+- **D-80** (open): Opening the search from the tray icon can bring an open main window to the front along with it. Reported on 0.6.1. Not reproduced yet.
 - The window doesn't say when a delete left images behind; only a notification does.
-- An image file that was set aside is not tried again.
-- B16 rest: all Windows notifications share one click target.
-- E7 rest: the MCP server handles one request at a time.
+- B16 rest: a click on an older notification in the notification centre opens the page of the newest one. Windows doesn't say which one was clicked.
+- E7 rest: MCP requests that change something, ask at every call or read rules still run one after another.
 - Limits that 0.7.1 has too: on a PC with neither Windows Hello nor an unlock password, anyone at the unlocked PC can set a passphrase and shut the owner out; a recovery code can't be checked while `store.db` is missing (`docs\releases\CHANGELOG-0.7.1-beta.md`, "Missing store").
 - Limit that 0.7.1 has too: if you put an old `keys\recovery.bin` back after "Delete everything", Settings says "A recovery code is set.", but that code does not open the new history.
 
 ## Checked
 
+- Full run at `67898e02`: 3564 passed, 0 failed, 27 ignored.
+- Full run at `e696a6b4` (before search by meaning, the feedback page and emergency updates): 3495 passed, 0 failed, 26 ignored; clippy clean; conformance 45 passed, 0 failed.
 - Full run at `62e64165`: 3410 passed, 0 failed, 25 ignored, before the last changes in the window, whose tests passed at `eeab29ff` (483); clippy clean; conformance 45 passed, 0 failed.
 - Optiplex, `afc9d97b`: a backup made on another PC restored with the TPM of the Optiplex, 60 screens, replay and rules; going back on the first try, stricter settings kept. `084b8409`: update from 0.7.1, Filter 1.1 fetched once, all three ways to uninstall.
 - Code: `eeab29ff`; later commits change docs only.
