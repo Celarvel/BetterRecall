@@ -753,6 +753,13 @@ impl EmbeddingScheduler {
         s.privacy.nsfw_filter && job.kind != CaptureKind::Audio && self.is_hidden(job)
     }
 
+    // PRIVACY: a screen is checked only before it gets visible, so a filter turned on or made stricter while the worker had it counts for it too.
+    fn stricter_now(&self, job: &PendingJob, s: &Settings) -> Option<Settings> {
+        let now = (self.inner.settings)();
+        let (a, b) = (&s.privacy, &now.privacy);
+        (self.needs_check(job, &now) && (!a.nsfw_filter || b.nsfw_threshold < a.nsfw_threshold || b.nsfw_level != a.nsfw_level)).then_some(now)
+    }
+
     fn is_hidden(&self, job: &PendingJob) -> bool {
         job.fresh || self.aside().ids.contains(&job.id)
     }
@@ -762,7 +769,6 @@ impl EmbeddingScheduler {
         &self,
         store: &Arc<dyn EmbeddingStore>,
         mut job: PendingJob,
-        s: &Settings,
         why: &str,
     ) -> Option<Duration> {
         if !self.is_hidden(&job) {
@@ -771,7 +777,7 @@ impl EmbeddingScheduler {
             self.finish_in_flight(&mut job, false);
             return None;
         }
-        let unchecked = self.needs_check(&job, s);
+        let unchecked = self.needs_check(&job, &(self.inner.settings)());
         if unchecked && !self.is_check_only(&job.id) {
             self.inner
                 .check_only
@@ -1034,6 +1040,7 @@ impl EmbeddingScheduler {
                 continue;
             }
 
+            let s = (self.inner.settings)();
             let outcome = self.process_job(&store, &job, &s, ct);
             match outcome {
                 Ok(()) => {
@@ -1088,14 +1095,14 @@ impl EmbeddingScheduler {
                             e.message()
                         ));
                         self.aside_crashed(&job.id);
-                        if let Some(wait) = self.give_up(&store, job, &s, e.message()) {
+                        if let Some(wait) = self.give_up(&store, job, e.message()) {
                             return wait;
                         }
                     }
                 }
                 Err(JobErr::Worker(WorkerError::Reply(msg))) => {
                     AgentLog::debug(&format!("embedding failed for {}: {msg}", job.id));
-                    if let Some(wait) = self.give_up(&store, job, &s, &msg) {
+                    if let Some(wait) = self.give_up(&store, job, &msg) {
                         return wait;
                     }
                 }
@@ -1107,7 +1114,7 @@ impl EmbeddingScheduler {
                             job.id
                         ));
                         self.aside_crashed(&job.id);
-                        if let Some(wait) = self.give_up(&store, job, &s, "worker crashed") {
+                        if let Some(wait) = self.give_up(&store, job, "worker crashed") {
                             return wait;
                         }
                         self.set_decision("poison-job");
@@ -1133,7 +1140,7 @@ impl EmbeddingScheduler {
                 Err(JobErr::Store(msg)) => return self.store_error(job, &msg),
                 Err(JobErr::Local(msg)) => {
                     AgentLog::warn_err(&format!("embedding job {}", job.id), &msg);
-                    if let Some(wait) = self.give_up(&store, job, &s, &msg) {
+                    if let Some(wait) = self.give_up(&store, job, &msg) {
                         return wait;
                     }
                 }
@@ -1315,6 +1322,9 @@ impl EmbeddingScheduler {
         let lane = Self::lane_for(job);
         if self.is_check_only(&job.id) {
             if !self.filter_drops(store, job, s, ct)? {
+                if let Some(now) = self.stricter_now(job, s) {
+                    return self.process_job(store, job, &now, ct);
+                }
                 store.settle_given_up(&job.id).map_err(JobErr::store)?;
                 self.inner.store_failures.store(0, Ordering::Release);
             }
@@ -1350,6 +1360,9 @@ impl EmbeddingScheduler {
             let vec = r
                 .vector
                 .ok_or_else(|| JobErr::Local("missing vector".to_string()))?;
+            if let Some(now) = self.stricter_now(job, s) {
+                return self.process_job(store, job, &now, ct);
+            }
             let space = self.space_for(vec.len() as i32, r.model.as_deref(), r.revision.as_deref())?;
             self.ensure_space(store);
             store
@@ -1367,6 +1380,9 @@ impl EmbeddingScheduler {
             }
             let text = job.text.as_deref().unwrap_or("");
             if text.is_empty() {
+                if let Some(now) = self.stricter_now(job, s) {
+                    return self.process_job(store, job, &now, ct);
+                }
                 store
                     .settle_without_vector(&job.id)
                     .map_err(JobErr::store)?;
@@ -1378,6 +1394,9 @@ impl EmbeddingScheduler {
                 .worker
                 .embed_text_in(text, "document", lane, ct)
                 .map_err(JobErr::Worker)?;
+            if let Some(now) = self.stricter_now(job, s) {
+                return self.process_job(store, job, &now, ct);
+            }
             let space =
                 self.space_for(t.vector.len() as i32, t.model.as_deref(), t.revision.as_deref())?;
             self.ensure_space(store);
