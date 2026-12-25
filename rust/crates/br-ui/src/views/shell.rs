@@ -3567,7 +3567,7 @@ pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningB
                 "recovery-code" if f.fallback == "gone" => tr("The recovery code from before the restore no longer works, and the backup had none. Create a new one.").to_string(),
                 "recovery-code" => tr("The recovery code from before the restore no longer works, only the one of the backup does. Create a new one if you do not have it.").to_string(),
                 "restore-unread" => tr("BetterRecall could not read its notes about a restore, so it started with the history that is complete. Nothing is recorded until you close this message.").to_string(),
-                "restored-rules" => tr("A backup was restored. Restored rules are off until you review them in Recall Gate.").to_string(),
+                "restored-rules" => tr("Restored rules are off until you review them in Recall Gate.").to_string(),
                 "local-ai" => tr("Your local AI server keeps failing, so AI Ask and AI Rule Assist cannot get answers. Check that the server is running and the model is loaded. This goes away by itself when a request works again.").to_string(),
                 "integration-home-assistant-link" => tr("BetterRecall cannot connect to Home Assistant, so Home Assistant triggers do not fire. It keeps trying, and this goes away by itself once it connects.").to_string(),
                 c if c.starts_with("device-") => {

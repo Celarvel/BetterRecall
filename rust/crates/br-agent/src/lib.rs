@@ -240,6 +240,7 @@ pub fn run_with_args(args: &[String]) -> i32 {
     }
 
     let _ = std::env::set_current_dir(DataPaths::ensure_run_dir(&home));
+    let early_keys = crate::host::early_keys::EarlyKeys::start(&home);
 
     match setup_gate(from_setup, setup_running(&home)) {
         SetupGate::Start => {}
@@ -314,6 +315,7 @@ pub fn run_with_args(args: &[String]) -> i32 {
             autostart,
         },
     );
+    host.set_early_keys(early_keys);
     let pid_file_hook = pid_file.clone();
     let pid_str_hook = pid_str.clone();
     host.set_exit_hook(Box::new(move || {
@@ -407,10 +409,13 @@ pub fn run_with_args(args: &[String]) -> i32 {
     }
 
     let sw = Instant::now();
-    let host_bg = host.clone();
-    crate::host::agent_host::run_bounded("shutdown", Duration::from_secs(10), move || host_bg.shutdown());
-    let core_bg = core.clone();
-    crate::host::agent_host::run_bounded("core shutdown", Duration::from_secs(10), move || core_bg.shutdown());
+    let (host_bg, core_bg) = (host.clone(), core.clone());
+    host.wind_down(move || {
+        let host = host_bg.clone();
+        crate::host::agent_host::run_bounded("shutdown", Duration::from_secs(10), move || host.shutdown());
+        let core = core_bg.clone();
+        crate::host::agent_host::run_bounded("core shutdown", Duration::from_secs(10), move || core.shutdown());
+    });
     AgentLog::info(&format!("agent stopped in {} ms", sw.elapsed().as_millis()));
     AgentLog::flush();
 

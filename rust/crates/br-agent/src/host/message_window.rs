@@ -413,6 +413,11 @@ impl MessageWindow {
     }
 
     pub fn run(&self) {
+        self.pump();
+        self.dispose();
+    }
+
+    pub fn pump(&self) {
         let mut msg = MSG::default();
         loop {
             // SAFETY: msg is a valid writable stack MSG struct on the STA message-loop thread.
@@ -426,7 +431,15 @@ impl MessageWindow {
                 DispatchMessageW(&msg);
             }
         }
-        self.dispose();
+    }
+
+    pub fn keep_keys_only(&self) {
+        let mut c = self.inner.callbacks.lock().unwrap_or_else(|e| e.into_inner());
+        c.balloon_clicked = None;
+        c.session_changed = None;
+        c.display_changed = None;
+        c.foreground_changed = None;
+        c.power_changed = None;
     }
 
     pub fn quit(&self) {

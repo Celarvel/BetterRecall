@@ -39,11 +39,16 @@ A restore works on another PC too. It replaces the history, the settings and the
 
 - Recall Gate rules come back turned off until you have looked at them.
 - Approvals of programs and AI clients do not come back. Settings that protect you never become weaker than they are on this PC.
+- Screens from the backup stay, even if the NSFW filter on this PC is stricter. Screens that were not checked yet when the backup was made are checked on this PC.
 - The recovery code comes from the backup too. If it is a different one, the one from before the restore no longer works. If the backup had none, or you do not have it, create a new one. A message reminds you until you do or close it.
 - The unlock password of the backup is not taken over. If this PC has none, a message says so until you set one or close it.
 - If you used a passphrase, turn it on again in Settings > Privacy & Security > Security.
 - Automatic backup is off after a restore.
 - A backup from a newer version needs an update first.
+
+If the restore cannot be finished during the restart, for example because another program has a file open, the history from before comes back by itself. The Backup page says so, and you can try again. Only if that is not possible either, a message asks what to do. Nothing is recorded until you answer.
+
+The panic key, and the keys for lock and pause, also work while BetterRecall restarts.
 
 ## Go back
 

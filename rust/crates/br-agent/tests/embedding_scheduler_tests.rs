@@ -793,6 +793,7 @@ fn purged_ids_leave_the_embedding_queue_with_their_images_zeroed() {
         text: None,
         fresh: false,
         near_dup: false,
+        kept: false,
     };
     let kept = br_contracts::PendingJob {
         id: "s_kept".to_string(),
@@ -802,6 +803,7 @@ fn purged_ids_leave_the_embedding_queue_with_their_images_zeroed() {
         text: None,
         fresh: false,
         near_dup: false,
+        kept: false,
     };
     sched.enqueue_for_test([gone, kept]);
     let mut ids = HashSet::new();
@@ -1783,6 +1785,7 @@ fn fresh_job_uses_keyframe_lane_and_stale_uses_backlog() {
         text: None,
         fresh: true,
         near_dup: false,
+        kept: false,
     };
     assert_eq!(WorkerLane::Keyframe, EmbeddingScheduler::lane_for(&job));
     job.fresh = false;
@@ -1923,6 +1926,7 @@ fn queued_bytes_counts_images_and_text() {
         image_mime: Some("image/webp".to_string()),
         fresh: true,
         near_dup: false,
+        kept: false,
     }]);
     assert_eq!(105, sched.queued_bytes());
     sched.clear();
@@ -2745,4 +2749,34 @@ fn one_crash_on_an_old_capture_sends_the_other_old_ones_to_the_check() {
     assert_eq!(1, found(&rs, "stormcase30"));
     sched.stop();
     sup.dispose();
+}
+
+#[test]
+fn a_screen_kept_by_a_restore_gets_its_vector_and_is_never_dropped() {
+    let _why = br_testwhy::why!("PRIVACY: gate B of 0.8.0: the filter deleted restored screens that the user already had when their vectors were made again; they are embedded without it, screens that wait for their check still go");
+    for edition in ["full", "lite"] {
+        let mut settings = Settings::default();
+        settings.inference.edition = edition.to_string();
+        let rs = RealStore::new(&format!("kept-{edition}"));
+        let add = |title: &str| {
+            let mut c = new_screen_capture(vec![0xEE, 2, 3]);
+            c.title = title.to_string();
+            c.text = Some(format!("{title} text"));
+            rs.store.add_screen_capture(&c).unwrap()
+        };
+        let old = add("restoredcase");
+        rs.store.settle_without_vector(&old).unwrap();
+        rs.store.set_meta("kept_upto", Some("2")).unwrap();
+        add("waitingcase");
+        rs.store.queue_vectorless_screens().unwrap();
+        rs.store.set_embedding_lease_timeout(Duration::ZERO);
+        let (sched, sup) = flaky_sched(rs.store.clone(), settings);
+        for _ in 0..4 {
+            sched.step(&CancelToken::none());
+        }
+        assert_eq!((1, 0), (found(&rs, "restoredcase"), found(&rs, "waitingcase")), "{edition}");
+        assert_eq!((1, 0), (sched.dropped(), rs.pending()), "{edition}");
+        sched.stop();
+        sup.dispose();
+    }
 }
