@@ -174,16 +174,17 @@ fn url_spans(text: &str) -> Vec<(usize, usize)> {
     out
 }
 
-const LOGIN_VALUE: &str = r#"[^\s"'`\\,;&|(){}<>]"#;
+const LOGIN_VALUE: &str = r#"[^\s"'`\\]"#;
+const NOT_FILLED_IN: &str = r"(?!\{\{|<|\$[A-Za-z_({])";
 
 // PRIVACY: login data written into free text, a script or a JSON body: the value after a header or key name, and a word that looks like a token after Bearer, Basic or Token.
 fn login_spans(text: &str) -> Vec<(usize, usize)> {
     static RULES: LazyLock<[Regex; 4]> = LazyLock::new(|| {
         let r = |s: String| Regex::new(&s).expect("static login regex");
         let sep = r#"[\\"'`]*\s*[:=]\s*[\\"'`]*"#;
-        let value = format!(r"(?!\$[A-Za-z_({{])({LOGIN_VALUE}");
+        let value = format!("{NOT_FILLED_IN}({LOGIN_VALUE}");
         [
-            r(format!(r#"(?i)(?<![\p{{L}}\p{{N}}])(?:authorization|cookie){sep}(?:(?:bearer|basic|token|digest|negotiate|apikey)\s+)?(?!\$[A-Za-z_({{])([^\s"'`\\{{<][^"'`\\\r\n{{<]*)"#)),
+            r(format!(r#"(?i)(?<![\p{{L}}\p{{N}}])(?:authorization|cookie){sep}(?:(?:bearer|basic|token|digest|negotiate|apikey)\s+)?{NOT_FILLED_IN}([^\s"'`\\][^"'`\\\r\n]*)"#)),
             r(format!(r"(?i)authorization{sep}digest\s+([^\r\n]+)")),
             r(format!(r"(?i)(?<![\p{{L}}\p{{N}}])(?:api|auth|access)?[-_ ]?(?:key|token|secret|signature){sep}{value}+)")),
             r(format!(r"(?i)(?<![\p{{L}}\p{{N}}])(bearer|basic|token|api[-_ ]?key)\s+{value}{{4,}})")),

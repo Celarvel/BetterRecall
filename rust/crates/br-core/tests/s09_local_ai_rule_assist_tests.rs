@@ -215,6 +215,9 @@ fn login_data_in_the_text_of_a_step_is_hidden_r5_1() {
         ("{\"access_token\": \"fake\"}", "fake"),
         ("PRIVATE-TOKEN: fake", "fake"),
         ("Cookie: sid=fake; b=fake2", "fake"),
+        ("$signature = 'ab;cd'", "cd"),
+        ("curl -H 'X-Api-Key: ab,cd&ef|gh'", "cd"),
+        ("say Bearer ab12;cd34", "cd34"),
         ("Authorization: Digest username=\"me\"", "me\""),
     ] {
         let got = shown(text);
