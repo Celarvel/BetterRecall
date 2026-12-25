@@ -62,6 +62,8 @@ pub enum BackupError {
     Busy,
     #[error("The backup took too long. Choose a folder on a faster drive.")]
     TooSlow,
+    #[error("The automatic backup was stopped several times. It is tried again every hour.")]
+    StoppedOften,
     #[error("The backup folder does not answer.")]
     NoAnswer,
     #[error("Too many wrong passwords. Try again in {0} seconds.")]

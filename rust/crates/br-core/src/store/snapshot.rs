@@ -259,7 +259,7 @@ impl EncryptedStore {
             }
         }
         let tx = Self::begin_write(w)?;
-        w.exec_batch("DELETE FROM meta")?;
+        w.exec_batch("DELETE FROM meta; DELETE FROM ai_usage")?;
         for (k, v) in &kept {
             w.execute("INSERT INTO meta(k, v) VALUES($k, $v)", &[("$k", Value::Text(k)), ("$v", Value::Text(v))])?;
         }

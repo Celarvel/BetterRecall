@@ -14,6 +14,7 @@ use br_contracts::backup::{BackupInfo, EARLIER_HISTORY_DAYS, RestorePhase, Resto
 use br_contracts::privacy_guard::{extract_guarded_values, restore_weakened_keys};
 use br_contracts::{AuditEntry, DataPaths, Settings, atomic_file};
 use chrono::Utc;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -32,17 +33,19 @@ use crate::store::set_aside::key_fits;
 use crate::win32;
 
 const SCHEMA: i32 = 2;
+const HOLDS: &str = "holds.json";
+const NOT_OPENED: &str = "The restored history did not open, so your history is as it was before.";
+const GAVE_UP: &str = "The restore could not be finished, so your history is as it was before.";
 const UNLOCK_FILE: &str = "keys/unlock.bin";
 pub const CHANGED: &str = "Settings, rules or the unlock password were changed after the backup was read, so nothing was replaced. Restore the backup again.";
 const MOVE_TRIES: usize = 50;
 const MOVE_WAIT: Duration = Duration::from_millis(100);
 
-const PARTS: [&str; 11] = [
+const PARTS: [&str; 10] = [
     "keys",
     "settings.json",
     "gate",
     "replay-folders.json",
-    "holds.json",
     "cache/bench.json",
     "replays",
     "keyframes",
@@ -310,6 +313,7 @@ fn for_this_pc(backup: Settings, here: &Settings) -> (Settings, Vec<String>) {
     s.update = here.update.clone();
     s.log = here.log.clone();
     s.security.bypass = Default::default();
+    keep_off(&mut s, here);
     s.replay.export_dir = here.replay.export_dir.clone();
     s.replay.encoder = here.replay.encoder.clone();
     s.replay.encoder_adapter = here.replay.encoder_adapter.clone();
@@ -350,6 +354,16 @@ fn for_this_pc(backup: Settings, here: &Settings) -> (Settings, Vec<String>) {
         }
     }
     (s, not_taken)
+}
+
+// PRIVACY: a backup or an earlier history never turns a recording on that is off on this PC now.
+fn keep_off(s: &mut Settings, here: &Settings) -> bool {
+    let before = (s.capture.enabled, s.replay.enabled, s.audio.mic, s.audio.system);
+    s.capture.enabled &= here.capture.enabled;
+    s.replay.enabled &= here.replay.enabled;
+    s.audio.mic &= here.audio.mic;
+    s.audio.system &= here.audio.system;
+    before != (s.capture.enabled, s.replay.enabled, s.audio.mic, s.audio.system)
 }
 
 fn password_gone(home: &Path, had: bool, backup: &Settings, here: &Settings) -> (bool, bool) {
@@ -471,6 +485,12 @@ fn move_part(from: &Path, to: &Path) -> io::Result<()> {
 // LOCK: each step can be repeated after a crash: a part that is already in `aside` was moved out of home, a part that has left `from` was moved in.
 fn exchange(home: &Path) -> io::Result<()> {
     let (from, aside) = (&new_dir(home), &old_dir(home));
+    // PRIVACY: lock and pauses belong to this PC and this moment, so their file stays where it is. The copy is for the deletes that the earlier history still owes.
+    let (holds, copy) = (DataPaths::holds_file(home), aside.join(HOLDS));
+    if holds.exists() && !copy.exists() {
+        fs::create_dir_all(aside)?;
+        fs::copy(&holds, &copy)?;
+    }
     for name in PARTS {
         let (h, a) = (part(home, name), part(aside, name));
         let moved_out = a.exists() || marker(aside, name).exists();
@@ -536,7 +556,8 @@ pub fn apply_at_start(home: &Path, prepare: Option<&dyn Fn(&KeyVault)>) -> io::R
             s.phase = RestorePhase::Failed;
             s.why = Some(CHANGED.to_string());
             save_state(home, &s)?;
-            remove_tree(&new_dir(home))
+            clean(home);
+            Ok(())
         }
         RestorePhase::Ready | RestorePhase::Swapping => {
             s.phase = RestorePhase::Swapping;
@@ -550,19 +571,20 @@ pub fn apply_at_start(home: &Path, prepare: Option<&dyn Fn(&KeyVault)>) -> io::R
                 s.restored_ms = Some(Utc::now().timestamp_millis());
                 s.earlier_kept = earlier_kept(home);
                 save_state(home, &s)?;
-                remove_tree(&new_dir(home))?;
+                if let Err(e) = remove_tree(&new_dir(home)) {
+                    Log::warn_err("restore: the empty folder could not be deleted", &e.to_string());
+                }
                 Log::info("restore: the restored history opened; the earlier one is kept aside");
                 return Ok(());
             }
             Log::error("restore: not done; the earlier history comes back");
-            s.phase = RestorePhase::Undoing;
-            save_state(home, &s)?;
-            undo(home, &mut s, RestorePhase::Failed)
+            put_all_back(home, s, NOT_OPENED)
         }
         RestorePhase::Undo | RestorePhase::Undoing => {
             s.phase = RestorePhase::Undoing;
             save_state(home, &s)?;
-            undo(home, &mut s, RestorePhase::Undo)
+            let then = if s.why.is_some() { RestorePhase::Failed } else { RestorePhase::Undo };
+            undo(home, &mut s, then)
         }
         RestorePhase::Restored => {
             if let Err(e) = expire(home) {
@@ -577,8 +599,73 @@ pub fn apply_at_start(home: &Path, prepare: Option<&dyn Fn(&KeyVault)>) -> io::R
     }
 }
 
+fn put_all_back(home: &Path, mut s: RestoreState, why: &str) -> io::Result<()> {
+    s.phase = RestorePhase::Undoing;
+    s.why = Some(why.to_string());
+    save_state(home, &s)?;
+    undo(home, &mut s, RestorePhase::Failed)
+}
+
+// LOCK: only for a swap that ended with an error, before the app opens anything. The history of before the restore comes back.
+pub fn give_up(home: &Path) -> io::Result<()> {
+    match state(home) {
+        Some(s) => put_all_back(home, s, GAVE_UP),
+        None => Ok(()),
+    }
+}
+
+// PRIVACY: after going back the lock, the pauses, the unlock password and every recording that is off now stay as they are now, not as they were on the day of the restore.
+fn keep_present(home: &Path) -> io::Result<()> {
+    let now = dropped_dir(home);
+    let password = DataPaths::unlock_password_file(&now);
+    if password.exists() {
+        let to = DataPaths::unlock_password_file(home);
+        if let Some(p) = to.parent() {
+            fs::create_dir_all(p)?;
+        }
+        fs::copy(&password, &to)?;
+    }
+    if now.join("settings.json").exists() {
+        let store = SettingsStore::load(home);
+        let mut s = store.current();
+        if keep_off(&mut s, &SettingsStore::read_only(&now))
+            && let Some(why) = store.replace(s)?
+        {
+            return Err(io::Error::other(why));
+        }
+    }
+    Ok(())
+}
+
+fn owed_again(home: &Path) -> io::Result<()> {
+    let read = |p: &Path| match fs::read(p) {
+        Ok(b) => Ok(serde_json::from_slice::<Value>(&b).ok()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Some(json!({ "locked": false, "pauses": {} }))),
+        Err(e) => Err(e),
+    };
+    let file = DataPaths::holds_file(home);
+    let Some(then) = read(&old_dir(home).join(HOLDS))? else {
+        return Ok(());
+    };
+    let Some(owed) = then.get("owedPurges").and_then(Value::as_array).filter(|o| !o.is_empty()) else {
+        return Ok(());
+    };
+    // PRIVACY: a present file that cannot be read means paused and locked, and stays as it is.
+    let Some(mut now) = read(&file)? else {
+        return Ok(());
+    };
+    let mut all = now.get("owedPurges").and_then(Value::as_array).cloned().unwrap_or_default();
+    all.extend(owed.iter().filter(|o| !all.contains(o)).cloned().collect::<Vec<_>>());
+    now["owedPurges"] = Value::Array(all);
+    atomic_file::write(&file, &serde_json::to_vec_pretty(&now).map_err(io::Error::other)?)
+}
+
 fn undo(home: &Path, s: &mut RestoreState, then: RestorePhase) -> io::Result<()> {
     put_back(home)?;
+    owed_again(home)?;
+    if then != RestorePhase::Failed {
+        keep_present(home)?;
+    }
     if then == RestorePhase::Failed {
         s.phase = then;
         s.earlier_kept = false;

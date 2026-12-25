@@ -53,6 +53,7 @@ pub struct BackupState {
     pub last: Option<BackupMade>,
     pub failed: Option<BackupFailed>,
     pub try_after_ms: i64,
+    pub stopped: i32,
     pub due_from_ms: i64,
     kept: Vec<Kept>,
 }
@@ -127,6 +128,7 @@ impl BackupState {
     pub fn succeeded(&mut self, made: BackupMade, master: &MasterKey) {
         self.due_from_ms = made.at_ms;
         self.try_after_ms = 0;
+        self.stopped = 0;
         self.failed = None;
         if made.automatic {
             self.kept.push(Kept { path: made.path.clone(), salt: hex_lower(&master.salt) });

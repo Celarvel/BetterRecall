@@ -747,6 +747,29 @@ fn an_automatic_backup_that_fails_says_so_once() {
 }
 
 #[test]
+fn an_automatic_backup_that_is_stopped_again_and_again_says_so() {
+    let _why = br_testwhy::why!("review A2: a backup that the app stopped each time started again every 10 minutes for ever and nobody was told");
+    let a = serving(1);
+    let folder = Folder::new("stopped");
+    let b = a.started();
+    b.set_folder(&folder.0.to_string_lossy()).unwrap();
+    b.set_password(PASSWORD).unwrap();
+    b.set_every_days(1).unwrap();
+    for i in 0..4 {
+        let mut s = a.state();
+        s.try_after_ms = 0;
+        s.save(&a.store).unwrap();
+        let b = a.started();
+        let held = a.store.snapshot().unwrap();
+        assert!(b.run_if_due());
+        finish(&b);
+        drop(held);
+        assert_eq!(b.status().failed.is_some(), i >= 2, "run {i}");
+    }
+    assert!(!a.started().run_if_due(), "waits an hour");
+}
+
+#[test]
 fn wrong_tries_at_the_fixed_password_have_a_waiting_time() {
     let _why = br_testwhy::why!("F4 change 4: Check password must not be a way to try passwords, and a restart must not reset the wait");
     let a = serving(1);
@@ -1027,4 +1050,94 @@ fn the_unlock_password_of_a_backup_is_not_taken_over() {
     restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
     assert_eq!(fs::read(file(home)).unwrap(), b"made-up, mine");
     assert!(!restore::state(home).unwrap().no_password);
+}
+
+fn set_switches(home: &Path, on: bool) {
+    let s = SettingsStore::load(home);
+    let mut next = s.current();
+    next.capture.consented = true;
+    (next.capture.enabled, next.replay.enabled) = (on, on);
+    assert_eq!(s.replace(next).unwrap(), None);
+}
+
+#[test]
+fn lock_pauses_and_switched_off_recording_of_now_win_after_a_restore_and_after_going_back() {
+    let _why = br_testwhy::why!("review A1: holds.json went away with the earlier history, so a panic key, lock or pause pressed while a backup was read was gone and the restart recorded again; going back brought the old state back");
+    let a = history(1, "alpha.exe", 3);
+    set_switches(a.home.path(), true);
+    let folder = Folder::new("holds");
+    let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap().path;
+    let holds = |h: &Path| DataPaths::holds_file(h);
+    let read = |h: &Path| serde_json::from_slice::<serde_json::Value>(&fs::read(holds(h)).unwrap()).unwrap();
+    for now in [
+        r#"{"locked":true,"pauses":{"panic":null}}"#,
+        r#"{"locked":true,"pauses":{}}"#,
+        r#"{"locked":false,"pauses":{"user":4102444800000}}"#,
+    ] {
+        let now: serde_json::Value = serde_json::from_str(now).unwrap();
+        let b = history(2, "own.exe", 2);
+        let home = b.home.path();
+        fs::write(holds(home), r#"{"locked":false,"pauses":{},"owedPurges":[[1,2]]}"#).unwrap();
+        stage(home, &made, PASSWORD, 2).unwrap();
+        b.store.close();
+        let mut with_owed = now.clone();
+        with_owed["owedPurges"] = serde_json::json!([[1, 2]]);
+        fs::write(holds(home), with_owed.to_string()).unwrap();
+        restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+        assert_eq!(restore::state(home).unwrap().phase, RestorePhase::Restored);
+        assert_eq!(read(home), with_owed, "after the restore");
+
+        fs::write(holds(home), now.to_string()).unwrap();
+        restore::ask_undo(home).unwrap();
+        restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+        assert_eq!(open(home, 2).stats().unwrap().rows, 2);
+        assert_eq!(read(home), with_owed, "now, and what the earlier history still owes");
+    }
+
+    let b = history(2, "own.exe", 2);
+    let home = b.home.path();
+    set_switches(home, false);
+    stage(home, &made, PASSWORD, 2).unwrap();
+    b.store.close();
+    restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+    let s = SettingsStore::read_only(home);
+    assert!(!s.capture.enabled && !s.replay.enabled, "off here stays off");
+    assert!(!holds(home).exists(), "no pause comes from nowhere");
+
+    let b = history(2, "own.exe", 2);
+    let home = b.home.path();
+    set_switches(home, true);
+    stage(home, &made, PASSWORD, 2).unwrap();
+    b.store.close();
+    restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+    assert!(SettingsStore::read_only(home).capture.enabled);
+    set_switches(home, false);
+    fs::write(DataPaths::unlock_password_file(home), b"made-up, new").unwrap();
+    restore::ask_undo(home).unwrap();
+    restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
+    let s = SettingsStore::read_only(home);
+    assert!(!s.capture.enabled && !s.replay.enabled, "switched off after the restore stays off");
+    assert_eq!(fs::read(DataPaths::unlock_password_file(home)).unwrap(), b"made-up, new");
+    assert_eq!(open(home, 2).stats().unwrap().rows, 2);
+}
+
+#[test]
+fn a_restore_that_cannot_finish_can_be_given_up() {
+    let _why = br_testwhy::why!("review A3: a swap that met a file in use ended every start without a word; the user can go back to the history of before");
+    let a = history(1, "alpha.exe", 3);
+    let folder = Folder::new("stuck");
+    let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap().path;
+    let b = history(2, "own.exe", 2);
+    let home = b.home.path();
+    stage(home, &made, PASSWORD, 2).unwrap();
+    b.store.close();
+    let held = home.join("restore").join("dropped");
+    fs::write(&held, b"a file where the folder must be").unwrap();
+    assert!(restore::apply_at_start(home, Some(&on_pc(3))).is_err());
+    assert!(restore::give_up(home).is_err(), "as long as the cause is there");
+    fs::remove_file(&held).unwrap();
+    restore::give_up(home).unwrap();
+    let s = restore::state(home).unwrap();
+    assert!(s.phase == RestorePhase::Failed && s.why.is_some());
+    assert_eq!(open(home, 2).stats().unwrap().rows, 2);
 }

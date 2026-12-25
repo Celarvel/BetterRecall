@@ -3315,6 +3315,7 @@ impl AgentHost {
     fn backup_tick(&self) {
         let backup = self.core.backup();
         backup.watch();
+        backup.look_at_folder();
         backup.delete_expired_restore();
         self.note_restored();
         if self.created_at.elapsed() < Duration::from_secs(5 * 60) {
@@ -3365,9 +3366,10 @@ impl AgentHost {
 
     // PRIVACY: at the size limit old captures are deleted every half minute, which would end every backup. They wait for it as long as the drive keeps the free space the user asked for.
     fn space_can_wait(&self) -> bool {
-        self.store().is_some_and(|s| s.snapshot_running())
-            && StorageGuard::free_bytes_of(self.core.home())
-                .is_some_and(|free| free > i64::from(self.settings().storage.min_free_gb) << 30)
+        self.store().filter(|s| s.snapshot_running()).and_then(|s| s.get_storage_use().ok()).is_some_and(|u| {
+            let disk = StorageGuard::free_bytes_of(self.core.home());
+            !StorageGuard::low_disk(&self.settings().storage, disk, u, 0) && disk.is_none_or(|d| d > 1 << 29)
+        })
     }
 
     fn storage_check(&self) {

@@ -29,6 +29,7 @@ use crate::store::snapshot::WAL_LIMIT;
 use crate::win32;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const STOPS_BEFORE_ALERT: i32 = 3;
 const STUCK: Duration = Duration::from_millis(500);
 const NO_ANSWER_AFTER: Duration = Duration::from_secs(10 * 60);
 const MIN_BETWEEN_AUTOMATIC: Duration = Duration::from_secs(60 * 60);
@@ -153,6 +154,14 @@ impl BackupService {
 
     pub fn uses_network_folder(&self) -> bool {
         self.network.load(Ordering::Acquire)
+    }
+
+    pub fn look_at_folder(&self) {
+        if let Some(store) = (self.store)()
+            && let Ok(s) = BackupState::load(&store)
+        {
+            self.note_network(&s);
+        }
     }
 
     fn note_network(&self, s: &BackupState) {
@@ -408,8 +417,15 @@ impl BackupService {
             }
             Err(e) => {
                 Log::warn_err("backup: not made", &e.to_string());
-                let stopped = matches!(e, BackupError::Cancelled | BackupError::HistoryChanged | BackupError::Busy);
+                let mut e = e;
+                let mut stopped = matches!(e, BackupError::Cancelled | BackupError::HistoryChanged | BackupError::Busy);
                 let first = s.failed.is_none();
+                if stopped && automatic {
+                    s.stopped += 1;
+                    if s.stopped >= STOPS_BEFORE_ALERT {
+                        (stopped, e) = (false, BackupError::StoppedOften);
+                    }
+                }
                 if stopped {
                     s.try_after_ms = Utc::now().timestamp_millis() + 10 * 60 * 1000;
                     if automatic {

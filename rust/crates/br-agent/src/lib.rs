@@ -286,11 +286,18 @@ pub fn run_with_args(args: &[String]) -> i32 {
     AgentLog::info(&format!("agent start, pid {pid_str}"));
     keep_process_mta_alive();
 
-    if let Err(e) = br_core::backup::restore::apply_at_start(&home, None) {
-        AgentLog::error_err("restore: the data folder is in use, tried again at the next start", &e.to_string());
-        AgentLog::flush();
-        cleanup_pid_file(&pid_file, &pid_str);
-        return 5;
+    let mut finished = br_core::backup::restore::apply_at_start(&home, None);
+    while let Err(e) = finished {
+        AgentLog::error_err("restore: not finished", &e.to_string());
+        finished = match ask_about_restore() {
+            Some(true) => br_core::backup::restore::apply_at_start(&home, None),
+            Some(false) => br_core::backup::restore::give_up(&home),
+            None => {
+                AgentLog::flush();
+                cleanup_pid_file(&pid_file, &pid_str);
+                return 5;
+            }
+        };
     }
     let restart_dir = install_dir.clone();
 
@@ -468,6 +475,28 @@ fn dev_bench_run(host: &AgentHost, path: &str) {
         Err(e) => AgentLog::error_err("dev bench", &e.to_string()),
     }
     host.request_quit();
+}
+
+// PRIVACY: nothing records while this question is open, and it says so; without it the user would only see that the app does not start.
+fn ask_about_restore() -> Option<bool> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IDNO, IDYES, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNOCANCEL, MessageBoxW,
+    };
+    use windows::core::w;
+    // SAFETY: both texts are NUL-terminated static UTF-16 literals and no owner window is given.
+    let answer = unsafe {
+        MessageBoxW(
+            None,
+            w!("BetterRecall could not finish the restore, because a file is in use or cannot be reached. Your history is not lost. BetterRecall is not running now, and nothing is recorded.\n\nYes: try again. Close other programs first.\nNo: go back to the history from before the restore.\nCancel: decide at the next start."),
+            w!("BetterRecall"),
+            MB_YESNOCANCEL | MB_ICONWARNING | MB_SETFOREGROUND,
+        )
+    };
+    match answer {
+        IDYES => Some(true),
+        IDNO => Some(false),
+        _ => None,
+    }
 }
 
 fn cleanup_pid_file(pid_file: &Path, own_pid: &str) {
