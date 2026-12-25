@@ -665,3 +665,20 @@ fn a_text_index_that_cannot_be_cleaned_is_tried_twice_per_run_s22_r3() {
         assert_eq!(1, count(&t, "SELECT count(*) FROM meta WHERE k = 'fts_secure_delete'"));
     }
 }
+
+#[test]
+fn month_counts_read_only_the_index() {
+    let _why = br_testwhy::why!("0.8.0 review R5-3: counting a month read every capture row, 470 ms at 500,000 captures while search waited; ix_captures_facets holds kind too, so the count takes 11 ms");
+    let mut t = TempStore::new();
+    t.close();
+    let c = raw_conn(&t);
+    let mut plan = c
+        .prepare(
+            "EXPLAIN QUERY PLAN SELECT MIN(ts), COUNT(*) FROM captures INDEXED BY ix_captures_facets
+             WHERE state = 1 AND ts >= 1 AND ts < 2 AND kind <> 2 GROUP BY ts / 900000",
+        )
+        .expect("plan");
+    assert!(plan.step().expect("step"));
+    let how = plan.get_string(3).expect("text");
+    assert!(how.contains("COVERING INDEX ix_captures_facets"), "{how}");
+}

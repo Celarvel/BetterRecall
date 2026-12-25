@@ -2796,9 +2796,13 @@ impl gpui::Element for WindowCentered {
             let room = bounds.left() - window.content_mask().bounds.left() - px(8.0);
             shift.x = shift.x.max(-room.max(px(0.0)));
         }
-        window.with_element_offset(shift, |window| {
-            self.child.prepaint(window, cx);
-        });
+        let child = &mut self.child;
+        let mut place = |window: &mut Window| {
+            window.with_element_offset(shift, |window| {
+                child.prepaint(window, cx);
+            });
+        };
+        if self.vertical { window.with_window_content_mask(place) } else { place(window) }
     }
 
     fn paint(
@@ -2811,7 +2815,11 @@ impl gpui::Element for WindowCentered {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.child.paint(window, cx);
+        if self.vertical {
+            window.with_window_content_mask(|window| self.child.paint(window, cx));
+        } else {
+            self.child.paint(window, cx);
+        }
     }
 }
 

@@ -2986,7 +2986,7 @@ impl EncryptedStore {
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
         let mut stmt = r.prepare(
-            "SELECT MIN(ts), COUNT(*) FROM captures
+            "SELECT MIN(ts), COUNT(*) FROM captures INDEXED BY ix_captures_facets
              WHERE state = 1 AND ts >= $from AND ts < $to AND kind <> 2 GROUP BY ts / $bucket",
         )?;
         stmt.bind_all(&[

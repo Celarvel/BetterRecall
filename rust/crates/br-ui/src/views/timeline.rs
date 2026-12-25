@@ -423,7 +423,7 @@ impl TimelineView {
     pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
         self.detail.forget_removed(ev);
         self.drop_day_counts();
-        self.load_day_counts(cx);
+        self.load_day_counts_soon(cx);
         if matches!(&self.dialog, Some(TimelineDialog::DescribeConfirm { preview, .. }) if crate::agent::removal_may_hold(ev, &preview.capture_id))
         {
             self.close_dialog();
@@ -520,6 +520,22 @@ impl TimelineView {
     fn drop_day_counts(&mut self) {
         self.cal_counts.clear();
         self.cal_seq = self.cal_seq.wrapping_add(1);
+    }
+
+    fn load_day_counts_soon(&mut self, cx: &mut Context<Self>) {
+        if !self.cal_open {
+            return;
+        }
+        let seq = self.cal_seq;
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+            let _ = weak.update(cx, |this, cx| {
+                if seq == this.cal_seq {
+                    this.load_day_counts(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn load_day_counts(&mut self, cx: &mut Context<Self>) {

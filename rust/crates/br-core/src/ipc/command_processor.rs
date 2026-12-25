@@ -2753,7 +2753,7 @@ impl CommandProcessor {
         let Ok(items) = store.timeline_counts(&starts) else {
             return Reply::err(Self::ERR_INTERNAL);
         };
-        self.audit(s, "timeline", 0, "");
+        self.audit(s, "timeline", items.iter().sum::<i64>().min(i64::from(i32::MAX)) as i32, "");
         Reply::ok(CoreJson::to_string(&ItemsReply { items }).unwrap())
     }
 

@@ -63,3 +63,13 @@ Symptom: the UI linked an AVIF encoder and the EXR, TIFF, DDS, HDR, PNM, QOI, TG
 Cause: `image-default-formats` is in gpui-ce's default features, and gpui_ce_components also asks for those defaults, so br-ui cannot turn it off.
 
 Fix: `image-default-formats` is no longer a default feature, and the `image` dependency names GIF, JPEG, PNG and WebP. An image in another format fails to decode with an error.
+
+## 7. A dialog card may leave the area its parents clip to (0.8.0)
+
+File: `src/window.rs` (new `Window::with_window_content_mask`).
+
+Symptom: page dialogs are centred on the window, but the part of a card over the open navigation pane was not drawn and not clickable.
+
+Cause: the page area clips its children, and `with_content_mask` can only make a mask smaller. `gpui::deferred` drops the clip, but it draws above the questions of the window.
+
+Fix: the new function runs a closure with the whole window as content mask. `WindowCentered` in `br-ui/src/fluent/controls.rs` uses it.
