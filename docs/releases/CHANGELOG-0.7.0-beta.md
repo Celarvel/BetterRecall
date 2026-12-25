@@ -354,6 +354,11 @@ Found by a check of features that contradict each other. Older versions have all
 - **H4** (medium, security) `432ad613`: `gate_get` gives an AI client the whole rule, with passwords and tokens in it. The row of the tool says so, and each read is in the audit log with the client and the rule name.
 - (low, accessibility) `0e8e6bda`: A greyed-out switch is reported as disabled to accessibility tools.
 
+### Image filter and screens you can already see (2026-12-25)
+
+- **D-48** (medium, data) `6f8a963b`: The explicit-content filter deleted screens that were already visible, without a word, after a change from Lite to Full, after a change of a search or image model, and when a visible screen had to be prepared for search again. Now it only checks screens that are still hidden. User decision; it replaces X-Q10 of 0.4.6.
+- (low, privacy) `873e1430`: A filter that is turned on or made stricter while screens are processed counts for each screen that is not visible yet.
+
 ## Tests and harness
 
 - Hand-check builds (`build_installer.py --handcheck`): own key, "Evaluation Build Only" in the name, no updates. Ported from 0.7.1. A release does not accept that key.
@@ -378,8 +383,9 @@ Found by a check of features that contradict each other. Older versions have all
 ## Checked
 
 - Sweep 19 findings confirmed by reading the code; no tester run.
-- Final code commit: `b340d745`. It adds the promise texts, the no-network guarantee (H1, H3, M7, H4) and hand-check builds to `135bc95d`, which added the memory protection alerts and the block of foreign extensions (F1, F2) to `bf665617`, which added card numbers that lost a digit and the cover of unread screens (O-LOST, O-COVER, O-LATE, also after a start) to `8a275fa1`, which added long lines, the black bar and long dashes (O-WIDE, O-BAR, O-DASH) to `f5307419`, which added the new passphrase that is asked twice and the pages that load after a passphrase unlock to `f52ac161`, which added the recovery code on the locked screen and the refused code of an earlier key to `8e9ea5cc`, which added the key passphrase without Windows Hello to `a528c62d`, which added B21 and B22 to `4ff3baf4`. After it only docs changed.
-- Full run at `b340d745`: 2758 passed, 0 failed, 23 ignored; clippy clean; conformance 44 passed, 0 failed.
+- Final code commit: `873e1430`. It adds the two filter changes above to `b340d745`, which added the promise texts, the no-network guarantee (H1, H3, M7, H4) and hand-check builds to `135bc95d`, which added the memory protection alerts and the block of foreign extensions (F1, F2) to `bf665617`, which added card numbers that lost a digit and the cover of unread screens (O-LOST, O-COVER, O-LATE, also after a start) to `8a275fa1`, which added long lines, the black bar and long dashes (O-WIDE, O-BAR, O-DASH) to `f5307419`, which added the new passphrase that is asked twice and the pages that load after a passphrase unlock to `f52ac161`, which added the recovery code on the locked screen and the refused code of an earlier key to `8e9ea5cc`, which added the key passphrase without Windows Hello to `a528c62d`, which added B21 and B22 to `4ff3baf4`. After it only docs changed.
+- Full run at `873e1430`: 2760 passed, 0 failed, 23 ignored; clippy clean; conformance 44 passed, 0 failed.
+- Before, at `b340d745`: 2758 passed, 0 failed, 23 ignored; clippy clean; conformance 44 passed, 0 failed.
 - Before, at `135bc95d`: 2745 passed, 0 failed, 23 ignored; clippy clean; conformance 44 passed, 0 failed. Before, at `f5307419`: 2731 passed, 0 failed. No user name found in the programs built at `f5307419`.
 - Optiplex, first pass with `1beb364a`: install, onboarding, capture, private windows and exclusions in replays, pause across a restart, outside callers, webhook alerts, screenshots out, panic key, MCP, themes and AI Ask with a local server passed. Second pass with `616e44de`: B1, B3, B4, B5, B6, B11, B12, B14 and B17 passed; that a rule waits for the image check (B4) was not shown separately. B18 was not run again with its fix. B19 was found in this pass.
 - Optiplex, `a528c62d`: B21 passed in 13 of 13 starts with the page in front (5 of 8 failed before). B22 passed with both kinds of protected window; no screen was saved while one was visible. Captures, Timeline, search, saving, exporting and playing a replay passed. Agent CPU as before. Not checked: B22 with a second monitor, and Lite with this build.
