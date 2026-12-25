@@ -500,6 +500,9 @@ pub const PAGE_SEARCH: &[(&str, &str)] = &[
     ("mcpTools", "MCP tools, approvals, full images"),
     ("security", "bypass permissions, without asking, approval"),
     ("ipc", "programs that may read your history, blocked programs, approval"),
+    ("performance", "slow, fast, lag, hot, fan"),
+    ("governance", "slow, hot, fan, background"),
+    ("audio", "sound, voice, talk, calls"),
 ];
 
 pub const SECTIONS: &[(&str, &str)] = &[
@@ -511,6 +514,7 @@ const EXACT: u8 = 6;
 const NAME_STARTS: u8 = 5;
 const IN_NAME: u8 = 4;
 const PAGE_ABOUT_IT: u8 = 3;
+const NOTIFICATION: u8 = 2;
 const DESCRIBED: u8 = 1;
 
 fn has_word(text: &str, query: &str) -> bool {
@@ -649,7 +653,9 @@ fn search_settings_in(
         .into_iter()
         .filter_map(|t| {
             let page = matches!(t.route, SettingsRoute::Sub(_));
-            let score = search_score(&q, page, &[tr(t.label), t.label], &[tr(t.description), t.description, t.words]);
+            let score = search_score(&q, page, &[tr(t.label), t.label], &[tr(t.description), t.description, tr(t.words), t.words]);
+            let notification = matches!(t.route, SettingsRoute::Setting { sub: "notifications", .. });
+            let score = if notification && score < EXACT { score.min(NOTIFICATION) } else { score };
             (score > 0).then(|| SearchHit {
                 route: t.route,
                 label: tr(t.label).to_string(),
@@ -3619,6 +3625,11 @@ mod tests {
         assert_eq!(SettingsRoute::Sub("privacy"), first("privacy").route);
         assert_eq!("Model", first("model").label);
         assert_eq!("Pause indexing on battery", first("battery").label);
+        assert_eq!(SettingsRoute::Sub("performance"), first("slow").route);
+        assert_eq!(SettingsRoute::Sub("governance"), search_settings_in("slow", 2, &|en| en)[1].route);
+        assert_eq!(SettingsRoute::Sub("audio"), first("sound").route);
+        assert_eq!(SettingsRoute::Sub("replay"), first("replay").route, "notification switches rank behind the page");
+        assert_eq!("Replay saved", first("replay saved").label, "but an exact name is first");
         for q in ["disk", "battery", "password", "model", "search"] {
             let hits = search_settings_in(q, usize::MAX, &|en| en);
             assert!(hits.is_sorted_by_key(|h| std::cmp::Reverse(h.score)), "{q}");
