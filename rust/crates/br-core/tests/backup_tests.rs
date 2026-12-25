@@ -1538,3 +1538,52 @@ fn an_unreadable_restore_state_always_has_a_way_out() {
         }
     }
 }
+
+#[test]
+#[ignore = "makes a backup of a made-up history for a second PC, run by Scripts/backup_gate.py"]
+fn make_a_backup_for_another_pc() {
+    let from = PathBuf::from(std::env::var_os("BR_GATE_IN").expect("BR_GATE_IN"));
+    let to = PathBuf::from(std::env::var_os("BR_GATE_OUT").expect("BR_GATE_OUT"));
+    let a = history(1, "none.exe", 0);
+    let home = a.home.path();
+    let mut pictures: Vec<PathBuf> = fs::read_dir(&from).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "webp")).collect();
+    pictures.sort();
+    for (i, p) in pictures.iter().enumerate() {
+        let i = i as i64;
+        let mut c = screen(Utc::now() - Duration::days(6) + Duration::minutes(i * 120), ["gate-notes.exe", "gate-mail.exe"][i as usize % 2], &format!("Made-up window {i}"), true);
+        c.d_hash = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) as _;
+        c.text = Some(fs::read_to_string(p.with_extension("txt")).unwrap());
+        c.image = fs::read(p).unwrap();
+        let id = a.store.add_screen_capture(&c).unwrap();
+        a.store.settle_without_vector(&id).unwrap();
+    }
+    if let Ok(clip) = fs::read(from.join("clip.mp4")) {
+        let to = DataPaths::replays_dir(home).join(format!("{}.mp4.enc", (Utc::now() - Duration::days(1)).format("%Y%m%dT%H%M%S%3fZ")));
+        let blobs = BlobCipher::from_vault(a.keys.clone());
+        let mut w = blobs.open_write(&to).unwrap();
+        std::io::Write::write_all(&mut w, &clip).unwrap();
+        w.finish().unwrap();
+    }
+    fs::create_dir_all(DataPaths::gate_dir(home)).unwrap();
+    fs::copy(from.join("rules.toml"), DataPaths::gate_rules_file(home)).unwrap();
+    let mut s = protected(false);
+    s.security.unlock_method = "password".to_string();
+    s.ui.theme = "dark".to_string();
+    put_settings(home, &s);
+    fs::write(DataPaths::unlock_password_file(home), b"made-up, never taken over").unwrap();
+    let made = a.back_up(&to, &mut |_, _, _| {}).unwrap();
+    assert_eq!(a.store.stats().unwrap().rows, pictures.len() as i64);
+    println!("backup: {} bytes", fs::metadata(&made.path).unwrap().len());
+
+    let b = history(2, "own.exe", 2);
+    stage(b.home.path(), &made.path, PASSWORD, 2).unwrap();
+    b.store.close();
+    restore::apply_at_start(b.home.path(), Some(&on_pc(2))).unwrap();
+    let s = open(b.home.path(), 2);
+    assert_eq!(s.stats().unwrap().rows, pictures.len() as i64);
+    for (i, word) in [(0, "kumquat00"), (59, "marble59")] {
+        let found = find(&s, word, &[], SearchMode::Text, 10, 1 << 20).results;
+        assert_eq!(found.len(), 1, "{word}");
+        assert_eq!(s.get_keyframe(&found[0].id).unwrap().unwrap().bytes, fs::read(&pictures[i]).unwrap());
+    }
+}
