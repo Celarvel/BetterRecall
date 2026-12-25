@@ -324,6 +324,7 @@ Sources: sweep 22, sandbox test of Lite (F1 to F18), first pass on the Optiplex 
 - **B14** (medium to high) `02c2e94d` `6f0a40e3`: Automatic recorded HEVC on a Windows that has no HEVC decoder. Fix: formats this Windows can decode come first (AV1 and HEVC before H.264 only then), and the player names the missing extension.
 - **B1, B3** (medium) `8080b50a`: "Run the test" in the guide waited for a question on a hidden page; Escape in that question started the benchmark. Fix: the question is drawn over every page, and Escape backs out.
 - **B6** (medium, text) `c96eb857`: The panic key card promised a delete that is off by default.
+- **D-87** (high, usability, since the Rust port of 2026-11-21; found by the 0.7.0 hand check): A quarter of the PC's sound was lost, in replays and in speech recognition. Windows keeps about 30 ms of loopback sound and the capture looked every 40 ms. Fix: Windows wakes the capture for every packet, and the capture thread runs at audio priority. Lost packets: 25 % before, 0 % after, measured on two PCs (Windows 11 26100 and 29728), also under full CPU load.
 
 ### Lite
 
