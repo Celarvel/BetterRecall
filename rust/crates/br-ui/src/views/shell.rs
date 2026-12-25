@@ -165,6 +165,7 @@ pub struct MainShell {
     consent_view: Entity<ConsentView>,
     unlock_view: Entity<UnlockPanelView>,
     about_view: Entity<AboutView>,
+    help_view: Entity<HelpView>,
     player_view: Entity<PlayerView>,
     mcp_view: Entity<McpView>,
     mcp_settings_view: Entity<McpView>,
@@ -420,7 +421,16 @@ impl MainShell {
         });
         let diagnostics_view =
             cx.new(|_| crate::views::diagnostics::DiagnosticsView::new(no_shell, agent.clone()));
-        let help_view = cx.new(|_| HelpView::new(no_shell));
+        let help_view = cx.new(|cx| HelpView::new(no_shell, window, cx));
+        let wiki_shell = cx.entity().downgrade();
+        cx.set_global(crate::wiki::WikiOpener(Rc::new(move |id, window, cx| {
+            let _ = wiki_shell.update(cx, |this, cx| {
+                if in_settings(this.active_page) {
+                    this.settings_view.update(cx, |v, _| v.remember_page("help"));
+                }
+                this.navigate(Page::Help, Some(id.to_string()), window, cx);
+            });
+        })));
         let bypass_view = cx.new(|cx| BypassView::new(agent.clone(), window, cx));
         let program_access_view = cx.new(|cx| ProgramAccessView::new(agent.clone(), window, cx));
         settings_view.update(cx, |v, _| {
@@ -645,6 +655,7 @@ impl MainShell {
             consent_view,
             unlock_view,
             about_view,
+            help_view,
             player_view,
             mcp_view,
             mcp_settings_view,
@@ -1760,6 +1771,9 @@ impl MainShell {
             }
             Page::About => {
                 self.about_view.update(cx, |v, cx| v.reload(cx));
+            }
+            Page::Help => {
+                self.help_view.update(cx, |v, cx| v.arrive(param, window, cx));
             }
             Page::Consent => {
                 self.consent_view.update(cx, |v, cx| v.reset(cx));

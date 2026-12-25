@@ -2473,7 +2473,7 @@ fn scrolled_by_key(key: &str, top: f32, view: f32, max: f32) -> Option<f32> {
     Some(to.clamp(0.0, max.max(0.0)))
 }
 
-fn scroll_dialog(scroll: &gpui::ScrollHandle, key: &str) -> bool {
+pub fn scroll_dialog(scroll: &gpui::ScrollHandle, key: &str) -> bool {
     let at = scroll.offset();
     let view = f32::from(scroll.bounds().size.height);
     let Some(top) = scrolled_by_key(key, -f32::from(at.y), view, f32::from(scroll.max_offset().y)) else {

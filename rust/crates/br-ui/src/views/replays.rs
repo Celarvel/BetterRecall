@@ -858,10 +858,10 @@ impl Render for ReplaysView {
                 .pb(px(24.0))
                 .track_focus(&self.focus_handle)
                 .child(
-                    title(tr("Instant replays"))
+                    crate::wiki::titled(title(tr("Instant replays"))
                         .text_color(t.text_primary)
                         .min_h(px(38.0))
-                        .mb(px(12.0)),
+                        .mb(px(12.0)), "replays", cx),
                 )
                 .child(
                     v_flex()
@@ -1157,10 +1157,10 @@ impl Render for ReplaysView {
                     .pb(px(24.0))
                     .gap(px(12.0))
                     .child(
-                        title(tr("Instant replays"))
+                        crate::wiki::titled(title(tr("Instant replays"))
                             .text_color(t.text_primary)
                             .min_h(px(38.0))
-                            .mb(px(12.0)),
+                            .mb(px(12.0)), "replays", cx),
                     )
                     .child(toolbar)
                     .child(banners)

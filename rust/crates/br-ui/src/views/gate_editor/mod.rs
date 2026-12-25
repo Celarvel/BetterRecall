@@ -2531,7 +2531,7 @@ fn refreshed_lines(errors: &[String], shown: &[String], now: Vec<String>) -> Opt
     (!shown.is_empty() && errors == shown && now != shown).then_some(now)
 }
 
-fn table_scrollbar(thumb: gpui::Hsla) -> impl Fn(&TableData, &mut Window, &mut App) -> AnyElement + Send + Sync + 'static {
+pub fn table_scrollbar(thumb: gpui::Hsla) -> impl Fn(&TableData, &mut Window, &mut App) -> AnyElement + Send + Sync + 'static {
     move |table, window, cx| {
         let Some(span) = table.span.as_ref() else {
             return div().into_any_element();
@@ -2555,7 +2555,7 @@ fn table_scrollbar(thumb: gpui::Hsla) -> impl Fn(&TableData, &mut Window, &mut A
     }
 }
 
-fn docs_text_style() -> TextViewStyle {
+pub fn docs_text_style() -> TextViewStyle {
     let mut table = gpui::StyleRefinement::default();
     table.overflow.x = Some(gpui::Overflow::Scroll);
     TextViewStyle { table, ..TextViewStyle::default() }
