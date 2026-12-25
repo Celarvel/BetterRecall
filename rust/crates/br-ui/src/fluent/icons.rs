@@ -63,6 +63,7 @@ pub const LIGHTNING: &str = "\u{E945}";
 pub const STOPWATCH: &str = "\u{E916}";
 pub const LOCK: &str = "\u{E72E}";
 pub const LINK: &str = "\u{E71B}";
+pub const MAIL: &str = "\u{E715}";
 pub const STORAGE: &str = "\u{EDA2}";
 pub const DOCUMENT: &str = "\u{E8A5}";
 pub const CLOUD: &str = "\u{E753}";

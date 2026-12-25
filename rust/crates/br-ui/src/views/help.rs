@@ -22,8 +22,8 @@ use crate::fluent::controls::{
 };
 use crate::fluent::icons::{
     BACK, CHAT, CHECKLIST, CHECKMARK_GLYPH, CHEVRON_RIGHT, CLOUD, CODE_PROMPT, COLOR_PALETTE, COPY, DELETE,
-    DIAGNOSTIC, DISMISS, DOCUMENT, DOWNLOAD, FILTER, FLAG, FONT_SIZE, GLOBAL_NAV, GLOBE, HELP, HIDE, HISTORY, HOME,
-    INFO, KEY, KEYBOARD, LINK, LOCK, MEGAPHONE, MONITOR, NETWORK, OPEN_IN_NEW, REPAIR, RINGER, ROBOT,
+    DIAGNOSTIC, DISMISS, DOCUMENT, DOWNLOAD, FEEDBACK, FILTER, FLAG, FONT_SIZE, GLOBAL_NAV, GLOBE, HELP, HIDE, HISTORY, HOME,
+    INFO, KEY, KEYBOARD, LINK, LOCK, MAIL, MEGAPHONE, MONITOR, NETWORK, OPEN_IN_NEW, REPAIR, RINGER, ROBOT,
     RULER, SAVE_AS, SEARCH, SHIELD, SHIELD_ALERT, SPEED_HIGH, STOPWATCH, STORAGE, SWITCH, UNLOCK, VIDEO, VOLUME, WARNING,
     glyph_icon,
 };
@@ -32,12 +32,13 @@ use crate::fluent::tokens::{FluentTheme, FillStyle as _};
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
 use crate::i18n::{tr, trf, trn};
 use crate::links;
-use crate::meaning::{feature_request_line, MAX_NEAR, MAX_WORD_HITS, MeaningBox, Target, search_icon};
+use crate::meaning::{FEEDBACK_PAGE, feedback_line, MAX_NEAR, MAX_WORD_HITS, MeaningBox, Target, search_icon};
 use crate::mock::AgentApi;
 use crate::motion::{self, Tween};
 use crate::views::gate_editor::{docs_text_style, table_scrollbar};
 use crate::views::wiki_tree::{Branch, Key, ROW_H, Row, Step, TreeState, branches, tree_key};
 use crate::wiki::{self, WikiHit, WikiPage};
+use br_wiki::markdown::Part;
 
 const READING_WIDTH: f32 = 760.0;
 const TREE_WIDTH: f32 = 300.0;
@@ -98,10 +99,13 @@ struct Glide {
 
 pub struct HelpView {
     no_shell: bool,
+    windows_build: String,
+    controls: Vec<(&'static str, gpui::AnyView)>,
     status_message: Option<(bool, String)>,
     query: Entity<InputState>,
     hits: Vec<WikiHit>,
     near: Vec<WikiHit>,
+    guesses: Vec<WikiHit>,
     feedback_focus: FocusHandle,
     meaning: Entity<MeaningBox>,
     place: Place,
@@ -168,6 +172,7 @@ fn page_glyph(page: &WikiPage) -> &'static str {
         "localhost-api" => NETWORK,
         "troubleshooting" => REPAIR,
         "updates" => INFO,
+        "feedback" => FEEDBACK,
         "uninstall" => DELETE,
         "help" => HELP,
         _ => DOCUMENT,
@@ -193,11 +198,15 @@ fn turning_chevron(turn: f32, color: gpui::Hsla) -> impl IntoElement {
 }
 
 fn copy_button(code: SharedString, at: usize, window: &mut Window, cx: &mut App) -> AnyElement {
+    copy_text_button(code, tr("Copy code"), at, window, cx)
+}
+
+fn copy_text_button(code: SharedString, name: &'static str, at: usize, window: &mut Window, cx: &mut App) -> AnyElement {
     let copied = window.use_keyed_state(("help-code-copied", at), cx, |_, _| false);
     let done = *copied.read(cx);
     FluentButton::new(("help-code-copy", at))
         .subtle()
-        .accessible_name(if done { tr("Copied") } else { tr("Copy code") })
+        .accessible_name(if done { tr("Copied") } else { name })
         .content(glyph_icon(if done { CHECKMARK_GLYPH } else { COPY }, 14.0))
         .size(px(32.0), px(28.0))
         .padding(px(0.0), px(0.0), px(0.0), px(0.0))
@@ -236,10 +245,16 @@ impl HelpView {
         })];
         Self {
             no_shell,
+            #[cfg(windows)]
+            windows_build: crate::platform::shell::windows_build_string(),
+            #[cfg(not(windows))]
+            windows_build: "unknown".to_string(),
+            controls: Vec::new(),
             status_message: None,
             query,
             hits: Vec::new(),
             near: Vec::new(),
+            guesses: Vec::new(),
             feedback_focus: cx.focus_handle().tab_stop(true),
             meaning,
             place: Place::Contents,
@@ -263,6 +278,10 @@ impl HelpView {
             last_lang: crate::i18n::current(),
             _subs: subs,
         }
+    }
+
+    pub fn set_control(&mut self, name: &'static str, view: gpui::AnyView) {
+        self.controls.push((name, view));
     }
 
     pub fn arrive(&mut self, param: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -293,6 +312,12 @@ impl HelpView {
     }
 
     fn join_near_hits(&mut self, cx: &mut Context<Self>) {
+        if self.meaning.read(cx).settled() {
+            let guesses = std::mem::take(&mut self.guesses);
+            if !guesses.is_empty() && !self.meaning.read(cx).found_nothing() {
+                self.hits = guesses;
+            }
+        }
         let near = self.meaning.read(cx).found().iter().filter_map(|t| match t {
             Target::Guide { page, section } => Some((*page, *section)),
             _ => None,
@@ -310,8 +335,10 @@ impl HelpView {
         self.near.clear();
         self.meaning.update(cx, |m, cx| m.typed(&query, cx));
         let on = !query.trim().is_empty();
-        self.hits = if on { wiki::search(&query, MAX_WORD_HITS) } else { Vec::new() };
+        let found = wiki::search(&query, MAX_WORD_HITS);
+        (self.hits, self.guesses) = if found.sure { (found.hits, Vec::new()) } else { (Vec::new(), found.hits) };
         self.tree.filter(on);
+        self.join_near_hits(cx);
         self.cursor = None;
         if on {
             if !matches!(self.place, Place::Results) {
@@ -472,7 +499,7 @@ impl HelpView {
         if let Some((page, section)) = wiki::target(&link) {
             self.go(Place::Page(page), section, cx);
             window.focus(&self.focus, cx);
-        } else if link.starts_with("https://") {
+        } else if link.starts_with("https://") || link == links::FEEDBACK_MAIL {
             self.open_link(&link, cx);
         }
     }
@@ -487,6 +514,7 @@ impl HelpView {
     fn open_link(&mut self, link: &str, cx: &mut Context<Self>) {
         self.status_message = Some(match links::open_url(link, self.no_shell) {
             Ok(()) if self.no_shell => (false, trf("Link logged (--mock-no-shell): {0}", &[&link])),
+            Ok(()) if link == links::FEEDBACK_MAIL => (false, tr("Opened in your email app.").to_string()),
             Ok(()) => (false, tr("Opened in your default browser.").to_string()),
             Err(e) => (true, trf("Could not open link: {0}", &[&e])),
         });
@@ -980,11 +1008,11 @@ impl HelpView {
         }
         if found == 0 {
             out.push(
-                feature_request_line(
+                feedback_line(
                     "help-feedback",
                     self.feedback_focus.clone(),
                     t.text_primary,
-                    cx.listener(|this, _, _, cx| this.open_link(links::ISSUES, cx)),
+                    cx.listener(|this, _, window, cx| this.open_hit(FEEDBACK_PAGE, 0, window, cx)),
                 )
                 .into_any_element(),
             );
@@ -992,9 +1020,84 @@ impl HelpView {
         out
     }
 
-    fn render_section(&self, page: &'static WikiPage, ix: usize, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
-        let section = &page.sections[ix];
+    fn render_text(&self, page: &'static WikiPage, id: usize, text: String, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         let weak = cx.entity().downgrade();
+        div()
+            .w_full()
+            .min_w_0()
+            .text_color(t.text_primary)
+            .child(
+                TextView::markdown((page.id, id), text)
+                    .style(docs_text_style(t))
+                    .table_actions(table_scrollbar(t.control_strong_fill_default))
+                    .code_block_actions(move |block, window, cx| {
+                        copy_button(block.code(), id * 100_000 + block.span.as_ref().map_or(0, |s| s.start), window, cx)
+                    })
+                    .selectable(true)
+                    .on_link_click(move |url, _, window, cx| {
+                        let _ = weak.update(cx, |this, cx| this.follow(url, window, cx));
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn render_control(&self, name: &'static str, t: &FluentTheme, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some((_, view)) = self.controls.iter().find(|(n, _)| *n == name) {
+            return Some(div().w_full().min_w_0().child(view.clone()).into_any_element());
+        }
+        let (glyph, title, about, address) = match name {
+            "report-problem" => (
+                REPAIR,
+                "Report a problem",
+                "Opens a pre-filled GitHub issue with version and Windows build only",
+                links::build_bug_report_url(env!("CARGO_PKG_VERSION"), &self.windows_build),
+            ),
+            "github-issues" => (LINK, "Open GitHub issues", "Ideas, questions and known problems. Everybody can read them.", links::ISSUES.to_string()),
+            "email" => (MAIL, "Email br-feedback@celarvel.com", "Opens your email app. Only we read it.", links::FEEDBACK_MAIL.to_string()),
+            _ => return None,
+        };
+        let card = FluentSettingsCard::new(name, glyph, tr(title))
+            .description(tr(about))
+            .action_glyph(OPEN_IN_NEW)
+            .on_click(cx.listener(move |this, _, _, cx| this.open_link(&address, cx)));
+        if name != "email" {
+            return Some(card.into_any_element());
+        }
+        let address = links::FEEDBACK_MAIL.trim_start_matches("mailto:");
+        Some(
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(4.0))
+                .child(card)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(4.0))
+                        .px(px(16.0))
+                        .child(caption(tr("No email app? Copy the address:")).text_color(t.text_secondary))
+                        .child(
+                            div().text_color(t.text_primary).child(
+                                TextView::markdown("help-mail-address", format!("`{address}`")).style(docs_text_style(t)).selectable(true),
+                            ),
+                        )
+                        .child(copy_text_button(address.into(), tr("Copy the address"), usize::MAX, window, cx)),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_section(&self, page: &'static WikiPage, ix: usize, t: &FluentTheme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let section = &page.sections[ix];
+        let mut content = Vec::new();
+        for (n, part) in br_wiki::markdown::parts(&section.body).into_iter().enumerate() {
+            match part {
+                Part::Text(text) => content.push(self.render_text(page, ix + n * 1000, text, t, cx)),
+                Part::Controls(names) => content.extend(names.into_iter().filter_map(|name| self.render_control(name, t, window, cx))),
+            }
+        }
         v_flex()
             .id(("help-section", ix))
             .w_full()
@@ -1013,22 +1116,7 @@ impl HelpView {
                         .child(if section.level > 2 { body_strong(text) } else { subtitle(text) }.text_color(t.text_primary)),
                 )
             })
-            .when(!section.body.is_empty(), |d| {
-                d.child(
-                    div().w_full().min_w_0().text_color(t.text_primary).child(
-                        TextView::markdown((page.id, ix), section.body.as_str())
-                            .style(docs_text_style(t))
-                            .table_actions(table_scrollbar(t.control_strong_fill_default))
-                            .code_block_actions(move |block, window, cx| {
-                                copy_button(block.code(), ix * 100_000 + block.span.as_ref().map_or(0, |s| s.start), window, cx)
-                            })
-                            .selectable(true)
-                            .on_link_click(move |url, _, window, cx| {
-                                let _ = weak.update(cx, |this, cx| this.follow(url, window, cx));
-                            }),
-                    ),
-                )
-            })
+            .children(content)
             .into_any_element()
     }
 
@@ -1105,10 +1193,10 @@ impl HelpView {
             )
             .child(body(page.summary).text_color(t.text_secondary))
             .children(self.render_language_note(t))
-            .child(self.render_section(page, 0, t, cx))
+            .child(self.render_section(page, 0, t, window, cx))
             .into_any_element();
         let mut out = vec![first];
-        out.extend((1..page.sections.len()).map(|ix| self.render_section(page, ix, t, cx)));
+        out.extend((1..page.sections.len()).map(|ix| self.render_section(page, ix, t, window, cx)));
         let related = page.related_pages();
         let mut end = v_flex().w_full().flex_shrink_0().pt(px(20.0)).gap(px(8.0));
         if !related.is_empty() {

@@ -9,6 +9,7 @@ pub const MODELS: &str = "https://huggingface.co/Celarvel/BetterRecall-models";
 pub const LICENCES: &str = "https://github.com/Celarvel/BetterRecall/blob/main/LICENSING.md";
 pub const ISSUES_NEW: &str = "https://github.com/Celarvel/BetterRecall/issues/new";
 pub const ISSUES: &str = "https://github.com/Celarvel/BetterRecall/issues";
+pub const FEEDBACK_MAIL: &str = "mailto:br-feedback@celarvel.com";
 pub const USER_GUIDE: &str = "https://github.com/Celarvel/BetterRecall/blob/main/docs/user-guide.md";
 pub const DONATE: &str = "https://celarvel.com/BetterRecall/donations";
 
@@ -35,7 +36,14 @@ pub fn build_bug_report_url(version: &str, windows_build: &str) -> String {
     )
 }
 
+pub fn may_open(url: &str) -> bool {
+    ["https://", "ms-settings:"].iter().any(|s| url.starts_with(s)) || url == FEEDBACK_MAIL
+}
+
 pub fn open_url(url: &str, no_shell: bool) -> Result<(), String> {
+    if !may_open(url) {
+        return Err(crate::i18n::tr("BetterRecall doesn't open addresses of this kind.").to_string());
+    }
     if no_shell {
         eprintln!("open-url {url}");
         return Ok(());

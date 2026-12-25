@@ -2,7 +2,7 @@
 about: contents, search, command line
 full: 85c4849c0534
 ---
-Built in, works offline and while locked. Settings > Diagnostic & Feedback > Help.
+Built in, works offline and while locked. Settings > User guide.
 - Contents left; narrow window: "Contents" button. Arrow keys move, open, close; Home, End; Enter opens; typing searches.
 - Search box: all pages, also setting names in your language.
 - "Learn more" on pages and settings opens the matching page.

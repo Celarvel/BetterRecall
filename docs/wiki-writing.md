@@ -2,7 +2,7 @@
 
 The user guide is `docs/wiki/*.md`. The same page is shown in three places:
 
-- in the window (Settings > Diagnostic & Feedback > Help), as Markdown
+- in the window (Settings > User guide), as Markdown
 - on the command line (`betterrecall wiki <page>`), as plain ASCII, made from the Markdown by fixed rules
 - by the MCP server, as a short text for AI clients, written by hand in `docs/wiki/ai/<page>.md`
 
@@ -60,6 +60,20 @@ Style:
 - Table cells: short. A cell longer than about 15 words belongs into the text, because the command line shows it as a narrow column.
 - Say in words what a picture would show. Pictures are not allowed.
 
+A page can show live controls of the app, such as the log level. They work only in the window, so the page always has steps for everybody else:
+
+```
+<!-- controls: log-level, logs -->
+1. In BetterRecall, open Settings > User guide > Diagnostics & feedback.
+2. Select "Export logs" and choose where to save the file.
+```
+
+The window shows the controls instead of the list directly below the line. GitHub, a website and the command line show only the list. It must make sense alone: where to go in the app, full addresses, links. What everybody must know stands outside the list. The AI text says that the user does these steps, not the AI app.
+
+The names are fixed: `log-level`, `logs` (export logs, copy diagnostics), `report-problem`, `github-issues`, `email`. They are in `CONTROLS` in `rust/crates/br-wiki/src/markdown.rs` and are drawn by `render_control` in `rust/crates/br-ui/src/views/help.rs`. `check` refuses other names and a line without numbered steps below it.
+
+The words that lead a search straight to "Diagnostics & feedback" (crash, bug, logs and so on, in all languages) are in `rust/crates/br-wiki/src/feedback_words.txt`.
+
 Allowed Markdown is only what the table in step 2 lists. `Scripts/wiki.py check` reports everything else.
 
 ## Step 2: the command line text
@@ -78,6 +92,8 @@ Nobody writes this text. `rust/crates/br-wiki/src/ascii.rs` makes it with one fi
 | `[text](page.md)` | `text [page]` |
 | `[text](page.md#some-heading)` | `text [page some-heading]` |
 | `[text](https://example.com)` | `text (https://example.com)` |
+| `[br-feedback@celarvel.com](mailto:br-feedback@celarvel.com)` | The address alone. It is the only email address allowed, without a subject or other parts. |
+| `<!-- controls: logs -->` | Nothing. The steps below it are shown. |
 | Table | Columns with 2 spaces between them and a line of `-` below the head. A column that is too wide is wrapped; then the rows have an empty line between them. |
 | Code block | 4 spaces before each line, never wrapped |
 | `> **Note:** text` | `! Note: text` |

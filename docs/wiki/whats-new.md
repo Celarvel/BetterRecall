@@ -9,4 +9,4 @@ After an update, a window named "What's new in BetterRecall" shows what changed.
 
 The releases are in a list on the left, or at the top when the window is narrow. For each release you see the most important changes. "For complete changelog" opens the full list on the Celarvel website in your browser.
 
-You can open the window again from "What's new" on Home or in Settings > Diagnostic & Feedback > About. The release texts come with the program, so everything but the full list works without internet. They are in English.
+You can open the window again from "What's new" on Home or in Settings > About. The release texts come with the program, so everything but the full list works without internet. They are in English.

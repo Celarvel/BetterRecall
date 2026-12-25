@@ -29,7 +29,7 @@ use crate::fluent::controls::{
 use crate::fluent::breadcrumb::FluentBreadcrumb;
 use crate::fluent::controls::FluentSettingsCard;
 use crate::fluent::controls::DropdownNav;
-use crate::meaning::{feature_request_line, MAX_NEAR, MeaningBox, Target, search_icon};
+use crate::meaning::{FEEDBACK_PAGE, feedback_line, MAX_NEAR, MeaningBox, Target, search_icon};
 use crate::fluent::icons::{BACK, DOCUMENT, MORE, OPEN_IN_NEW, SEARCH, glyph_icon};
 use crate::fluent::page::{PAGE_PAD_BOTTOM, PAGE_PAD_TOP, PAGE_PAD_X, row_width};
 use crate::fluent::tokens::{FillStyle, FluentTheme, ThemeVariant};
@@ -107,7 +107,7 @@ impl BackStack {
 
     pub fn seeded(to: SettingsRoute) -> Self {
         let mut s = Self::default();
-        if to.sub().is_some() {
+        if to.sub().is_some() && to.category().only_page().is_none() {
             s.items.push(SettingsRoute::Category(to.category().id));
         }
         s
@@ -892,7 +892,7 @@ impl SettingsShellView {
                     this.search_open = !q.trim().is_empty();
                     this.search_sel = 0;
                     this.meaning.update(cx, |m, cx| m.typed(&q, cx));
-                    cx.notify();
+                    this.join_near_hits(cx);
                 }
                 InputEvent::Focus => this.meaning.update(cx, |m, cx| m.check(cx)),
                 InputEvent::PressEnter { .. } => this.open_search_hit(None, window, cx),
@@ -919,19 +919,15 @@ impl SettingsShellView {
 
     fn search_guide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let words = self.search_input.read(cx).value().trim().to_string();
+        self.leave_search_for(format!("search={words}"), window, cx);
+    }
+
+    fn leave_search_for(&mut self, target: String, window: &mut Window, cx: &mut Context<Self>) {
         self.search_open = false;
         self.search_narrow_open = false;
         self.search_input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
         if let Some(open) = cx.try_global::<crate::wiki::WikiOpener>().map(|o| o.0.clone()) {
-            window.defer(cx, move |window, cx| open(&format!("search={words}"), window, cx));
-        }
-        cx.notify();
-    }
-
-    fn send_feedback(&mut self, cx: &mut Context<Self>) {
-        self.search_open = false;
-        if let Err(e) = crate::links::open_url(crate::links::ISSUES, !self.agent.is_live()) {
-            self.save_bar = Some((InfoBarSeverity::Error, trf("Could not open link: {0}", &[&e])));
+            window.defer(cx, move |window, cx| open(&target, window, cx));
         }
         cx.notify();
     }
@@ -1023,12 +1019,24 @@ impl SettingsShellView {
     }
 
     fn go(&mut self, to: SettingsRoute, push: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let to = to.opened();
         let target = to.sub().and_then(sub_category).map(|s| s.target);
         self.overflow_open = false;
         self.open_dropdown = None;
         if let Some(SubTarget::MainPage(page)) = target {
             let nav = self.on_navigate.clone();
             window.defer(cx, move |window, cx| nav(page, None, window, cx));
+            return;
+        }
+        if let Some(SubTarget::Guide(place)) = target {
+            if push {
+                self.back.push(self.route, SettingsRoute::Sub("help"));
+            }
+            self.mark_setting(to, cx);
+            self.set_route(SettingsRoute::Sub("help"), window, cx);
+            let nav = self.on_navigate.clone();
+            window.defer(cx, move |window, cx| nav(Page::Help, Some(place.to_string()), window, cx));
+            cx.notify();
             return;
         }
         if push {
@@ -1055,7 +1063,20 @@ impl SettingsShellView {
         cx.notify();
     }
 
+    pub fn mark_setting(&mut self, to: SettingsRoute, cx: &mut Context<Self>) {
+        let SettingsRoute::Setting { key, .. } = to else {
+            return;
+        };
+        self.highlight.set(Some((key, std::time::Instant::now())));
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(HIGHLIGHT_FOR).await;
+            let _ = weak.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
     fn set_route(&mut self, to: SettingsRoute, window: &mut Window, cx: &mut Context<Self>) {
+        let to = to.opened();
         let changed = self.route != to;
         if self.route.sub() != to.sub() {
             self.cancel_page_presence(window, cx);
@@ -1126,6 +1147,9 @@ impl SettingsShellView {
         if self.route.sub() != Some(group) {
             self.set_route(route, window, cx);
         }
+        if group == "help" {
+            self.rebase_on(self.agent.settings(), window, cx);
+        }
         self.open_dropdown = None;
         self.overflow_open = false;
         self.search_open = false;
@@ -1133,6 +1157,7 @@ impl SettingsShellView {
     }
 
     pub fn show_route(&mut self, to: SettingsRoute, window: &mut Window, cx: &mut Context<Self>) {
+        let to = to.opened();
         self.set_route(to, window, cx);
         self.open_dropdown = None;
         self.overflow_open = false;
@@ -5996,27 +6021,7 @@ impl SettingsShellView {
         t: &FluentTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let changed = self.editor.changed_keys();
-        let pending_count = changed.len() + usize::from(self.has_typed_entry(cx));
-        let save_bar = self
-            .save_bar
-            .clone()
-            .filter(|(sev, _)| pending_count == 0 || *sev != InfoBarSeverity::Success);
-        let show_footer = pending_count > 0 || save_bar.is_some();
-        let pending_label = if pending_count >= 1 {
-            trn(pending_count as i64, "1 unsaved change", "{0} unsaved changes")
-        } else {
-            String::new()
-        };
-        if show_footer && !self.footer_shown.get() {
-            let max_y = self.group_scroll.max_offset().y;
-            let from_end = max_y + self.group_scroll.offset().y;
-            if from_end <= px(FOOTER_PIN_SLACK) {
-                self.group_scroll.scroll_to_bottom();
-            }
-        }
-        self.footer_shown.set(show_footer);
-
+        let footer = self.render_footer(t, cx);
         v_flex()
             .size_full()
             .min_w_0()
@@ -6038,77 +6043,103 @@ impl SettingsShellView {
                         div().w_full().min_w_0().flex_shrink_0().child(c)
                     }))).handle(&self.group_scroll),
             )
-            .when(show_footer, |col| {
-                col.child(crate::motion::enter(
-                    h_flex()
-                        .id("settings-footer-bar")
-                        .w_full()
-                        .flex_shrink_0()
-                        .px(px(24.0))
-                        .py(px(8.0))
-                        .gap(px(8.0))
-                        .flex_wrap()
-                        .items_center()
-                        .bg(t.layer_fill_default)
-                        .border_t_1()
-                        .border_color(t.card_stroke_default)
-                        .child(div().flex_1().min_w_0().child(
-                            if let Some((sev, msg)) = save_bar {
-                                let unlock = self
-                                    .on_unlock
-                                    .clone()
-                                    .filter(|_| self.save_locked && sev == InfoBarSeverity::Error);
-                                FluentInfoBar::new("settings-save-bar", sev, "", msg)
-                                    .compact(true)
-                                    .closable(true)
-                                    .when_some(unlock, |bar, f| {
-                                        bar.action(
-                                            tr("Unlock"),
-                                            cx.listener(move |this, _, window, cx| {
-                                                this.save_bar = None;
-                                                this.save_locked = false;
-                                                f(window, cx);
-                                                cx.notify();
-                                            }),
-                                        )
-                                    })
-                                    .on_close(cx.listener(|this, _, _, cx| {
-                                        this.save_bar = None;
-                                        cx.notify();
-                                    }))
-                                    .into_any_element()
-                            } else {
-                                body(pending_label)
-                                    .text_color(t.text_secondary)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .into_any_element()
-                            },
-                        ))
-                        .child(
-                            FluentButton::new("settings-discard-btn")
-                                .label(tr("Discard changes"))
-                                .disabled(pending_count == 0 || self.agent_busy)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.discard_changes(window, cx);
-                                })),
-                        )
-                        .child(
-                            FluentButton::new("settings-save-btn")
-                                .accent()
-                                .label(tr("Save"))
-                                .disabled(pending_count == 0 || self.agent_busy)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.save_changes(window, cx);
-                                })),
-                        ),
-                    "settings-footer-enter",
-                    crate::motion::SUBPAGE_ENTER_DY,
-                    crate::motion::FAST,
-                ))
-            })
+            .children(footer)
             .into_any_element()
+    }
+
+    fn render_footer(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let changed = self.editor.changed_keys();
+        let pending_count = changed.len() + usize::from(self.has_typed_entry(cx));
+        let save_bar = self
+            .save_bar
+            .clone()
+            .filter(|(sev, _)| pending_count == 0 || *sev != InfoBarSeverity::Success);
+        let show_footer = pending_count > 0 || save_bar.is_some();
+        let pending_label = if pending_count >= 1 {
+            trn(pending_count as i64, "1 unsaved change", "{0} unsaved changes")
+        } else {
+            String::new()
+        };
+        if show_footer && !self.footer_shown.get() {
+            let max_y = self.group_scroll.max_offset().y;
+            let from_end = max_y + self.group_scroll.offset().y;
+            if from_end <= px(FOOTER_PIN_SLACK) {
+                self.group_scroll.scroll_to_bottom();
+            }
+        }
+        self.footer_shown.set(show_footer);
+
+        show_footer.then(|| {
+            crate::motion::enter(
+                h_flex()
+                    .id("settings-footer-bar")
+                    .w_full()
+                    .flex_shrink_0()
+                    .px(px(24.0))
+                    .py(px(8.0))
+                    .gap(px(8.0))
+                    .flex_wrap()
+                    .items_center()
+                    .bg(t.layer_fill_default)
+                    .border_t_1()
+                    .border_color(t.card_stroke_default)
+                    .child(div().flex_1().min_w_0().child(
+                        if let Some((sev, msg)) = save_bar {
+                            let unlock = self
+                                .on_unlock
+                                .clone()
+                                .filter(|_| self.save_locked && sev == InfoBarSeverity::Error);
+                            FluentInfoBar::new("settings-save-bar", sev, "", msg)
+                                .compact(true)
+                                .closable(true)
+                                .when_some(unlock, |bar, f| {
+                                    bar.action(
+                                        tr("Unlock"),
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.save_bar = None;
+                                            this.save_locked = false;
+                                            f(window, cx);
+                                            cx.notify();
+                                        }),
+                                    )
+                                })
+                                .on_close(cx.listener(|this, _, _, cx| {
+                                    this.save_bar = None;
+                                    cx.notify();
+                                }))
+                                .into_any_element()
+                        } else {
+                            body(pending_label)
+                                .text_color(t.text_secondary)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .into_any_element()
+                        },
+                    ))
+                    .child(
+                        FluentButton::new("settings-discard-btn")
+                            .label(tr("Discard changes"))
+                            .disabled(pending_count == 0 || self.agent_busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.discard_changes(window, cx);
+                            })),
+                    )
+                    .child(
+                        FluentButton::new("settings-save-btn")
+                            .accent()
+                            .label(tr("Save"))
+                            .disabled(pending_count == 0 || self.agent_busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.save_changes(window, cx);
+                            })),
+                    ),
+                "settings-footer-enter",
+                crate::motion::SUBPAGE_ENTER_DY,
+                crate::motion::FAST,
+            )
+            .into_any_element()
+        })
     }
 }
 
@@ -6409,11 +6440,11 @@ impl SettingsShellView {
                     .on_click(cx.listener(|this, _, window, cx| this.search_guide(window, cx))),
             )
             .when(count == 0, |d| {
-                d.child(div().px(px(8.0)).child(feature_request_line(
+                d.child(div().px(px(8.0)).child(feedback_line(
                     "settings-search-feedback",
                     self.search_feedback_focus.clone(),
                     t.text_primary,
-                    cx.listener(|this, _, _, cx| this.send_feedback(cx)),
+                    cx.listener(|this, _, window, cx| this.leave_search_for(FEEDBACK_PAGE.to_string(), window, cx)),
                 )))
             });
         let list = v_flex()
@@ -6563,6 +6594,8 @@ impl SettingsShellView {
                 };
                 if next != sel_idx {
                     this.go(SettingsRoute::Category(SETTINGS_CATEGORIES[next].id), true, window, cx);
+                    let nav = this.nav_focus.clone();
+                    window.defer(cx, move |window, cx| window.focus(&nav, cx));
                 }
                 cx.stop_propagation();
             }))
@@ -6616,6 +6649,15 @@ impl Render for SettingsShellView {
                 "models" => self.models_view.clone().into_any_element(),
                 "osIntegrity" => self.os_integrity_view.clone().into_any_element(),
                 "backup" => self.backup_view.clone().into_any_element(),
+                "help" => {
+                    let guide = self.page_views.iter().find(|(id, _)| *id == "help").map(|(_, view)| view.clone());
+                    v_flex()
+                        .size_full()
+                        .min_h_0()
+                        .child(div().flex_1().w_full().min_h_0().children(guide))
+                        .children(self.render_footer(&t, cx))
+                        .into_any_element()
+                }
                 g => match self.page_views.iter().find(|(id, _)| *id == g) {
                     Some((_, view)) => view.clone().into_any_element(),
                     None => self.render_settings_group(&t, window, cx),
@@ -7030,6 +7072,16 @@ impl Render for SettingsShellView {
             .when_some(search_overlay, |d, el| d.child(el))
             .when_some(dropdown_overlay, |d, el| d.child(el))
             .when_some(dialog_overlay, |d, el| d.child(el))
+    }
+}
+
+pub struct LogLevelRow(pub Entity<SettingsShellView>);
+
+impl Render for LogLevelRow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let row = find_descriptor("log.level");
+        self.0.update(cx, |v, cx| div().w_full().children(row.map(|d| v.render_setting_card(d, &t, window, cx))))
     }
 }
 
@@ -7548,7 +7600,7 @@ mod password_text_tests {
         }
         assert_eq!(
             crate::views::settings_schema::page_of_route(resolve_route(Some("gateRules"))),
-            Some(crate::args::Page::Gate)
+            Some((crate::args::Page::Gate, None))
         );
     }
 

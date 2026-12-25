@@ -57,7 +57,8 @@ pub const SETTINGS_NAV_GROUPS: &[SettingsNavGroup] = &[
     SettingsNavGroup { id: "ai", label: "AI Features", glyph: CLOUD },
     SettingsNavGroup { id: "bench", label: "Benchmark", glyph: SPEED_HIGH },
     SettingsNavGroup { id: "log", label: "Logs and diagnostics", glyph: DOCUMENT },
-    SettingsNavGroup { id: "help", label: "Help", glyph: HELP },
+    SettingsNavGroup { id: "feedback", label: "Diagnostics & feedback", glyph: FEEDBACK },
+    SettingsNavGroup { id: "help", label: "User guide", glyph: HELP },
     SettingsNavGroup { id: "about", label: "About", glyph: INFO },
 ];
 
@@ -69,38 +70,45 @@ pub struct SettingsCategory {
     pub subs: &'static [&'static str],
 }
 
-pub const SETTINGS_CATEGORIES: &[SettingsCategory] = &[
-    SettingsCategory {
-        id: "appearanceBehavior",
-        label: "Appearance & Behavior",
-        glyph: COLOR_PALETTE,
-        subs: &["appearance", "shortcuts", "notifications"],
-    },
-    SettingsCategory {
-        id: "privacySecurity",
-        label: "Privacy & Security",
-        glyph: SHIELD,
-        subs: &["privacy", "redaction", "nsfw", "security", "osIntegrity", "ipc", "mcpTools", "gate", "integrations", "audit"],
-    },
-    SettingsCategory {
-        id: "captureSearch",
-        label: "Capture & Search",
-        glyph: MONITOR,
-        subs: &["capture", "keyframes", "replay", "audio", "storage", "backup", "ocr", "index"],
-    },
-    SettingsCategory {
-        id: "inferencePerformance",
-        label: "Inference & Performance",
-        glyph: SPEED_HIGH,
-        subs: &["performance", "inference", "governance", "models", "ai"],
-    },
-    SettingsCategory {
-        id: "diagnosticFeedback",
-        label: "Diagnostic & Feedback",
-        glyph: FEEDBACK,
-        subs: &["bench", "log", "help", "about"],
-    },
-];
+const APPEARANCE: SettingsCategory = SettingsCategory {
+    id: "appearanceBehavior",
+    label: "Appearance & Behavior",
+    glyph: COLOR_PALETTE,
+    subs: &["appearance", "shortcuts", "notifications"],
+};
+const PRIVACY: SettingsCategory = SettingsCategory {
+    id: "privacySecurity",
+    label: "Privacy & Security",
+    glyph: SHIELD,
+    subs: &["privacy", "redaction", "nsfw", "security", "osIntegrity", "ipc", "mcpTools", "gate", "integrations", "audit"],
+};
+const CAPTURE: SettingsCategory = SettingsCategory {
+    id: "captureSearch",
+    label: "Capture & Search",
+    glyph: MONITOR,
+    subs: &["capture", "keyframes", "replay", "audio", "storage", "backup", "ocr", "index"],
+};
+const INFERENCE: SettingsCategory = SettingsCategory {
+    id: "inferencePerformance",
+    label: "Inference & Performance",
+    glyph: SPEED_HIGH,
+    subs: &["performance", "inference", "governance", "models", "ai", "bench"],
+};
+const USER_GUIDE: SettingsCategory = SettingsCategory { id: "userGuide", label: "User guide", glyph: HELP, subs: &["help"] };
+const ABOUT: SettingsCategory = SettingsCategory { id: "about", label: "About", glyph: INFO, subs: &["about"] };
+
+pub const SETTINGS_CATEGORIES: &[SettingsCategory] = &[APPEARANCE, PRIVACY, CAPTURE, INFERENCE, USER_GUIDE, ABOUT];
+
+const OLD_CATEGORY: (&str, &[&str]) = ("diagnosticFeedback", &["bench", "log", "help", "about"]);
+
+impl SettingsCategory {
+    pub fn only_page(&self) -> Option<&'static str> {
+        match self.subs {
+            [page] => Some(page),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubTarget {
@@ -108,6 +116,7 @@ pub enum SubTarget {
     View,
     ShellPage(crate::args::Page),
     MainPage(crate::args::Page),
+    Guide(&'static str),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -195,8 +204,9 @@ pub const SUB_CATEGORIES: &[SubCategory] = &[
         "Measure this PC and get recommended settings",
         SubTarget::ShellPage(crate::args::Page::Bench),
     ),
-    sub("log", "Log detail and the diagnostics report", SubTarget::Schema),
-    sub("help", "User guide, report a problem", SubTarget::ShellPage(crate::args::Page::Help)),
+    sub("log", "Log detail and the diagnostics report", SubTarget::Guide("feedback#logs-and-diagnostics")),
+    sub("feedback", "Report a problem, send an idea", SubTarget::Guide("feedback")),
+    sub("help", "What each page and setting does", SubTarget::ShellPage(crate::args::Page::Help)),
     sub(
         "about",
         "Version, updates, Developer Mode",
@@ -213,7 +223,15 @@ pub fn category(id: &str) -> Option<&'static SettingsCategory> {
 }
 
 pub fn category_of_sub(sub: &str) -> Option<&'static SettingsCategory> {
+    let sub = if guide_place(sub).is_some() { "help" } else { sub };
     SETTINGS_CATEGORIES.iter().find(|c| c.subs.contains(&sub))
+}
+
+pub fn guide_place(sub: &str) -> Option<&'static str> {
+    match sub_category(sub)?.target {
+        SubTarget::Guide(place) => Some(place),
+        _ => None,
+    }
 }
 
 pub fn related_parent(sub: &str) -> Option<(&'static SubCategory, &'static str)> {
@@ -349,9 +367,19 @@ impl SettingsRoute {
         }
     }
 
+    pub fn opened(self) -> Self {
+        match self {
+            Self::Category(c) => category(c).and_then(SettingsCategory::only_page).map_or(self, Self::Sub),
+            r => r,
+        }
+    }
+
     pub fn crumbs(&self) -> Vec<(SettingsRoute, &'static str)> {
         let cat = self.category();
         let mut out = vec![(Self::Category(cat.id), tr(cat.label))];
+        if cat.only_page().is_some() {
+            return out;
+        }
         if let Some(s) = self.sub() {
             out.push((Self::Sub(s), group_label(s)));
         }
@@ -372,7 +400,7 @@ pub fn resolve_route(param: Option<&str>) -> SettingsRoute {
         };
     }
     if let Some(c) = SETTINGS_CATEGORIES.iter().find(|c| c.id.eq_ignore_ascii_case(p)) {
-        return SettingsRoute::Category(c.id);
+        return SettingsRoute::Category(c.id).opened();
     }
     let p = renamed_group(p).unwrap_or(p);
     if let Some(g) = SETTINGS_NAV_GROUPS.iter().find(|g| g.id.eq_ignore_ascii_case(p)) {
@@ -384,9 +412,10 @@ pub fn resolve_route(param: Option<&str>) -> SettingsRoute {
     }
 }
 
-pub fn page_of_route(route: SettingsRoute) -> Option<crate::args::Page> {
-    match route.sub().and_then(sub_category)?.target {
-        SubTarget::ShellPage(p) | SubTarget::MainPage(p) => Some(p),
+pub fn page_of_route(route: SettingsRoute) -> Option<(crate::args::Page, Option<String>)> {
+    match route.opened().sub().and_then(sub_category)?.target {
+        SubTarget::ShellPage(p) | SubTarget::MainPage(p) => Some((p, None)),
+        SubTarget::Guide(place) => Some((crate::args::Page::Help, Some(place.to_string()))),
         SubTarget::Schema | SubTarget::View => None,
     }
 }
@@ -410,11 +439,14 @@ pub fn parse_page_route(route: &str) -> Option<(crate::args::Page, Option<String
     let Some(cat) = parts.next() else {
         return Some((Page::Settings, None));
     };
-    let c = SETTINGS_CATEGORIES.iter().find(|c| norm(c.id) == norm(cat))?;
+    let old = [OLD_CATEGORY];
+    let known = || SETTINGS_CATEGORIES.iter().map(|c| (c.id, c.subs)).chain(old);
+    let (id, subs) = known().find(|(id, _)| norm(id) == norm(cat))?;
     let Some(sub) = parts.next() else {
-        return Some((Page::Settings, Some(c.id.to_string())));
+        let route = resolve_route(Some(id));
+        return page_of_route(route).or_else(|| Some((Page::Settings, Some(id.to_string()))));
     };
-    let s = c.subs.iter().copied().find(|s| norm(s) == norm(sub))?;
+    let s = subs.iter().copied().find(|s| norm(s) == norm(sub))?;
     let route = match parts.next() {
         None => SettingsRoute::Sub(s),
         Some(key) => match resolve_route(Some(key)) {
@@ -426,7 +458,7 @@ pub fn parse_page_route(route: &str) -> Option<(crate::args::Page, Option<String
         return None;
     }
     if let Some(p) = page_of_route(route) {
-        return Some((p, None));
+        return Some(p);
     }
     let param = match route {
         SettingsRoute::Category(c) => c,
@@ -462,7 +494,9 @@ pub const PAGE_SEARCH: &[(&str, &str)] = &[
     ("osIntegrity", "backdoor, startup, autorun, services, scheduled tasks"),
     ("bench", "benchmark, speed, recommended settings, NPU, GPU"),
     ("audit", "audit log, history of sends, assistants, MCP calls"),
-    ("help", "user guide, report a problem, bug, feedback"),
+    ("log", "log level, export logs, copy diagnostics"),
+    ("feedback", "report a problem, bug, idea, feature request, contact, email, GitHub issues"),
+    ("help", "help, manual, instructions, questions"),
     ("mcpTools", "MCP tools, approvals, full images"),
     ("security", "bypass permissions, without asking, approval"),
     ("ipc", "programs that may read your history, blocked programs, approval"),
@@ -528,7 +562,7 @@ pub fn search_targets() -> Vec<SearchTarget> {
         let words = PAGE_SEARCH.iter().find(|(id, _)| *id == s.id).map_or("", |(_, w)| *w);
         Some(SearchTarget { route: SettingsRoute::Sub(s.id), label, description: s.description, words })
     }));
-    out.extend(SETTINGS_CATEGORIES.iter().map(|c| SearchTarget {
+    out.extend(SETTINGS_CATEGORIES.iter().filter(|c| c.only_page().is_none()).map(|c| SearchTarget {
         route: SettingsRoute::Category(c.id),
         label: c.label,
         description: "",
@@ -544,9 +578,12 @@ pub fn search_targets() -> Vec<SearchTarget> {
 }
 
 pub fn search_path(route: SettingsRoute, tr: &dyn Fn(&'static str) -> &'static str) -> String {
-    let category = tr(route.category().label);
+    let own = route.category();
+    let category = tr(own.label);
     match route {
         SettingsRoute::Category(_) => tr("Settings").to_string(),
+        SettingsRoute::Sub(sub) if own.only_page() == Some(sub) => tr("Settings").to_string(),
+        SettingsRoute::Setting { sub, .. } if own.only_page() == Some(sub) => category.to_string(),
         SettingsRoute::Sub(_) => category.to_string(),
         SettingsRoute::Setting { sub, .. } => match SETTINGS_NAV_GROUPS.iter().find(|g| g.id == sub) {
             Some(g) => format!("{category} > {}", tr(g.label)),
@@ -604,8 +641,25 @@ fn search_settings_in(
         })
         .collect();
     hits.sort_by_key(|h| std::cmp::Reverse(h.score));
+    lead_to_feedback(&q, &mut hits);
     hits.truncate(max);
     hits
+}
+
+fn lead_to_feedback(query: &str, hits: &mut Vec<SearchHit>) {
+    let Some(place) = br_wiki::feedback_section(query) else {
+        return;
+    };
+    let Some(sub) = SUB_CATEGORIES.iter().find(|s| matches!(s.target, SubTarget::Guide(p) if p == place)) else {
+        return;
+    };
+    let Some(page) = hit_of(SettingsRoute::Sub(sub.id)) else {
+        return;
+    };
+    hits.retain(|h| h.route != page.route);
+    let named = |h: &SearchHit| h.score >= 2 && matches!(h.route, SettingsRoute::Setting { .. });
+    hits.sort_by_key(|h| !named(h));
+    hits.insert(hits.iter().filter(|h| named(h)).count(), page);
 }
 
 pub fn renamed_group(id: &str) -> Option<&'static str> {
@@ -613,6 +667,8 @@ pub fn renamed_group(id: &str) -> Option<&'static str> {
         Some("storage")
     } else if id.eq_ignore_ascii_case("update") {
         Some("about")
+    } else if id.eq_ignore_ascii_case(OLD_CATEGORY.0) {
+        Some("feedback")
     } else {
         None
     }
@@ -3491,7 +3547,7 @@ mod tests {
         assert_eq!(resolve_route(Some("mcpTools")), SettingsRoute::Sub("mcpTools"));
         assert_eq!(page_of_route(SettingsRoute::Sub("mcpTools")), None);
         assert_eq!(page_of_route(resolve_route(Some("mcp.fullImages"))), None);
-        assert_eq!(page_of_route(resolve_route(Some("mcpClients"))), Some(Page::Mcp));
+        assert_eq!(page_of_route(resolve_route(Some("mcpClients"))), Some((Page::Mcp, None)));
         assert_eq!(parse_page_route("settings/privacySecurity/mcpTools"), Some((Page::Settings, Some("mcpTools".to_string()))));
     }
 

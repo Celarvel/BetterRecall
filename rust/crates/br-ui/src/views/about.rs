@@ -21,7 +21,6 @@ use crate::fluent::typography::{body, body_strong, caption};
 use crate::i18n::{tr, trf};
 use crate::links;
 use crate::mock::{AgentApi, AgentErrorKind, AgentErrors, friendly_error_text};
-use crate::platform;
 use crate::platform::dev_mode::DevModeMachineFlag;
 use crate::views::presence::{
     DialogEpoch, DialogTicket, HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PRESENCE_QUESTION_TEXT, PresenceStart, classify_hello_presence,
@@ -169,7 +168,6 @@ impl EventEmitter<AboutEvent> for AboutView {}
 
 pub struct AboutView {
     no_shell: bool,
-    windows_build: String,
     status_message: Option<(bool, String)>,
     agent: Arc<dyn AgentApi>,
     machine_flag: Arc<dyn DevModeMachineFlag>,
@@ -194,11 +192,6 @@ impl AboutView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        #[cfg(windows)]
-        let windows_build = platform::shell::windows_build_string();
-        #[cfg(not(windows))]
-        let windows_build = "unknown".to_string();
-
         let presence_input =
             cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("Unlock password")));
         let update_view = cx.new(|cx| {
@@ -207,7 +200,6 @@ impl AboutView {
 
         Self {
             no_shell,
-            windows_build,
             status_message: None,
             agent,
             machine_flag,
@@ -607,8 +599,6 @@ impl Render for AboutView {
                 }),
         );
 
-        let bug_report_url =
-            links::build_bug_report_url(env!("CARGO_PKG_VERSION"), &self.windows_build);
         let update_dialog = if self.update_view.read(cx).has_dialog() {
             self.update_view
                 .update(cx, |u, cx| u.render_dialog(&t, window, cx))
@@ -750,14 +740,6 @@ impl Render for AboutView {
                             "AGPL-3.0-only and third-party notices",
                             "Open",
                             links::LICENCES.to_string(),
-                            cx,
-                        ))
-                        .child(link_row(
-                            "about-report-problem",
-                            "Report a problem",
-                            "Opens a pre-filled GitHub issue with version and Windows build only",
-                            "Report a problem",
-                            bug_report_url,
                             cx,
                         ))
                         .child(

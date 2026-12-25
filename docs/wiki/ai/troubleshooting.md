@@ -1,6 +1,6 @@
 ---
 about: nothing saved, no results, black replay, logs
-full: a6986b80b214
+full: 8bc5c4f89b88
 ---
 ## Nothing is saved
 Home and status bar name the reason:
@@ -34,7 +34,7 @@ Keys taken by another program; shortcuts page shows it.
 Page performance.
 
 ## Logs
-`log.level` "Log level": `error` (default), `warn`, `info`, `debug`. Before repeating a problem: Debug; set back after. Settings > Diagnostic & Feedback > Logs and diagnostics: "Export logs" = last 3 days, one file, look into it before sending. "Copy diagnostics": versions, states, no paths or titles.
+Log level, "Export logs", "Copy diagnostics": page feedback.
 
 ## Report a problem
-About > "Report a problem". Security problems: private security advisory on GitHub.
+The user does it: page feedback (addresses, what never to send). Security problems: private security advisory on GitHub.

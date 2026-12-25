@@ -565,7 +565,6 @@ pub struct FluentHyperlinkButton {
     label: SharedString,
     disabled: bool,
     padding: (Pixels, Pixels, Pixels, Pixels),
-    name: Option<SharedString>,
     focus: Option<FocusHandle>,
     on_click: Option<ClickHandler>,
 }
@@ -577,7 +576,6 @@ impl FluentHyperlinkButton {
             label: label.into(),
             disabled: false,
             padding: (px(6.0), px(12.0), px(7.0), px(12.0)),
-            name: None,
             focus: None,
             on_click: None,
         }
@@ -585,11 +583,6 @@ impl FluentHyperlinkButton {
 
     pub fn padding(mut self, top: Pixels, right: Pixels, bottom: Pixels, left: Pixels) -> Self {
         self.padding = (top, right, bottom, left);
-        self
-    }
-
-    pub fn accessible_name(mut self, name: impl Into<SharedString>) -> Self {
-        self.name = Some(name.into());
         self
     }
 
@@ -617,7 +610,7 @@ impl RenderOnce for FluentHyperlinkButton {
         let mut base = div()
             .id(self.id)
             .role(Role::Link)
-            .aria_label(self.name.unwrap_or_else(|| self.label.clone()))
+            .aria_label(self.label.clone())
             .flex()
             .items_center()
             .justify_center()

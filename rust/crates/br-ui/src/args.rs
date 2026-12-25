@@ -69,7 +69,7 @@ impl Page {
                 return (Self::About, None);
             }
             if let Some(own) = page_of_route(resolve_route(sub.as_deref())) {
-                return (own, None);
+                return own;
             }
         }
         (page, sub)

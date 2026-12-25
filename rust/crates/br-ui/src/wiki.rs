@@ -16,17 +16,24 @@ pub use br_wiki::{WikiHit, WikiPage, page, page_of_nav, page_of_settings, target
 
 const NAMED: u32 = 10_000;
 
-pub fn search(query: &str, max: usize) -> Vec<WikiHit> {
+pub struct Found {
+    pub hits: Vec<WikiHit>,
+    pub sure: bool,
+}
+
+pub fn search(query: &str, max: usize) -> Found {
     if query.trim().is_empty() {
-        return Vec::new();
+        return Found { hits: Vec::new(), sure: true };
     }
     let br_wiki::WikiSearch { mut hits, all_words } = br_wiki::find(query);
+    let mut sure = all_words;
     for hit in settings_schema::search_settings(&query.trim().to_lowercase(), usize::MAX) {
         let found = match hit.route {
             SettingsRoute::Setting { key, .. } => br_wiki::page_of_key(key),
             SettingsRoute::Sub(sub) => page_of_settings(sub),
             SettingsRoute::Category(_) => None,
         };
+        sure |= found.is_some();
         if let Some(page) = found.filter(|p| !hits.iter().any(|h| h.page == p.id)) {
             hits.push(WikiHit {
                 page: page.id,
@@ -39,7 +46,7 @@ pub fn search(query: &str, max: usize) -> Vec<WikiHit> {
     }
     hits.sort_by_key(|h| std::cmp::Reverse(h.score));
     hits.truncate(max);
-    hits
+    Found { hits, sure }
 }
 
 pub fn place_hit(page: &'static str, section: usize) -> Option<WikiHit> {

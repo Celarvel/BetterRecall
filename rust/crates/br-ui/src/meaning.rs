@@ -168,6 +168,10 @@ impl MeaningBox {
         &self.found
     }
 
+    pub fn found_nothing(&self) -> bool {
+        self.ready && self.answered && self.found.is_empty()
+    }
+
     pub fn settled(&self) -> bool {
         self.answered || self.changed.elapsed() >= PATIENCE
     }
@@ -245,8 +249,8 @@ impl MeaningBox {
             })
             .await;
         weak.update(cx, |this, cx| {
-            if let Some((ready, _)) = answer {
-                this.ready = ready;
+            if text.chars().count() >= MIN_CHARS {
+                this.ready = answer.as_ref().is_some_and(|(ready, _)| *ready);
             }
             let current = this.text == text;
             if current {
@@ -288,25 +292,22 @@ pub fn search_icon(id: &'static str, ready: bool, color: gpui::Hsla) -> gpui::An
     }
 }
 
-// PRIVACY: the address is fixed; the typed words never go into it.
-pub fn feature_request_line(
+pub const FEEDBACK_PAGE: &str = "feedback";
+
+pub fn feedback_line(
     id: &'static str,
     focus: gpui::FocusHandle,
     color: gpui::Hsla,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
-    let (label, opens) = (tr("Send a feature request on GitHub"), tr("Opens your web browser"));
     div()
-        .id(id)
         .flex()
         .flex_wrap()
         .items_center()
         .gap_x(px(4.0))
-        .tooltip(move |_, cx| cx.new(|_| crate::views::help::FullName(opens.into())).into())
         .child(crate::fluent::typography::body(tr("Still nothing?")).text_color(color))
         .child(
-            crate::fluent::controls::FluentHyperlinkButton::new("feature-request-link", label)
-                .accessible_name(format!("{label}. {opens}"))
+            crate::fluent::controls::FluentHyperlinkButton::new(id, tr("Send feedback"))
                 .focus_handle(focus)
                 .padding(px(2.0), px(3.0), px(2.0), px(3.0))
                 .on_click(on_click),
