@@ -70,6 +70,7 @@ pub use layout::{
 pub use local_time::{first_valid_local, local_range_end, local_range_start};
 pub use model_files::ModelFileList;
 pub use models::{
+    SEARCH_MODEL_MISSING,
     AMD_EP_DOWNLOADED, AMD_EP_DOWNLOADING, AMD_EP_FAILED, AMD_EP_READY, AMD_EP_UNAVAILABLE,
     AMD_EP_UNSUPPORTED, ActiveFallback, WorkerFallbacks, AgentStatus, AiStatus, AmdEpStatus, AiUsage, AudioState, AuditEntry, BenchDevice, BenchReport, BenchResult,
     CaptureBench, CaptureDetail, CaptureDrops, CaptureInfo, INDEX_QUEUE_CLEAR_SECS, INDEX_QUEUE_LONG_COUNT, INDEX_QUEUE_LONG_SECS, IndexQueueStatus, index_queue_long, CaptureKind, CaptureMeta, CaptureRecheck, ChatApprovalItem, ChatDetail, ChatEvent,

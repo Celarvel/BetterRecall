@@ -458,6 +458,8 @@ pub struct IndexQueueStatus {
     pub long: bool,
 }
 
+pub const SEARCH_MODEL_MISSING: &str = "search-model-missing";
+
 pub const INDEX_QUEUE_LONG_SECS: i64 = 600;
 pub const INDEX_QUEUE_CLEAR_SECS: i64 = 300;
 pub const INDEX_QUEUE_LONG_COUNT: i64 = 500;

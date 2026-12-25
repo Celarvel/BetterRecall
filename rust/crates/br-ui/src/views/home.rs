@@ -826,7 +826,7 @@ pub fn home_banners(
             .into_any_element(),
         );
     }
-    if agent.models_list().search_models_missing() {
+    if crate::mock::types::search_models_missing(&agent.models_list(), &agent.status()) {
         bars.push(
             FluentInfoBar::new(
                 "home-models-bar",
