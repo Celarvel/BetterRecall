@@ -1,0 +1,30 @@
+---
+title: Models
+group: Speed and models
+order: 520
+summary: Download, change and remove the AI models.
+settings: models
+keys: inference.nerPrecision
+related: editions, benchmark, text-recognition, network
+---
+The models read text, search by meaning, filter images, find names and turn speech into text. They run on this PC. Downloads come from Hugging Face, and each file is checked before it is used.
+
+## The page
+
+There is a card for each model. It shows whether the model is installed, its size, and what it is for. You can download it, cancel, or uninstall it. When you uninstall a model, what it does stops until you download it again. Your history stays.
+
+Uninstalling text recognition has a special effect: private text can't be found any more. See [Private text](redaction.md#without-text-recognition).
+
+## Versions
+
+Some models come in several precisions. Smaller ones are faster and need less space, and some make a few more mistakes. "Automatic" uses the one that is fastest on your PC. After a change, the new file is downloaded and the old one is removed.
+
+This also holds for the model that finds names and addresses.
+
+## Install by hand
+
+Without internet, use "Install manually": copy a model folder with its manifest.json into the models folder, then select Refresh.
+
+## Downloads that wait
+
+On a metered connection, automatic downloads wait. Downloads you start yourself still run. A download that stops keeps the part it has.
