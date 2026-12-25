@@ -322,6 +322,10 @@ pub fn auto_fetch_ocr(
     Some(list)
 }
 
+pub fn put_off(needed: &ModelFileList, id: &str) -> bool {
+    needed.later_added.contains(id) && needed.components.get(id).is_some_and(|f| f.is_empty())
+}
+
 pub fn needed_models(
     models_dir: &Path,
     catalog: &Catalog,
@@ -332,6 +336,17 @@ pub fn needed_models(
         .iter()
         .filter_map(|(id, files)| {
             let comp = catalog.component(id)?;
+            if put_off(needed, id) {
+                let bytes = remaining_bytes(models_dir, comp, false);
+                let (title, _) = component_meta_in(models_dir, id);
+                return (bytes > 0).then(|| NeededModel {
+                    id: id.clone(),
+                    title: title.to_string(),
+                    files: Vec::new(),
+                    bytes,
+                    later: true,
+                });
+            }
             let dir = models_dir.join(id);
             let installed = dir.join("manifest.json").is_file();
             let missing: Vec<&br_fetch::CatalogFile> = comp
@@ -362,6 +377,7 @@ pub fn needed_models(
                     missing.iter().map(|f| f.path.clone()).collect()
                 },
                 bytes: missing.iter().map(|f| f.size).sum(),
+                later: false,
             })
         })
         .collect()

@@ -145,12 +145,15 @@ fn apply_worker(s: &mut State, conn: u64, f: &WorkerFallbacks) {
 }
 
 pub fn snapshot() -> Vec<ActiveFallback> {
-    with(|s| {
-        let mut all: Vec<ActiveFallback> = s.agent.values().cloned().collect();
-        all.extend(s.worker.iter().cloned());
-        all.sort_by(|a, b| a.since_unix_ms.cmp(&b.since_unix_ms).then_with(|| a.id.cmp(&b.id)));
-        all
-    })
+    with(|s| all_of(s))
+}
+
+fn all_of(s: &State) -> Vec<ActiveFallback> {
+    let twice = |w: &ActiveFallback| w.component.starts_with("isolation-") && s.agent.contains_key(&w.component);
+    let mut all: Vec<ActiveFallback> = s.agent.values().cloned().collect();
+    all.extend(s.worker.iter().filter(|w| !twice(w)).cloned());
+    all.sort_by(|a, b| a.since_unix_ms.cmp(&b.since_unix_ms).then_with(|| a.id.cmp(&b.id)));
+    all
 }
 
 pub fn due_notifications(now: Instant) -> Vec<ActiveFallback> {
@@ -224,6 +227,19 @@ mod tests {
             failures: 1,
             since_unix_ms: 0,
         }
+    }
+
+    #[test]
+    fn a_protection_that_fails_in_the_worker_is_listed_once() {
+        let _why = br_testwhy::why!("0.8.0 round 5: a protection step that failed in the worker was only in its log; it is an alert like the same step of the agent, and one line when both fail");
+        let mut s = State::default();
+        let mut w = fb("isolation-process-dacl");
+        w.id = "worker-isolation-process-dacl".to_string();
+        apply_worker(&mut s, 1, &WorkerFallbacks { generation: 0, active: vec![w, fb("device-ocr")] });
+        let ids = |s: &State| all_of(s).into_iter().map(|f| f.id).collect::<Vec<_>>();
+        assert_eq!(vec!["device-ocr", "worker-isolation-process-dacl"], ids(&s));
+        s.agent.insert("isolation-process-dacl".to_string(), fb("isolation-process-dacl"));
+        assert_eq!(vec!["device-ocr", "isolation-process-dacl"], ids(&s));
     }
 
     #[test]

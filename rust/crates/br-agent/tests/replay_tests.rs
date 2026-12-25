@@ -1705,6 +1705,22 @@ fn new_clip(home: &Path) -> String {
 }
 
 #[test]
+fn a_replay_that_does_not_fit_on_the_drive_says_so() {
+    let _why = br_testwhy::why!("0.8.0 round 5: saving a replay to a full drive said only 'Something went wrong in the agent'; the save names the full drive");
+    let dir = TempDir::new("replayfull");
+    let lib = ReplayLibrary::new(dir.path().to_path_buf(), Arc::new(Settings::default), None);
+    let path = dir.path().join("20261225T120000000Z.mp4");
+    let save = |code: i32| {
+        let e = std::io::Error::from_raw_os_error(code);
+        lib.write_clip(&path, false, |_| Err(format!("write mdat data: {e}")), &CancelToken::none()).unwrap_err().to_string()
+    };
+    for code in [112, 39] {
+        assert_eq!(br_core::CommandProcessor::ERR_REPLAY_DRIVE_FULL, save(code));
+    }
+    assert!(save(5).contains("os error 5"));
+}
+
+#[test]
 fn c1_bc_s1_replay_save_during_purge_all_leaves_no_clip() {
     let _why = br_testwhy::why!("PRIVACY / dfe4d72: replay save racing with purge-all could commit a clip after wipe; write_clip must abort and delete partial files (agents.md 5)");
     for encrypted in [true, false] {

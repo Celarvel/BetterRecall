@@ -1677,6 +1677,8 @@ pub struct NeededModel {
     pub title: String,
     pub files: Vec<String>,
     pub bytes: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub later: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -565,15 +565,37 @@ impl AgentHost {
         self.check_capture_stall_balloon();
         self.check_fallbacks();
         self.flush_held_notifications();
-        if self.can_notify() && self.gate_stays_on_due.swap(false, Ordering::AcqRel) {
-            self.notify(
-                Notification::RecallGate,
-                "Recall Gate stays on",
-                "Recall Gate is now off by default, but it stays on because you have saved rules. Rules can run programs and reach the internet. Turn it off in Settings > Recall Gate.",
-                None,
-            );
-        }
+        self.flush_gate_stays_on(&Self::fullscreen_now, &|title, body| {
+            self.show_balloon(title, body, balloon_click_page_for(Notification::RecallGate))
+        });
         self.flush_security_notice();
+    }
+
+    fn flush_gate_stays_on(&self, fullscreen: &dyn Fn() -> bool, show: &dyn Fn(&str, &str) -> bool) {
+        if !self.gate_stays_on_due.load(Ordering::Acquire) {
+            return;
+        }
+        let s = self.settings();
+        let kind = Notification::RecallGate;
+        let fullscreen = s.notifications.quiet_fullscreen && s.notifications.is_on(kind) && fullscreen();
+        let told = !s.gate.enabled
+            || match br_contracts::notifications::decide_for(&s.notifications, kind, fullscreen) {
+                NotifyDecision::Muted => true,
+                NotifyDecision::Held => false,
+                NotifyDecision::Show => show(
+                    "Recall Gate stays on",
+                    "Recall Gate is now off by default, but it stays on because you have saved rules. Rules can run programs and reach the internet. Turn it off in Settings > Recall Gate.",
+                ),
+            };
+        if told {
+            self.gate_stays_on_due.store(false, Ordering::Release);
+            let notice = DataPaths::gate_stays_on_notice(&self.opt.home);
+            if notice.exists()
+                && let Err(e) = std::fs::remove_file(&notice)
+            {
+                AgentLog::warn_err("Recall Gate notice not removed", &e.to_string());
+            }
+        }
     }
 
     fn can_notify(&self) -> bool {
@@ -4394,7 +4416,13 @@ impl AgentHost {
             }
         })));
         *self.gate_rt.lock().unwrap_or_else(|e| e.into_inner()) = Some(rt.clone());
+        let notice = DataPaths::gate_stays_on_notice(&self.opt.home);
         if SettingsStore::gate_auto_enabled() {
+            self.gate_stays_on_due.store(true, Ordering::Release);
+            if let Err(e) = std::fs::write(&notice, b"") {
+                AgentLog::warn_err("Recall Gate notice not kept for the next start", &e.to_string());
+            }
+        } else if notice.exists() {
             self.gate_stays_on_due.store(true, Ordering::Release);
         }
         let mut guards = Vec::new();
@@ -8306,7 +8334,7 @@ impl AgentControl for AgentHost {
                 return;
             }
             if target.eq_ignore_ascii_case("needed") {
-                for id in &needed_ids {
+                for id in needed_ids.iter().filter(|id| !crate::host::models::put_off(&needed_list, id)) {
                     let files: Vec<String> = needed_list
                         .components
                         .get(id)
@@ -8323,7 +8351,9 @@ impl AgentControl for AgentHost {
             } else if catalog.component(target).is_some() {
                 sel.include(&catalog, target, None);
             }
-            if !target.eq_ignore_ascii_case("needed") {
+            if !target.eq_ignore_ascii_case("needed")
+                || needed_ids.iter().any(|id| crate::host::models::put_off(&needed_list, id))
+            {
                 self.keep_measured_files(sel, &models_dir, &catalog, &live_settings);
             }
         })
@@ -9582,6 +9612,44 @@ mod tray_text_tests {
         AgentControl::panic(&*host);
         assert!(host.gate.is_user_locked() && host.pause.has("panic"));
         assert_eq!(0, host.owed_purges.lock().unwrap().len(), "no second delete");
+        host.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_recall_gate_note_is_kept_until_it_was_shown_b11() {
+        let _why = br_testwhy::why!("B11 rest: the one-time note that Recall Gate stays on was lost when BetterRecall stopped before it, or when a full-screen app held it; it is due, also at the next start, until it was handed to Windows");
+        let base = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let home = base.join(format!("gate-note-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let core = CoreHost::create_with_hello_probe(
+            br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() },
+            false,
+        );
+        assert_eq!(None, core.settings().try_update(&serde_json::json!({"gate": {"enabled": true}, "notifications": {"quietFullscreen": true}})));
+        let host = AgentHost::new(
+            core,
+            AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false },
+        );
+        let notice = DataPaths::gate_stays_on_notice(&home);
+        std::fs::write(&notice, b"").unwrap();
+        host.gate_stays_on_due.store(true, Ordering::Release);
+        let shown = std::cell::Cell::new(0);
+        let show = |ok: bool| {
+            let shown = &shown;
+            move |_: &str, _: &str| {
+                shown.set(shown.get() + 1);
+                ok
+            }
+        };
+        host.flush_gate_stays_on(&|| true, &show(true));
+        assert!(notice.exists() && shown.get() == 0, "a full-screen app is open");
+        host.flush_gate_stays_on(&|| false, &show(false));
+        assert!(notice.exists() && shown.get() == 1, "no tray icon yet");
+        host.flush_gate_stays_on(&|| false, &show(true));
+        assert!(!notice.exists() && shown.get() == 2);
+        host.flush_gate_stays_on(&|| false, &show(true));
+        assert_eq!(2, shown.get(), "once");
         host.shutdown();
         let _ = std::fs::remove_dir_all(&home);
     }

@@ -1917,15 +1917,10 @@ impl FluentApp {
             y += nh;
         }
 
-        if !self.hw_issues.is_empty() {
+        let can_install = self.model.install_choice != InstallChoice::Refuse;
+        if let Some(warn_text) = strings::syscheck_warning(&self.hw_issues, can_install) {
             y += self.px(14.0);
             let avail_h = (bottom - self.px(12.0) - y).max(self.px(56.0));
-            let warn_text = format!(
-                "{}\r\n{}\r\n\r\n{}",
-                t(strings::SYSCHECK_INTRO),
-                strings::hw_issue_lines(&self.hw_issues),
-                t(strings::SYSCHECK_NOTE)
-            );
             let card = RectF::new(x, y, w, avail_h);
             self.build_caution_scroll_card(
                 PageId::SystemCheck,
@@ -2228,11 +2223,8 @@ impl FluentApp {
 
         if self.model.show_delete_warning() {
             y += self.px(14.0);
-            let warn = if self.model.keep_models {
-                strings::UNINSTALL_WARNING_KEEP_MODELS
-            } else {
-                strings::UNINSTALL_WARNING
-            };
+            let elsewhere = crate::install::models_outside(&self.ctx.home);
+            let warn = &strings::uninstall_warning(self.model.keep_models, elsewhere.as_deref());
             let inner_w = (w - self.px(28.0)).max(1.0);
             let wh = measure_height(dc, f_body, warn, inner_w.round() as i32) as f32;
             let card = RectF::new(x, y, w, wh + self.px(20.0));

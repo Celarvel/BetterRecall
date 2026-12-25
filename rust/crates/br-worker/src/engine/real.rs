@@ -4851,7 +4851,10 @@ impl IWorkerEngine for RealEngine {
         let st = self.state.lock().expect("real engine lock");
         Some(br_contracts::WorkerFallbacks {
             generation: st.fallback_gen,
-            active: st.fallbacks.values().cloned().collect(),
+            active: crate::hosting::hardening::failed_protections()
+                .into_iter()
+                .chain(st.fallbacks.values().cloned())
+                .collect(),
         })
     }
 
