@@ -3997,3 +3997,34 @@ fn u4_an_urgent_update_does_not_wait_for_an_unmetered_connection() {
     assert_eq!(u.step(&host, 60 * 24 * 365, true, true), AutoStepOutcome::Applied);
     host.shutdown();
 }
+
+fn update_state_of(dir: &TempDir) -> serde_json::Value {
+    let path = DataPaths::updates_dir(&dir.path().join("home")).join("state.json");
+    fs::read(path).ok().and_then(|raw| serde_json::from_slice(&raw).ok()).unwrap_or_default()
+}
+
+#[test]
+fn u1_the_loading_time_of_new_models_is_saved_while_they_load() {
+    let _why = br_testwhy::why!("U1 review 13: the time spent on new models was saved only when loading ended, so a PC that was switched off in the middle started with the full time again; it is saved every minute");
+    let dir = TempDir::new("u1-save-time");
+    let u = U1::new(&dir);
+    let host = u.host(&dir, "0.7.1");
+    u.server.set_slow("/m/weights.bin", 1, Duration::from_secs(2));
+    let plan = u.plan("0.8.0");
+    host.updater().set_model_hooks_for_test(Some(br_agent::host::ModelTestHooks {
+        planner: Arc::new(move |_| Ok(Some(plan.clone()))),
+        base_url: u.server.base_url(),
+        time_limit: Duration::from_secs(5),
+    }));
+    let cts = CancelSource::new();
+    thread::scope(|s| {
+        s.spawn(|| {
+            let saved = until(|| update_state_of(&dir)["modelsTryMs"].as_u64().unwrap_or(0) >= 500, Duration::from_secs(4));
+            let is_loading = host.update_downloading_for_test();
+            cts.cancel();
+            assert!(saved && is_loading, "saved {saved}, loading {is_loading}");
+        });
+        host.update_download(&mut |_| {}, &cts.token()).unwrap();
+    });
+    host.shutdown();
+}

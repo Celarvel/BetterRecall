@@ -86,6 +86,7 @@ type ModelsDirFn = Arc<dyn Fn() -> PathBuf + Send + Sync>;
 
 const MODELS_LOCK_WAIT: Duration = Duration::from_secs(10);
 const NOTICE_WAIT_HOURS: i64 = 24;
+const MODELS_TIME_SAVE_EVERY: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 #[doc(hidden)]
@@ -781,8 +782,20 @@ impl UpdateManager {
         let limit = self.time_left_for_models(&plan.version, limit, Duration::ZERO);
         sink.start_models(plan.bytes());
         let started = Instant::now();
-        let res = br_fetch::stage_within(limit, &models_dir, &plan, &opts, &lock, sink, &|| ct.is_cancelled());
-        self.time_left_for_models(&plan.version, limit, started.elapsed());
+        let saved = Cell::new(Duration::ZERO);
+        let save_time = |min: Duration| {
+            let new = started.elapsed().saturating_sub(saved.get());
+            if new >= min {
+                self.time_left_for_models(&plan.version, limit, new);
+                saved.set(saved.get() + new);
+            }
+        };
+        let save_every = MODELS_TIME_SAVE_EVERY.min(limit / 10);
+        let res = br_fetch::stage_within(limit, &models_dir, &plan, &opts, &lock, sink, &|| {
+            save_time(save_every);
+            ct.is_cancelled()
+        });
+        save_time(Duration::ZERO);
         let drop_them = match &res {
             Ok(Staged::Ready) => {
                 AgentLog::info("update: the new models are ready");
