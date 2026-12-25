@@ -362,6 +362,8 @@ Decisions of the user (D-24 to D-34), and a check of features that contradict ea
 - `0a6fa166`: Release builds know the names of the made-up backup states (F4).
 - `b762c285`: Say what a restore changes, recovery code included (review E1, E2).
 - `c26babc8`: A request keeps its own answer behind the unlock password (F4 gate).
+- `a9633728`: The image filter never deletes restored screens that were visible, and the panic key, lock and pause work until the old agent has ended and from the start of the new one (review after the gate).
+- `430ce92f`: A panic key pressed during startup only locks and pauses. It never counts as the first press for the delete.
 
 ## Tests and texts
 
