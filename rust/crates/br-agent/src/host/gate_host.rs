@@ -3,7 +3,7 @@
 
 //! Recall Gate runtime in the agent: engine start/stop, guarded rules file, watcher, events, `gate` verb.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
@@ -356,6 +356,7 @@ struct Inner {
     purges: u64,
     waiting: std::collections::VecDeque<WaitingCapture>,
     told_waiting_full: bool,
+    run_by_hand: HashSet<String>,
 }
 
 struct WaitingCapture {
@@ -1199,7 +1200,7 @@ impl GateRuntime {
 
     pub fn runs_programs(&self) -> bool {
         let g = self.lock();
-        g.enabled && g.rules.as_ref().is_some_and(RuleSet::runs_programs)
+        g.enabled && g.rules.as_ref().is_some_and(|r| r.runs_programs_with(&g.run_by_hand))
     }
 
     pub fn settings_changed(&self, s: &Settings) {
@@ -1479,6 +1480,10 @@ impl GateRuntime {
                 let id = engine
                     .run_from(&rule, dry, source.as_str(), payload, if wants_reply { caller } else { None })
                     .map_err(AgentError::InvalidOperation)?;
+                // PRIVACY: the user can run a rule that is off, so its programs count for the no-network guarantee until BetterRecall restarts; a started program can outlive the run.
+                if !dry {
+                    self.lock().run_by_hand.insert(rule);
+                }
                 if id == 0 {
                     return ser(json!({ "held": true }));
                 }

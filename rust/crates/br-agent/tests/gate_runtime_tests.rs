@@ -934,3 +934,15 @@ fn an_mcp_change_with_pause_steps_needs_the_user() {
     assert_eq!(Ok(true), mcp_change(&rig, "q", |t| t.replace("pause 60", "pause 600")));
     assert_eq!(Ok(false), mcp_change(&rig, "q", |t| t.replace("5s", "9s")));
 }
+
+#[test]
+fn a_rule_that_is_off_counts_for_the_guarantee_once_it_ran() {
+    let _why = br_testwhy::why!("r5 3 (0.8.0): the no-network guarantee stayed on when the user ran a rule by hand that is off and starts a program; a run counts, a dry run does not");
+    let rig = Rig::new("[[rule]]\nname = \"off\"\nenabled = false\ntrigger = { manual = true }\nstep = [{ pipe = { name = \"\\\\\\\\.\\\\pipe\\\\br-r5-nobody\", send = \"x\" } }]\n");
+    let run = |dry| rig.rt.call(GateCall::Run { rule: "off".to_string(), dry, source: GateSource::Ui, payload: None, caller: None }, true);
+    assert!(!rig.rt.runs_programs());
+    run(true).unwrap();
+    assert!(!rig.rt.runs_programs(), "a dry run starts nothing");
+    run(false).unwrap();
+    assert!(rig.rt.runs_programs());
+}
