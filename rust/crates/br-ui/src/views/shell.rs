@@ -174,7 +174,7 @@ pub struct MainShell {
     gate_main: Entity<crate::views::gate_main::GateMainView>,
     onboarding_view: Entity<OnboardingView>,
     whats_new_checked: bool,
-    backup_failed: bool,
+    backup_notices: [bool; 5],
     release_window_due: bool,
     donate_open: bool,
     dev_machine_flag: Arc<dyn crate::platform::dev_mode::DevModeMachineFlag>,
@@ -674,7 +674,7 @@ impl MainShell {
             gate_main,
             onboarding_view,
             whats_new_checked: false,
-            backup_failed: false,
+            backup_notices: [false; 5],
             release_window_due: false,
             donate_open: args.mock_dialog,
             dev_machine_flag,
@@ -836,8 +836,8 @@ impl MainShell {
             self.chat_view.update(cx, |v, cx| v.on_pictures_changed(cx));
         }
         self.last_reindex = now;
-        let failed = self.agent.status().fallbacks.iter().any(|f| f.component == "backup-failed");
-        if std::mem::replace(&mut self.backup_failed, failed) != failed {
+        let notices = backup_notices(&self.agent.status().fallbacks);
+        if std::mem::replace(&mut self.backup_notices, notices) != notices {
             self.settings_view.update(cx, |v, cx| v.reload_backup(cx));
         }
         self.refresh_bypass(cx);
@@ -3559,6 +3559,11 @@ pub fn fake_inference_banner_visible(
     br_contracts::developer::effective_fake_inference_with(&s, release_build, dev_mode_active)
 }
 
+fn backup_notices(active: &[br_contracts::ActiveFallback]) -> [bool; 5] {
+    ["backup-failed", "restore-unread", "restored-rules", "recovery-code", "no-unlock-password"]
+        .map(|id| active.iter().any(|f| f.component == id))
+}
+
 pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningBanner> {
     active
         .iter()
@@ -3960,6 +3965,16 @@ mod warning_banner_tests {
             let b = fallback_banners(&[f]).remove(0);
             assert!(!b.message.starts_with(b.title.trim_end_matches('.')), "{id}: {} / {}", b.title, b.message);
         }
+    }
+
+    #[test]
+    fn a_backup_or_restore_notice_that_goes_reloads_the_open_page_r6() {
+        let _why = br_testwhy::why!("Restore card (0.8.0): the open Backup page said 'Nothing is recorded until you close this message' after Dismiss, because only the notice about a failed backup reloaded it");
+        let on = |id: &str| br_contracts::ActiveFallback { id: id.to_string(), component: id.to_string(), fallback: String::new(), device: None, failures: 1, since_unix_ms: 0 };
+        for id in ["backup-failed", "restored-rules", "recovery-code", "restore-unread", "no-unlock-password"] {
+            assert_ne!(backup_notices(&[on("capture-wgc"), on(id)]), backup_notices(&[on("capture-wgc")]), "{id}");
+        }
+        assert_eq!(backup_notices(&[on("capture-wgc")]), backup_notices(&[]));
     }
 
     #[test]
