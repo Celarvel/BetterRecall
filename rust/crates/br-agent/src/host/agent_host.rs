@@ -1217,6 +1217,7 @@ impl AgentHost {
                                 run_bounded("core shutdown", Duration::from_secs(10), move || {
                                     core_sd.shutdown();
                                 });
+                                h.finish_last_acts();
                                 AgentLog::flush();
                                 if let Some(hook) = h
                                     .exit_hook
@@ -1942,6 +1943,9 @@ impl AgentHost {
                 return;
             }
             AgentLog::error("quit: the window did not end; the process ends now");
+            if let Some(h) = me.upgrade() {
+                h.finish_last_acts();
+            }
             AgentLog::flush();
             if let Some(hook) = me.upgrade().and_then(|h| h.exit_hook.lock().unwrap_or_else(|e| e.into_inner()).take()) {
                 hook();

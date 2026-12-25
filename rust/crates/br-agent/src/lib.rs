@@ -34,7 +34,8 @@ use br_core::{AgentControl, CancelToken, CoreHost};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows::Win32::System::Com::{CO_MTA_USAGE_COOKIE, CoIncrementMTAUsage};
 use windows::Win32::System::Threading::{
-    CreateMutexW, OpenMutexW, ReleaseMutex, SYNCHRONIZATION_SYNCHRONIZE,
+    CreateMutexW, OpenMutexW, OpenProcess, PROCESS_SYNCHRONIZE, ReleaseMutex, SYNCHRONIZATION_SYNCHRONIZE,
+    WaitForSingleObject,
 };
 use windows::core::PCWSTR;
 
@@ -60,6 +61,55 @@ pub fn second_instance_action(args: &[String]) -> SecondInstanceAction {
 }
 
 struct OwnedMutex(HANDLE);
+
+// SAFETY: a mutex handle may be closed by any thread; ReleaseMutex on a thread that does not own it only fails, and closing the last handle removes the name.
+unsafe impl Send for OwnedMutex {}
+
+const AFTER_FLAG: &str = "--after";
+const OLD_AGENT_WAIT_MS: u32 = 15_000;
+
+type LastWork = Box<dyn FnOnce() + Send>;
+
+// LOCK: the main thread and the watchdogs of a quit may get here together. The first one does the work and the others wait for it, so the process cannot end between the mutex and the new start, and nothing starts twice.
+pub struct LastStep(Mutex<Option<LastWork>>);
+
+impl LastStep {
+    pub fn new(work: impl FnOnce() + Send + 'static) -> Arc<Self> {
+        Arc::new(Self(Mutex::new(Some(Box::new(work)))))
+    }
+
+    pub fn run(&self) {
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(work) = slot.take() {
+            work();
+        }
+    }
+}
+
+fn start_next(install_dir: &Path, autostart: bool) {
+    let exe = InstallLayout::full(install_dir, InstallLayout::AGENT_EXE);
+    let mut next = std::process::Command::new(&exe);
+    if !autostart {
+        next.arg("--no-autostart");
+    }
+    next.args([AFTER_FLAG, &std::process::id().to_string(), "--show-ui"]);
+    if let Err(e) = next.spawn() {
+        AgentLog::error_err("restart after a restore", &e.to_string());
+        AgentLog::flush();
+    }
+}
+
+// PRIVACY: a restore swaps the files of the store, which the old process may still hold when it had to be ended.
+fn wait_for_old_agent(pid: u32) {
+    // SAFETY: OpenProcess takes plain values; the handle is owned here and closed once below.
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else {
+            return;
+        };
+        let _ = WaitForSingleObject(h, OLD_AGENT_WAIT_MS);
+        let _ = CloseHandle(h);
+    }
+}
 
 struct MtaCookie(#[allow(dead_code)] CO_MTA_USAGE_COOKIE);
 
@@ -169,6 +219,7 @@ pub fn run_with_args(args: &[String]) -> i32 {
     let mut dev_bench: Option<String> = None;
     let mut allow_default_home = false;
     let mut from_setup = false;
+    let mut after: Option<u32> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -203,6 +254,10 @@ pub fn run_with_args(args: &[String]) -> i32 {
                         return 2;
                     }
                 }
+            }
+            AFTER_FLAG if i + 1 < args.len() => {
+                i += 1;
+                after = args[i].parse().ok();
             }
             "--dev-export" if i + 1 < args.len() => {
                 i += 1;
@@ -242,6 +297,10 @@ pub fn run_with_args(args: &[String]) -> i32 {
     let _ = std::env::set_current_dir(DataPaths::ensure_run_dir(&home));
     let early_keys = crate::host::early_keys::EarlyKeys::start(&home);
 
+    if let Some(pid) = after {
+        wait_for_old_agent(pid);
+    }
+
     match setup_gate(from_setup, setup_running(&home)) {
         SetupGate::Start => {}
         SetupGate::WaitThenStart => {
@@ -276,7 +335,7 @@ pub fn run_with_args(args: &[String]) -> i32 {
         }
         return 0;
     }
-    let _mutex_guard = OwnedMutex(handle);
+    let mutex_guard = OwnedMutex(handle);
 
     let _ = fs::create_dir_all(&home);
     let pid_file = DataPaths::agent_pid_file(&home);
@@ -316,11 +375,16 @@ pub fn run_with_args(args: &[String]) -> i32 {
         },
     );
     host.set_early_keys(early_keys);
-    let pid_file_hook = pid_file.clone();
-    let pid_str_hook = pid_str.clone();
-    host.set_exit_hook(Box::new(move || {
-        cleanup_pid_file(&pid_file_hook, &pid_str_hook);
-    }));
+    let asked = Arc::downgrade(&host);
+    let last = LastStep::new(move || {
+        cleanup_pid_file(&pid_file, &pid_str);
+        drop(mutex_guard);
+        if asked.upgrade().is_some_and(|h| h.restart_asked()) {
+            start_next(&restart_dir, autostart);
+        }
+    });
+    let last_hook = last.clone();
+    host.set_exit_hook(Box::new(move || last_hook.run()));
 
     let exit_stop = Arc::new((Mutex::new(false), Condvar::new()));
     let exit_thread = if exit_after_s > 0 {
@@ -419,19 +483,7 @@ pub fn run_with_args(args: &[String]) -> i32 {
     AgentLog::info(&format!("agent stopped in {} ms", sw.elapsed().as_millis()));
     AgentLog::flush();
 
-    cleanup_pid_file(&pid_file, &pid_str);
-    if host.restart_asked() {
-        drop(_mutex_guard);
-        let exe = br_contracts::InstallLayout::full(&restart_dir, br_contracts::InstallLayout::AGENT_EXE);
-        let mut next = std::process::Command::new(&exe);
-        if !autostart {
-            next.arg("--no-autostart");
-        }
-        if let Err(e) = next.arg("--show-ui").spawn() {
-            AgentLog::error_err("restart after a restore", &e.to_string());
-            AgentLog::flush();
-        }
-    }
+    last.run();
     0
 }
 
@@ -509,5 +561,40 @@ fn cleanup_pid_file(pid_file: &Path, own_pid: &str) {
         && text.trim() == own_pid
     {
         let _ = fs::remove_file(pid_file);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn the_last_step_frees_the_agent_name_from_any_thread_and_runs_once() {
+        let _why = br_testwhy::why!("0.8.0 r6 1: when the window hung at the end of quitting, the watchdog ended the agent without the restart after a restore; it runs the same last step now, once, and the name of the agent is free before the new start");
+        let name = to_wide_z(&format!("Local\\BetterRecall.Test.LastStep.{}", std::process::id()));
+        // SAFETY: name is a NUL-terminated UTF-16 mutex name.
+        let held = OwnedMutex(unsafe { CreateMutexW(None, true, PCWSTR(name.as_ptr())) }.unwrap());
+        let (runs, free) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+        let (runs_in, free_in) = (runs.clone(), free.clone());
+        let last = LastStep::new(move || {
+            drop(held);
+            // SAFETY: name is a NUL-terminated UTF-16 mutex name.
+            if unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(name.as_ptr())) }.is_err() {
+                free_in.fetch_add(1, Ordering::SeqCst);
+            }
+            thread::sleep(Duration::from_millis(200));
+            runs_in.fetch_add(1, Ordering::SeqCst);
+        });
+        let watch = last.clone();
+        let t = thread::spawn(move || watch.run());
+        while free.load(Ordering::SeqCst) == 0 && !t.is_finished() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        last.run();
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "the second caller waits until the work is done");
+        t.join().unwrap();
+        last.run();
+        assert_eq!((runs.load(Ordering::SeqCst), free.load(Ordering::SeqCst)), (1, 1));
     }
 }
