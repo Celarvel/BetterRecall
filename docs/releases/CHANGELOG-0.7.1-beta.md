@@ -381,6 +381,10 @@ Found by a check of features that contradict each other. Older versions have all
 - **D-48** (medium, data) `6f8a963b` `873e1430`: From 0.7.0: the explicit-content filter only checks screens that are still hidden, and a stricter setting counts for each of them at once.
 - (low, privacy) `3f7ad55e`: After a change of the filter's strength the worker restarts first, so no check starts with the old strength.
 
+### Guides
+
+- (low) `aa490708`: The "What's new" guide could open for a moment after the consent page of a fresh install, before the first guide. It stays away until the first guide is done.
+
 ## Tests and texts
 
 - `8d28b5bf`: The capture interval test follows the worker setting; the desktop handle test runs without an input desktop (A10, A2 of sweep 20).
@@ -404,8 +408,8 @@ Found by a check of features that contradict each other. Older versions have all
 
 ## Checked
 
-- Code: `c7aff737`; after that only docs changed.
-- Full run at `c7aff737`: 3091 passed, 0 failed, 23 ignored, clippy clean, conformance 44 passed, 0 failed.
+- Code: `aa490708`; after that only docs changed.
+- Tests of the window at `aa490708`: 428 passed, 0 failed. Full run at `c7aff737`, before that last change of three lines: 3091 passed, 0 failed, 23 ignored, clippy clean, conformance 44 passed, 0 failed.
 - Optiplex, `e6f05685`: updates, F1 to F6, D-18 without a real metered line, pause after the panic key and the black cover after a start passed; nothing failed. The three fixes of the last round passed there with `3a595284`.
 - Windows Sandbox, `e6f05685`: real update 0.7.0 to 0.7.1, silent, in the Setup window and with the window closed before: the window came back each time.
 - Earlier full run at `a9824a3d`: 2917 passed, 0 failed; clippy clean; conformance 44 passed, 0 failed.

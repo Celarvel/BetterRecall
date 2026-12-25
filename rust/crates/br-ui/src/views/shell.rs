@@ -483,6 +483,7 @@ impl MainShell {
                 }
                 OnboardingEvent::NeedsUnlock => {
                     this.show_intro_wizard = false;
+                    this.whats_new_checked = true;
                     this.finish_after_unlock = true;
                     this.show_unlock_overlay(window, cx);
                 }
