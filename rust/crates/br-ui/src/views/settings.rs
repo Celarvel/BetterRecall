@@ -54,6 +54,7 @@ use crate::views::settings_schema::{
     get_string, get_string_list, group_label, resolve_route, search_settings, sub_category,
     subs_for,
 };
+use crate::views::backup_page::BackupView;
 use crate::views::os_integrity_page::OsIntegrityView;
 use crate::views::update_page::SettingsChangedCallback;
 
@@ -557,6 +558,7 @@ pub struct SettingsShellView {
 
     models_view: Entity<ModelsView>,
     os_integrity_view: Entity<OsIntegrityView>,
+    backup_view: Entity<BackupView>,
     gate_view: Entity<GateView>,
     page_views: Vec<(&'static str, AnyView)>,
     page_arrive: Vec<(&'static str, PageArrive)>,
@@ -655,6 +657,7 @@ impl SettingsShellView {
 
         let os_integrity_view =
             cx.new(|cx| OsIntegrityView::new(agent.clone(), on_settings_changed.clone(), window, cx));
+        let backup_view = cx.new(|cx| BackupView::new(agent.clone(), window, cx));
         let gate_view = cx.new(|cx| GateView::new(agent.clone(), window, cx));
 
         let (gpu_adapters, bench_hints) = if agent.is_live() {
@@ -723,6 +726,7 @@ impl SettingsShellView {
             on_settings_changed,
             models_view,
             os_integrity_view,
+            backup_view,
             gate_view,
             page_views: Vec::new(),
             page_arrive: Vec::new(),
@@ -1032,6 +1036,8 @@ impl SettingsShellView {
             self.models_view.update(cx, |v, cx| v.reload(cx));
         } else if self.active_group == "osIntegrity" {
             self.os_integrity_view.update(cx, |v, cx| v.reload(cx));
+        } else if self.active_group == "backup" {
+            self.backup_view.update(cx, |v, cx| v.reload(cx));
         } else if self.active_group == "performance" {
             self.rebase_on(self.agent.settings(), window, cx);
             self.load_perf_state(window, cx);
@@ -1160,6 +1166,7 @@ impl SettingsShellView {
                 this.cancel_outside_presence(window, cx);
                 this.models_view.update(cx, |v, cx| v.cancel_presence(window, cx));
                 this.os_integrity_view.update(cx, |v, cx| v.drop_prompts(window, cx));
+                this.backup_view.update(cx, |v, cx| v.drop_prompts(window, cx));
             });
             self.clear_secret_inputs(window, cx);
             self.clear_unsaved_keys(window, cx);
@@ -1225,6 +1232,7 @@ impl SettingsShellView {
         cx.defer_in(window, |this, window, cx| {
             this.models_view.update(cx, |v, cx| v.cancel_presence(window, cx));
             this.os_integrity_view.update(cx, |v, cx| v.drop_prompts(window, cx));
+            this.backup_view.update(cx, |v, cx| v.drop_prompts(window, cx));
         });
     }
 
@@ -1340,6 +1348,9 @@ impl SettingsShellView {
         self.ai_status = self.agent.ai_status();
         if self.active_group == "osIntegrity" {
             self.os_integrity_view.update(cx, |v, cx| v.reload(cx));
+        }
+        if self.active_group == "backup" {
+            self.backup_view.update(cx, |v, cx| v.reload(cx));
         }
         if self.active_group == "integrations" {
             self.reload_local_api(cx);
@@ -6318,6 +6329,7 @@ impl Render for SettingsShellView {
                 "performance" => self.render_performance_page(&t, window, cx),
                 "models" => self.models_view.clone().into_any_element(),
                 "osIntegrity" => self.os_integrity_view.clone().into_any_element(),
+                "backup" => self.backup_view.clone().into_any_element(),
                 g => match self.page_views.iter().find(|(id, _)| *id == g) {
                     Some((_, view)) => view.clone().into_any_element(),
                     None => self.render_settings_group(&t, window, cx),
@@ -6614,6 +6626,7 @@ impl Render for SettingsShellView {
                 )
             })
             .or_else(|| self.os_integrity_view.update(cx, |v, cx| v.render_prompt(&t, window, cx)))
+            .or_else(|| self.backup_view.update(cx, |v, cx| v.render_prompt(&t, window, cx)))
             .or_else(|| {
                 let on_gate = self.active_group == "gate";
                 self.gate_view.update(cx, |v, cx| {
@@ -6643,6 +6656,7 @@ impl Render for SettingsShellView {
                     dialog: this.dialog.is_some()
                         || this.outside_presence.is_open()
                         || this.os_integrity_view.read(cx).prompt_open()
+                        || this.backup_view.read(cx).prompt_open()
                         || this.gate_view.read(cx).has_dialog(),
                     dropdown: this.open_dropdown.is_some(),
                     overflow: this.overflow_open,
@@ -6661,6 +6675,8 @@ impl Render for SettingsShellView {
                             this.cancel_outside_presence(window, cx);
                         } else if this.os_integrity_view.read(cx).prompt_open() {
                             this.os_integrity_view.update(cx, |v, cx| v.drop_prompts(window, cx));
+                        } else if this.backup_view.read(cx).prompt_open() {
+                            this.backup_view.update(cx, |v, cx| v.drop_prompts(window, cx));
                         } else {
                             this.gate_view.update(cx, |v, cx| v.close_dialog(window, cx));
                         }

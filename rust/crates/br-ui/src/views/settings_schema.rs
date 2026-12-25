@@ -13,7 +13,7 @@ use gpui::Keystroke;
 
 use crate::fluent::icons::{
     CLOUD, CODE_PROMPT, COLOR_PALETTE, DIAGNOSTIC, DOCUMENT, DOWNLOAD, FEEDBACK, FILTER, FONT_SIZE,
-    HELP, HIDE, INFO, KEYBOARD, LIGHTNING, LINK, LOCK, MONITOR, PHOTO, RINGER, ROBOT, SEARCH, SHIELD,
+    HELP, HIDE, INFO, KEYBOARD, LIGHTNING, LINK, LOCK, MONITOR, PHOTO, RINGER, ROBOT, SAVE_AS, SEARCH, SHIELD,
     SPEED_HIGH, STOPWATCH, STORAGE, VIDEO, VOLUME,
 };
 use crate::i18n::{tr, trf};
@@ -47,6 +47,7 @@ pub const SETTINGS_NAV_GROUPS: &[SettingsNavGroup] = &[
     SettingsNavGroup { id: "replay", label: "Instant replay", glyph: VIDEO },
     SettingsNavGroup { id: "audio", label: "Audio", glyph: VOLUME },
     SettingsNavGroup { id: "storage", label: "Storage and retention", glyph: STORAGE },
+    SettingsNavGroup { id: "backup", label: "Backup", glyph: SAVE_AS },
     SettingsNavGroup { id: "ocr", label: "Text recognition", glyph: FONT_SIZE },
     SettingsNavGroup { id: "index", label: "Search and index", glyph: SEARCH },
     SettingsNavGroup { id: "performance", label: "Performance mode", glyph: SPEED_HIGH },
@@ -85,7 +86,7 @@ pub const SETTINGS_CATEGORIES: &[SettingsCategory] = &[
         id: "captureSearch",
         label: "Capture & Search",
         glyph: MONITOR,
-        subs: &["capture", "keyframes", "replay", "audio", "storage", "ocr", "index"],
+        subs: &["capture", "keyframes", "replay", "audio", "storage", "backup", "ocr", "index"],
     },
     SettingsCategory {
         id: "inferencePerformance",
@@ -136,6 +137,7 @@ pub const SUB_CATEGORIES: &[SubCategory] = &[
         ..sub("nsfw", "Filter strength and model precision", SubTarget::Schema)
     },
     sub("security", "Unlock, relock times, key protection", SubTarget::Schema),
+    sub("backup", "Back up and restore the history", SubTarget::View),
     sub("osIntegrity", "Check Windows startup locations for changes", SubTarget::View),
     SubCategory {
         related: &[("mcpTools", "MCP tools and approvals"), ("mcpClients", "MCP clients")],
@@ -455,6 +457,7 @@ pub struct SearchHit {
 pub const PAGE_SEARCH: &[(&str, &str)] = &[
     ("models", "OCR model, search model, speech model, Whisper, precision, Lite, Full, download"),
     ("about", "update, version, changelog, Developer Mode"),
+    ("backup", "backup, restore, export history, new PC, brarchive, password, move"),
     ("osIntegrity", "backdoor, startup, autorun, services, scheduled tasks"),
     ("bench", "benchmark, speed, recommended settings, NPU, GPU"),
     ("audit", "audit log, history of sends, assistants, MCP calls"),

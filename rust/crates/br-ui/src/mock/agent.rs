@@ -26,6 +26,7 @@ pub struct MockOptions {
     pub storage_paused: bool,
     pub key_state: Option<String>,
     pub os_integrity: Option<String>,
+    pub backup: Option<String>,
     pub onboarded: Option<String>,
     pub edition: Option<String>,
     pub ocr: Option<String>,
@@ -51,6 +52,7 @@ impl Default for MockOptions {
             storage_paused: false,
             key_state: None,
             os_integrity: None,
+            backup: None,
             onboarded: None,
             edition: None,
             ocr: None,
@@ -286,6 +288,8 @@ struct MockState {
     recovery_set: bool,
     osi_clean: bool,
     osi_ran: bool,
+    backup: br_contracts::backup::BackupStatus,
+    backup_password: String,
     osi_ignored: HashSet<(String, String)>,
     ocr_state: Option<String>,
     capture_border: Option<String>,
@@ -850,6 +854,8 @@ impl MockAgent {
                 key_state: options.key_state.clone(),
                 osi_clean: options.os_integrity.as_deref() == Some("clean"),
                 osi_ran: options.os_integrity.is_some(),
+                backup: mock_backup(options.backup.as_deref().unwrap_or("new")),
+                backup_password: "password".to_string(),
                 osi_ignored: HashSet::new(),
                 ocr_state: options.ocr.clone(),
                 capture_border: options.capture_border.clone(),
@@ -2666,6 +2672,71 @@ impl AgentApi for MockAgent {
         Ok(())
     }
 
+    fn backup(&self, call: &crate::mock::BackupCall) -> Result<br_contracts::backup::BackupStatus, AgentError> {
+        use crate::mock::BackupCall as C;
+        use br_contracts::backup::{BackupMade, BackupPhase, BackupRunning};
+        let mut st = self.state.lock().unwrap();
+        let now = Utc::now().timestamp_millis();
+        match call {
+            C::Status | C::Restart => {}
+            C::SetPassword(p) => {
+                st.backup_password = p.clone();
+                st.backup.password_set_ms = Some(now);
+            }
+            C::CheckPassword(p) if *p != st.backup_password => return Err(AgentError::server("The password is wrong.")),
+            C::CheckPassword(_) => {}
+            C::RemovePassword => (st.backup.password_set_ms, st.backup.every_days) = (None, 0),
+            C::Folder(f) => st.backup.folder = f.clone(),
+            C::Every(d) => st.backup.every_days = *d,
+            C::Now(_) => {
+                st.backup.failed = None;
+                st.backup.last = Some(BackupMade {
+                    at_ms: now,
+                    path: format!("{}\\BetterRecall.brarchive", st.backup.folder),
+                    bytes: 5_400_000_000,
+                    automatic: false,
+                    months_left_out: 0,
+                });
+            }
+            C::Cancel => st.backup.running = None,
+            C::Restore { .. } => {
+                st.backup.running = Some(BackupRunning { phase: BackupPhase::Restoring, done: 3, total: 10, automatic: false });
+            }
+            C::PasswordNoted => {
+                if let Some(r) = &mut st.backup.restore {
+                    r.no_password = false;
+                }
+            }
+            C::RulesNoted => {
+                if let Some(r) = &mut st.backup.restore {
+                    r.rules_off = false;
+                }
+            }
+            C::Undo | C::Forget => st.backup.restore = None,
+        }
+        Ok(st.backup.clone())
+    }
+
+    fn backup_read(&self, _: &str, password: &str) -> Result<br_contracts::backup::BackupInfo, AgentError> {
+        if password != "password" {
+            return Err(AgentError::server("The password is wrong."));
+        }
+        let now = Utc::now().timestamp_millis();
+        Ok(br_contracts::backup::BackupInfo {
+            created_ms: now - 5 * MOCK_DAY_MS,
+            app_version: "0.8.0".to_string(),
+            bytes: 5_400_000_000,
+            captures: 48_210,
+            oldest_ms: Some(now - 90 * MOCK_DAY_MS),
+            newest_ms: Some(now - 5 * MOCK_DAY_MS),
+            months_left_out: 0,
+            retention_days: 30,
+            passphrase_off: true,
+            no_password: true,
+            password_was_asked: true,
+        })
+    }
+
     fn os_integrity_state(&self) -> Result<br_contracts::OsIntegrityState, AgentError> {
         Ok(mock_os_integrity(&self.state.lock().unwrap()))
     }
@@ -3890,6 +3961,67 @@ fn mock_replay_text(st: &MockState) -> Option<br_contracts::ReplayTextStatus> {
         _ => return None,
     };
     Some(br_contracts::ReplayTextStatus { reason, unchecked_secs, screens: 1 })
+}
+
+const MOCK_DAY_MS: i64 = 24 * 60 * 60 * 1000;
+pub const BACKUP_STATES: [&str; 7] = ["new", "on", "running", "failed", "restoring", "restored", "not-restored"];
+
+fn mock_backup(state: &str) -> br_contracts::backup::BackupStatus {
+    use br_contracts::backup::{
+        BackupFailed, BackupMade, BackupPhase, BackupRunning, BackupStatus, RestorePhase, RestoreState,
+    };
+    let now = Utc::now().timestamp_millis();
+    if state == "new" {
+        return BackupStatus { can_check_identity: true, ..Default::default() };
+    }
+    let mut st = BackupStatus {
+        can_check_identity: true,
+        password_set_ms: Some(now - 12 * MOCK_DAY_MS),
+        folder: r"\\nas\OneDrive\Backups".to_string(),
+        folder_network: true,
+        folder_synced: true,
+        every_days: 3,
+        last: Some(BackupMade {
+            at_ms: now - MOCK_DAY_MS,
+            path: r"\\nas\OneDrive\Backups\BetterRecall.brarchive".to_string(),
+            bytes: 5_400_000_000,
+            automatic: true,
+            months_left_out: 1,
+        }),
+        ..Default::default()
+    };
+    let restored = |phase, why: Option<&str>| RestoreState {
+        phase,
+        backup_ms: now - 5 * MOCK_DAY_MS,
+        captures: 48_210,
+        restored_ms: Some(now),
+        earlier_kept: phase == RestorePhase::Restored,
+        not_taken: ["ai.enabled", "mcp.enabled", "replay.exportDir"].map(str::to_string).to_vec(),
+        rules_off: true,
+        passphrase_off: true,
+        no_password: true,
+        password_was_asked: true,
+        closed: false,
+        why: why.map(str::to_string),
+        before: String::new(),
+    };
+    let running = |phase| Some(BackupRunning { phase, done: 42, total: 100, automatic: true });
+    match state {
+        "running" => st.running = running(BackupPhase::Writing),
+        "restoring" => st.running = running(BackupPhase::Restoring),
+        "failed" => {
+            st.failed = Some(BackupFailed { at_ms: now, text: "The backup folder was not found.".to_string(), automatic: true });
+        }
+        "restored" => st.restore = Some(restored(RestorePhase::Restored, None)),
+        "not-restored" => {
+            st.restore = Some(restored(
+                RestorePhase::Failed,
+                Some(br_core::backup::restore::CHANGED),
+            ));
+        }
+        _ => {}
+    }
+    st
 }
 
 fn mock_os_integrity(st: &MockState) -> br_contracts::OsIntegrityState {

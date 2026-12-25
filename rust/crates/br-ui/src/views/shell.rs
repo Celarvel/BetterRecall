@@ -2422,6 +2422,37 @@ impl Render for MainShell {
                             }),
                         );
                     }
+                    let opens = match w.code.as_str() {
+                        "fallback:no-unlock-password" => Some((tr("Set a password"), "security")),
+                        "fallback:backup-failed" => Some((tr("Open Backup"), "backup")),
+                        "fallback:restored-rules" => Some((tr("Open Recall Gate"), "gate")),
+                        _ => None,
+                    };
+                    if let Some((label, group)) = opens {
+                        bar = bar.action(
+                            label,
+                            cx.listener(move |this, _, window, cx| {
+                                this.navigate(Page::Settings, Some(group.to_string()), window, cx);
+                            }),
+                        );
+                    }
+                    let noted = match w.code.as_str() {
+                        "fallback:no-unlock-password" => Some(crate::mock::BackupCall::PasswordNoted),
+                        "fallback:restored-rules" => Some(crate::mock::BackupCall::RulesNoted),
+                        _ => None,
+                    };
+                    if let Some(call) = noted {
+                        bar = bar.secondary_action(
+                            tr("Dismiss"),
+                            cx.listener(move |this, _, _window, cx| {
+                                let (agent, call) = (this.agent.clone(), call.clone());
+                                cx.background_spawn(async move {
+                                    let _ = agent.backup(&call);
+                                })
+                                .detach();
+                            }),
+                        );
+                    }
                     if w.code.starts_with("fallback:device-") {
                         bar = bar.action(
                             tr("Open Benchmark"),
@@ -3420,6 +3451,10 @@ pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningB
                 "whisper-off" => tr("The speech model keeps failing to load, so audio is not turned into text. BetterRecall keeps trying.").to_string(),
                 "integration-webhook" => tr("A Recall Gate webhook keeps failing, so its events are not delivered. This goes away by itself when a webhook is delivered again.").to_string(),
                 "integration-home-assistant" => tr("Calls to Home Assistant keep failing, so Recall Gate rules cannot control it. This goes away by itself when a call works again.").to_string(),
+                "backup-failed" => tr("The automatic backup was not made. Settings > Backup shows why. This goes away by itself when a backup works again.").to_string(),
+                "no-unlock-password" if f.fallback == "asked" => tr("This PC has no unlock password. The one from the backup was not taken over. The backup asked for a password to unlock BetterRecall; this PC does not.").to_string(),
+                "no-unlock-password" => tr("This PC has no unlock password. The one from the backup was not taken over.").to_string(),
+                "restored-rules" => tr("A backup was restored. Restored rules are off until you review them in Recall Gate.").to_string(),
                 "local-ai" => tr("Your local AI server keeps failing, so AI Ask and AI Rule Assist cannot get answers. Check that the server is running and the model is loaded. This goes away by itself when a request works again.").to_string(),
                 "integration-home-assistant-link" => tr("BetterRecall cannot connect to Home Assistant, so Home Assistant triggers do not fire. It keeps trying, and this goes away by itself once it connects.").to_string(),
                 c if c.starts_with("device-") => {
@@ -3441,11 +3476,14 @@ pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningB
                 "isolation-replay-lock" => tr("BetterRecall could not keep recent replay video in memory only, so recent replay video could be written to the page file on disk. The log has details.").to_string(),
                 _ => tr("Part of BetterRecall keeps failing and runs on a fallback. The log has details.").to_string(),
             };
-            let title = if f.component.starts_with("isolation-") {
-                tr("A protection could not be turned on").to_string()
-            } else {
-                tr("Running on a fallback").to_string()
-            };
+            let title = match f.component.as_str() {
+                c if c.starts_with("isolation-") => tr("A protection could not be turned on"),
+                "backup-failed" => tr("The automatic backup was not made"),
+                "restored-rules" => tr("A backup was restored"),
+                "no-unlock-password" => tr("No unlock password"),
+                _ => tr("Running on a fallback"),
+            }
+            .to_string();
             WarningBanner {
                 code: format!("fallback:{}", f.id),
                 title,

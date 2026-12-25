@@ -5,7 +5,7 @@ use std::ptr;
 
 use windows::Win32::Foundation::{GlobalFree, HANDLE};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
@@ -132,6 +132,35 @@ pub fn copy_text_excluded(text: &str) -> Result<(), String> {
             unsafe { std::slice::from_raw_parts(utf16.as_ptr().cast::<u8>(), utf16.len() * 2) };
         set_clipboard_bytes(u32::from(CF_UNICODETEXT.0), text_bytes)
     })
+}
+
+const SECRET_STAYS: std::time::Duration = std::time::Duration::from_secs(60);
+
+// PRIVACY: a copied password leaves the clipboard after a minute, unless something else was copied meanwhile.
+pub fn copy_secret(text: &str) -> Result<(), String> {
+    copy_text_excluded(text)?;
+    // SAFETY: GetClipboardSequenceNumber has no preconditions.
+    let ours = unsafe { GetClipboardSequenceNumber() };
+    let _ = std::thread::Builder::new().name("clipboard".into()).spawn(move || {
+        std::thread::sleep(SECRET_STAYS);
+        for _ in 0..50 {
+            // SAFETY: the clipboard is opened, emptied only when nobody wrote to it since, and closed on the same thread.
+            unsafe {
+                if GetClipboardSequenceNumber() != ours {
+                    return;
+                }
+                if OpenClipboard(None).is_ok() {
+                    if GetClipboardSequenceNumber() == ours {
+                        let _ = EmptyClipboard();
+                    }
+                    let _ = CloseClipboard();
+                    return;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    });
+    Ok(())
 }
 
 pub fn copy_png_excluded(png_bytes: &[u8]) -> Result<(), String> {
