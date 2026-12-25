@@ -369,6 +369,7 @@ Decisions of the user (D-24 to D-34), and a check of features that contradict ea
 - **D-48** `6f8a963b` `873e1430` `862cfb0a`: From 0.7.0: the explicit-content filter never deletes screens that are already visible. The mark for restored screens is gone, because the general rule covers them.
 - `3f7ad55e` `c214090b`: After a change of the filter's strength the worker restarts first, so no check starts with the old strength.
 - `aa490708`: From 0.7.1: the "What's new" guide stays away until the first guide is done.
+- `eeab29ff`: The Backup page scrolls (medium: its lower part could not be reached in a small window or at 150 %). The card after a restore says "Nothing is recorded" and "Automatic backup is off" only while it is true.
 
 ## Tests and texts
 
@@ -390,9 +391,9 @@ Decisions of the user (D-24 to D-34), and a check of features that contradict ea
 
 ## Checked
 
-- Full run at `62e64165`: 3410 passed, 0 failed, 25 ignored, before the last change of one line, which the tests of the window cover; clippy clean; conformance 45 passed, 0 failed.
+- Full run at `62e64165`: 3410 passed, 0 failed, 25 ignored, before the last changes in the window, whose tests passed at `eeab29ff` (483); clippy clean; conformance 45 passed, 0 failed.
 - Optiplex, `afc9d97b`: a backup made on another PC restored with the TPM of the Optiplex, 60 screens, replay and rules; going back on the first try, stricter settings kept. `084b8409`: update from 0.7.1, Filter 1.1 fetched once, all three ways to uninstall.
-- Code: `3b5b69d6`; later commits change docs only.
+- Code: `eeab29ff`; later commits change docs only.
 - Full run at `d559608c`: 3305 passed, 0 failed, 23 ignored; clippy clean; conformance 45 passed, 0 failed.
 - Full run at `de1475fb` (code `99d99c30`): 3303 passed, 0 failed, 23 ignored; clippy clean; conformance 45 passed, 0 failed.
 - Full run at `1760db32`: 3295 passed, 5 failed, 23 ignored; clippy clean. The 5 are conformance tests that read from outside and now need an approval; adapted in `daf7a9eb`, conformance 45 passed, 0 failed.
