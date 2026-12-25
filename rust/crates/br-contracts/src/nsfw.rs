@@ -50,13 +50,26 @@ pub fn filter_model_wanted(s: &crate::Settings) -> bool {
     s.privacy.nsfw_filter && runs_filter(effective_level(&s.privacy.nsfw_level, head_possible(s)))
 }
 
-pub fn download_then_level(level: &str) -> String {
-    format!("{FILTER_COMPONENT}@{level}")
+pub fn filter_state(p: &crate::settings::PrivacySettings) -> &str {
+    if p.nsfw_filter { &p.nsfw_level } else { "off" }
 }
 
-pub fn level_after_download(target: &str) -> (&str, Option<&str>) {
-    match target.split_once('@') {
-        Some((FILTER_COMPONENT, level)) if NSFW_LEVELS.contains(&level) => (FILTER_COMPONENT, Some(level)),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LevelAfter<'a> {
+    pub level: &'a str,
+    pub chosen_at: Option<&'a str>,
+}
+
+pub fn download_then_level(level: &str, chosen_at: &str) -> String {
+    format!("{FILTER_COMPONENT}@{level}@{chosen_at}")
+}
+
+pub fn level_after_download(target: &str) -> (&str, Option<LevelAfter<'_>>) {
+    let mut parts = target.split('@');
+    match (parts.next(), parts.next()) {
+        (Some(FILTER_COMPONENT), Some(level)) if NSFW_LEVELS.contains(&level) => {
+            (FILTER_COMPONENT, Some(LevelAfter { level, chosen_at: parts.next() }))
+        }
         _ => (target, None),
     }
 }

@@ -8,10 +8,11 @@ mod common;
 
 use std::collections::HashMap;
 use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use br_contracts::{DataPaths, ModelsProgress};
 use br_core::{AgentControl, AgentError, CancelSource, CancelToken, CommandProcessor};
@@ -1735,18 +1736,247 @@ fn a_higher_filter_level_starts_only_when_its_model_is_there() {
     let empty = LocalHttpServer::start(HashMap::new());
     host.set_catalog_for_test(Some(make_test_catalog(&empty.base_url(), vec![component.clone()])));
     host.sync_filter_selection_for_test();
-    let _ = get("nsfw-filter@strongest");
+    let _ = get("nsfw-filter@strongest@fast");
     assert_eq!(is(true, "fast", "not-needed"), state());
 
     let server = LocalHttpServer::start(
         [("/nsfw-filter/manifest.json".into(), m.clone()), ("/nsfw-filter/model.fp16.onnx".into(), w.clone())].into_iter().collect(),
     );
     host.set_catalog_for_test(Some(make_test_catalog(&server.base_url(), vec![component])));
-    get("nsfw-filter@strongest").unwrap();
+    get("nsfw-filter@strongest@fast").unwrap();
     assert_eq!(is(true, "strongest", "complete"), state());
     get("nsfw-filter@fast").unwrap();
     assert_eq!(is(true, "strongest", "complete"), state());
     host.shutdown();
+}
+
+struct FilterPc {
+    core: Arc<br_core::CoreHost>,
+    host: Arc<br_agent::host::AgentHost>,
+    server: LocalHttpServer,
+    models: PathBuf,
+}
+
+fn filter_pc(dir: &TempDir, installed: &[&str]) -> FilterPc {
+    let ids = ["embeddinggemma-2", "nsfw-filter", "silero-vad"];
+    let m = |id: &str| format!(r#"{{"id":"{id}"}}"#).into_bytes();
+    let server = LocalHttpServer::start(ids.iter().map(|id| (format!("/{id}/manifest.json"), m(id))).collect());
+    let (core, host) = host_with_core(dir);
+    host.set_on_worker_restart_for_test(Some(Arc::new(|_| {})));
+    let comp = |id: &str| Component {
+        id: id.to_string(),
+        sets: ["full", "minimal", "lite"].map(str::to_string).to_vec(),
+        bytes: m(id).len() as u64,
+        files: vec![catalog_file("manifest.json", &m(id))],
+    };
+    host.set_catalog_for_test(Some(make_test_catalog(&server.base_url(), ids.map(comp).to_vec())));
+    let models = DataPaths::models_dir(&dir.path().join("home"), &Default::default());
+    for id in installed {
+        fs::create_dir_all(models.join(id)).unwrap();
+        fs::write(models.join(id).join("manifest.json"), m(id)).unwrap();
+    }
+    fs::create_dir_all(&models).unwrap();
+    host.settings_changed_for_test();
+    host.sync_filter_selection_for_test();
+    FilterPc { core, host, server, models }
+}
+
+impl FilterPc {
+    fn choose(&self, on: bool, level: &str) {
+        let p = serde_json::json!({ "privacy": { "nsfwFilter": on, "nsfwLevel": level } });
+        assert!(self.core.settings().try_update(&p).is_none(), "{p}");
+        self.host.settings_changed_for_test();
+    }
+
+    fn chosen(&self) -> String {
+        br_contracts::nsfw::filter_state(&self.core.settings().current().privacy).to_string()
+    }
+
+    fn listed(&self) -> String {
+        let list = self.host.models_list().unwrap();
+        list.components.iter().find(|c| c.id == "nsfw-filter").unwrap().state.clone()
+    }
+
+    fn filter_arrives(&self, wait: Duration) -> bool {
+        let until = Instant::now() + wait;
+        while Instant::now() < until {
+            if self.models.join("nsfw-filter").join("manifest.json").is_file() {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+}
+
+#[test]
+fn a_search_model_without_its_check_gets_the_filter_model() {
+    let _why = br_testwhy::why!("U6 review 1: at Normal on a PC whose search model has no check at run time the filter model was missing for good, new screens stayed hidden and the Models page said not needed");
+    let dir = TempDir::new("filter-headless");
+    let pc = filter_pc(&dir, &["embeddinggemma-2"]);
+    assert_eq!("not-needed", pc.listed());
+    pc.choose(false, "fast");
+    pc.host.filter_model_lacking_for_test();
+    assert_eq!("not-needed", pc.listed(), "nothing is needed while the filter is off");
+    pc.choose(true, "fast");
+    pc.server.set_file("/nsfw-filter/manifest.json", b"broken".to_vec());
+    pc.host.filter_model_lacking_for_test();
+    let until = Instant::now() + Duration::from_secs(20);
+    while pc.server.requests().is_empty() && Instant::now() < until {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let list = pc.host.models_list().unwrap();
+    assert!(list.needed.iter().any(|n| n.id == "nsfw-filter"), "the notice names it");
+    assert_ne!("not-needed", pc.listed(), "the Models page agrees with the notice");
+    pc.host.shutdown();
+
+    let dir = TempDir::new("filter-headless-ok");
+    let pc = filter_pc(&dir, &["embeddinggemma-2"]);
+    pc.host.filter_model_lacking_for_test();
+    assert!(pc.filter_arrives(Duration::from_secs(20)));
+    assert_eq!("fast", pc.chosen());
+    pc.host.shutdown();
+
+    let dir = TempDir::new("filter-no-search-model");
+    let pc = filter_pc(&dir, &["silero-vad"]);
+    pc.host.filter_model_lacking_for_test();
+    assert_eq!("not-needed", pc.listed(), "the search model itself comes first");
+    pc.host.shutdown();
+}
+
+#[test]
+fn the_last_filter_choice_wins_over_a_level_download() {
+    let _why = br_testwhy::why!("U6 review 2: Off or a lower level chosen while a level download waited was undone when it finished");
+    for back in [false, true] {
+        let dir = TempDir::new("filter-last-choice");
+        let pc = filter_pc(&dir, &["embeddinggemma-2"]);
+        let mut changed = false;
+        let _ = pc.host.models_download(
+            "nsfw-filter@balanced@fast",
+            &mut |_| {
+                if !std::mem::replace(&mut changed, true) {
+                    pc.choose(false, "fast");
+                    if back {
+                        pc.choose(true, "fast");
+                    }
+                }
+            },
+            &CancelToken::none(),
+        );
+        assert!(changed);
+        assert_eq!(if back { "fast" } else { "off" }, pc.chosen());
+        pc.host.shutdown();
+    }
+    let dir = TempDir::new("filter-late-start");
+    let pc = filter_pc(&dir, &["embeddinggemma-2"]);
+    pc.choose(false, "fast");
+    let res = pc.host.models_download("nsfw-filter@balanced@fast", &mut |_| {}, &CancelToken::none());
+    assert!(matches!(res, Err(br_core::AgentError::Cancelled)), "{res:?}");
+    assert_eq!("off", pc.chosen());
+    assert!(pc.server.requests().is_empty());
+    pc.host.shutdown();
+}
+
+#[test]
+fn a_level_raised_outside_settings_fetches_its_model() {
+    let _why = br_testwhy::why!("U6 review 3: a level raised by the command line, MCP or a backup waited for the next start of the agent to get its model");
+    let dir = TempDir::new("filter-raised");
+    let pc = filter_pc(&dir, &["embeddinggemma-2"]);
+    pc.choose(true, "balanced");
+    assert!(pc.filter_arrives(Duration::from_secs(20)));
+    pc.host.shutdown();
+}
+
+#[test]
+fn a_removed_filter_model_does_not_stop_the_head_update() {
+    let _why = br_testwhy::why!("U6 review 6: after the filter model was removed the search model's check was never updated on its own again");
+    let dir = TempDir::new("filter-removed");
+    let (_core, host) = host_with_core(&dir);
+    host.set_on_worker_restart_for_test(Some(Arc::new(|_| {})));
+    let manifest = |head: &[u8]| {
+        serde_json::to_vec(&serde_json::json!({
+            "id": "Celarvel/BetterRecall-Embedding-1.0",
+            "files": [{ "file": "nsfw_head.fp32.onnx", "size": head.len(), "sha256": sha256_hex(head) }],
+        }))
+        .unwrap()
+    };
+    let new = manifest(b"head-two");
+    let server = LocalHttpServer::start(
+        [
+            ("/embeddinggemma-2/manifest.json".to_string(), new.clone()),
+            ("/embeddinggemma-2/nsfw_head.fp32.onnx".to_string(), b"head-two".to_vec()),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let comp = |id: &str, files: Vec<CatalogFile>| Component { id: id.to_string(), sets: vec!["full".to_string()], bytes: 0, files };
+    host.set_catalog_for_test(Some(make_test_catalog(
+        &server.base_url(),
+        vec![
+            comp(
+                "embeddinggemma-2",
+                vec![
+                    catalog_file("manifest.json", &new),
+                    catalog_file("nsfw_head.fp32.onnx", b"head-two"),
+                    catalog_file("text.fp16.onnx", b"text"),
+                    catalog_file("tokenizer.model", b"tok"),
+                    catalog_file("vision.fp16.onnx", b"vision"),
+                ],
+            ),
+            comp("nsfw-filter", vec![catalog_file("manifest.json", b"{}")]),
+        ],
+    )));
+    let models = DataPaths::models_dir(&dir.path().join("home"), &Default::default());
+    let model = models.join("embeddinggemma-2");
+    fs::create_dir_all(&model).unwrap();
+    let old = manifest(b"head-one");
+    for (name, data) in [
+        ("manifest.json", old.as_slice()),
+        ("nsfw_head.fp32.onnx", b"head-one"),
+        ("text.fp16.onnx", b"text"),
+        ("tokenizer.model", b"tok"),
+        ("vision.fp16.onnx", b"vision"),
+    ] {
+        fs::write(model.join(name), data).unwrap();
+    }
+    br_fetch::Selection::update(&models, |s| {
+        s.removed_components.insert("nsfw-filter".to_string());
+    })
+    .unwrap();
+    assert!(host.nsfw_fetch_wanted());
+    assert!(host.fetch_nsfw_models());
+    assert_eq!(b"head-two".to_vec(), fs::read(model.join("nsfw_head.fp32.onnx")).unwrap());
+    assert!(!models.join("nsfw-filter").join("manifest.json").exists(), "a removed filter model stays removed");
+    assert!(!host.nsfw_fetch_wanted());
+    host.shutdown();
+}
+
+#[test]
+fn a_level_change_during_another_download_counts_when_it_ends() {
+    let _why = br_testwhy::why!("U6 review 7: a level changed while models were downloading left the filter model in the download list until the next start");
+    let dir = TempDir::new("filter-sync-later");
+    let pc = filter_pc(&dir, &["embeddinggemma-2"]);
+    br_fetch::Selection::update(&pc.models, |s| {
+        s.removed_components.insert("nsfw-filter".to_string());
+    })
+    .unwrap();
+    pc.choose(true, "strongest");
+    assert_eq!("missing", pc.listed());
+    let mut changed = false;
+    pc.host
+        .models_download(
+            "silero-vad",
+            &mut |_| {
+                if !std::mem::replace(&mut changed, true) {
+                    pc.choose(true, "fast");
+                }
+            },
+            &CancelToken::none(),
+        )
+        .unwrap();
+    assert!(changed);
+    assert_eq!("not-needed", pc.listed());
+    pc.host.shutdown();
 }
 
 #[test]

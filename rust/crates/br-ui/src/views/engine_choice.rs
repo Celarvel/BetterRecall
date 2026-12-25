@@ -18,6 +18,7 @@ pub const NSFW_LEVEL_DESC: &str = "Explicit frames are deleted and never indexed
 pub const NSFW_LEVEL_NO_HEAD: &str = "The search model cannot check images on this PC right now, so the image filter model checks them at every level.";
 pub const NSFW_DOWNLOAD_TITLE: &str = "Download the image filter model?";
 pub const NSFW_DOWNLOAD_TEXT: &str = "This setting needs the image filter model ({0}). The setting changes when the model is downloaded and checked. Until then, the current setting stays.";
+pub const NSFW_DOWNLOAD_FAILED: &str = "The filter setting stays as it was.";
 pub const NSFW_DOWNLOAD_SAVED: &str = "The image filter model is downloading. The filter setting changes when it is ready.";
 
 pub const CHOICES_NSFW_PRECISION: &[SettingChoice] = &[
@@ -32,9 +33,9 @@ pub const NSFW_THRESHOLD_LABEL: &str = "Sensitivity of the search-vector check";
 pub const NSFW_THRESHOLD_DESC: &str = "0.8 is the tested setting. Lower blocks more.";
 
 pub fn filter_model_asked(old: &br_contracts::Settings, new: &br_contracts::Settings) -> bool {
-    let touched = old.privacy.nsfw_filter != new.privacy.nsfw_filter
-        || old.privacy.nsfw_level != new.privacy.nsfw_level;
-    touched && br_contracts::nsfw::filter_model_wanted(new)
+    use br_contracts::nsfw::{filter_model_wanted, filter_state, level_rank};
+    let rank = |s: &br_contracts::Settings| level_rank(filter_state(&s.privacy));
+    rank(new) > rank(old) && filter_model_wanted(new)
 }
 
 pub fn filter_model_to_fetch(list: &crate::mock::ModelsList) -> Option<i64> {
@@ -505,6 +506,22 @@ mod tests {
             adapter: None,
             mem_mb: None,
         }
+    }
+
+    #[test]
+    fn only_a_higher_level_waits_for_the_filter_model() {
+        let _why = br_testwhy::why!("U6 review 4: Strictest to High with the model missing asked for a download and never changed the level");
+        let at = |on: bool, level: &str| {
+            let mut s = br_contracts::Settings::default();
+            s.privacy.nsfw_filter = on;
+            s.privacy.nsfw_level = level.to_string();
+            s
+        };
+        assert!(filter_model_asked(&at(true, "fast"), &at(true, "balanced")));
+        assert!(filter_model_asked(&at(false, "strongest"), &at(true, "balanced")));
+        assert!(!filter_model_asked(&at(true, "strongest"), &at(true, "balanced")));
+        assert!(!filter_model_asked(&at(true, "strongest"), &at(true, "fast")));
+        assert!(!filter_model_asked(&at(false, "fast"), &at(true, "fast")));
     }
 
     #[test]

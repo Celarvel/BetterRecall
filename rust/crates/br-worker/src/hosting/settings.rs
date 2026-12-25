@@ -69,13 +69,18 @@ impl WorkerSettings {
 
     pub fn load(home: &Path) -> Self {
         let file = DataPaths::settings_file(home);
+        let checked_strongest = || {
+            let mut s = Settings::default();
+            s.privacy.nsfw_level = br_contracts::nsfw::LEVEL_BEFORE_080.to_string();
+            s
+        };
         let s = if file.exists() {
             match std::fs::read_to_string(&file) {
                 Ok(text) => match Self::parse(&text) {
                     Ok(parsed) => parsed,
                     Err(why) => {
                         Log::warn(&format!("settings.json unreadable ({why}); using defaults"));
-                        Settings::default()
+                        checked_strongest()
                     }
                 },
                 Err(e) => {
@@ -83,9 +88,11 @@ impl WorkerSettings {
                         "settings.json unreadable ({}); using defaults",
                         e.kind()
                     ));
-                    Settings::default()
+                    checked_strongest()
                 }
             }
+        } else if DataPaths::settings_guard_file(home).exists() {
+            checked_strongest()
         } else {
             Settings::default()
         };
@@ -155,7 +162,15 @@ impl WorkerSettings {
 
     pub fn parse(json: &str) -> Result<Settings, String> {
         let obj = parse_jsonc_object(json)?;
-        if let Ok(whole) = serde_json::from_value::<Settings>(Value::Object(obj.clone())) {
+        let level_before_080 = br_contracts::nsfw::LEVEL_BEFORE_080.to_string();
+        let has_level = obj
+            .get("privacy")
+            .and_then(|p| p.get("nsfwLevel"))
+            .is_some_and(Value::is_string);
+        if let Ok(mut whole) = serde_json::from_value::<Settings>(Value::Object(obj.clone())) {
+            if !has_level {
+                whole.privacy.nsfw_level = level_before_080;
+            }
             return Ok(whole);
         }
 
@@ -165,6 +180,7 @@ impl WorkerSettings {
             ));
         };
         let mut out = Settings::default();
+        out.privacy.nsfw_level = level_before_080;
         for (section, sec_val) in obj {
             let Value::Object(sec_map) = sec_val else {
                 continue;

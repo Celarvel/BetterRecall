@@ -231,12 +231,31 @@ impl OcrPickQueue {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LevelDownload {
+    None,
+    Running,
+    Dropped,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum LevelResult {
+    Finished,
+    Failed(InfoBarSeverity, String),
+}
+
+fn is_level_target(target: &str) -> bool {
+    br_contracts::nsfw::level_after_download(target).1.is_some()
+}
+
 pub struct ModelsView {
     agent: Arc<dyn AgentApi>,
     list: ModelsList,
     busy: bool,
     downloading: bool,
     queued_downloads: Vec<String>,
+    level_download: LevelDownload,
+    level_result: Option<LevelResult>,
     failed_download: Option<(InfoBarSeverity, String)>,
     polling: bool,
     drawn: bool,
@@ -357,6 +376,8 @@ impl ModelsView {
             busy: false,
             downloading: false,
             queued_downloads: Vec::new(),
+            level_download: LevelDownload::None,
+            level_result: None,
             failed_download: None,
             polling: false,
             drawn: true,
@@ -1275,6 +1296,20 @@ impl ModelsView {
         self.on_open_setting = Some(f);
     }
 
+    pub(crate) fn drop_level_downloads(&mut self) {
+        self.queued_downloads.retain(|t| !is_level_target(t));
+        if self.level_download == LevelDownload::Running {
+            self.level_download = LevelDownload::Dropped;
+            if let Some(cancel) = &self.download_cancel {
+                cancel.cancel();
+            }
+        }
+    }
+
+    pub(crate) fn take_level_result(&mut self) -> Option<LevelResult> {
+        self.level_result.take()
+    }
+
     pub(crate) fn execute_download(&mut self, target: &str, cx: &mut Context<Self>) {
         self.confirm_dialog = None;
         self.result_banner = None;
@@ -2007,6 +2042,7 @@ impl ModelsView {
         let ct = source.token();
         self.download_cancel = Some(source);
         self.downloading = true;
+        self.level_download = if is_level_target(&target) { LevelDownload::Running } else { LevelDownload::None };
         self.progress = None;
         self.bytes_per_second = 0.0;
         cx.notify();
@@ -2062,8 +2098,18 @@ impl ModelsView {
                         ),
                     }
                 };
+                let level = std::mem::replace(&mut this.level_download, LevelDownload::None);
+                let dropped = level == LevelDownload::Dropped;
+                if level == LevelDownload::Running {
+                    this.level_result = Some(if !cancelled && result.0 == InfoBarSeverity::Success {
+                        LevelResult::Finished
+                    } else {
+                        LevelResult::Failed(result.0, result.1.clone())
+                    });
+                }
+                let cancelled = cancelled && !dropped;
                 let result = with_earlier_failure(this.failed_download.take(), result);
-                this.result_banner = Some(result.clone());
+                this.result_banner = (!dropped).then(|| result.clone());
                 if let Ok(list) = res {
                     this.show_list(list);
                 } else {
