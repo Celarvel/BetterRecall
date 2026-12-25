@@ -48,6 +48,7 @@ use crate::host::agent_state::{PauseController, ReadGate, UiPresence, UiRelock};
 use crate::host::bench::{AgentBenchTarget, BenchError, BenchRunner};
 use crate::host::diagnostics::Diagnostics;
 use crate::host::hardware_probe::HardwareProbe;
+use crate::host::lang::Lang;
 use crate::host::message_window::{MenuStateSnapshot, MessageWindow, TrayCommand};
 use crate::host::os_integrity::OsIntegrityService;
 use crate::host::panic_press::{PanicPresses, PressAction};
@@ -576,7 +577,7 @@ impl AgentHost {
         self.check_fallbacks();
         self.flush_held_notifications();
         self.flush_gate_stays_on(&Self::fullscreen_now, &|title, body| {
-            self.show_balloon(title, body, balloon_click_page_for(Notification::RecallGate))
+            self.say_balloon(title, body, balloon_click_page_for(Notification::RecallGate))
         });
         self.flush_security_notice();
     }
@@ -723,7 +724,21 @@ impl AgentHost {
         is_balloon_quiet_state(SystemProbe::notification())
     }
 
+    fn lang(&self) -> Lang {
+        Lang::of(&self.settings().ui.language)
+    }
+
+    fn say_balloon(&self, title: &str, body: &str, click_page: &str) -> bool {
+        let lang = self.lang();
+        self.show_balloon(&lang.say(title), &lang.say(body), click_page)
+    }
+
     fn notify(&self, kind: Notification, title: &str, body: &str, click_page: Option<&str>) -> bool {
+        let lang = self.lang();
+        self.notify_as_written(kind, &lang.say(title), &lang.say(body), click_page)
+    }
+
+    fn notify_as_written(&self, kind: Notification, title: &str, body: &str, click_page: Option<&str>) -> bool {
         let ns = self.settings().notifications;
         let fullscreen = ns.quiet_fullscreen && ns.is_on(kind) && Self::fullscreen_now();
         match br_contracts::notifications::decide_for(&ns, kind, fullscreen) {
@@ -779,7 +794,7 @@ impl AgentHost {
         }
         let held = self.notify_held.swap(0, Ordering::AcqRel);
         if let Some((title, body)) = br_contracts::notifications::held_summary(held) {
-            if self.show_balloon(title, &body, "home") {
+            if self.say_balloon(title, &body, "home") {
                 AgentLog::info(&format!("held notifications summary: {held}"));
             } else {
                 self.notify_held.fetch_add(held, Ordering::AcqRel);
@@ -4655,7 +4670,7 @@ impl AgentHost {
         let me = Arc::downgrade(self);
         let notify: crate::host::gate_host::NotifyFn = Arc::new(move |title: &str, text: &str| {
             if let Some(h) = me.upgrade() {
-                h.notify(Notification::RecallGate, title, text, None);
+                h.notify_as_written(Notification::RecallGate, title, &h.lang().say_about_rules(title, text), None);
             }
         });
         let me_shot = Arc::downgrade(self);
@@ -5974,7 +5989,7 @@ impl AgentHost {
 
     fn flush_security_notice(&self) {
         let page = balloon_click_page_for(Notification::SecurityUpdate);
-        self.flush_security_notice_with(&Self::fullscreen_now, &|title, body| self.show_balloon(title, body, page));
+        self.flush_security_notice_with(&Self::fullscreen_now, &|title, body| self.say_balloon(title, body, page));
     }
 
     #[doc(hidden)]
@@ -8093,16 +8108,17 @@ impl AgentControl for AgentHost {
         let extra = if script_host
             && (display.contains(" running inline:") || display.contains(" running cmd:"))
         {
-            " This program runs code typed on its command line, so it can only be allowed once."
+            "This program runs code typed on its command line, so it can only be allowed once."
         } else if script_host {
-            " This is a script host: allowing it trusts any program on your account that can start this script, so prefer Allow once."
+            "This is a script host: allowing it trusts any program on your account that can start this script, so prefer Allow once."
         } else {
             ""
         };
-        self.notify(
+        let lang = self.lang();
+        self.notify_as_written(
             Notification::RecallGate,
-            "A program wants to use Recall Gate",
-            &caller_prompt_text(display, extra),
+            &lang.say("A program wants to use Recall Gate"),
+            &caller_prompt_text(lang, display, extra),
             Some("settings:gate"),
         );
         self.on_warnings_changed();
@@ -9057,12 +9073,19 @@ fn ocr_missing_code(no_windows_language: bool, drops: bool) -> &'static str {
     }
 }
 
-fn caller_prompt_text(display: &str, extra: &str) -> String {
+fn caller_prompt_text(lang: Lang, display: &str, extra: &str) -> String {
     const BALLOON_UNITS: usize = 255;
-    let rest = format!(" was refused. Open BetterRecall to allow it or not.{extra}");
-    let room = BALLOON_UNITS.saturating_sub(rest.encode_utf16().count());
+    let text = |display: String| {
+        let refused = lang.fill("{0} was refused. Open BetterRecall to allow it or not.", &[display]);
+        if extra.is_empty() {
+            refused
+        } else {
+            format!("{refused}{}{}", lang.gap(), lang.say(extra))
+        }
+    };
+    let room = BALLOON_UNITS.saturating_sub(text(String::new()).encode_utf16().count());
     if display.encode_utf16().count() <= room {
-        return format!("{display}{rest}");
+        return text(display.to_string());
     }
     let half = room.saturating_sub(1) / 2;
     let take = |chars: &mut dyn Iterator<Item = char>| {
@@ -9076,7 +9099,7 @@ fn caller_prompt_text(display: &str, extra: &str) -> String {
     };
     let start = take(&mut display.chars());
     let end: String = take(&mut display.chars().rev()).chars().rev().collect();
-    format!("{start}\u{2026}{end}{rest}")
+    text(format!("{start}\u{2026}{end}"))
 }
 
 pub const OCR_DROP_BALLOON_REPEAT: Duration = Duration::from_secs(6 * 3600);
@@ -9538,15 +9561,15 @@ mod tray_text_tests {
     #[test]
     fn a_long_caller_path_keeps_the_warning_in_the_notification() {
         let _why = br_testwhy::why!("S21-B16: Windows cuts a notification at 255 characters, so a long program path cut off the warning that a script host should only be allowed once; the path is shortened in the middle instead");
-        let extra = " This is a script host: allowing it trusts any program on your account that can start this script, so prefer Allow once.";
+        let extra = "This is a script host: allowing it trusts any program on your account that can start this script, so prefer Allow once.";
         let long = format!("C:\\{}\\python.exe running {}\\tool.py", "a".repeat(200), "\u{1F600}".repeat(90));
-        let text = caller_prompt_text(&long, extra);
+        let text = caller_prompt_text(Lang::of("en"), &long, extra);
         assert!(text.encode_utf16().count() <= 255);
         assert!(text.starts_with("C:\\aaa") && text.contains("tool.py was refused."));
         assert!(text.ends_with("so prefer Allow once."));
         assert_eq!(
             "C:\\x.exe was refused. Open BetterRecall to allow it or not.",
-            caller_prompt_text("C:\\x.exe", "")
+            caller_prompt_text(Lang::of("en"), "C:\\x.exe", "")
         );
     }
 
