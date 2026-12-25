@@ -7,7 +7,7 @@ settings: nsfw
 keys: privacy.nsfwFilter, privacy.nsfwLevel, privacy.nsfwThreshold, privacy.nsfwPrecision, privacy.nsfwDevice, privacy.nsfwGpuAdapter
 related: privacy, models, performance
 ---
-**Filter explicit images** is on by default. A screen that the filter finds explicit is deleted and does not appear in search. The check runs on this PC.
+**Filter explicit images** is on by default. A screen that the filter finds explicit is deleted and does not appear in search. The check runs on this PC, before a screen appears in your history. The filter never deletes a screen that you can already see, also when you change the level, the model or the edition.
 
 - **Filter strength**: "Strongest" uses two checks and drops the screen when one of them finds something. "Balanced" uses only the image filter. "Fast" uses only the data of the search model. Lite uses "Balanced".
 - **Sensitivity of the search-vector check**: 0.8 is the tested value. Lower drops more.

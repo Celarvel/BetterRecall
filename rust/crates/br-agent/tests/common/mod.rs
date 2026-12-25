@@ -300,7 +300,6 @@ impl EmbeddingStore for FakeStore {
                     text: s.text.clone(),
                     fresh: g.fresh.contains(&id),
                     near_dup: br_core::store::encrypted_store::is_near_duplicate(0, s.change, Some(i32::from(s.switch))),
-                    kept: false,
                 });
             } else if let Some(a) = g.audio.get(&id) {
                 out.push(PendingJob {
@@ -311,7 +310,6 @@ impl EmbeddingStore for FakeStore {
                     text: Some(a.text.clone()),
                     fresh: false,
                     near_dup: false,
-                    kept: false,
                 });
             }
         }

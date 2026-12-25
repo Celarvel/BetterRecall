@@ -267,16 +267,6 @@ impl EncryptedStore {
         Ok(())
     }
 
-    // PRIVACY: a screen that was visible in the backup had its check before; without this mark the filter of this PC would delete it when its vector is made again. Hidden and unchecked screens are not covered. The newest time is kept too, because a row number is used again after the last rows are deleted.
-    pub(crate) fn keep_visible_screens(&self) -> Result<(), StoreError> {
-        self.wl.lock().w()?.execute(
-            "INSERT OR REPLACE INTO meta(k, v) SELECT 'kept_upto', CAST(coalesce(max(rid), 0) AS TEXT) FROM captures
-             UNION ALL SELECT 'kept_newest', CAST(coalesce(max(ts), 0) AS TEXT) FROM captures",
-            &[],
-        )?;
-        Ok(())
-    }
-
     pub(crate) fn check_restored(&self, captures: i64) -> Result<(), StoreError> {
         let st = self.wl.lock();
         let w = st.w()?;
