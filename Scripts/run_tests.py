@@ -58,6 +58,7 @@ RESULT_RE = re.compile(r"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) i
 FAILED_RE = re.compile(r"^test (\S+) \.\.\. FAILED$")
 FAILED_LIST_RE = re.compile(r"^    (\S+)$")
 TARGET_RE = re.compile(r"^\s+(?:Running|Doc-tests) \S")
+ANNOUNCED_RE = re.compile(r"^running \d+ tests?$")
 TARGET_FAILED_RE = re.compile(r"error: [^`]* to rerun pass `(.+)`$")
 NO_LAYOUT_RE = re.compile(r"br-conformance: skipped \S+: ")
 SLOW_RE = re.compile(r"^test (\S+) .*has been running for over")
@@ -227,6 +228,7 @@ class Pass:
     no_layout: int = 0
     failing: list[str] = field(default_factory=list)
     crashed: list[str] = field(default_factory=list)
+    silent: list[str] = field(default_factory=list)
     hung: list[str] = field(default_factory=list)
     code: int = 0
 
@@ -316,6 +318,9 @@ def run_pass(cmd: list[str], env: dict, log, label: str) -> Pass:
     r.code = code
     if timed_out:
         r.hung = still_running(text)
+    elif r.silent:
+        r.crashed += r.silent
+        r.code = code or 1
     return r
 
 
@@ -345,7 +350,12 @@ def parse_output(text: str) -> Pass:
     r = Pass(no_layout=len(NO_LAYOUT_RE.findall(text)))
     in_failures_list = has_result = False
     named: set[str] = set()
-    target = ""
+    target = program = ""
+    announced = False
+
+    def close() -> None:
+        if announced and not has_result and not target:
+            r.silent.append(program)
 
     def add(name: str) -> None:
         named.add(name)
@@ -354,9 +364,14 @@ def parse_output(text: str) -> Pass:
 
     for s in text.splitlines():
         if TARGET_RE.match(s):
-            in_failures_list = has_result = False
+            close()
+            in_failures_list = has_result = announced = False
+            program = s.strip()
             named.clear()
             target = ""
+            continue
+        if ANNOUNCED_RE.match(s):
+            announced = True
             continue
         m = RESULT_RE.match(s)
         if m:
@@ -389,6 +404,7 @@ def parse_output(text: str) -> Pass:
             m = FAILED_LIST_RE.match(s)
             if m:
                 add(m.group(1))
+    close()
     return r
 
 
@@ -438,6 +454,12 @@ error: 2 targets failed:
     silent = flaky.replace("test two ... FAILED", "").split("failures:")[0] + flaky.split("0.10s")[1]
     assert parse_output(silent).crashed == ["-p br-agent --test host_tests"], \
         "s20 C3: a program that ends without a result line counts as crashed"
+    quiet = silent.split("error: test failed")[0]
+    named = ["Running tests\\host_tests.rs (target\\debug\\deps\\host_tests-1.exe)"]
+    for text in (quiet, quiet + flaky):
+        assert parse_output(text).silent == named, \
+            "40fd29a2: a program that ends with exit code 0 and no result line hid its other tests"
+    assert parse_output(silent).silent == [] and parse_output(flaky + crash).silent == []
     late = flaky + crash.split("engine_tests`\n", 1)[1]
     assert parse_output(late).crashed == [want.replace("br-worker --test engine", "br-agent --test host")], \
         "s20 C3: a crash after the summary line counts as crashed"
