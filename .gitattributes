@@ -4,3 +4,5 @@ tests/fixtures/integrity/** -text
 rust/vendor/** -text
 # Trust chain files (CI dry-run chain and pins): exact bytes are hashed and signed.
 ci/** -text
+# Vectors of the search by meaning: a binary file.
+rust/crates/br-ui/src/meaning.vec binary
