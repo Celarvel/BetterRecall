@@ -2061,6 +2061,11 @@ fn read_custom_models_dir(home: &Path) -> Option<PathBuf> {
 }
 
 fn trim_trailing_seps(path: &Path) -> String {
+pub fn models_outside(home: &Path) -> Option<PathBuf> {
+    read_custom_models_dir(home)
+        .filter(|m| m.is_dir() && !path_is_under_prefix(m, &normalized_dir_prefix(home)))
+}
+
     path.to_string_lossy()
         .replace('/', "\\")
         .trim_end_matches('\\')

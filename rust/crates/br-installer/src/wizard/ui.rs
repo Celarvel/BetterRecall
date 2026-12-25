@@ -2228,11 +2228,8 @@ impl FluentApp {
 
         if self.model.show_delete_warning() {
             y += self.px(14.0);
-            let warn = if self.model.keep_models {
-                strings::UNINSTALL_WARNING_KEEP_MODELS
-            } else {
-                strings::UNINSTALL_WARNING
-            };
+            let elsewhere = crate::install::models_outside(&self.ctx.home);
+            let warn = &strings::uninstall_warning(self.model.keep_models, elsewhere.as_deref());
             let inner_w = (w - self.px(28.0)).max(1.0);
             let wh = measure_height(dc, f_body, warn, inner_w.round() as i32) as f32;
             let card = RectF::new(x, y, w, wh + self.px(20.0));

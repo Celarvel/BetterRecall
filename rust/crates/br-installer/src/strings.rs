@@ -172,6 +172,17 @@ pub const UNINSTALL_UNDERSTAND: &str = "I understand";
 pub const PROGRESS_HEADER_INSTALL: &str = "Installing BetterRecall";
 pub const PROGRESS_HEADER_UPGRADE: &str = "Upgrading BetterRecall";
 pub const PROGRESS_HEADER_MODIFY: &str = "Modifying BetterRecall";
+pub fn uninstall_warning(keep_models: bool, models_elsewhere: Option<&Path>) -> String {
+    let text = t(if keep_models { UNINSTALL_WARNING_KEEP_MODELS } else { UNINSTALL_WARNING });
+    match models_elsewhere.filter(|_| !keep_models) {
+        Some(dir) => format!(
+            "{text} {}",
+            tf("The BetterRecall models in {0} are deleted too. Other files in that folder stay.", &[&dir.display()])
+        ),
+        None => text.to_string(),
+    }
+}
+
 pub const PROGRESS_HEADER_UNINSTALL: &str = "Uninstalling BetterRecall";
 pub const PROGRESS_CANCELLING: &str = "Cancelling...";
 pub const PROGRESS_STOPPING_DOWNLOAD: &str = "Stopping the download...";

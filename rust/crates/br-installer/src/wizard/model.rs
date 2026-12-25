@@ -753,6 +753,25 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_windows_does_not_say_you_can_still_install() {
+        let _why = br_testwhy::why!("0.8.0 round 5: on Windows build 18363 Setup refused to install and said below it that BetterRecall can still be installed; the hardware note is left out there");
+        let issues = [crate::hwcheck::HwIssue::FewCores(4)];
+        assert_eq!(None, strings::syscheck_warning(&issues, false));
+        assert!(strings::syscheck_warning(&issues, true).unwrap().contains("You can still install"));
+        assert_eq!(None, strings::syscheck_warning(&[], true));
+    }
+
+    #[test]
+    fn deleting_everything_names_a_models_folder_elsewhere() {
+        let _why = br_testwhy::why!("0.8.0 round 5: uninstall with data also deleted BetterRecall's models in a folder elsewhere and did not say so; the warning names that folder");
+        let dir = std::path::Path::new(r"D:\Models");
+        let all = strings::uninstall_warning(false, Some(dir));
+        assert!(all.starts_with(strings::UNINSTALL_WARNING) && all.contains(r"D:\Models"), "{all}");
+        assert_eq!(strings::UNINSTALL_WARNING, strings::uninstall_warning(false, None));
+        assert_eq!(strings::UNINSTALL_WARNING_KEEP_MODELS, strings::uninstall_warning(true, Some(dir)));
+    }
+
+    #[test]
     fn default_selections_match_spec() {
         let _why = br_testwhy::why!("documented: Install defaults to Minimal and unaccepted licence, Modify keeps stored mode, Uninstall defaults to keeping data (PRIVACY model.rs:194, agents.md 3.9)");
         let install = WizardModel::new(WizardInit::default());
