@@ -328,6 +328,7 @@ struct SupervisorInner {
     draining: AtomicBool,
     hello: Mutex<Option<WorkerHello>>,
     hello_listeners: Mutex<Vec<(u64, HelloCallback)>>,
+    on_filter_missing: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     next_hello_id: AtomicI64,
     last_check_ms: AtomicI64,
     grace_until_ms: AtomicI64,
@@ -384,6 +385,7 @@ impl WorkerSupervisor {
             draining: AtomicBool::new(false),
             hello: Mutex::new(None),
             hello_listeners: Mutex::new(Vec::new()),
+            on_filter_missing: Mutex::new(None),
             next_hello_id: AtomicI64::new(1),
             last_check_ms: AtomicI64::new(i64::MIN),
             grace_until_ms: AtomicI64::new(i64::MIN),
@@ -449,6 +451,20 @@ impl WorkerSupervisor {
             .unwrap_or_else(|e| e.into_inner())
             .push((id, cb));
         id
+    }
+
+    pub fn set_on_filter_missing(&self, cb: Arc<dyn Fn() + Send + Sync>) {
+        *self.inner.on_filter_missing.lock().unwrap_or_else(|e| e.into_inner()) = Some(cb);
+    }
+
+    pub fn note_refusal(&self, err: &super::WorkerError) {
+        if !err.model_missing() || !err.message().contains(br_contracts::nsfw::FILTER_COMPONENT) {
+            return;
+        }
+        let cb = self.inner.on_filter_missing.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(cb) = cb {
+            cb();
+        }
     }
 
     pub fn remove_hello_listener(&self, id: u64) {

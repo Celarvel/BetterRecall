@@ -1,7 +1,7 @@
 ---
 title: Something does not work
-group: Help
-order: 830
+group: Problems and updates
+order: 810
 summary: Common problems, logs, and how to report a problem.
 settings: log
 keys: log.level

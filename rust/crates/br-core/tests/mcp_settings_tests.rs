@@ -46,7 +46,7 @@ fn tool_switches_default_from_the_catalog() {
             _ => Some(BypassFeature::Mcp),
         };
         assert_eq!(expected, d.approval.bypass_feature(), "{}", d.name);
-        assert_eq!(d.group == "read" && d.name != "recall_status", d.approval == McpApproval::AskRead, "{}", d.name);
+        assert_eq!(d.group == "read" && !matches!(d.name, "recall_status" | "wiki"), d.approval == McpApproval::AskRead, "{}", d.name);
     }
     assert_eq!(McpApproval::Ask, mcp_tool("save_replay").unwrap().approval);
 }

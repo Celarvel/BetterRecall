@@ -195,6 +195,11 @@ def extract():
     body = body[:body.index("\n    }\n") if "\n    }\n" in body else len(body)]
     for m in re.finditer(r'=> "([^"]+)"', body):
         add(m.group(1), "br-contracts/edition.rs", "Feature::label")
+    wiki = os.path.join(ROOT, "docs", "wiki")
+    for name in sorted(os.listdir(wiki)):
+        m = re.search(r"^group: (.+)$", open(os.path.join(wiki, name), encoding="utf-8").read(), re.M) if name.endswith(".md") else None
+        if m:
+            add(m.group(1).strip(), f"docs/wiki/{name}", "group of the user guide")
     mt = open(os.path.join(CONTRACTS, "mcp_tools.rs"), encoding="utf-8").read()
     for m in re.finditer(r'\bt\(\s*"[^"]*",\s*"[^"]*",\s*"([^"]+)"', mt):
         add(m.group(1), "br-contracts/mcp_tools.rs", "McpToolDef.title")
