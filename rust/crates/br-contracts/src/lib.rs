@@ -25,6 +25,7 @@ pub mod log;
 pub mod logfiles;
 pub mod mcp_prompt;
 pub mod mcp_tools;
+pub mod notices;
 pub mod model_files;
 pub mod model_pick;
 pub mod models;
