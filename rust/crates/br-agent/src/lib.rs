@@ -43,6 +43,7 @@ use crate::host::{
     AgentHost, AgentOptions, CaptureLoadRun, DevSelfTest, Diagnostics, KeyframeBudgetRun,
     StartupRegistration, UiLauncher,
 };
+use crate::host::lang::Lang;
 use crate::native::to_wide_z;
 use crate::util::AgentLog;
 
@@ -349,7 +350,7 @@ pub fn run_with_args(args: &[String]) -> i32 {
     let mut finished = br_core::backup::restore::apply_at_start(&home, None);
     while let Err(e) = finished {
         AgentLog::error_err("restore: not finished", &e.to_string());
-        finished = match ask_about_restore() {
+        finished = match ask_about_restore(&home) {
             Some(true) => br_core::backup::restore::apply_at_start(&home, None),
             Some(false) => br_core::backup::restore::give_up(&home, None),
             None => {
@@ -534,26 +535,82 @@ fn dev_bench_run(host: &AgentHost, path: &str) {
     host.request_quit();
 }
 
+const RESTORE_QUESTION: &str = "BetterRecall could not finish the restore, because a file is in use, damaged or cannot be reached. Your history is not lost. BetterRecall is not running now, and nothing is recorded.\n\nYes: try again. Close other programs first.\nNo: do not try again. BetterRecall starts with the history that is complete.\nCancel: decide at the next start.";
+
 // PRIVACY: nothing records while this question is open, and it says so; without it the user would only see that the app does not start.
-fn ask_about_restore() -> Option<bool> {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        IDNO, IDYES, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNOCANCEL, MessageBoxW,
+fn ask_about_restore(home: &Path) -> Option<bool> {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::Controls::{
+        TASKDIALOG_BUTTON, TASKDIALOG_NOTIFICATIONS, TASKDIALOGCONFIG, TD_WARNING_ICON,
+        TDF_ALLOW_DIALOG_CANCELLATION, TDN_CREATED,
     };
-    use windows::core::w;
-    // SAFETY: both texts are NUL-terminated static UTF-16 literals and no owner window is given.
-    let answer = unsafe {
-        MessageBoxW(
-            None,
-            w!("BetterRecall could not finish the restore, because a file is in use, damaged or cannot be reached. Your history is not lost. BetterRecall is not running now, and nothing is recorded.\n\nYes: try again. Close other programs first.\nNo: do not try again. BetterRecall starts with the history that is complete.\nCancel: decide at the next start."),
-            w!("BetterRecall"),
-            MB_YESNOCANCEL | MB_ICONWARNING | MB_SETFOREGROUND,
-        )
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IDCANCEL, IDNO, IDYES, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNOCANCEL, MESSAGEBOX_RESULT, MessageBoxW,
+        SetForegroundWindow,
+    };
+    use windows::core::HRESULT;
+
+    unsafe extern "system" fn to_front(hwnd: HWND, msg: TASKDIALOG_NOTIFICATIONS, _: WPARAM, _: LPARAM, _: isize) -> HRESULT {
+        if msg == TDN_CREATED {
+            // SAFETY: hwnd is the live dialog that sent this message.
+            unsafe {
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+        HRESULT(0)
+    }
+
+    let lang = Lang::of(&saved_language(home));
+    let title = to_wide_z("BetterRecall");
+    let text = to_wide_z(&lang.say(RESTORE_QUESTION));
+    let labels = [(IDYES, "Yes"), (IDNO, "No"), (IDCANCEL, "Cancel")].map(|(id, en)| (id, to_wide_z(&lang.say(en))));
+    let buttons = labels.each_ref().map(|(id, label)| TASKDIALOG_BUTTON {
+        nButtonID: id.0,
+        pszButtonText: PCWSTR(label.as_ptr()),
+    });
+    let mut cfg = TASKDIALOGCONFIG {
+        cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
+        dwFlags: TDF_ALLOW_DIALOG_CANCELLATION,
+        pszWindowTitle: PCWSTR(title.as_ptr()),
+        pszContent: PCWSTR(text.as_ptr()),
+        cButtons: buttons.len() as u32,
+        pButtons: buttons.as_ptr(),
+        nDefaultButton: IDYES.0,
+        pfCallback: Some(to_front),
+        ..Default::default()
+    };
+    cfg.Anonymous1.pszMainIcon = TD_WARNING_ICON;
+    let mut pressed = 0i32;
+    // SAFETY: cfg and every text and button it points to live on this stack frame until the dialog returns; pressed is a valid out-pointer.
+    let shown = crate::host::mcp_approval::task_dialog_indirect().is_some_and(|show| unsafe {
+        show(&cfg, &mut pressed, std::ptr::null_mut(), std::ptr::null_mut()).is_ok()
+    });
+    let answer = if shown {
+        MESSAGEBOX_RESULT(pressed)
+    } else {
+        // SAFETY: both texts are NUL-terminated UTF-16 and live until the call returns; no owner window is given.
+        unsafe {
+            MessageBoxW(
+                None,
+                PCWSTR(text.as_ptr()),
+                PCWSTR(title.as_ptr()),
+                MB_YESNOCANCEL | MB_ICONWARNING | MB_SETFOREGROUND,
+            )
+        }
     };
     match answer {
         IDYES => Some(true),
         IDNO => Some(false),
         _ => None,
     }
+}
+
+fn saved_language(home: &Path) -> String {
+    fs::read(DataPaths::settings_file(home))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b)).ok())
+        .and_then(|v| Some(v.get("ui")?.get("language")?.as_str()?.to_string()))
+        .unwrap_or_else(|| "auto".to_string())
 }
 
 fn cleanup_pid_file(pid_file: &Path, own_pid: &str) {
@@ -568,6 +625,21 @@ fn cleanup_pid_file(pid_file: &Path, own_pid: &str) {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn the_restore_question_names_its_buttons_in_every_language() {
+        let _why = br_testwhy::why!("0.8.0 r6 10: the question about an unfinished restore was English in every language; its text explains the three buttons, so both come from the same catalog");
+        for (code, _) in &br_contracts::languages::LANGUAGES[1..] {
+            let lang = Lang::of(code);
+            let text = lang.say(RESTORE_QUESTION);
+            assert_ne!(RESTORE_QUESTION, text, "{code}");
+            let lines: Vec<&str> = text.lines().skip(2).collect();
+            assert_eq!(3, lines.len(), "{code}");
+            for (line, en) in lines.iter().zip(["Yes", "No", "Cancel"]) {
+                assert!(line.starts_with(&lang.say(en)), "{code}: {line}");
+            }
+        }
+    }
 
     #[test]
     fn the_last_step_frees_the_agent_name_from_any_thread_and_runs_once() {
