@@ -2235,7 +2235,7 @@ impl GateEditor {
                         },
                         shown,
                     )
-                    .style(docs_text_style())
+                    .style(docs_text_style(t))
                     .table_actions(table_scrollbar(t.control_strong_fill_default))
                     .selectable(true)
                     .scrollable(true),
@@ -2555,10 +2555,14 @@ pub fn table_scrollbar(thumb: gpui::Hsla) -> impl Fn(&TableData, &mut Window, &m
     }
 }
 
-pub fn docs_text_style() -> TextViewStyle {
+pub fn docs_text_style(t: &FluentTheme) -> TextViewStyle {
     let mut table = gpui::StyleRefinement::default();
     table.overflow.x = Some(gpui::Overflow::Scroll);
-    TextViewStyle { table, ..TextViewStyle::default() }
+    let mut style = TextViewStyle { table, ..TextViewStyle::default() };
+    if t.is_high_contrast() {
+        style.inline_code.background_color = Some(t.solid_bg_secondary);
+    }
+    style
 }
 
 #[cfg(test)]

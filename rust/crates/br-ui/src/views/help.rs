@@ -309,7 +309,7 @@ impl HelpView {
             .child(
                 div().w_full().min_w_0().text_color(t.text_primary).child(
                     TextView::markdown((page.id, ix), section.body.clone())
-                        .style(docs_text_style())
+                        .style(docs_text_style(t))
                         .table_actions(table_scrollbar(t.control_strong_fill_default))
                         .selectable(true)
                         .on_link_click(move |url, _, window, cx| {
