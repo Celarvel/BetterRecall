@@ -25,7 +25,7 @@ Look at Home and the status bar at the bottom. They name the reason:
 
 ## A replay is black
 
-It is black until the screen has been read, while an excluded app is visible, and while text recognition is missing.
+After a start it is black until the screen has been read. An excluded app that is open on the screen delays this until you close or minimize it. It also stays black while text recognition is missing and something should be hidden.
 
 ## A shortcut does nothing
 

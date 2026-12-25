@@ -20,7 +20,7 @@ Saved replays are on the Replays page. They play in BetterRecall. In the player,
 
 Look through a replay before you share it. BetterRecall blacks out private text in a replay after it has read the screen. Text that has just appeared stays readable until then. This is a few seconds on most PCs, and can take much longer on a slow PC or with a screen full of small text.
 
-After a start, or when a monitor is connected, the replay stays black until the screen has been read. It is also black while a window is on your exclusion list.
+After a start, or when a monitor is connected, the replay stays black until the screen has been read. If an excluded app is open on that screen, it stays black until you close or minimize the app. At other times only the windows of excluded apps are black.
 
 ## Settings for recording
 
