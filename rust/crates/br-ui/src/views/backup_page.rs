@@ -11,9 +11,10 @@ use br_contracts::backup::{
     BACKUP_DAYS, BACKUP_EXTENSION, BackupInfo, BackupPhase, BackupStatus, EARLIER_HISTORY_DAYS, RecoveryCode, RestorePhase, RestoreState,
     backup_password_ok,
 };
+use br_core::backup::restore::UNREADABLE;
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, IntoElement, ParentElement as _,
-    PathPromptOptions, Render, Styled as _, Subscription, Window, div,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    PathPromptOptions, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState};
@@ -134,6 +135,15 @@ fn when(ms: i64) -> String {
 
 fn size(bytes: u64) -> String {
     format_decimal_size(i64::try_from(bytes).unwrap_or(i64::MAX))
+}
+
+fn reason(r: &RestoreState) -> Option<String> {
+    let why = r.why.as_deref()?;
+    Some(if why == UNREADABLE && !r.unread {
+        tr("BetterRecall could not read its notes about a restore, so it started with the history that is complete.").to_string()
+    } else {
+        agent_text(why)
+    })
 }
 
 fn setting_name(key: &str) -> String {
@@ -705,9 +715,7 @@ impl BackupView {
                 vec![button("backup-restart", tr("Restart now"), vec![BackupCall::Restart], cx)],
             ),
             RestorePhase::Restored => {
-                if let Some(w) = &r.why {
-                    lines.push(agent_text(w));
-                }
+                lines.extend(reason(r));
                 if r.no_password {
                     lines.push(tr("This PC has no unlock password. The one from the backup was not taken over. Set one in Security.").to_string());
                 }
@@ -722,7 +730,10 @@ impl BackupView {
                 if r.passphrase_off {
                     lines.push(tr("BetterRecall no longer asks for a passphrase at start. Turn it on again in Security.").to_string());
                 }
-                lines.push(tr("Automatic backup is off. If you use AI or integrations, enter their keys again.").to_string());
+                if self.state.every_days == 0 {
+                    lines.push(tr("Automatic backup is off.").to_string());
+                }
+                lines.push(tr("If you use AI or integrations, enter their keys again.").to_string());
                 if !r.not_taken.is_empty() {
                     let names: Vec<String> = r.not_taken.iter().map(|k| setting_name(k)).collect();
                     lines.push(trf("These stay as they were on this PC: {0}", &[&names.join(", ")]));
@@ -740,10 +751,7 @@ impl BackupView {
                 (title, buttons)
             }
             RestorePhase::Failed => {
-                lines.push(match &r.why {
-                    Some(w) => agent_text(w),
-                    None => tr("The restored history did not open, so your history is as it was before.").to_string(),
-                });
+                lines.push(reason(r).unwrap_or_else(|| tr("The restored history did not open, so your history is as it was before.").to_string()));
                 (tr("The backup was not restored").to_string(), vec![button("backup-failed-ok", tr("OK"), vec![BackupCall::Seen, BackupCall::Forget], cx)])
             }
         };
@@ -933,7 +941,13 @@ impl Render for BackupView {
                 )
                 .into_any_element(),
         );
-        page_column().children(cards)
+        div()
+            .id("backup-scroll")
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(page_column().children(cards))
     }
 }
 
@@ -959,6 +973,19 @@ mod tests {
             seen.extend(make_password().bytes());
         }
         assert_eq!(seen.len(), PASSWORD_LETTERS.len() + 1, "every letter can come");
+    }
+
+    #[test]
+    fn the_restore_card_says_recording_waits_only_while_it_does() {
+        let _why = br_testwhy::why!("E4 on the Optiplex (f26961cf): after Dismiss the card still said that nothing is recorded; that sentence goes with the unread mark");
+        let agent = MockAgent::new(MockOptions { backup: Some("not-restored".to_string()), ..MockOptions::default() });
+        let mut r = agent.backup(&BackupCall::Status).unwrap().restore.unwrap();
+        assert_eq!(reason(&r), r.why.as_deref().map(agent_text), "another reason stays as it is");
+        (r.why, r.unread) = (Some(UNREADABLE.to_string()), true);
+        assert_eq!(reason(&r), Some(agent_text(UNREADABLE)));
+        r.unread = false;
+        let after = reason(&r).unwrap();
+        assert!(!after.is_empty() && UNREADABLE.starts_with(&after) && !after.contains("Nothing is recorded"), "{after}");
     }
 
     #[test]

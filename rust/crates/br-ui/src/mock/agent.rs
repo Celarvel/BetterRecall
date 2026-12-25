@@ -4056,7 +4056,10 @@ fn mock_backup(state: &str) -> br_contracts::backup::BackupStatus {
         "failed" => {
             st.failed = Some(BackupFailed { at_ms: now, text: "The backup folder was not found.".to_string(), automatic: true });
         }
-        "restored" => st.restore = Some(restored(RestorePhase::Restored, None)),
+        "restored" => {
+            st.every_days = 0;
+            st.restore = Some(restored(RestorePhase::Restored, None));
+        }
         "not-restored" => {
             st.restore = Some(restored(
                 RestorePhase::Failed,
