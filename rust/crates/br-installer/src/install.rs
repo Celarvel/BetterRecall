@@ -1582,6 +1582,7 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<(Option<PathBuf>, 
         home.join("mcp-approvals.json"),
         DataPaths::developer_mode_used_file(home),
         DataPaths::holds_file(home),
+        DataPaths::gate_stays_on_notice(home),
     ];
     let temps: Vec<PathBuf> = fs::read_dir(home)
         .into_iter()
@@ -2060,12 +2061,12 @@ fn read_custom_models_dir(home: &Path) -> Option<PathBuf> {
     Some(DataPaths::models_dir(home, &read_settings(home)?))
 }
 
-fn trim_trailing_seps(path: &Path) -> String {
 pub fn models_outside(home: &Path) -> Option<PathBuf> {
     read_custom_models_dir(home)
         .filter(|m| m.is_dir() && !path_is_under_prefix(m, &normalized_dir_prefix(home)))
 }
 
+fn trim_trailing_seps(path: &Path) -> String {
     path.to_string_lossy()
         .replace('/', "\\")
         .trim_end_matches('\\')

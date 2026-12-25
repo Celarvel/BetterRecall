@@ -470,6 +470,10 @@ impl DataPaths {
         home.join("holds.json")
     }
 
+    pub fn gate_stays_on_notice(home: &Path) -> PathBuf {
+        home.join("gate-stays-on-notice")
+    }
+
     pub fn developer_mode_used_file(home: &Path) -> PathBuf {
         home.join("developer-mode-used")
     }
