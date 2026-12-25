@@ -4753,7 +4753,7 @@ impl RenderOnce for FluentProgressBar {
 }
 
 pub fn spoken(id: impl Into<ElementId>, text: impl Into<SharedString>, el: Div) -> gpui::Stateful<Div> {
-    el.id(id).role(gpui::Role::Label).aria_label(text)
+    el.id(id).role(gpui::Role::Label).aria_value(text)
 }
 
 pub fn render_fluent_text_box(
@@ -5242,6 +5242,15 @@ mod tests {
         let key = |k: &str| super::is_page_key(&gpui::KeyDownEvent { keystroke: gpui::Keystroke::parse(k).unwrap(), is_held: false, prefer_character_input: false });
         assert!(["pageup", "pagedown", "home", "end"].into_iter().all(key));
         assert!(!["up", "down", "ctrl-home", "shift-end", "tab"].into_iter().any(key));
+    }
+
+    #[test]
+    fn a_spoken_line_has_its_text_as_name_r6() {
+        let _why = br_testwhy::why!("Backup dialogs (0.8.0): UI Automation takes the name of a text from its value, the lines only had a label, so their name was empty");
+        let line = super::spoken("line", "Nobody can open it.", gpui::div());
+        let mut node = gpui::accesskit::Node::new(gpui::Role::Label);
+        gpui::Element::write_a11y_info(&line, &mut node);
+        assert_eq!(node.value(), Some("Nobody can open it."));
     }
 
     #[test]
