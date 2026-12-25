@@ -2223,6 +2223,7 @@
  "The earlier history is not protected by a passphrase. Turn the passphrase off first, then go back.": "以前の履歴はパスフレーズで保護されていません。先にパスフレーズをオフにしてから、元に戻してください。",
  "The export is not encrypted": "エクスポートは暗号化されません",
  "The file could not be read or written.": "ファイルの読み取りまたは書き込みができませんでした。",
+ "The filter setting stays as it was.": "フィルターの設定は元のままです。",
  "The first press locks at once. A second press within 10 seconds deletes recent history only if Panic purge is set in Settings.": "1 回押すと即座にロックします。10 秒以内に 2 回目を押したときに直近の履歴を削除するのは、設定で緊急削除の分数を指定した場合だけです。",
  "The free space check is off, but the data drive is nearly full. Capture resumes when 200 MB are free.": "空き容量の確認はオフですが、データ ドライブの空きがほとんどありません。200 MB の空きができるとキャプチャを再開します。",
  "The full edition needs {0} or later.": "フル エディションには {0} 以降が必要です。",

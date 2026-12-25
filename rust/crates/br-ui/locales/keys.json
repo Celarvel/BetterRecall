@@ -2223,6 +2223,7 @@
 "The earlier history is not protected by a passphrase. Turn the passphrase off first, then go back.",
 "The export is not encrypted",
 "The file could not be read or written.",
+"The filter setting stays as it was.",
 "The first press locks at once. A second press within 10 seconds deletes recent history only if Panic purge is set in Settings.",
 "The free space check is off, but the data drive is nearly full. Capture resumes when 200 MB are free.",
 "The full edition needs {0} or later.",

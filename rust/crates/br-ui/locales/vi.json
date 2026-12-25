@@ -2223,6 +2223,7 @@
  "The earlier history is not protected by a passphrase. Turn the passphrase off first, then go back.": "Lịch sử trước đó không được bảo vệ bằng cụm mật khẩu. Hãy tắt cụm mật khẩu trước, rồi quay lại.",
  "The export is not encrypted": "Tệp xuất không được mã hóa",
  "The file could not be read or written.": "Không thể đọc hoặc ghi tệp.",
+ "The filter setting stays as it was.": "Cài đặt bộ lọc vẫn giữ nguyên như cũ.",
  "The first press locks at once. A second press within 10 seconds deletes recent history only if Panic purge is set in Settings.": "Nhấn lần đầu để khóa ngay. Nhấn lần hai trong vòng 10 giây chỉ xóa lịch sử gần đây nếu bạn đã đặt Xóa khẩn cấp trong Cài đặt.",
  "The free space check is off, but the data drive is nearly full. Capture resumes when 200 MB are free.": "Kiểm tra dung lượng trống đang tắt, nhưng ổ đĩa dữ liệu gần đầy. Việc chụp tiếp tục khi có 200 MB trống.",
  "The full edition needs {0} or later.": "Phiên bản đầy đủ cần {0} trở lên.",
