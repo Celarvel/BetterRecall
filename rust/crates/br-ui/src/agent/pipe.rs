@@ -1233,6 +1233,11 @@ impl AgentApi for PipeAgent {
             })
     }
 
+    fn embed_words(&self, text: &str) -> Result<br_contracts::EmbedWordsReply, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.one_shot_client).embed_words(text, &ct)
+    }
+
     fn history_add(&self, q: &str) -> Result<(), AgentError> {
         let ct = self.ct();
         WireAgentApi::new(&*self.main_client).history_add(q, &ct)

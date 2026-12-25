@@ -425,7 +425,7 @@ impl MainShell {
         });
         let diagnostics_view =
             cx.new(|_| crate::views::diagnostics::DiagnosticsView::new(no_shell, agent.clone()));
-        let help_view = cx.new(|cx| HelpView::new(no_shell, window, cx));
+        let help_view = cx.new(|cx| HelpView::new(no_shell, agent.clone(), window, cx));
         let wiki_shell = cx.entity().downgrade();
         cx.set_global(crate::wiki::WikiOpener(Rc::new(move |id, window, cx| {
             let _ = wiki_shell.update(cx, |this, cx| {

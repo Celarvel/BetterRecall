@@ -8,6 +8,7 @@ pub const GITHUB: &str = "https://github.com/Celarvel/BetterRecall";
 pub const MODELS: &str = "https://huggingface.co/Celarvel/BetterRecall-models";
 pub const LICENCES: &str = "https://github.com/Celarvel/BetterRecall/blob/main/LICENSING.md";
 pub const ISSUES_NEW: &str = "https://github.com/Celarvel/BetterRecall/issues/new";
+pub const ISSUES: &str = "https://github.com/Celarvel/BetterRecall/issues";
 pub const USER_GUIDE: &str = "https://github.com/Celarvel/BetterRecall/blob/main/docs/user-guide.md";
 pub const DONATE: &str = "https://celarvel.com/BetterRecall/donations";
 

@@ -473,8 +473,6 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("ipc.readClients", "Programs that may read your history"),
 ];
 
-pub const SEARCH_MAX: usize = 8;
-
 fn search_score(query: &str, labels: &[&str], extra: &[&str]) -> u8 {
     let mut best = 0;
     for l in labels {
@@ -499,90 +497,112 @@ pub fn search_settings(query: &str, max: usize) -> Vec<SearchHit> {
     search_settings_in(query, max, &|en| tr(en))
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct SearchTarget {
+    pub route: SettingsRoute,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub words: &'static str,
+}
+
+pub fn search_targets() -> Vec<SearchTarget> {
+    let mut out: Vec<SearchTarget> = ALL_SETTINGS
+        .iter()
+        .filter(|d| d.key != "privacy.nsfwFilter")
+        .map(|d| SearchTarget {
+            route: SettingsRoute::Setting { sub: d.group, key: d.key },
+            label: d.label,
+            description: d.description.unwrap_or(""),
+            words: d.key,
+        })
+        .collect();
+    out.extend(SECTIONS.iter().filter_map(|(key, label)| {
+        let route = SettingsRoute::Setting { sub: sub_of_key(key)?, key };
+        Some(SearchTarget { route, label, description: "", words: key })
+    }));
+    out.extend(SUB_CATEGORIES.iter().filter_map(|s| {
+        let label = match SETTINGS_NAV_GROUPS.iter().find(|g| g.id == s.id) {
+            Some(g) => g.label,
+            None => related_parent(s.id)?.1,
+        };
+        let words = PAGE_SEARCH.iter().find(|(id, _)| *id == s.id).map_or("", |(_, w)| *w);
+        Some(SearchTarget { route: SettingsRoute::Sub(s.id), label, description: s.description, words })
+    }));
+    out.extend(SETTINGS_CATEGORIES.iter().map(|c| SearchTarget {
+        route: SettingsRoute::Category(c.id),
+        label: c.label,
+        description: "",
+        words: "",
+    }));
+    out.extend(SHORTCUT_SPECS.iter().map(|s| SearchTarget {
+        route: SettingsRoute::Setting { sub: "shortcuts", key: s.key },
+        label: s.label,
+        description: s.description,
+        words: "",
+    }));
+    out
+}
+
+pub fn search_path(route: SettingsRoute, tr: &dyn Fn(&'static str) -> &'static str) -> String {
+    let category = tr(route.category().label);
+    match route {
+        SettingsRoute::Category(_) => tr("Settings").to_string(),
+        SettingsRoute::Sub(_) => category.to_string(),
+        SettingsRoute::Setting { sub, .. } => match SETTINGS_NAV_GROUPS.iter().find(|g| g.id == sub) {
+            Some(g) => format!("{category} > {}", tr(g.label)),
+            None => category.to_string(),
+        },
+    }
+}
+
+pub fn hit_of(route: SettingsRoute) -> Option<SearchHit> {
+    let t = search_targets().into_iter().find(|t| t.route == route)?;
+    Some(SearchHit { route, label: tr(t.label).to_string(), path: search_path(route, &|en| tr(en)), score: 0 })
+}
+
+// PRIVACY: free text, paths and lists can hold names, addresses or credentials, so a result never shows them.
+pub fn state_text(route: SettingsRoute, s: &Settings) -> Option<String> {
+    let SettingsRoute::Setting { key, .. } = route else {
+        return None;
+    };
+    let on_off = |on: bool| tr(if on { "On" } else { "Off" }).to_string();
+    let key = shown_row(key, s);
+    if key == "privacy.nsfwLevel" && !s.privacy.nsfw_filter {
+        return Some(on_off(false));
+    }
+    let d = ALL_SETTINGS.iter().find(|d| d.key == key)?;
+    let chosen = |value: String| d.choices.iter().find(|c| c.value.eq_ignore_ascii_case(&value)).map(|c| choice_label(key, c).to_string());
+    match d.kind {
+        SettingKind::Bool | SettingKind::ReadOnlyBool => Some(on_off(get_bool(s, key))),
+        SettingKind::Choice => chosen(get_string(s, key)),
+        SettingKind::IntChoice => chosen(get_int(s, key).to_string()).or_else(|| Some(get_int(s, key).to_string())),
+        SettingKind::Int => Some(crate::i18n::group_int(get_int(s, key))),
+        SettingKind::Double => Some(format_num(get_double(s, key))),
+        SettingKind::Text | SettingKind::Path | SettingKind::StringList | SettingKind::IntList | SettingKind::Adapter => None,
+    }
+}
+
 fn search_settings_in(
     query: &str,
     max: usize,
     tr: &dyn Fn(&'static str) -> &'static str,
 ) -> Vec<SearchHit> {
-    let crumb_path = |route: SettingsRoute| {
-        let cat = route.category();
-        let mut parts = vec![tr(cat.label)];
-        if let Some(sub) = route.sub()
-            && let Some(g) = SETTINGS_NAV_GROUPS.iter().find(|g| g.id == sub)
-        {
-            parts.push(tr(g.label));
-        }
-        parts.join(" > ")
-    };
     let q = query.trim().to_lowercase();
     if q.is_empty() || max == 0 {
         return Vec::new();
     }
-    let mut hits: Vec<SearchHit> = Vec::new();
-    for d in ALL_SETTINGS.iter().filter(|d| d.key != "privacy.nsfwFilter") {
-        let desc = d.description.unwrap_or("");
-        let score = search_score(&q, &[tr(d.label), d.label], &[tr(desc), desc, d.key]);
-        if score > 0 {
-            let route = SettingsRoute::Setting { sub: d.group, key: d.key };
-            hits.push(SearchHit {
-                route,
-                label: tr(d.label).to_string(),
-                path: crumb_path(route),
+    let mut hits: Vec<SearchHit> = search_targets()
+        .into_iter()
+        .filter_map(|t| {
+            let score = search_score(&q, &[tr(t.label), t.label], &[tr(t.description), t.description, t.words]);
+            (score > 0).then(|| SearchHit {
+                route: t.route,
+                label: tr(t.label).to_string(),
+                path: search_path(t.route, tr),
                 score,
-            });
-        }
-    }
-    for (key, label) in SECTIONS {
-        let score = search_score(&q, &[tr(label), label], &[key]);
-        if let (true, Some(sub)) = (score > 0, sub_of_key(key)) {
-            let route = SettingsRoute::Setting { sub, key };
-            hits.push(SearchHit { route, label: tr(label).to_string(), path: crumb_path(route), score });
-        }
-    }
-    for s in SUB_CATEGORIES {
-        let g = SETTINGS_NAV_GROUPS.iter().find(|g| g.id == s.id);
-        let label = match g {
-            Some(g) => g.label,
-            None => match related_parent(s.id) {
-                Some((_, l)) => l,
-                None => continue,
-            },
-        };
-        let words = PAGE_SEARCH.iter().find(|(id, _)| *id == s.id).map(|(_, w)| *w).unwrap_or("");
-        let score = search_score(&q, &[tr(label), label], &[tr(s.description), s.description, words]);
-        if score > 0 {
-            let route = SettingsRoute::Sub(s.id);
-            hits.push(SearchHit {
-                route,
-                label: tr(label).to_string(),
-                path: tr(route.category().label).to_string(),
-                score,
-            });
-        }
-    }
-    for c in SETTINGS_CATEGORIES {
-        let score = search_score(&q, &[tr(c.label), c.label], &[]);
-        if score > 0 {
-            hits.push(SearchHit {
-                route: SettingsRoute::Category(c.id),
-                label: tr(c.label).to_string(),
-                path: tr("Settings").to_string(),
-                score,
-            });
-        }
-    }
-    for s in SHORTCUT_SPECS {
-        let score = search_score(&q, &[tr(s.label), s.label], &[]);
-        if score > 0 {
-            let route = SettingsRoute::Setting { sub: "shortcuts", key: s.key };
-            hits.push(SearchHit {
-                route,
-                label: tr(s.label).to_string(),
-                path: crumb_path(route),
-                score,
-            });
-        }
-    }
+            })
+        })
+        .collect();
     hits.sort_by_key(|h| std::cmp::Reverse(h.score));
     hits.truncate(max);
     hits

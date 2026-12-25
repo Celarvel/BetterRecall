@@ -201,6 +201,13 @@ fn distance(a: &str, b: &str) -> usize {
 }
 
 impl WikiPage {
+    pub fn hit_title(&self, section: usize) -> String {
+        match &self.sections[section].heading {
+            h if h.is_empty() => self.title.to_string(),
+            h => format!("{} > {h}", self.title),
+        }
+    }
+
     pub fn section(&self, name: &str) -> Option<usize> {
         match self.sections_like(name)[..] {
             [only] => Some(only),
@@ -332,6 +339,10 @@ pub fn anchor(heading: &str) -> String {
         .collect()
 }
 
+pub fn start_of(body: &str) -> String {
+    snippet(body, "\u{0}")
+}
+
 fn snippet(body: &str, word: &str) -> String {
     const BEFORE: usize = 50;
     const LENGTH: usize = 160;
@@ -441,11 +452,7 @@ pub fn find(query: &str) -> WikiSearch {
                 WikiHit {
                     page: page.id,
                     section: i,
-                    title: if section.heading.is_empty() {
-                        page.title.to_string()
-                    } else {
-                        format!("{} > {}", page.title, section.heading)
-                    },
+                    title: page.hit_title(i),
                     text: if section.body.is_empty() {
                         page.summary.to_string()
                     } else {

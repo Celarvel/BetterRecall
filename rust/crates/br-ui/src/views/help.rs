@@ -3,6 +3,7 @@
 
 //! The Help page: the user guide with its contents tree, search and reading view, and the introduction.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -31,6 +32,8 @@ use crate::fluent::tokens::{FluentTheme, FillStyle as _};
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
 use crate::i18n::{tr, trf, trn};
 use crate::links;
+use crate::meaning::{feature_request_line, MAX_NEAR, MAX_WORD_HITS, MeaningBox, Target, search_icon};
+use crate::mock::AgentApi;
 use crate::motion::{self, Tween};
 use crate::views::gate_editor::{docs_text_style, table_scrollbar};
 use crate::views::wiki_tree::{Branch, Key, ROW_H, Row, Step, TreeState, branches, tree_key};
@@ -40,7 +43,6 @@ const READING_WIDTH: f32 = 760.0;
 const TREE_WIDTH: f32 = 300.0;
 const TREE_MIN_PAGE: f32 = 720.0;
 const TWO_CARDS_MIN: f32 = 520.0;
-const SEARCH_HITS: usize = 30;
 const HEADING_SEEN: f32 = 56.0;
 const SETTLE_FOR: Duration = Duration::from_millis(400);
 const SETTLE_MAX: Duration = Duration::from_secs(5);
@@ -99,6 +101,9 @@ pub struct HelpView {
     status_message: Option<(bool, String)>,
     query: Entity<InputState>,
     hits: Vec<WikiHit>,
+    near: Vec<WikiHit>,
+    feedback_focus: FocusHandle,
+    meaning: Entity<MeaningBox>,
     place: Place,
     back: Vec<(Place, f32)>,
     scroll: ScrollHandle,
@@ -215,12 +220,15 @@ fn copy_button(code: SharedString, at: usize, window: &mut Window, cx: &mut App)
 }
 
 impl HelpView {
-    pub fn new(no_shell: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(no_shell: bool, agent: Arc<dyn AgentApi>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search the user guide")));
-        let subs = vec![cx.subscribe_in(&query, window, |this, _, ev: &InputEvent, window, cx| match ev {
+        let meaning = cx.new(|_| MeaningBox::new(agent));
+        let near = cx.observe(&meaning, |this, _, cx| this.join_near_hits(cx));
+        let subs = vec![near, cx.subscribe_in(&query, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => this.typed(cx),
+            InputEvent::Focus => this.meaning.update(cx, |m, cx| m.check(cx)),
             InputEvent::PressEnter { .. } => {
-                if let Some(hit) = this.hits.first().filter(|_| matches!(this.place, Place::Results)).cloned() {
+                if let Some(hit) = this.hits.iter().chain(&this.near).next().filter(|_| matches!(this.place, Place::Results)).cloned() {
                     this.open_hit(hit.page, hit.section, window, cx);
                 }
             }
@@ -231,6 +239,9 @@ impl HelpView {
             status_message: None,
             query,
             hits: Vec::new(),
+            near: Vec::new(),
+            feedback_focus: cx.focus_handle().tab_stop(true),
+            meaning,
             place: Place::Contents,
             back: Vec::new(),
             scroll: ScrollHandle::new(),
@@ -257,6 +268,7 @@ impl HelpView {
     pub fn arrive(&mut self, param: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.status_message = None;
         self.drawer = false;
+        self.meaning.update(cx, |m, cx| m.check(cx));
         let param = param.unwrap_or_default();
         let query = match param.split_once('=') {
             Some(("search", words)) => words.to_string(),
@@ -269,7 +281,7 @@ impl HelpView {
         self.typed(cx);
         match wiki::target(&param) {
             Some((page, section)) => self.go(Place::Page(page), section, cx),
-            None if self.hits.is_empty() => self.go(Place::Contents, 0, cx),
+            None if !self.searching(cx) => self.go(Place::Contents, 0, cx),
             None => {}
         }
         self.back.clear();
@@ -280,10 +292,25 @@ impl HelpView {
         !self.query.read(cx).value().trim().is_empty()
     }
 
+    fn join_near_hits(&mut self, cx: &mut Context<Self>) {
+        let near = self.meaning.read(cx).found().iter().filter_map(|t| match t {
+            Target::Guide { page, section } => Some((*page, *section)),
+            _ => None,
+        });
+        self.near = near
+            .filter(|(page, section)| !self.hits.iter().any(|h| h.page == *page && h.section == *section))
+            .take(MAX_NEAR)
+            .filter_map(|(page, section)| wiki::place_hit(page, section))
+            .collect();
+        cx.notify();
+    }
+
     fn typed(&mut self, cx: &mut Context<Self>) {
         let query = self.query.read(cx).value().to_string();
+        self.near.clear();
+        self.meaning.update(cx, |m, cx| m.typed(&query, cx));
         let on = !query.trim().is_empty();
-        self.hits = if on { wiki::search(&query, usize::MAX) } else { Vec::new() };
+        self.hits = if on { wiki::search(&query, MAX_WORD_HITS) } else { Vec::new() };
         self.tree.filter(on);
         self.cursor = None;
         if on {
@@ -428,7 +455,7 @@ impl HelpView {
     fn go_back(&mut self, cx: &mut Context<Self>) {
         let (place, top) = self.back.pop().unwrap_or((Place::Contents, 0.0));
         self.turn(false);
-        let results = matches!(place, Place::Results) && self.hits.is_empty();
+        let results = matches!(place, Place::Results) && self.hits.is_empty() && self.near.is_empty();
         self.place = if results { Place::Contents } else { place };
         self.scroll_to(Spot::Top(top));
         if let Some(page) = self.place.page() {
@@ -544,7 +571,7 @@ impl HelpView {
     }
 
     fn branches(&self) -> Vec<Branch> {
-        branches(self.tree.all_open.then_some(self.hits.as_slice()))
+        branches(self.tree.all_open.then_some(if self.hits.is_empty() { &self.near } else { &self.hits }))
     }
 
     fn render_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -567,10 +594,18 @@ impl HelpView {
             .w_full()
             .min_w_0()
             .on_key_down(cx.listener(Self::box_keys))
-            .child(render_fluent_text_box("help-search", &self.query, false, false, None, window, cx).w_full())
+            .child(
+                render_fluent_text_box("help-search", &self.query, false, false, None, window, cx).w_full().child(
+                    h_flex()
+                        .flex_none()
+                        .pr(px(7.0))
+                        .when(self.searching(cx), |d| d.pl(px(28.0)))
+                        .child(search_icon("help-search-icon", self.meaning.read(cx).ready(), FluentTheme::of(cx).text_secondary)),
+                ),
+            )
             .when(self.searching(cx), |d| {
                 d.child(
-                    div().absolute().right(px(2.0)).top(px(2.0)).child(
+                    div().absolute().right(px(30.0)).top(px(2.0)).child(
                         FluentButton::new("help-search-clear")
                             .subtle()
                             .accessible_name(tr("Clear"))
@@ -903,10 +938,13 @@ impl HelpView {
     }
 
     fn render_results(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let count = if self.hits.is_empty() {
-            tr("No page of the user guide has these words.").to_string()
+        let found = self.hits.len() + self.near.len();
+        let count = if found > 0 {
+            trn(found as i64, "1 result", "{0} results")
+        } else if self.meaning.read(cx).settled() {
+            tr("No results found").to_string()
         } else {
-            trn(self.hits.len().min(SEARCH_HITS) as i64, "1 result", "{0} results")
+            return Vec::new();
         };
         let mut out = vec![
             div()
@@ -917,7 +955,19 @@ impl HelpView {
                 .child(caption(count).text_color(t.text_secondary))
                 .into_any_element(),
         ];
-        for (i, hit) in self.hits.iter().take(SEARCH_HITS).enumerate() {
+        for (i, hit) in self.hits.iter().chain(&self.near).enumerate() {
+            if i == self.hits.len() {
+                out.push(
+                    div()
+                        .id("help-near")
+                        .role(gpui::Role::Heading)
+                        .aria_level(2)
+                        .aria_label(tr("What you might want"))
+                        .pt(px(if i > 0 { 12.0 } else { 0.0 }))
+                        .child(body_strong(tr("What you might want")).text_color(t.text_primary))
+                        .into_any_element(),
+                );
+            }
             if let Some(page) = wiki::page(hit.page) {
                 let section = hit.section;
                 out.push(
@@ -927,6 +977,17 @@ impl HelpView {
                         .into_any_element(),
                 );
             }
+        }
+        if found == 0 {
+            out.push(
+                feature_request_line(
+                    "help-feedback",
+                    self.feedback_focus.clone(),
+                    t.text_primary,
+                    cx.listener(|this, _, _, cx| this.open_link(links::ISSUES, cx)),
+                )
+                .into_any_element(),
+            );
         }
         out
     }
@@ -1120,7 +1181,7 @@ impl HelpView {
     }
 }
 
-struct FullName(SharedString);
+pub struct FullName(pub SharedString);
 
 impl Render for FullName {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

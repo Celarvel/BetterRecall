@@ -144,6 +144,7 @@ pub struct FluentSettingsCard {
     description: Option<SharedString>,
     action_glyph: Option<&'static str>,
     disabled_note: Option<SharedString>,
+    focus: Option<FocusHandle>,
     on_click: Option<ClickHandler>,
 }
 
@@ -156,6 +157,7 @@ impl FluentSettingsCard {
             description: None,
             action_glyph: Some(CHEVRON_RIGHT),
             disabled_note: None,
+            focus: None,
             on_click: None,
         }
     }
@@ -175,6 +177,11 @@ impl FluentSettingsCard {
         self
     }
 
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus = Some(handle);
+        self
+    }
+
     pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Rc::new(f));
         self
@@ -186,7 +193,7 @@ pub const SETTINGS_CARD_MIN_H: f32 = 68.0;
 impl RenderOnce for FluentSettingsCard {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = FluentTheme::of(cx);
-        let focus = keyed_focus_handle(window, cx, &self.id, "fluent-settings-card-focus");
+        let focus = self.focus.unwrap_or_else(|| keyed_focus_handle(window, cx, &self.id, "fluent-settings-card-focus"));
         let shadows = focus_visual_shadows(&t);
         let rest = t.fill(t.card_bg_default, t.text_primary);
         let hover = t.fill(t.control_fill_secondary, t.text_primary);
@@ -558,6 +565,8 @@ pub struct FluentHyperlinkButton {
     label: SharedString,
     disabled: bool,
     padding: (Pixels, Pixels, Pixels, Pixels),
+    name: Option<SharedString>,
+    focus: Option<FocusHandle>,
     on_click: Option<ClickHandler>,
 }
 
@@ -568,12 +577,24 @@ impl FluentHyperlinkButton {
             label: label.into(),
             disabled: false,
             padding: (px(6.0), px(12.0), px(7.0), px(12.0)),
+            name: None,
+            focus: None,
             on_click: None,
         }
     }
 
     pub fn padding(mut self, top: Pixels, right: Pixels, bottom: Pixels, left: Pixels) -> Self {
         self.padding = (top, right, bottom, left);
+        self
+    }
+
+    pub fn accessible_name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus = Some(handle);
         self
     }
 
@@ -586,7 +607,7 @@ impl FluentHyperlinkButton {
 impl RenderOnce for FluentHyperlinkButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = FluentTheme::of(cx);
-        let focus_handle = keyed_focus_handle(window, cx, &self.id, "fluent-link-focus");
+        let focus_handle = self.focus.unwrap_or_else(|| keyed_focus_handle(window, cx, &self.id, "fluent-link-focus"));
 
         let (pt, pr, pb, pl) = self.padding;
         let shadows = focus_visual_shadows(&t);
@@ -596,7 +617,7 @@ impl RenderOnce for FluentHyperlinkButton {
         let mut base = div()
             .id(self.id)
             .role(Role::Link)
-            .aria_label(self.label.clone())
+            .aria_label(self.name.unwrap_or_else(|| self.label.clone()))
             .flex()
             .items_center()
             .justify_center()

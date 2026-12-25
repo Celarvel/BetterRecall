@@ -21,7 +21,7 @@ pub fn search(query: &str, max: usize) -> Vec<WikiHit> {
         return Vec::new();
     }
     let br_wiki::WikiSearch { mut hits, all_words } = br_wiki::find(query);
-    for hit in settings_schema::search_settings(&query.trim().to_lowercase(), settings_schema::SEARCH_MAX) {
+    for hit in settings_schema::search_settings(&query.trim().to_lowercase(), usize::MAX) {
         let found = match hit.route {
             SettingsRoute::Setting { key, .. } => br_wiki::page_of_key(key),
             SettingsRoute::Sub(sub) => page_of_settings(sub),
@@ -40,6 +40,13 @@ pub fn search(query: &str, max: usize) -> Vec<WikiHit> {
     hits.sort_by_key(|h| std::cmp::Reverse(h.score));
     hits.truncate(max);
     hits
+}
+
+pub fn place_hit(page: &'static str, section: usize) -> Option<WikiHit> {
+    let p = br_wiki::page(page)?;
+    let s = p.sections.get(section)?;
+    let text: String = if s.heading.is_empty() || s.body.is_empty() { p.summary.to_string() } else { br_wiki::start_of(&s.body) };
+    Some(WikiHit { page, section, title: p.hit_title(section), text, score: 0 })
 }
 
 type OpenPage = Rc<dyn Fn(&str, &mut Window, &mut App)>;
