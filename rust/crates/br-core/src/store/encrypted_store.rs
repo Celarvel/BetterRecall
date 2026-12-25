@@ -64,7 +64,7 @@ pub struct SetAsideRow {
 
 pub(crate) const NO_TEXT: &str = "(kind = 0 AND coalesce(text, '') = '')";
 
-type JobRow = (i64, String, i32, Option<String>, Option<String>, bool, bool, bool, bool);
+type JobRow = (i64, String, i32, Option<String>, Option<String>, bool, bool, bool);
 
 pub const NEAR_DUP_MAX_CHANGE: f64 = 25.0;
 
@@ -72,13 +72,11 @@ pub fn is_near_duplicate(kind: i32, change_pct: Option<f64>, is_switch: Option<i
     kind == KIND_SCREEN && is_switch != Some(1) && change_pct.is_some_and(|p| p < NEAR_DUP_MAX_CHANGE)
 }
 
-const TAKE_PENDING_SQL: &str = "SELECT j.rid, c.id, c.kind, c.text, c.kf_month, c.has_keyframe, 1, c.change_pct, c.is_switch, 0
+const TAKE_PENDING_SQL: &str = "SELECT j.rid, c.id, c.kind, c.text, c.kf_month, c.has_keyframe, 1, c.change_pct, c.is_switch
      FROM captures c CROSS JOIN jobs j ON j.rid = c.rid
      WHERE c.state = 0 ORDER BY c.ts DESC LIMIT $n";
 
-const TAKE_BACKLOG_SQL: &str = "SELECT j.rid, c.id, c.kind, c.text, c.kf_month, c.has_keyframe, 0, c.change_pct, c.is_switch,
-            c.state = 1 AND c.rid <= coalesce((SELECT CAST(v AS INTEGER) FROM meta WHERE k = 'kept_upto'), 0)
-                AND c.ts <= coalesce((SELECT CAST(v AS INTEGER) FROM meta WHERE k = 'kept_newest'), 0)
+const TAKE_BACKLOG_SQL: &str = "SELECT j.rid, c.id, c.kind, c.text, c.kf_month, c.has_keyframe, 0, c.change_pct, c.is_switch
      FROM jobs j CROSS JOIN captures c ON c.rid = j.rid
      WHERE c.state <> 0 ORDER BY j.rid DESC LIMIT $n";
 
@@ -1734,7 +1732,7 @@ impl EncryptedStore {
             Self::read_job_rows(st.w()?, TAKE_BACKLOG_SQL, limit, skip, &mut rows)?;
         }
 
-        for (rid, id, kind, text, month, has_kf, fresh, near_dup, kept) in rows {
+        for (rid, id, kind, text, month, has_kf, fresh, near_dup) in rows {
             if jobs.len() >= max {
                 break;
             }
@@ -1750,7 +1748,6 @@ impl EncryptedStore {
                     text: Some(text.unwrap_or_default()),
                     fresh,
                     near_dup: false,
-                    kept,
                 });
                 st.inflight.insert(rid, lease_now);
                 continue;
@@ -1812,7 +1809,6 @@ impl EncryptedStore {
                 text,
                 fresh,
                 near_dup,
-                kept,
             });
             st.inflight.insert(rid, lease_now);
         }
@@ -1883,7 +1879,6 @@ impl EncryptedStore {
                 stmt.get_i32(5)? == 1,
                 stmt.get_i32(6)? == 1,
                 is_near_duplicate(stmt.get_i32(2)?, stmt.get_opt_f64(7)?, stmt.get_opt_i32(8)?),
-                stmt.get_i32(9)? == 1,
             ));
         }
         Ok(())

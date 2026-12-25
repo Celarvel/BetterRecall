@@ -289,7 +289,6 @@ fn build_inner(
         return Err(BackupError::Internal(format!("restored settings: {why}")));
     }
     store.forget_outside_state()?;
-    store.keep_visible_screens()?;
     let rules = switch_rules_off(&new, req.rules_off, &keys, &store)?;
     SettingsGuard::write(&new, &keys, Some(&store), &settings.current()).map_err(BackupError::Internal)?;
     if let Err(e) = store.append_audit(&AuditEntry {

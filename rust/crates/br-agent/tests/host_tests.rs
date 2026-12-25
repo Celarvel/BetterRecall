@@ -1824,9 +1824,13 @@ fn expired_timed_pause_raises_changed_from_has_and_continuous_s2_14() {
     }
 }
 
+// LOCK: the messages of a process go to its newest agent window only, so two tests with a window at the same time hang.
+static ONE_WINDOW: Mutex<()> = Mutex::new(());
+
 #[test]
 fn message_window_disposes_on_creator_thread_when_run_exits_s2_15() {
     let _why = br_testwhy::why!("S2-15 (13f64ff): MessageWindow was destroyed off its creator thread; run() exit must destroy the HWND on its creator thread");
+    let _one = ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     use std::ffi::c_void;
     use br_agent::host::MessageWindow;
     use windows::Win32::Foundation::HWND;
@@ -2596,6 +2600,7 @@ fn an_unknown_lock_state_or_a_late_burst_of_checks_is_no_unlock() {
 #[test]
 fn panic_and_pause_count_until_the_agent_is_gone() {
     let _why = br_testwhy::why!("PRIVACY: gate B of 0.8.0: the window ended before the rest of the agent, so a panic key 0.6 s after Restore was lost and the next start was neither locked nor paused; the loop now runs until the end");
+    let _one = ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     use br_agent::host::MessageWindow;
     for (name, locked, reason) in [("panic", true, "panic"), ("lock", true, ""), ("pause", false, "user")] {
         let dir = TempDir::new("last-keys");
@@ -2675,6 +2680,7 @@ fn a_panic_key_taken_over_from_the_start_never_arms_the_delete() {
 #[test]
 fn a_panic_delete_while_quitting_is_owed_until_it_is_through() {
     let _why = br_testwhy::why!("PRIVACY: L2, review of 430ce92f and 40fd29a2: a panic delete that took longer than the last 5 s of a quit was cut off and forgotten; it is written to holds.json before it starts, and doing it again deletes nothing else");
+    let _one = ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     let dir = TempDir::new("owed_quit");
     fs::write(
         DataPaths::settings_file(dir.path()),

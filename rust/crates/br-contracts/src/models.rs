@@ -177,8 +177,6 @@ pub struct PendingJob {
     pub fresh: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub near_dup: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub kept: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

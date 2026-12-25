@@ -1678,16 +1678,13 @@ fn make_a_backup_for_another_pc() {
 
 #[test]
 fn a_restored_screen_is_not_judged_again_by_the_filter_of_this_pc() {
-    let _why = br_testwhy::why!("PRIVACY: gate B of 0.8.0: restored screens got a new vector and the filter of this PC deleted some of them without a word; the restore marks what was visible, and what was not checked yet stays unmarked");
+    let _why = br_testwhy::why!("PRIVACY: gate B of 0.8.0: restored screens got a new vector and the filter of this PC deleted some of them without a word; what was visible comes back as visible, which the filter never checks (D-48), and what was not checked yet still waits for its check");
     let a = history(1, "alpha.exe", 4);
     let mut c = screen(Utc::now(), "alpha.exe", "waiting", true);
     let waiting = a.store.add_screen_capture(&c).unwrap();
     c.title = "aside".into();
     let aside = a.store.add_screen_capture(&c).unwrap();
     a.store.set_aside_unchecked(&aside, "test").unwrap();
-    for k in ["kept_upto", "kept_newest"] {
-        a.store.set_meta(k, Some("9999999999999")).unwrap();
-    }
     let folder = Folder::new("kept");
     let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap().path;
 
@@ -1702,24 +1699,21 @@ fn a_restored_screen_is_not_judged_again_by_the_filter_of_this_pc() {
     stage(home, &made, PASSWORD, 2).unwrap();
     b.store.close();
     restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
-    let kept = |s: &EncryptedStore| -> Vec<(String, bool)> {
+    let jobs = |s: &EncryptedStore| -> Vec<(String, bool)> {
         s.set_embedding_lease_timeout(std::time::Duration::ZERO);
-        s.take_pending_embeddings(50).unwrap().into_iter().map(|j| (j.id, j.kept)).collect()
+        s.take_pending_embeddings(50).unwrap().into_iter().map(|j| (j.id, j.fresh)).collect()
     };
     let check = |s: &EncryptedStore| {
-        let new = s.add_screen_capture(&screen(Utc::now(), "own.exe", "new", true)).unwrap();
-        s.requeue_set_aside(None, 10).unwrap();
         s.queue_vectorless_screens().unwrap();
-        let jobs = kept(s);
-        assert_eq!(jobs.iter().filter(|j| j.1).count(), 4, "{jobs:?}");
-        for id in [&waiting, &aside, &new] {
-            assert!(jobs.iter().any(|j| &j.0 == id && !j.1), "{id} must still be checked: {jobs:?}");
+        let jobs = jobs(s);
+        assert_eq!(jobs.iter().filter(|j| !j.1).count(), 4, "visible in the backup, not checked again: {jobs:?}");
+        for id in [&waiting, &aside] {
+            assert!(jobs.iter().any(|j| &j.0 == id && j.1), "{id} must still be checked: {jobs:?}");
         }
-        s.settle_without_vector(&new).unwrap();
-        s.queue_vectorless_screens().unwrap();
-        assert!(kept(s).iter().any(|j| j.0 == new && !j.1), "a screen of this PC is not covered by the mark");
     };
     let s = open(home, 2);
+    assert_eq!(s.stats().unwrap().rows, 4, "waiting and unchecked screens stay hidden");
+    s.requeue_set_aside(None, 10).unwrap();
     check(&s);
     for (model, revision) in [("one", "r1"), ("other", "r2")] {
         s.ensure_embedding_space(&br_contracts::EmbeddingInfo {
@@ -1733,18 +1727,13 @@ fn a_restored_screen_is_not_judged_again_by_the_filter_of_this_pc() {
     }
     s.close();
     let s = open(home, 2);
-    assert_eq!(kept(&s).iter().filter(|j| j.1).count(), 4, "the mark stays with a change of the model and a restart");
-    s.purge(&PurgeScope::range(Utc::now() - Duration::days(1), Utc::now() + Duration::days(1))).unwrap();
-    let again = s.add_screen_capture(&screen(Utc::now(), "own.exe", "row number used again", true)).unwrap();
-    s.settle_without_vector(&again).unwrap();
-    s.queue_vectorless_screens().unwrap();
-    assert!(kept(&s).iter().any(|j| j.0 == again && !j.1), "a new screen with the row number of a restored one is not covered");
+    check(&s);
     s.close();
     drop(s);
     ask_undo(home).unwrap();
     restore::apply_at_start(home, Some(&on_pc(2))).unwrap();
     let s = open(home, 2);
-    assert_eq!((s.stats().unwrap().rows, s.get_meta("kept_upto").unwrap()), (2, None), "the earlier history comes back as it was");
+    assert_eq!(s.stats().unwrap().rows, 2, "the earlier history comes back as it was");
 }
 
 #[test]
