@@ -178,6 +178,7 @@ impl EncryptedStore {
     }
 
     fn set_month_aside_as(&self, st: &mut WriteState, month: &str, mark: &str) -> Result<(), StoreError> {
+        self.end_snapshot();
         st.kf.remove(month);
         if st.rebuild.as_ref().is_some_and(|r| r.month == month) {
             Self::abort_rebuild_locked(st, Some("the month file is damaged"));

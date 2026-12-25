@@ -249,6 +249,7 @@ impl EncryptedStore {
         if max_rows == 0 {
             return Ok(0);
         }
+        self.end_snapshot();
         let (res, notice) = {
             let mut st = self.wl.lock();
             st.check_open()?;

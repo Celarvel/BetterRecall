@@ -442,6 +442,7 @@ struct LeavePassphrase {
 
 pub struct CommandProcessor {
     d: CommandDeps,
+    backup: std::sync::OnceLock<Arc<crate::backup::service::BackupService>>,
     mcp_gate: Arc<McpGate>,
     mcp_rules_read: Mutex<HashMap<(String, String), String>>,
     mcp_redaction: Mutex<Option<RedactionOptions>>,
@@ -651,7 +652,8 @@ impl CommandProcessor {
     ];
     pub const USAGE_PRESENCE: &'static str = "Usage: presence foreground|background|activity";
     pub const USAGE_HELLO_OWNER: &'static str = "Usage: hello-owner <window handle>";
-    const UI_ONLY_VERBS: [&'static str; 36] = [
+    const UI_ONLY_VERBS: [&'static str; 37] = [
+        "backup",
         "program-ask",
         "read-access",
         "bypass",
@@ -881,6 +883,7 @@ impl CommandProcessor {
         let local_api = Arc::new(LocalApiShared::new(deps.home.as_deref()));
         Self {
             d: deps,
+            backup: std::sync::OnceLock::new(),
             mcp_gate,
             mcp_rules_read: Mutex::new(HashMap::new()),
             mcp_redaction: Mutex::new(None),
@@ -1275,7 +1278,7 @@ impl CommandProcessor {
         if parts.first().is_some_and(|v| v.eq_ignore_ascii_case("confirm-presence")) {
             return true;
         }
-        if parts.len() >= 2 && parts[0].eq_ignore_ascii_case("export") {
+        if parts.len() >= 2 && (parts[0].eq_ignore_ascii_case("export") || parts[0].eq_ignore_ascii_case("backup")) {
             return true;
         }
         if parts.len() >= 3
@@ -1697,6 +1700,7 @@ impl CommandProcessor {
             "mcp-approvals" => self.mcp_approvals_verb(s, raw_rest(line)),
             "program-ask" => self.program_ask_verb(s, raw_rest(line)),
             "read-access" => self.read_access_verb(s, raw_rest(line)),
+            "backup" => self.backup_verb(s, raw_rest(line), ct),
             "bypass" => self.bypass_verb(s, raw_rest(line)),
             "gate" => self.gate_verb(s, rest, raw_rest(line), ct),
             _ => Reply::err(&format!("Unknown command '{verb_raw}'.")),
@@ -6569,6 +6573,7 @@ fn only_unlock_method(root: &Value) -> bool {
 
 pub(crate) mod mcp;
 mod reads;
+mod backup;
 pub use mcp::gate_diff;
 
 fn split_verb(line: &str) -> (&str, &str) {

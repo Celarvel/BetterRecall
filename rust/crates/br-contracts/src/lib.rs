@@ -5,6 +5,7 @@
 //! install/data layout, and Whisper language table shared across BetterRecall crates.
 
 pub mod atomic_file;
+pub mod backup;
 pub mod bypass;
 pub mod cpu_threads;
 pub mod developer;

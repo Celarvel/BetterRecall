@@ -8,6 +8,7 @@
 
 pub mod ai;
 pub mod atomic_file;
+pub mod backup;
 pub mod bypass;
 pub mod bypass_ends;
 pub mod program_bypass;

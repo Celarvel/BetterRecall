@@ -14,6 +14,7 @@ use br_contracts::{BenchReport, CoreHostOptions, DataPaths, PurgeNotice, PurgeSc
 use chrono::{DateTime, Utc};
 
 use crate::ai::{ApiKeyStore, CloudDescriber, DescribeRedactor, PassThroughRedactor};
+use crate::backup::service::BackupService;
 use crate::cancel::{CancelToken, ListenerGuard};
 use crate::crypto::{BlobCipher, KeyVault, UnlockPassword};
 use crate::gate_guard::GateGuard;
@@ -44,6 +45,7 @@ pub struct CoreHost {
     settings: Arc<SettingsStore>,
     vault: Arc<KeyVault>,
     blobs: Arc<BlobCipher>,
+    backup: Arc<BackupService>,
     store_gate: Mutex<()>,
     store_slot: Mutex<StoreSlot>,
     purging_all: AtomicBool,
@@ -148,6 +150,11 @@ impl CoreHost {
 
         Arc::new_cyclic(|weak| Self {
             _baseline_guard: Self::track_baseline(&settings, weak.clone()),
+            backup: {
+                let host: Weak<Self> = weak.clone();
+                let store = Arc::new(move || host.upgrade().and_then(|h| h.store()));
+                BackupService::new(&opts.home, vault.clone(), settings.clone(), store)
+            },
             options: opts,
             settings,
             vault,
@@ -214,6 +221,10 @@ impl CoreHost {
 
     pub fn keys(&self) -> &Arc<KeyVault> {
         &self.vault
+    }
+
+    pub fn backup(&self) -> &Arc<BackupService> {
+        &self.backup
     }
 
     pub fn blobs(&self) -> &Arc<BlobCipher> {
@@ -467,6 +478,7 @@ impl CoreHost {
             chat_http: None,
             chat_providers: None,
         }));
+        processor.set_backup(self.backup.clone());
         processor.attach();
         *self.processor.lock().unwrap_or_else(|e| e.into_inner()) = Some(processor.clone());
 
@@ -535,6 +547,8 @@ impl CoreHost {
             Log::warn_err("bypass: end not saved, tried again", &e);
         }
 
+        // PRIVACY: a backup or restore that runs on would write the deleted history again.
+        self.backup.stop(Duration::from_secs(10));
         let _gate = self.store_gate.lock().unwrap_or_else(|e| e.into_inner());
         self.purging_all.store(true, Ordering::Release);
         struct PurgingAll<'a>(&'a AtomicBool);
@@ -692,6 +706,7 @@ impl CoreHost {
 
     pub fn shutdown(&self) {
         self.shutdown_cts.cancel();
+        self.backup.stop(Duration::from_secs(3));
         self.stop_pipes();
         let mut slot = self.store_slot.lock().unwrap_or_else(|e| e.into_inner());
         slot.store = None;

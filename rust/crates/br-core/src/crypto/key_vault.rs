@@ -782,7 +782,7 @@ impl KeyVault {
 
     fn delete_unused_tpm_key(&self) {
         let needed = |p: &PathBuf| fs::read(p).map_or(true, |b| b.starts_with(&Self::MAGIC) && b.get(4) == Some(&1));
-        if self.kept_key_files().iter().any(needed) {
+        if self.kept_key_files().iter().any(needed) || crate::backup::restore::earlier_kept(&self.home) {
             Log::info("TPM key kept: a kept key file needs it");
             return;
         }
@@ -1403,6 +1403,37 @@ impl KeyVault {
             ));
         };
         k.derive(label, 32)
+    }
+
+    // PRIVACY: only for the first, encrypted block of a backup: a TPM key cannot be read out, so a restore on another PC needs the data key itself.
+    pub(crate) fn key_for_backup(&self) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+        let st = self.gate.lock().expect("vault gate");
+        let Some(ref k) = st.key else {
+            return Err(CryptoError::InvalidState("Data key not loaded.".to_string()));
+        };
+        k.use_key(|k| Zeroizing::new(k.to_vec()))
+    }
+
+    // PRIVACY: a restored key gets a new wrap for this PC (TPM, else the Windows account) before it is written anywhere.
+    pub(crate) fn adopt_restored_key(&self, key: &[u8]) -> Result<(), CryptoError> {
+        let mut st = self.gate.lock().expect("vault gate");
+        if st.key.is_some() || st.file_mode.is_some() {
+            return Err(CryptoError::InvalidState("This folder has a data key already.".to_string()));
+        }
+        let key = SecureKey::new(key, (self.settings)().security.memory_isolation)?;
+        let mut mode = self.resolve_new_mode("auto", true);
+        if mode == Self::MODE_TPM
+            && let Err(e) = self.write_wrapped(&key, mode, None)
+        {
+            Log::warn_err("restore: TPM wrap failed, the Windows account protects the key", &e.to_string());
+            mode = Self::MODE_DPAPI;
+        }
+        if mode == Self::MODE_DPAPI {
+            self.write_wrapped(&key, mode, None)?;
+        }
+        self.set_loaded_locked(&mut st, key, mode);
+        Log::info(&format!("restored data key wrapped for this PC, protection {mode}"));
+        Ok(())
     }
 
     pub fn payload_valid(file: &[u8], mode: &str) -> bool {

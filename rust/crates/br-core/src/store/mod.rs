@@ -11,6 +11,7 @@ pub mod ids;
 pub mod pause_spans;
 pub(crate) mod set_aside;
 mod side_index;
+pub mod snapshot;
 pub mod storage;
 pub mod vector_index;
 
@@ -68,6 +69,8 @@ pub enum StoreError {
     ExportPurged,
     #[error("Store is locked.")]
     ExportLocked,
+    #[error("The store is busy; the backup is tried again later.")]
+    BackupBusy,
     #[error("Export folder not found.")]
     DirectoryNotFound,
     #[error("ZIP error: {0}")]
