@@ -126,6 +126,8 @@ The script refuses a missing class or reason, a new major or minor number, a ver
 
 4. Attach `emergency.json`, `emergency.pq.sig.json` and `emergency.sig.json` to the GitHub release together with the other files, before you publish it.
 
+An emergency mark can't be taken back quickly. A copy that has read it keeps it until BetterRecall restarts, also if you delete `emergency.json` or the signatures from the release, and most copies install at once anyway. Deleting the files only helps PCs that have not checked yet. If a marked release is bad, publish a newer one with the repair, marked again if it has to arrive at once.
+
 Later releases with the same major and minor number carry the mark on by themselves: `emergencySince` keeps the version of the last emergency patch, so a PC that missed 0.8.1 still updates at once to 0.8.2, and a PC that has 0.8.1 updates to 0.8.2 as usual. The build adds these files without the option; attach them. A new minor version starts without a mark.
 
 Before a mark is carried on, the scripts download it with its `update.json` and check both signatures against the pinned trust files (`ci\trust-pins.json`). A published mark that is not signed with the release key, or belongs to another `update.json`, stops the release: somebody changed that GitHub release, so look at it first. `ci_sign.py` also shows the class and the reason and asks you to type the version since which the mark counts. Without a terminal it stops. The scripts read the list of releases from GitHub; set `GH_TOKEN` if GitHub says that the limit for requests is used up.
