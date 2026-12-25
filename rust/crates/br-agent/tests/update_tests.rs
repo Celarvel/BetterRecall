@@ -4266,3 +4266,35 @@ fn u4_only_the_user_can_install_while_the_start_cannot_be_saved() {
     assert_eq!(u.launched(), 1);
     host.shutdown();
 }
+
+#[test]
+fn u4_a_late_report_of_a_counted_start_is_no_second_failure() {
+    let _why = br_testwhy::why!("U4 re-check 4: a Setup report that came after its start was counted as ended without a result counted as a second failure; it only brings its better error text, and the next start counts again");
+    for restart in [false, true] {
+        let u = U4::new("u4-late-report");
+        u.serve_urgent("0.8.1", "0.8.1");
+        let host = u.host("0.8.0");
+        assert_eq!(u.step(&host, 0, true, true), AutoStepOutcome::Applied);
+        host.shutdown();
+        let mut host = u.host("0.8.0");
+        assert_eq!(u.step(&host, 1, true, true), AutoStepOutcome::Deferred);
+        let report = |utc: &str| {
+            let json = serde_json::json!({"version": "0.8.1", "exitCode": 5, "utc": utc});
+            fs::write(DataPaths::updates_dir(&u.dir.path().join("home")).join("last-install.json"), json.to_string()).unwrap();
+        };
+        report("2026-12-25T12:01:30Z");
+        if restart {
+            host.shutdown();
+            host = u.host("0.8.0");
+        }
+        assert_eq!(u.step(&host, 2, true, true), AutoStepOutcome::Deferred);
+        assert_eq!(update_state_of(&u.dir)["failedCount"], 1, "restart {restart}");
+        assert!(host.updater().status(true).error.unwrap().contains("setup exit code 5"), "restart {restart}");
+        assert_eq!(u.step(&host, 62, true, true), AutoStepOutcome::Applied);
+        host.shutdown();
+        report("2026-12-25T13:03:00Z");
+        let host = u.host("0.8.0");
+        assert_eq!(update_state_of(&u.dir)["failedCount"], 2, "restart {restart}");
+        host.shutdown();
+    }
+}

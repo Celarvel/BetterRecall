@@ -204,6 +204,8 @@ struct PersistedState {
     urgent_failed_told_version: Option<String>,
     #[serde(default)]
     install_started: Option<InstallStarted>,
+    #[serde(default)]
+    counted_without_report: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -302,8 +304,10 @@ fn take_install_report(persisted: &mut PersistedState, home: &Path, running_vers
         None
     };
     if error.is_some() {
-        let at = DateTime::parse_from_rfc3339(&report.utc).map_or_else(|_| Utc::now(), |t| t.with_timezone(&Utc));
-        persisted.record_failure(version, at);
+        if persisted.counted_without_report.take_if(|v| v == version).is_none() {
+            let at = DateTime::parse_from_rfc3339(&report.utc).map_or_else(|_| Utc::now(), |t| t.with_timezone(&Utc));
+            persisted.record_failure(version, at);
+        }
         if persisted.is_started(version) {
             persisted.install_started = None;
         }
@@ -617,6 +621,7 @@ impl UpdateManager {
                     started.at.to_rfc3339()
                 ));
                 rt.persisted.record_failure(&started.version, now);
+                rt.persisted.counted_without_report = Some(started.version.clone());
                 "Setup ended before the update was installed.".to_string()
             })
         });
@@ -629,6 +634,18 @@ impl UpdateManager {
             rt.settle(if has_files { "ready" } else { "idle" }, None);
         }
         let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
+    }
+
+    fn take_late_report(&self) {
+        let running = self.effective_config().current_version;
+        let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        if rt.is_watched || rt.persisted.counted_without_report.is_none() {
+            return;
+        }
+        if let Some(e) = take_install_report(&mut rt.persisted, &self.home, &running) {
+            rt.settle("error", Some(e));
+            rt.install_error = true;
+        }
     }
 
     pub fn urgent_failure_to_tell(&self) -> Option<UrgentInstall> {
@@ -1702,6 +1719,7 @@ impl UpdateManager {
             let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
             rt.denied_in_a_row = 0;
             rt.persisted.install_started = Some(InstallStarted { version: downloaded_ver.clone(), at: now });
+            rt.persisted.counted_without_report = None;
             let saved = save_state(&updates_state_path(&self.home), &rt.persisted);
             if let Err(e) = &saved
                 && by_user
@@ -1837,6 +1855,7 @@ impl UpdateManager {
         }
 
         self.settle_install(now);
+        self.take_late_report();
         {
             let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
             if rt.state == "applying" {
@@ -2604,8 +2623,11 @@ fn watch_installer(process: &ProcessHandle, runtime: &Mutex<RuntimeState>, home:
         AgentLog::warn(&format!("the result of the installer for {version} is not known yet"));
         return;
     };
-    if let Some(report) = read_install_report(home).filter(|r| r.version == version) {
+    let is_new = |r: &LastInstallReport| rt.persisted.last_install_handled_utc.as_deref() != Some(&r.utc);
+    if let Some(report) = read_install_report(home).filter(|r| r.version == version && is_new(r)) {
         rt.persisted.last_install_handled_utc = Some(report.utc);
+    } else {
+        rt.persisted.counted_without_report = Some(version.to_string());
     }
     let error = if exit_code == 0 {
         AgentLog::warn(&format!("installer exited with code 0 for {version}, but version {running} is still running"));
