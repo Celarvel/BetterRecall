@@ -507,24 +507,41 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("ipc.readClients", "Programs that may read your history"),
 ];
 
-fn search_score(query: &str, labels: &[&str], extra: &[&str]) -> u8 {
-    let mut best = 0;
-    for l in labels {
+const EXACT: u8 = 6;
+const NAME_STARTS: u8 = 5;
+const IN_NAME: u8 = 4;
+const PAGE_ABOUT_IT: u8 = 3;
+const DESCRIBED: u8 = 1;
+
+fn has_word(text: &str, query: &str) -> bool {
+    let no_spaces = query.starts_with(|c: char| c >= '\u{2E80}');
+    text.match_indices(query).any(|(at, _)| no_spaces || !text[..at].ends_with(char::is_alphanumeric))
+}
+
+fn search_score(query: &str, page: bool, labels: &[&str], extra: &[&str]) -> u8 {
+    let name = |l: &&str| {
         let l = l.to_lowercase();
-        if l.starts_with(query) {
-            return 3;
+        if l == query {
+            EXACT
+        } else if l.starts_with(query) {
+            NAME_STARTS
+        } else if has_word(&l, query) {
+            IN_NAME
+        } else {
+            0
         }
-        if l
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|w| !w.is_empty() && w.starts_with(query))
-        {
-            best = best.max(2);
+    };
+    let described = |e: &&str| {
+        let e = e.to_lowercase();
+        if page && has_word(&e, query) {
+            PAGE_ABOUT_IT
+        } else if e.contains(query) {
+            DESCRIBED
+        } else {
+            0
         }
-    }
-    if best == 0 && extra.iter().any(|e| e.to_lowercase().contains(query)) {
-        best = 1;
-    }
-    best
+    };
+    labels.iter().map(name).max().filter(|s| *s > 0).or_else(|| extra.iter().map(described).max()).unwrap_or(0)
 }
 
 pub fn search_settings(query: &str, max: usize) -> Vec<SearchHit> {
@@ -631,7 +648,8 @@ fn search_settings_in(
     let mut hits: Vec<SearchHit> = search_targets()
         .into_iter()
         .filter_map(|t| {
-            let score = search_score(&q, &[tr(t.label), t.label], &[tr(t.description), t.description, t.words]);
+            let page = matches!(t.route, SettingsRoute::Sub(_));
+            let score = search_score(&q, page, &[tr(t.label), t.label], &[tr(t.description), t.description, t.words]);
             (score > 0).then(|| SearchHit {
                 route: t.route,
                 label: tr(t.label).to_string(),
@@ -640,7 +658,7 @@ fn search_settings_in(
             })
         })
         .collect();
-    hits.sort_by_key(|h| std::cmp::Reverse(h.score));
+    hits.sort_by_key(|h| (std::cmp::Reverse(h.score), matches!(h.route, SettingsRoute::Setting { .. })));
     lead_to_feedback(&q, &mut hits);
     hits.truncate(max);
     hits
@@ -657,7 +675,7 @@ fn lead_to_feedback(query: &str, hits: &mut Vec<SearchHit>) {
         return;
     };
     hits.retain(|h| h.route != page.route);
-    let named = |h: &SearchHit| h.score >= 2 && matches!(h.route, SettingsRoute::Setting { .. });
+    let named = |h: &SearchHit| h.score >= IN_NAME && matches!(h.route, SettingsRoute::Setting { .. });
     hits.sort_by_key(|h| !named(h));
     hits.insert(hits.iter().filter(|h| named(h)).count(), page);
 }
@@ -3578,6 +3596,23 @@ mod tests {
         assert_eq!(2, resolve_route(Some("bench")).crumbs().len());
         assert_eq!("inferencePerformance", resolve_route(Some("bench")).category().id);
         assert_eq!("userGuide", resolve_route(Some("log.level")).category().id);
+    }
+
+    #[test]
+    fn word_hits_come_in_a_useful_order_d77() {
+        let _why = br_testwhy::why!("D-77: \"disk\" listed Preview cache first and Storage and retention last; the order is exact name, start of the name, in the name, page about it, description");
+        let first = |q: &str| search_settings_in(q, 1, &|en| en).remove(0);
+        assert_eq!(SettingsRoute::Sub("storage"), first("disk").route);
+        assert_eq!(SettingsRoute::Sub("storage"), first("space").route);
+        assert_eq!(SettingsRoute::Sub("privacy"), first("privacy").route);
+        assert_eq!("Model", first("model").label);
+        assert_eq!("Pause indexing on battery", first("battery").label);
+        for q in ["disk", "battery", "password", "model", "search"] {
+            let hits = search_settings_in(q, usize::MAX, &|en| en);
+            assert!(hits.is_sorted_by_key(|h| std::cmp::Reverse(h.score)), "{q}");
+        }
+        assert_eq!(IN_NAME, search_score("m\u{1EAD}t kh\u{1EA9}u", false, &["\u{1EA8}n m\u{1EAD}t kh\u{1EA9}u"], &[]), "several words inside a name");
+        assert_eq!(IN_NAME, search_score("\u{5BB9}\u{91CF}", false, &["\u{7A7A}\u{304D}\u{5BB9}\u{91CF}"], &[]), "a script without spaces");
     }
 
     #[test]
