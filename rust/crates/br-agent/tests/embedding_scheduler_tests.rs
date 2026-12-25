@@ -361,7 +361,7 @@ fn rejected_jobs_settle_and_missing_models_wait_with_the_image_intact() {
     );
 
     assert_eq!(Duration::from_secs(600), sched.step(&CancelToken::none()));
-    assert_eq!("model-missing", sched.last_decision());
+    assert_eq!(br_contracts::FILTER_MODEL_MISSING, sched.last_decision());
     assert_eq!(1, sched.queued());
     assert!(store.inner.lock().unwrap().failed.is_empty());
 
