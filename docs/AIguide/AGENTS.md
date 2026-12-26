@@ -37,7 +37,7 @@ Code beats docs. Doc wrong: fix doc same pass.
 | `tests/fixtures/` | Golden files |
 | `docs/recall-gate/` | Built into program |
 
-`v080` only: crate `br-wiki`, `Scripts/wiki.py`, `docs/wiki`.
+`v080` only: crate `br-wiki`, `Scripts/wiki.py`, `docs/userguide/ai`.
 
 ## Build + test
 

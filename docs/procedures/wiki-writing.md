@@ -2,13 +2,13 @@
 
 How a page of the user guide is written, turned into command line text and shortened for AI apps.
 
-**Where the pages are.** On `main` the Markdown pages are in [docs/userguide](../userguide/), for reading on GitHub. On the branch `v080` (0.8.0, not released) they are in `docs/wiki`, and only there are they part of the program: `Scripts/wiki.py`, `Scripts/meaning.py`, the crate `br-wiki`, the AI texts in `docs/wiki/ai` and the command `betterrecall wiki` do not exist on `main`. Until `v080` has moved its pages to `docs/userguide` too, edit a page on `v080` in `docs/wiki` and copy the Markdown to `docs/userguide` on `main`. The paths and commands below are those of `v080`.
+**Where the pages are.** The Markdown pages are in [docs/userguide](../userguide/). From 0.8.0 on they are also part of the program; the scripts and the short versions named below exist from 0.8.0 on:
 
 The same page is shown in three places:
 
 - in the window (Settings > User guide), as Markdown
 - on the command line (`betterrecall wiki <page>`), as plain ASCII, made from the Markdown by fixed rules
-- by the MCP server, as a short text for AI clients, written by hand in `docs/wiki/ai/<page>.md`
+- by the MCP server, as a short text for AI clients, written by hand in `docs/userguide/ai/<page>.md`
 
 The order is always the same: Markdown first, then the command line, then the AI text. The AI text is written from the original Markdown, never from the ASCII. When a page changes, do steps 2 and 3 again.
 
@@ -43,7 +43,7 @@ related: search, privacy
 | `settings` | if there is one | Settings pages that this page explains. |
 | `keys` | if there is one | Settings that this page explains. Each key is in one page only. |
 | `related` | if there is one | Pages for "See also". Every page that the text links to must be here. |
-| `source` | no | Text comes from this file instead, such as `../recall-gate/code.md`. |
+| `source` | no | Text comes from this file instead, such as `../system/recall-gate/code.md`. |
 | `draft` | no | `true` keeps the page out of the app. |
 
 `asks` helps the search by meaning find the page. The app, the command line, the AI text and the search results never show these questions. They can be read in the source file.
@@ -158,7 +158,7 @@ A new rule needs a new row in the table above and in the test `each_element_has_
 
 ## Step 3: the AI text
 
-`docs/wiki/ai/<page>.md`, for the MCP tool `wiki`. Open the Markdown page from step 1, not the text from step 2, and write a short version by hand. An AI client pays for every word, so only facts stay.
+`docs/userguide/ai/<page>.md`, for the MCP tool `wiki`. Open the Markdown page from step 1, not the text from step 2, and write a short version by hand. An AI client pays for every word, so only facts stay.
 
 ```
 ---
@@ -171,7 +171,7 @@ full: 0123456789ab
 |---|---|
 | `about` | A few words for the list of pages, 60 characters at most. |
 | `full` | Hash of the full page (title, summary, keys and text) when this text was written. `stamp` fills it in; write `-` in a new file. |
-| `source` | Only when the text comes from another file, such as `../../recall-gate/code.mcp.md`. |
+| `source` | Only when the text comes from another file, such as `../../system/recall-gate/code.mcp.md`. |
 
 Rules:
 
@@ -220,7 +220,7 @@ python -I -X utf8 Scripts/wiki.py stamp storage
 
 ## Translations
 
-There are none yet. The place for them is `docs/wiki/<language>/<page>.md`, with the language names of the app, such as `docs/wiki/de/shortcuts.md`. Only the window will show them. The command line and the MCP server stay English.
+There are none yet. The place for them is `docs/userguide/<language>/<page>.md`, with the language names of the app, such as `docs/userguide/de/shortcuts.md`. Only the window will show them. The command line and the MCP server stay English.
 
 - The file name is the English one. Translate the headings, but keep their number, order and level. The page name and the heading names in links always come from the English page, so write links as there: `[Tastenkürzel](shortcuts.md#the-panic-key)`.
 - The header needs only `title` and `summary`. The rest comes from the English page.
@@ -234,7 +234,7 @@ python -I -X utf8 Scripts/wiki.py check
 cargo test -p br-wiki
 ```
 
-`write` renews the contents list `docs/wiki/README.md`. `check` fails when a setting or page of the app has no guide page, a name is not the one in the app, a link leads nowhere, Markdown is used that is not allowed, a page does not become clean ASCII, or an AI text is missing or older than its page. It also finds what a reader loses without a message: table rows with more or fewer cells than the head, a heading with nothing below it, two headings with the same name, a code block without its end, code behind 4 spaces, a default that is not the one in the program, a page without its own icon, and a group without a translation. It needs cargo.
+`write` renews the contents list `docs/userguide/SUMMARY.md`. `check` fails when a setting or page of the app has no guide page, a name is not the one in the app, a link leads nowhere, Markdown is used that is not allowed, a page does not become clean ASCII, or an AI text is missing or older than its page. It also finds what a reader loses without a message: table rows with more or fewer cells than the head, a heading with nothing below it, two headings with the same name, a code block without its end, code behind 4 spaces, a default that is not the one in the program, a page without its own icon, and a group without a translation. It needs cargo.
 
 ## Checklist for a page
 
