@@ -78,7 +78,7 @@ fn in_settings(page: Page) -> bool {
 fn is_data_page(page: Page) -> bool {
     matches!(
         page,
-        Page::Timeline | Page::Chat | Page::Replays | Page::Bench | Page::Danger | Page::Audit
+        Page::Timeline | Page::Chat | Page::Replays | Page::Bench | Page::Danger | Page::Audit | Page::Gate
     )
 }
 
@@ -3629,6 +3629,13 @@ mod warning_banner_tests {
             assert!(!older[0].message.contains(switch), "{code}");
             assert!(older[0].message.contains("Power saving"), "{code}");
         }
+    }
+
+    #[test]
+    fn recall_gate_shows_the_unlock_page_while_locked_r2_1() {
+        let _why = br_testwhy::why!("hand check r2 1: Recall Gate said 0 rules and No rules yet while BetterRecall was locked; it shows the unlock page like Timeline");
+        assert!(is_data_page(Page::Gate));
+        assert!(!is_data_page(Page::Settings));
     }
 
     #[test]

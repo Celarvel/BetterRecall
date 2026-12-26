@@ -92,6 +92,7 @@ pub struct GateView {
     on_turn_on: Option<GateTurnOnFn>,
     agent: Arc<dyn AgentApi>,
     list: GateListReply,
+    loaded: bool,
     expanded: HashSet<String>,
     notice_pending: bool,
     notice_armed: bool,
@@ -157,6 +158,7 @@ impl GateView {
         } else {
             agent.gate_list().unwrap_or_default()
         };
+        let loaded = !agent.is_live();
         let editor_input = cx.new(|cx| TextareaState::new(window, cx));
         let presence_input =
             cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("Unlock password")));
@@ -180,6 +182,7 @@ impl GateView {
             on_turn_on: None,
             agent,
             list,
+            loaded,
             expanded: HashSet::new(),
             notice_pending: false,
             notice_armed: false,
@@ -230,6 +233,7 @@ impl GateView {
         self.editor_input
             .update(cx, |st, cx| st.set_value(String::new(), window, cx));
         self.list = GateListReply::default();
+        self.loaded = false;
         self.expanded.clear();
         self.notice_pending = false;
         self.banner = None;
@@ -259,6 +263,7 @@ impl GateView {
                             this.banner = None;
                         }
                         this.list = list;
+                        this.loaded = true;
                         this.maybe_locked_notice();
                     }
                     Err(e) => {
@@ -1835,7 +1840,7 @@ impl Render for GateView {
                     .items_center()
                     .flex_wrap()
                     .gap(px(10.0))
-                    .child(body(status_line).text_color(t.text_primary))
+                    .when(self.loaded, |row| row.child(body(status_line).text_color(t.text_primary)))
                     .when(paused, |row| {
                         row.child(
                             caption(tr("Paused while BetterRecall is locked"))
@@ -1891,7 +1896,7 @@ impl Render for GateView {
                             })),
                     ),
             )
-            .when(rules_els.is_empty(), |col| {
+            .when(self.loaded && rules_els.is_empty(), |col| {
                 col.child(
                     body(tr("No rules yet. Open the editor to add one."))
                         .text_color(t.text_secondary)
