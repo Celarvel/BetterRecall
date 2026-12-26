@@ -20,6 +20,7 @@
  "Allow previews": "Разрешить предпросмотр",
  "Allow scripts (IPC)": "Разрешить скрипты (IPC)",
  "Allowed programs": "Разрешённые программы",
+ "Alt+Tab, Task View or a taskbar preview stays open, so the replay is black and no screens are saved.": "Alt+Tab, представление задач или эскиз на панели задач остаются открытыми, поэтому повтор чёрный, а экраны не сохраняются.",
  "An AI model": "Модель ИИ",
  "Ask before each screenshot is sent": "Спрашивать перед отправкой каждого снимка экрана",
  "BetterRecall Lite was chosen in Setup. Lite does not remove names and addresses from captured text.": "При установке выбран BetterRecall Lite. Lite не удаляет имена и адреса из текста снимков.",

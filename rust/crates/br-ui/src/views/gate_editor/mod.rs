@@ -2237,7 +2237,10 @@ impl GateEditor {
                         shown,
                     )
                     .style(docs_text_style(t))
-                    .table_actions(table_scrollbar(t.control_strong_fill_default))
+                    .table_actions(table_scrollbar(
+                        t.control_strong_fill_default,
+                        [t.solid_bg_base, t.layer_fill_default],
+                    ))
                     .selectable(true)
                     .scrollable(true),
                 ),
@@ -2532,7 +2535,91 @@ fn refreshed_lines(errors: &[String], shown: &[String], now: Vec<String>) -> Opt
     (!shown.is_empty() && errors == shown && now != shown).then_some(now)
 }
 
-pub fn table_scrollbar(thumb: gpui::Hsla) -> impl Fn(&TableData, &mut Window, &mut App) -> AnyElement + Send + Sync + 'static {
+struct PinnedTableBar {
+    bar: AnyElement,
+    table: gpui::ScrollHandle,
+    backdrop: [gpui::Hsla; 2],
+}
+
+impl IntoElement for PinnedTableBar {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl gpui::Element for PinnedTableBar {
+    type RequestLayoutState = ();
+    type PrepaintState = Option<Bounds<gpui::Pixels>>;
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        (self.bar.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<gpui::Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let bounds = Bounds::new(bounds.origin, gpui::size(bounds.size.width, Scrollbar::width()));
+        let shift = pinned_bar_shift(bounds, self.table.bounds(), window.content_mask().bounds);
+        window.with_element_offset(gpui::point(px(0.0), shift), |window| self.bar.prepaint(window, cx));
+        (shift < px(0.0) && self.table.max_offset().x > px(0.0))
+            .then(|| Bounds::new(bounds.origin + gpui::point(px(0.0), shift), bounds.size))
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<gpui::Pixels>,
+        _: &mut (),
+        pinned: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(at) = *pinned {
+            for color in self.backdrop {
+                window.paint_quad(gpui::PaintQuad::new(at).background(color));
+            }
+        }
+        self.bar.paint(window, cx);
+    }
+}
+
+fn pinned_bar_shift(
+    bar: Bounds<gpui::Pixels>,
+    table: Bounds<gpui::Pixels>,
+    view: Bounds<gpui::Pixels>,
+) -> gpui::Pixels {
+    (view.bottom() - bar.bottom())
+        .max(table.top() + bar.size.height * 2.0 - bar.top())
+        .min(px(0.0))
+}
+
+pub fn table_scrollbar(
+    thumb: gpui::Hsla,
+    backdrop: [gpui::Hsla; 2],
+) -> impl Fn(&TableData, &mut Window, &mut App) -> AnyElement + Send + Sync + 'static {
     move |table, window, cx| {
         let Some(span) = table.span.as_ref() else {
             return div().into_any_element();
@@ -2541,20 +2628,40 @@ pub fn table_scrollbar(thumb: gpui::Hsla) -> impl Fn(&TableData, &mut Window, &m
             .use_keyed_state(("table-scroll", span.start), cx, |_, _| gpui::ScrollHandle::default())
             .read(cx)
             .clone();
-        div()
+        let wheel = handle.clone();
+        let bar = div()
+            .id("gate-docs-table-bar")
             .relative()
             .w_full()
             .h_0()
             .child(
-                div().absolute().top_0().left_0().right_0().h(Scrollbar::width()).child(
-                    Scrollbar::horizontal(&handle)
-                        .id("gate-docs-table-scrollbar")
-                        .viewport_from_layout()
-                        .mode(ScrollbarMode::Always)
-                        .styles(move |s| s.thumb(move |b| b.bg(thumb))),
-                ),
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(Scrollbar::width())
+                    .on_scroll_wheel(move |ev, window, cx| {
+                        let delta = ev.delta.pixel_delta(window.line_height());
+                        if delta.x.abs() <= delta.y.abs() {
+                            return;
+                        }
+                        let mut offset = wheel.offset();
+                        offset.x = (offset.x + delta.x).clamp(-wheel.max_offset().x, px(0.0));
+                        wheel.set_offset(offset);
+                        cx.stop_propagation();
+                        window.refresh();
+                    })
+                    .child(
+                        Scrollbar::horizontal(&handle)
+                            .id("gate-docs-table-scrollbar")
+                            .viewport_from_layout()
+                            .mode(ScrollbarMode::Always)
+                            .styles(move |s| s.thumb(move |b| b.bg(thumb))),
+                    ),
             )
-            .into_any_element()
+            .into_any_element();
+        PinnedTableBar { bar, table: handle, backdrop }.into_any_element()
     }
 }
 
@@ -2571,6 +2678,17 @@ pub fn docs_text_style(t: &FluentTheme) -> TextViewStyle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{Pixels, point};
+
+    #[test]
+    fn a_table_bar_stays_in_the_panel_r2_4() {
+        let _why = br_testwhy::why!("hand check r2 4: the scroll bar of a docs table taller than the panel was only at the end of the table; it stays at the bottom of the panel");
+        let at = |y: f32, h: f32| Bounds::<Pixels>::new(point(px(0.0), px(y)), size(px(300.0), px(h)));
+        let view = at(100.0, 700.0);
+        assert_eq!(pinned_bar_shift(at(1504.0, 16.0), at(200.0, 1300.0), view), px(-720.0));
+        assert_eq!(pinned_bar_shift(at(504.0, 16.0), at(200.0, 300.0), view), px(0.0));
+        assert_eq!(pinned_bar_shift(at(1504.0, 16.0), at(790.0, 710.0), view), px(-682.0));
+    }
 
     #[test]
     fn an_invalid_field_alone_keeps_no_rules_text_r7() {

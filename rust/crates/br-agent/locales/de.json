@@ -20,6 +20,7 @@
  "Allow previews": "Vorschau erlauben",
  "Allow scripts (IPC)": "Skripte erlauben (IPC)",
  "Allowed programs": "Erlaubte Programme",
+ "Alt+Tab, Task View or a taskbar preview stays open, so the replay is black and no screens are saved.": "Alt+Tab, die Taskansicht oder eine Taskleistenvorschau bleibt geöffnet, daher ist das Replay schwarz und es werden keine Bildschirme gespeichert.",
  "An AI model": "Ein KI-Modell",
  "Ask before each screenshot is sent": "Vor dem Senden jedes Screenshots fragen",
  "BetterRecall Lite was chosen in Setup. Lite does not remove names and addresses from captured text.": "Im Setup wurde BetterRecall Lite gewählt. Lite entfernt keine Namen und Adressen aus aufgenommenem Text.",

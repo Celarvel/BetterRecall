@@ -1,6 +1,6 @@
 ---
 about: nothing saved, no results, black replay, logs
-full: 8bc5c4f89b88
+full: b5fcc87c15d0
 ---
 ## Nothing is saved
 Home and status bar name the reason:
@@ -25,7 +25,7 @@ Model belongs to another BetterRecall version. New screens saved, shown in Timel
 - Korean, Russian, Thai: `ocr.engine` = `windows`.
 
 ## A replay is black
-After start until screen read. Excluded app open: until closed or minimized. Text recognition missing while something should be hidden: stays black.
+After start until screen read. Excluded app open: until closed or minimized. Alt+Tab, Task View or taskbar preview open while an excluded app has a window: black until it closes. Text recognition missing while something should be hidden: stays black.
 
 ## A shortcut does nothing
 Keys taken by another program; shortcuts page shows it.

@@ -1118,7 +1118,10 @@ impl HelpView {
             .child(
                 TextView::markdown((page.id, id), text)
                     .style(docs_text_style(t))
-                    .table_actions(table_scrollbar(t.control_strong_fill_default))
+                    .table_actions(table_scrollbar(
+                        t.control_strong_fill_default,
+                        [t.solid_bg_base, t.layer_fill_default],
+                    ))
                     .code_block_actions(move |block, window, cx| {
                         copy_button(block.code(), id * 100_000 + block.span.as_ref().map_or(0, |s| s.start), window, cx)
                     })

@@ -82,6 +82,8 @@ pub fn clear(id: &str) {
     });
 }
 
+pub const SHELL_SURFACE_ID: &str = "shell-surface-stuck";
+
 pub const LOCAL_AI_ID: &str = "local-ai";
 static LOCAL_AI_FAILURES: AtomicU32 = AtomicU32::new(0);
 
@@ -191,6 +193,7 @@ pub fn balloon_text(f: &ActiveFallback) -> (&'static str, String) {
         "recovery-code" => return ("Recovery code changed", "The recovery code from before the restore no longer works. Create a new one in Settings > Security.".to_string()),
         "restore-unread" => return ("Check your history", br_core::backup::restore::UNREADABLE.to_string()),
         "restored-rules" => return ("A backup was restored", "Restored rules are off until you review them in Recall Gate.".to_string()),
+        SHELL_SURFACE_ID => "Alt+Tab, Task View or a taskbar preview stays open, so the replay is black and no screens are saved.".to_string(),
         "local-ai" => "Your local AI server keeps failing, so AI Ask and AI Rule Assist cannot get answers.".to_string(),
         "integration-home-assistant-link" => "BetterRecall cannot connect to Home Assistant, so Home Assistant triggers do not fire.".to_string(),
         "isolation-process-dacl" => "BetterRecall could not lock down its process memory, so other programs running as you on this PC may be able to read captured screens from memory.".to_string(),

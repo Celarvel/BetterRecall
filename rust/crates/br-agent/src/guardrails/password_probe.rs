@@ -14,7 +14,7 @@ use windows::Win32::UI::Accessibility::{
     UIA_IsPasswordPropertyId,
 };
 
-use crate::guardrails::WindowInspector;
+use crate::guardrails::{WindowInspector, WindowState};
 use crate::native::{Rect, liveness_now_ms, tick_count64};
 use crate::util::AgentLog;
 
@@ -184,7 +184,7 @@ impl PasswordFieldProbe {
             })
         };
         let front = search(boxes, hwnd, title);
-        let owner = WindowInspector::titled_owner(hwnd).filter(|(h, _)| WindowInspector::is_shown(*h));
+        let owner = WindowInspector::titled_owner(hwnd).filter(|(h, _)| WindowInspector::state(*h) == WindowState::Shown);
         let back = match owner {
             Some((h, t)) => search(behind, h, &t),
             None => {

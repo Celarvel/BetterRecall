@@ -20,6 +20,7 @@
  "Allow previews": "允许预览",
  "Allow scripts (IPC)": "允许脚本 (IPC)",
  "Allowed programs": "允许的程序",
+ "Alt+Tab, Task View or a taskbar preview stays open, so the replay is black and no screens are saved.": "Alt+Tab、任务视图或任务栏预览一直处于打开状态，因此回放画面为黑色，也不会保存屏幕。",
  "An AI model": "AI 模型",
  "Ask before each screenshot is sent": "每次发送截图前询问",
  "BetterRecall Lite was chosen in Setup. Lite does not remove names and addresses from captured text.": "安装程序中选择了 BetterRecall Lite。Lite 不会从捕获的文本中移除姓名和地址。",

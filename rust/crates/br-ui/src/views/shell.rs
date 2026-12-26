@@ -93,7 +93,7 @@ fn in_settings(page: Page) -> bool {
 fn is_data_page(page: Page) -> bool {
     matches!(
         page,
-        Page::Timeline | Page::Chat | Page::Replays | Page::Bench | Page::Danger | Page::Audit
+        Page::Timeline | Page::Chat | Page::Replays | Page::Bench | Page::Danger | Page::Audit | Page::Gate
     )
 }
 
@@ -3670,6 +3670,7 @@ pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningB
                 "recovery-code" => tr("The recovery code from before the restore no longer works, only the one of the backup does. Create a new one if you do not have it.").to_string(),
                 "restore-unread" => tr("BetterRecall could not read its notes about a restore, so it started with the history that is complete. Nothing is recorded until you close this message.").to_string(),
                 "restored-rules" => tr("Restored rules are off until you review them in Recall Gate.").to_string(),
+                "shell-surface-stuck" => tr("Alt+Tab, Task View or a taskbar preview has been open for over 30 seconds. It can show an excluded or private window, so the replay is black and no screens are saved. This goes away by itself when it closes. If you don't see one, restart Windows Explorer in Task Manager.").to_string(),
                 "local-ai" => tr("Your local AI server keeps failing, so AI Ask and AI Rule Assist cannot get answers. Check that the server is running and the model is loaded. This goes away by itself when a request works again.").to_string(),
                 "integration-home-assistant-link" => tr("BetterRecall cannot connect to Home Assistant, so Home Assistant triggers do not fire. It keeps trying, and this goes away by itself once it connects.").to_string(),
                 c if c.starts_with("device-") => {
@@ -4391,6 +4392,13 @@ mod warning_banner_tests {
             assert!(!older[0].message.contains(switch), "{code}");
             assert!(older[0].message.contains("Power saving"), "{code}");
         }
+    }
+
+    #[test]
+    fn recall_gate_shows_the_unlock_page_while_locked_r2_1() {
+        let _why = br_testwhy::why!("hand check r2 1: Recall Gate said 0 rules and No rules yet while BetterRecall was locked; it shows the unlock page like Timeline");
+        assert!(is_data_page(Page::Gate));
+        assert!(!is_data_page(Page::Settings));
     }
 
     #[test]

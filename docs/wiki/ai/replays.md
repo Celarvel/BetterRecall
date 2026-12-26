@@ -1,6 +1,6 @@
 ---
 about: last minutes in memory, save, watch, settings
-full: ee6295cb16c0
+full: 8064abc0ae78
 ---
 Last minutes of screen and PC sound kept in memory; nothing on drive until saved. Save: Ctrl+Alt+R, or "Save replay now" on Replays page. Not in Lite. Settings > Capture & Search > Instant replay.
 
@@ -8,8 +8,8 @@ Last minutes of screen and PC sound kept in memory; nothing on drive until saved
 Player: Space play/pause, arrows 5 seconds, M mute, F fill. "Open in default player" writes unencrypted MP4 where you choose: anyone with folder access can watch, delete it after.
 
 ## Private text in replays
-- Text blacked out only after the screen was read. New text readable until then: seconds, much longer on slow PC or dense small text. Check before sharing.
-- After start or new monitor: black until screen read. Excluded app open there: black until closed or minimized. Otherwise only its windows are black.
+- Text blacked out only after the screen was read. New text readable until then: a few seconds, on slow PC up to a minute. Check before sharing.
+- After start or new monitor: black until screen read. Excluded app open there: black until closed or minimized. Otherwise only its windows are black. Whole picture black: half a second when one is minimized or comes back, and while Alt+Tab, Task View or a taskbar preview is open.
 
 ## Settings for recording
 - `replay.enabled` "Instant replay": default on (full).

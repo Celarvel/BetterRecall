@@ -5,6 +5,7 @@ pub mod browser_badge;
 pub mod password_probe;
 pub mod policy;
 pub mod service;
+pub mod shell_surfaces;
 pub mod window_inspector;
 
 pub use browser_badge::BrowserBadgeDetector;
@@ -13,4 +14,7 @@ pub use policy::{BadgeResult, GuardDecision, GuardReason, GuardrailPolicy, Windo
 pub use service::{
     AudioGate, AudioVerdict, DeniedTrail, FgEvent, GrabApproval, GuardrailService,
 };
-pub use window_inspector::{GuardSnapshot, MonitorTop, ScanResult, WindowInspector};
+pub use shell_surfaces::ShellSurfaces;
+pub use window_inspector::{
+    GuardSnapshot, MonitorTop, ScanResult, UnshownWindow, WindowInspector, WindowState,
+};

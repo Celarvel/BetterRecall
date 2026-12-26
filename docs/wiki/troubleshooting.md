@@ -39,7 +39,7 @@ The search model on this PC belongs to another version of BetterRecall. New scre
 
 ## A replay is black
 
-After a start it is black until the screen has been read. An excluded app that is open on the screen delays this until you close or minimize it. It also stays black while text recognition is missing and something should be hidden.
+After a start it is black until the screen has been read. An excluded app that is open on the screen delays this until you close or minimize it. While Alt+Tab, Task View or a taskbar preview is open and an excluded app has a window, a replay is black too. It also stays black while text recognition is missing and something should be hidden.
 
 ## A shortcut does nothing
 

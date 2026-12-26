@@ -1,13 +1,13 @@
 ---
 about: visual rule editor, keys
-full: 5b39fd088424
+full: 5e9b7d5ed6ec
 ---
 Flow: trigger left, steps in order. Same rules file as code view; switch Visual / Code on top.
 
 ## The window
 - Left: rules, on/off, badges for while-locked and powerful. Add rule: new one with schedule trigger.
 - Middle: flow. Right: properties.
-- Save checks whole file. Powerful or while-locked: Windows Hello or password. Discard: saved rules. Rules changed elsewhere: reload or save yours anyway.
+- Save checks whole file. Powerful or while-locked, rule on or being turned on: Windows Hello or password. Discard: saved rules. Rules changed elsewhere: reload or save yours anyway.
 - Closes when BetterRecall locks; unsaved changes stay in memory, never on disk, back after unlock.
 
 ## Canvas

@@ -20,6 +20,7 @@
  "Allow previews": "プレビューを許可",
  "Allow scripts (IPC)": "スクリプトを許可 (IPC)",
  "Allowed programs": "許可されたプログラム",
+ "Alt+Tab, Task View or a taskbar preview stays open, so the replay is black and no screens are saved.": "Alt+Tab、タスク ビュー、またはタスク バーのプレビューが開いたままのため、リプレイは黒くなり、画面は保存されません。",
  "An AI model": "AI モデル",
  "Ask before each screenshot is sent": "スクリーンショットを送信する前に毎回確認する",
  "BetterRecall Lite was chosen in Setup. Lite does not remove names and addresses from captured text.": "セットアップで BetterRecall Lite が選択されました。Lite はキャプチャしたテキストから名前と住所を取り除きません。",
