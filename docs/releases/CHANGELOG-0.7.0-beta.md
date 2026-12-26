@@ -367,6 +367,10 @@ Found by a check of features that contradict each other. Older versions have all
 - **D-48** (medium, data) `6f8a963b`: The explicit-content filter deleted screens that were already visible, without a word, after a change from Lite to Full, after a change of a search or image model, and when a visible screen had to be prepared for search again. Now it only checks screens that are still hidden. User decision; it replaces X-Q10 of 0.4.6.
 - (low, privacy) `873e1430`: A filter that is turned on or made stricter while screens are processed counts for each screen that is not visible yet.
 
+### What's new window (2026-12-27)
+
+- (D-106) "What's new" on Home and in Settings > About opens a window with the last 11 releases and their most important changes, instead of the full release notes. It opens once after an update (`ui.whatsNewSeen`). Taken over from 0.8.0. The release notes start with a short list; the full text is folded below it.
+
 ## Tests and harness
 
 - Hand-check builds (`build_installer.py --handcheck`): own key, "Evaluation Build Only" in the name, no updates. Ported from 0.7.1. A release does not accept that key.

@@ -100,6 +100,7 @@ pub struct LaunchArgs {
     pub mock_query: Option<String>,
     pub mock_menu: bool,
     pub mock_gate_editor: bool,
+    pub mock_whats_new: bool,
     pub mock_now: Option<DateTime<Utc>>,
     pub hidden: bool,
     pub page: Page,
@@ -147,6 +148,7 @@ impl Default for LaunchArgs {
             mock_query: None,
             mock_menu: false,
             mock_gate_editor: false,
+            mock_whats_new: false,
             mock_now: None,
             hidden: false,
             page: Page::Home,
@@ -203,7 +205,7 @@ pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|
     [--replays] [--settings] [--hidden] [--mock-capturable] [--mock-locked] [--mock-password] [--mock-passphrase] \
     [--mock-firstrun] [--mock-storage] [--mock-reindex] [--mock-index-queue] [--mock-bench-running] [--mock-gate-rejected] [--mock-gate-callers] 
 [--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-ocr failing|no-models|ner|behind|starting] [--mock-capture-border allowed|off-device|off-user|off-desktop|off-policy]
- [--mock-onboarding 1-9|new] [--mock-page <route>] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-gate-editor] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
+ [--mock-onboarding 1-9|new] [--mock-page <route>] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-gate-editor] [--mock-whats-new] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
     [--motion system|full|limited] [--assets <abs-path>] [--stats] [--mock-mcp-home <abs-path>] \
     [--mock-no-shell] [--mock-days-used <n>] [--mock-tips] [--mock-theme <ui.theme>] [--mock-accent <name>] [--mock-lang <code>]";
 
@@ -387,6 +389,10 @@ impl LaunchArgs {
                 "--mock-gate-editor" => {
                     args.mock = true;
                     args.mock_gate_editor = true;
+                }
+                "--mock-whats-new" => {
+                    args.mock = true;
+                    args.mock_whats_new = true;
                 }
                 "--mock-now" => {
                     args.mock = true;
