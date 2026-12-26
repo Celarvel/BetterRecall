@@ -425,6 +425,7 @@ pub struct GateEditor {
     docs_hint: Entity<ShortHint>,
     docs_meaning: Entity<MeaningBox>,
     docs_scroll: gpui::ScrollHandle,
+    docs_focus: FocusHandle,
     docs_opened: Option<OpenedDoc>,
     loaded: bool,
     load_error: Option<String>,
@@ -603,14 +604,14 @@ impl GateEditor {
             }
         }));
         subs.push(cx.subscribe_in(&docs_query, window, |this, _, ev: &InputEvent, window, cx| match ev {
-            InputEvent::Change => this.docs_typed(cx),
+            InputEvent::Change if this.docs_query.read(cx).value() != this.docs_searched => this.docs_typed(cx),
             InputEvent::Focus => this.docs_meaning.update(cx, |m, cx| m.check(cx)),
             InputEvent::PressEnter { .. } => {
                 if let Some((doc, place)) = this.first_docs_hit(cx) {
                     this.open_docs_hit(doc, place, window, cx);
                 }
             }
-            InputEvent::Blur => {}
+            InputEvent::Change | InputEvent::Blur => {}
         }));
         subs.push(cx.subscribe_in(&palette_input, window, |this, _, ev: &InputEvent, window, cx| {
             match ev {
@@ -657,6 +658,7 @@ impl GateEditor {
             docs_hint,
             docs_meaning,
             docs_scroll: gpui::ScrollHandle::new(),
+            docs_focus: cx.focus_handle(),
             docs_opened: None,
             loaded: false,
             load_error: None,
@@ -1453,7 +1455,7 @@ impl GateEditor {
             } else if self.insert_menu.is_some() {
                 self.insert_menu = None;
             } else if self.docs_open {
-                self.docs_open = false;
+                self.close_docs(window, cx);
             } else if self.view == EditorView::Visual && self.props.area_focused(window, cx) {
                 window.focus(&self.canvas_focus, cx);
             } else {
@@ -2254,6 +2256,15 @@ impl GateEditor {
         let parsed = cx.observe(&text, |this, _, cx| this.show_docs_place(cx));
         self.docs_opened = Some(OpenedDoc { doc, place: Some(place), text, scroll: gpui::ScrollHandle::new(), _parsed: parsed });
         self.show_docs_place(cx);
+        window.focus(&self.docs_focus, cx);
+        cx.notify();
+    }
+
+    fn close_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.docs_open = false;
+        if self.docs_focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         cx.notify();
     }
 
@@ -2374,6 +2385,7 @@ impl GateEditor {
             }
         };
         v_flex()
+            .track_focus(&self.docs_focus)
             .w(px(self.panes.docs_w))
             .h_full()
             .flex_none()
@@ -2387,8 +2399,9 @@ impl GateEditor {
                     .child(body_strong(doc_name(doc)))
                     .child(div().flex_1())
                     .when(opened.is_some(), |d| {
-                        d.child(FluentButton::new("gate-ed-docs-back").label(tr("Back")).subtle().on_click(cx.listener(|this, _, _, cx| {
+                        d.child(FluentButton::new("gate-ed-docs-back").label(tr("Back")).subtle().on_click(cx.listener(|this, _, window, cx| {
                             this.docs_opened = None;
+                            window.focus(&this.docs_focus, cx);
                             cx.notify();
                         })))
                     })
@@ -2396,10 +2409,7 @@ impl GateEditor {
                         FluentButton::new("gate-ed-docs-close")
                             .label(tr("Close"))
                             .subtle()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.docs_open = false;
-                                cx.notify();
-                            })),
+                            .on_click(cx.listener(|this, _, window, cx| this.close_docs(window, cx))),
                     ),
             )
             .child(

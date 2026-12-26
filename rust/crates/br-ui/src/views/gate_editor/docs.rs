@@ -29,6 +29,7 @@ pub struct Section {
 pub struct Place {
     pub section: usize,
     pub row: Option<String>,
+    line: String,
     pub about: String,
     pub meant: Vec<String>,
 }
@@ -83,10 +84,7 @@ impl Doc {
             Some(at..shown[at..].find('\n').map_or(shown.len(), |end| at + end))
         };
         let heading = line(0, &format!("{}\n", self.parts().sections[p.section].heading))?;
-        match &p.row {
-            Some(row) => line(heading.end, &format!("{row} ")),
-            None => Some(heading),
-        }
+        if p.row.is_some() { line(heading.end, &p.line) } else { Some(heading) }
     }
 }
 
@@ -130,6 +128,7 @@ fn parts(source: &str) -> Parts {
         places.push(Place {
             section,
             row: None,
+            line: String::new(),
             about: start_of(&body),
             meant: vec![name, format!("{heading}. {}", first(&body, SECTION_CHARS))],
         });
@@ -144,11 +143,25 @@ fn parts(source: &str) -> Parts {
                 };
                 let rest: Vec<String> = cells.collect();
                 let meant = vec![format!("{heading}. {row}. {}", first(&rest.join(". "), ROW_CHARS))];
-                rows.push(Place { section, row: Some(row), about: rest.last().map_or_else(String::new, |last| start_of(last)), meant });
+                let line = rest.first().map_or_else(|| row.clone(), |second| format!("{row} {second}"));
+                rows.push(Place { section, row: Some(row), line, about: rest.last().map_or_else(String::new, |last| start_of(last)), meant });
             }
         }
         sections.push(Section { heading, text: lines[nodes[*from].lines.start..last].join("\n") });
     }
     places.append(&mut rows);
     Parts { sections, places }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_opens_in_its_table_and_not_in_the_example_above() {
+        let _why = br_testwhy::why!("98db797f review 3: the row `version` opened at the line version = 1 of the example above its table; a row is found by its first two cells");
+        let place = Doc::Code.parts().places.iter().position(|p| p.row.as_deref() == Some("version")).unwrap();
+        let shown = "File layout\nversion = 1\nKey Type Default Notes\nversion integer required Must be 1.\n";
+        assert_eq!("version integer required Must be 1.", &shown[Doc::Code.find(place, shown).unwrap()]);
+    }
 }

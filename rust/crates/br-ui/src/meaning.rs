@@ -11,6 +11,7 @@ use gpui::{InteractiveElement as _, StatefulInteractiveElement as _};
 
 use crate::i18n::tr;
 use crate::mock::AgentApi;
+use crate::short_search::is_ideograph;
 use crate::views::gate_editor::docs::Doc;
 use crate::views::settings_schema::{self, SettingsRoute};
 
@@ -42,6 +43,12 @@ pub enum Target {
 enum Scope {
     App,
     Docs,
+}
+
+impl Scope {
+    fn asks(self, text: &str) -> bool {
+        text.chars().count() >= MIN_CHARS || (self == Scope::Docs && text.chars().any(is_ideograph))
+    }
 }
 
 impl Target {
@@ -250,7 +257,7 @@ impl MeaningBox {
                     this.ready = ready;
                     cx.notify();
                 }
-                let unanswered = this.text.chars().count() >= MIN_CHARS && this.found.is_empty() && !this.had_answer;
+                let unanswered = this.scope.asks(&this.text) && this.found.is_empty() && !this.had_answer;
                 if unanswered && !this.asking {
                     if ready {
                         this.answered = false;
@@ -274,7 +281,7 @@ impl MeaningBox {
             cx.background_executor().timer(LOOK_AGAIN).await;
             let _ = weak.update(cx, |this, cx| {
                 this.looking = false;
-                if !this.ready && this.text.chars().count() >= MIN_CHARS {
+                if !this.ready && this.scope.asks(&this.text) {
                     this.check(cx);
                 }
             });
@@ -291,7 +298,7 @@ impl MeaningBox {
         self.changed = Instant::now();
         self.found.clear();
         self.had_answer = false;
-        let ask = self.text.chars().count() >= MIN_CHARS;
+        let ask = self.scope.asks(&self.text);
         self.answered = !ask || !self.ready;
         if !ask {
             return;
@@ -330,14 +337,14 @@ impl MeaningBox {
         let sent = text.clone();
         let answer = cx
             .background_spawn(async move {
-                if sent.chars().count() < MIN_CHARS || index().is_none() {
+                if !scope.asks(&sent) || index().is_none() {
                     return None;
                 }
                 agent.embed_words(&sent).ok().map(|r| (r.ready && !r.vector.is_empty(), near(&r.vector, scope)))
             })
             .await;
         weak.update(cx, |this, cx| {
-            if text.chars().count() >= MIN_CHARS {
+            if this.scope.asks(&text) {
                 this.ready = answer.as_ref().is_some_and(|(ready, _)| *ready);
             }
             let current = this.text == text;
@@ -346,7 +353,7 @@ impl MeaningBox {
                 this.answered = true;
                 this.asking = false;
                 this.had_answer = this.ready;
-                if !this.ready && text.chars().count() >= MIN_CHARS {
+                if !this.ready && this.scope.asks(&text) {
                     this.look_again(cx);
                 }
             }
@@ -429,6 +436,15 @@ mod tests {
             }
         }
         assert!(found.iter().all(|n| *n > 0));
+    }
+
+    #[test]
+    fn one_ideograph_is_enough_in_the_docs_only() {
+        let _why = br_testwhy::why!("98db797f review 4: one Chinese character passed the word search but was never sent to the search by meaning, and the docs said that nothing matches; one ideograph is enough there, Settings and guide keep 2 characters");
+        assert!(Scope::Docs.asks("\u{9501}"));
+        assert!(!Scope::Docs.asks("a"));
+        assert!(!Scope::App.asks("\u{9501}"));
+        assert!(Scope::App.asks("ab"));
     }
 
     #[test]
