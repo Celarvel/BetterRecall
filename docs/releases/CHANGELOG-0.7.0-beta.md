@@ -329,6 +329,7 @@ Sources: sweep 22, sandbox test of Lite (F1 to F18), first pass on the Optiplex 
 - **Hand check r2 1** (medium, usability): While BetterRecall was locked, the Recall Gate page said that there are no rules. Fix: it shows the unlock page like Timeline and loads the rules after the unlock; the number of rules shows only after the list has arrived.
 - **Hand check r2 2** (low, text): The editor said that saving a powerful step asks for Windows Hello, also for a rule that is off. Fix: for a rule that is off it says that turning the rule on asks; the docs say the same.
 - **Hand check r2 3** (low, text): Setup in Vietnamese used the wrong word for light and dark mode. Fix: "Chế độ sáng" and "Chế độ tối".
+- **Hand check r2 4** (medium, usability): In the Docs panel of the editor, the horizontal scroll bar of a table taller than the panel was out of view, and Shift+wheel on the bar did nothing. Fix: the bar stays at the bottom of the panel, and the wheel works on it.
 
 ### Lite
 
