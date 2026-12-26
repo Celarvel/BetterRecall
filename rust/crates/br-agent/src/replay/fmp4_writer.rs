@@ -40,6 +40,10 @@ pub struct MuxTrack<'a> {
     pub fps: i32,
 }
 
+const SILENT: usize = usize::MAX;
+const AAC_FRAME: i64 = 1024;
+const SILENT_AAC_STEREO: [u8; 9] = [0x21, 0x00, 0x49, 0x90, 0x02, 0x19, 0x00, 0x23, 0x80];
+
 struct TrackPlan<'a> {
     track_id: u32,
     track: &'a MuxTrack<'a>,
@@ -49,6 +53,7 @@ struct TrackPlan<'a> {
     used_formats: Vec<i32>,
     format_indices: HashMap<i32, u32>,
     times: Vec<i64>,
+    pts: Vec<i64>,
     durations: Vec<u32>,
     cursor: usize,
 }
@@ -191,6 +196,16 @@ impl Fmp4Writer {
             for &idx in &indices {
                 times.push(to_scale(pk[idx].pts - start, timescale));
             }
+            let mut pts: Vec<i64> = indices.iter().map(|&idx| pk[idx].pts).collect();
+            if t.kind == TrackKind::Audio && t.channels == 2 {
+                let end = plans
+                    .iter()
+                    .filter(|p| p.track.kind == TrackKind::Video)
+                    .map(|p| (p.times[p.times.len() - 1] + p.durations[p.durations.len() - 1] as i64) * timescale as i64 / p.timescale as i64)
+                    .max();
+                fill_silence(&mut indices, &mut times, end);
+                pts = times.iter().map(|&at| start + at * 10_000_000 / timescale as i64).collect();
+            }
             let mut durations = Vec::with_capacity(indices.len());
             for k in 0..indices.len() {
                 let d = if k + 1 < indices.len() {
@@ -209,6 +224,7 @@ impl Fmp4Writer {
                 used_formats,
                 format_indices,
                 times,
+                pts,
                 durations,
                 cursor: 0,
             });
@@ -245,9 +261,9 @@ impl Fmp4Writer {
             let lead = &plans[lead_idx];
             let lpk = lead.track.samples.packets();
             let mut b = Vec::new();
-            for &idx in &lead.indices {
-                if lpk[idx].key || lead.track.kind == TrackKind::Audio {
-                    b.push(lpk[idx].pts);
+            for (k, &idx) in lead.indices.iter().enumerate() {
+                if lead.track.kind == TrackKind::Audio || lpk[idx].key {
+                    b.push(lead.pts[k]);
                 }
             }
             if lead.track.kind == TrackKind::Audio {
@@ -302,16 +318,15 @@ impl Fmp4Writer {
                     i64::MAX
                 };
                 for p in &mut plans {
-                    let pk = p.track.samples.packets();
                     let from = p.cursor;
                     let mut to = from;
                     while to < p.indices.len()
-                        && pk[p.indices[to]].pts < seg_end
-                        && pk[p.indices[to]].pts >= seg_start
+                        && p.pts[to] < seg_end
+                        && p.pts[to] >= seg_start
                     {
                         to += 1;
                     }
-                    while to < p.indices.len() && pk[p.indices[to]].pts < seg_start {
+                    while to < p.indices.len() && p.pts[to] < seg_start {
                         to += 1;
                     }
                     if to == from {
@@ -367,9 +382,6 @@ fn write_plan_runs<W: Write + ?Sized>(
     Ok(())
 }
 
-const AAC_FRAME: u32 = 1024;
-const QUIET_AAC: [u8; 9] = [0x21, 0x00, 0x49, 0x90, 0x02, 0x19, 0x00, 0x23, 0x80];
-
 fn write_fragment<W: Write + ?Sized>(
     output: &mut W,
     p: &TrackPlan<'_>,
@@ -381,13 +393,20 @@ fn write_fragment<W: Write + ?Sized>(
 ) -> Result<(), String> {
     let pk = p.track.samples.packets();
     let n = to - from;
-    let frag: Vec<RingPacket> = (from..to).map(|i| pk[p.indices[i]]).collect();
-    p.track.samples.read_into(&frag, frag_data)?;
+    let frag: Vec<RingPacket> = (from..to).filter(|&i| p.indices[i] != SILENT).map(|i| pk[p.indices[i]]).collect();
+    if !frag.is_empty() {
+        p.track.samples.read_into(&frag, frag_data)?;
+    }
     let mut spans = Vec::with_capacity(n);
     let mut pos = 0usize;
-    for q in &frag {
-        spans.push((pos, q.length));
-        pos += q.length;
+    for i in from..to {
+        if p.indices[i] == SILENT {
+            spans.push(None);
+            continue;
+        }
+        let length = pk[p.indices[i]].length;
+        spans.push(Some((pos, length)));
+        pos += length;
     }
     let mut sizes = vec![0usize; n];
     let frag_codec = if p.track.kind == TrackKind::Video {
@@ -396,8 +415,10 @@ fn write_fragment<W: Write + ?Sized>(
         None
     };
     for (i, sz) in sizes.iter_mut().enumerate() {
-        let (o, l) = spans[i];
-        *sz = transform(frag_codec, &frag_data.bytes()[o..o + l], scratch)?;
+        *sz = match spans[i] {
+            Some((o, l)) => transform(frag_codec, &frag_data.bytes()[o..o + l], scratch)?,
+            None => SILENT_AAC_STEREO.len(),
+        };
     }
 
     let mut moof = BoxBuilder::new();
@@ -416,28 +437,18 @@ fn write_fragment<W: Write + ?Sized>(
     moof.full_box(b"tfdt", 1, 0, |b| b.u64(p.times[from].max(0) as u64));
     const TRUN_FLAGS: u32 = 0x000001 | 0x000100 | 0x000200 | 0x000400;
     let trun_start = moof.begin_full(b"trun", 0, TRUN_FLAGS);
-    let quiet: Vec<u32> = (from..to)
-        .map(|i| if p.track.kind == TrackKind::Audio { p.durations[i] / AAC_FRAME - p.durations[i].min(AAC_FRAME) / AAC_FRAME } else { 0 })
-        .collect();
-    moof.u32(n as u32 + quiet.iter().sum::<u32>());
+    moof.u32(n as u32);
     let data_offset_pos = moof.position();
     moof.u32(0);
     for (i, &sz) in sizes.iter().enumerate() {
-        let pkt = pk[p.indices[from + i]];
-        moof.u32(if quiet[i] > 0 { AAC_FRAME } else { p.durations[from + i] });
+        moof.u32(p.durations[from + i]);
         moof.u32(sz as u32);
-        let flags = if p.track.kind == TrackKind::Audio || pkt.key {
+        let flags = if p.track.kind == TrackKind::Audio || pk[p.indices[from + i]].key {
             0x0200_0000u32
         } else {
             0x0101_0000u32
         };
         moof.u32(flags);
-        for k in 1..=quiet[i] {
-            let rest = if k == quiet[i] { p.durations[from + i] % AAC_FRAME } else { 0 };
-            moof.u32(AAC_FRAME + rest);
-            moof.u32(QUIET_AAC.len() as u32);
-            moof.u32(flags);
-        }
     }
     moof.end(trun_start);
     moof.end(traf_start);
@@ -449,28 +460,48 @@ fn write_fragment<W: Write + ?Sized>(
         .write_all(&moof_bytes)
         .map_err(|e| format!("write moof: {e}"))?;
 
-    let mdat_size: u32 = 8 + sizes.iter().sum::<usize>() as u32 + quiet.iter().sum::<u32>() * QUIET_AAC.len() as u32;
+    let mdat_size: u32 = 8 + sizes.iter().sum::<usize>() as u32;
     let mut hdr = [0u8; 8];
     hdr[..4].copy_from_slice(&mdat_size.to_be_bytes());
     hdr[4..8].copy_from_slice(b"mdat");
     output
         .write_all(&hdr)
         .map_err(|e| format!("write mdat hdr: {e}"))?;
-    for (i, &(o, l)) in spans.iter().enumerate() {
-        let len = transform(frag_codec, &frag_data.bytes()[o..o + l], scratch)?;
+    for span in &spans {
+        let sample = match *span {
+            Some((o, l)) => {
+                let len = transform(frag_codec, &frag_data.bytes()[o..o + l], scratch)?;
+                &scratch[..len]
+            }
+            None => &SILENT_AAC_STEREO[..],
+        };
         output
-            .write_all(&scratch[..len])
+            .write_all(sample)
             .map_err(|e| format!("write mdat data: {e}"))?;
-        for _ in 0..quiet[i] {
-            output
-                .write_all(&QUIET_AAC)
-                .map_err(|e| format!("write mdat data: {e}"))?;
-        }
     }
     if let Some(last) = frag.last() {
         p.track.samples.fragment_done(last);
     }
     Ok(())
+}
+
+fn fill_silence(indices: &mut Vec<usize>, times: &mut Vec<i64>, end: Option<i64>) {
+    let mut filled = (Vec::with_capacity(indices.len()), Vec::with_capacity(times.len()));
+    let mut free = 0i64;
+    let stop = end.map(|at| (SILENT, at));
+    for (idx, at) in indices.iter().copied().zip(times.iter().copied()).chain(stop) {
+        let missing = (at - free + AAC_FRAME / 2).div_euclid(AAC_FRAME);
+        for k in 0..missing {
+            filled.0.push(SILENT);
+            filled.1.push(free + k * AAC_FRAME);
+        }
+        if idx != SILENT {
+            filled.0.push(idx);
+            filled.1.push(at);
+            free = at + AAC_FRAME;
+        }
+    }
+    (*indices, *times) = filled;
 }
 
 fn transform(codec: Option<VideoCodec>, src: &[u8], dst: &mut [u8]) -> Result<usize, String> {

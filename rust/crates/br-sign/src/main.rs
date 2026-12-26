@@ -1410,6 +1410,8 @@ fn collect_layout_files(
     Ok(())
 }
 
+const NO_EVAL_UPDATE: &str = "hand-check builds have no update.json; the evaluation key does not sign updates";
+
 fn cmd_update(args: &[String]) -> Result<(), String> {
     let mut installer_path: Option<PathBuf> = None;
     let mut version: Option<String> = None;
