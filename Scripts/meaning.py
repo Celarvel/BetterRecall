@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) Celarvel
-"""Vectors for the search by meaning in Settings and the user guide (rust/crates/br-ui/src/meaning.vec).
+"""Vectors for the search by meaning in Settings, the user guide and the docs of the rule editor (rust/crates/br-ui/src/meaning.vec).
 
     python Scripts/meaning.py build --model <folder of the search model>   # after a text changed
     python Scripts/meaning.py check                                        # no model needed; the test suite does the same

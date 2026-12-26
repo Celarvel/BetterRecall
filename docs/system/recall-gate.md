@@ -153,6 +153,7 @@ A rule has a trigger, conditions and steps. Triggers are for example a new captu
 | Recall Gate editor unlock | `rust/crates/br-ui/src/views/gate_editor/mod.rs`, `GateEditor::unlock` | Unlock inside the editor. |
 | Recall Gate editor conflict & kept text | `rust/crates/br-ui/src/views/gate_editor/mod.rs`, `GateEditor::unsaved` | If the rules changed elsewhere: save anyway, reload or cancel. Unsaved text survives a lock in memory. |
 | Recall Gate docs table scroll bar | `rust/crates/br-ui/src/views/gate_editor/mod.rs`, `table_scrollbar` | Wide tables in the help can be scrolled. |
+| Recall Gate docs search | `rust/crates/br-ui/src/views/gate_editor/docs.rs`, `Doc::sections_with` | New in 0.8.0. Sections with the typed words come first, whole words before parts of words. "What you might want" adds up to 5 sections or table rows that fit the meaning; choosing one opens the docs there. If the shown docs have nothing, places in the other docs are offered. Without the search model only the words are searched. |
 | Recall Gate delayed trigger badge | `rust/crates/br-ui/src/views/gate_editor/canvas.rs`, `trigger_delayed` | Marks triggers that come with a delay. |
 | Recall Gate integration nodes | `rust/crates/br-ui/src/views/gate_editor/graph.rs`, `ACTION_KINDS` | Editor parts for webhook, Home Assistant, screenshot and reply steps. |
 | Recall Gate step templates | `rust/crates/br-ui/src/views/gate_editor/graph.rs`, `StepNode::default_for` | New steps start with valid values. |

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! From which text on the searches in Settings and in the guide start, how many hits they show first, and the gray hint behind a text
+//! From which text on the searches in Settings, in the guide and in the docs of the rule editor start, how many hits they show first, and the gray hint behind a text
 //! that is too short. The hint is English only, because the limit is.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,6 +18,7 @@ use crate::fluent::controls::FluentHyperlinkButton;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::body;
 use crate::i18n::{tr, trf, trn};
+use crate::views::gate_editor::docs::Doc;
 use crate::views::settings_schema::{self, SearchHit};
 use crate::wiki::{self, Found};
 
@@ -74,6 +75,14 @@ impl Typed {
             Reach::Nothing => None,
             Reach::WholeWords => Some(wiki::search_whole_word(&self.text)).filter(|found| !found.hits.is_empty()),
             Reach::Everything => Some(wiki::search(&self.text)),
+        }
+    }
+
+    pub fn docs(&self, doc: Doc) -> Option<Vec<usize>> {
+        match self.reach {
+            Reach::Nothing => None,
+            Reach::WholeWords => Some(doc.sections_with(&self.text, true)).filter(|found| !found.is_empty()),
+            Reach::Everything => Some(doc.sections_with(&self.text, false)),
         }
     }
 

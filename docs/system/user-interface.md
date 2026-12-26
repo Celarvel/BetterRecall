@@ -61,7 +61,7 @@ The search window opens with a shortcut and closes after use. The main window ha
 | Secret copy to clipboard | `rust/crates/br-ui/src/platform/clipboard.rs`, `copy_secret` | New in 0.8.0. A copied secret stays out of the clipboard history and is cleared after 60 seconds. |
 | Highlight fill with text color | `rust/crates/br-ui/src/fluent/tokens.rs`, `FluentTheme::fill` | New in 0.8.0. Text and background of a highlight always change together, also in high contrast. |
 | User guide source | `rust/crates/br-ui/src/wiki.rs`, `learn_more` | New in 0.8.0. "Learn more" links open the matching page of the user guide in the app. |
-| Search by meaning | `rust/crates/br-ui/src/meaning.rs`, `MeaningBox::typed` | New in 0.8.0. Finds settings and guide pages by meaning, 200 ms after the last key. At most 5 results. |
+| Search by meaning | `rust/crates/br-ui/src/meaning.rs`, `MeaningBox::typed` | New in 0.8.0. Finds settings, guide pages and places in the docs of the Recall Gate Editor by meaning, 200 ms after the last key. At most 5 results. Each search sees only its own texts. |
 | Short text & 10 best hits | `rust/crates/br-ui/src/short_search.rs`, `typed` | New in 0.8.0. Rules for short search words. The 10 best results come first. |
 | Dialog focus trap & restore | `rust/crates/br-ui/src/fluent/controls.rs`, `dialog_focus_trap` | The Tab key stays inside an open dialog. The focus goes back afterwards. |
 | Fluent & Catppuccin themes | `rust/crates/br-ui/src/theme.rs`, `apply_theme_setting` | `ui.theme`, `ui.catppuccinAccent`: Windows light and dark, high contrast, and 4 Catppuccin themes with 14 accent colours. |
