@@ -290,6 +290,12 @@ impl WindowInspector {
         if is_cloaked(hwnd) { WindowState::Cloaked } else { WindowState::Shown }
     }
 
+    pub const MIN_VISIBLE_PX: i32 = 16;
+
+    pub fn is_visible_size(r: Rect) -> bool {
+        r.width() >= Self::MIN_VISIBLE_PX && r.height() >= Self::MIN_VISIBLE_PX
+    }
+
     // PRIVACY: menus, tooltips and dialogs come and go inside their window; only main windows are animated by the shell.
     pub fn is_main_window(hwnd: isize) -> bool {
         let h = HWND(hwnd as *mut c_void);

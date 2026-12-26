@@ -82,6 +82,8 @@ pub fn clear(id: &str) {
     });
 }
 
+pub const SHELL_SURFACE_ID: &str = "shell-surface-stuck";
+
 pub const LOCAL_AI_ID: &str = "local-ai";
 static LOCAL_AI_FAILURES: AtomicU32 = AtomicU32::new(0);
 
@@ -188,6 +190,7 @@ pub fn balloon_text(f: &ActiveFallback) -> (&'static str, String) {
         "whisper-off" => "The speech model keeps failing to load, so audio is not turned into text.".to_string(),
         "integration-webhook" => "A Recall Gate webhook keeps failing, so its events are not delivered.".to_string(),
         "integration-home-assistant" => "Calls to Home Assistant keep failing, so Recall Gate rules cannot control it.".to_string(),
+        SHELL_SURFACE_ID => "Alt+Tab, Task View or a taskbar preview stays open, so the replay is black and no screens are saved.".to_string(),
         "local-ai" => "Your local AI server keeps failing, so AI Ask and AI Rule Assist cannot get answers.".to_string(),
         "integration-home-assistant-link" => "BetterRecall cannot connect to Home Assistant, so Home Assistant triggers do not fire.".to_string(),
         "isolation-process-dacl" => "BetterRecall could not lock down its process memory, so other programs running as you on this PC may be able to read captured screens from memory.".to_string(),

@@ -21,6 +21,7 @@ use windows::core::BOOL;
 use zeroize::Zeroize;
 
 use crate::capture::image_codec::ImageCodec;
+use crate::guardrails::ShellSurfaces;
 use crate::guardrails::{
     BadgeResult, BrowserBadgeDetector, GuardReason, GuardrailPolicy, WindowInspector,
 };
@@ -194,6 +195,15 @@ fn monitor_masks(
             bottom: r.bottom,
         })
         .collect();
+    // PRIVACY: with private window detection off nothing is known about browser windows, so an open Alt+Tab, Task View or taskbar preview can show a private one.
+    if !privacy.browser_badge_detection {
+        masks.extend(ShellSurfaces::find_others().visible().iter().map(|r| RECT {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+        }));
+    }
     // PRIVACY: refuse monitor capture on display-affinity-protected windows and mask own, excluded, and private windows including untitled ones.
     for h in WindowInspector::top_level_windows() {
         let hw = HWND(h as *mut c_void);

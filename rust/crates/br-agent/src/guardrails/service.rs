@@ -80,6 +80,7 @@ struct DeniedWindow {
 pub struct DeniedTrail {
     windows: Vec<DeniedWindow>,
     allowed: HashSet<isize>,
+    denied_tab: bool,
 }
 
 impl DeniedTrail {
@@ -147,6 +148,36 @@ impl DeniedTrail {
         self.allowed = known;
     }
 
+    // PRIVACY: what was allowed under other privacy settings says nothing about the new ones.
+    pub fn forget_allowed(&mut self) {
+        self.allowed.clear();
+    }
+
+    pub fn note_denied_tab(&mut self, found: bool) {
+        self.denied_tab = found;
+    }
+
+    pub fn watches(&self, hwnd: isize) -> bool {
+        self.windows.iter().any(|w| w.live && w.hwnd == hwnd)
+    }
+
+    pub fn note_shown(&mut self, hwnd: isize, r: Rect, now_ms: i64) {
+        match self.windows.iter_mut().find(|w| w.hwnd == hwnd) {
+            Some(w) => {
+                w.live = true;
+                w.change(WindowState::Shown, now_ms);
+                w.note(r, now_ms);
+            }
+            None => self.windows.push(DeniedWindow {
+                hwnd,
+                live: true,
+                main: true,
+                state: WindowState::Shown,
+                seen: vec![(r, now_ms)],
+            }),
+        }
+    }
+
     pub fn note_states(
         &mut self,
         now_ms: i64,
@@ -166,7 +197,7 @@ impl DeniedTrail {
 
     // PRIVACY: a thumbnail can show every window that is on a desktop or in the taskbar.
     pub fn has_thumbnails(&self) -> bool {
-        self.windows.iter().any(|w| {
+        self.denied_tab || self.windows.iter().any(|w| {
             w.live
                 && matches!(
                     w.state,
@@ -263,6 +294,7 @@ struct GuardInner {
     // LOCK: denied, then shell; never the other way round.
     denied: Mutex<DeniedTrail>,
     shell: Mutex<ShellSurfaces>,
+    surface_since_ms: AtomicI64,
     fg_epoch: AtomicI64,
     fg_events: Mutex<VecDeque<FgEvent>>,
     last_scan_ms: AtomicU64,
@@ -306,6 +338,7 @@ impl GuardrailService {
                 snapshot: Mutex::new(Arc::new(GuardSnapshot::closed())),
                 denied: Mutex::new(DeniedTrail::default()),
                 shell: Mutex::new(ShellSurfaces::default()),
+                surface_since_ms: AtomicI64::new(0),
                 fg_epoch: AtomicI64::new(0),
                 fg_events: Mutex::new(VecDeque::new()),
                 last_scan_ms: AtomicU64::new(0),
@@ -408,12 +441,59 @@ impl GuardrailService {
     pub fn denied_rects(&self) -> Vec<Rect> {
         let mut trail = self.inner.denied.lock().unwrap_or_else(|e| e.into_inner());
         let now = tick_count64();
-        trail.note_states(now, WindowInspector::state, WindowInspector::is_main_window);
+        // PRIVACY: a helper window of a few pixels that blinks shows nothing and must not keep the replay black.
+        trail.note_states(now, WindowInspector::state, |h| {
+            WindowInspector::is_main_window(h)
+                && WindowInspector::try_get_bounds(h).is_some_and(WindowInspector::is_visible_size)
+        });
         if trail.has_thumbnails() {
             let surfaces = self.inner.shell.lock().unwrap_or_else(|e| e.into_inner()).visible();
             trail.note_surfaces(&surfaces, now);
         }
         trail.refresh(now, WindowInspector::try_get_bounds)
+    }
+
+    pub const SURFACE_STUCK_MS: i64 = 30_000;
+
+    pub fn surface_stuck(&self) -> bool {
+        let since = self.inner.surface_since_ms.load(Ordering::Acquire);
+        since != 0 && tick_count64() - since >= Self::SURFACE_STUCK_MS
+    }
+
+    pub fn surface_since(since: i64, open: bool, now_ms: i64) -> i64 {
+        match (open, since) {
+            (false, _) => 0,
+            (true, 0) => now_ms,
+            (true, s) => s,
+        }
+    }
+
+    // PRIVACY: a window that opens without taking the focus (a chat popup) is judged when Windows reports it, not at the next scan up to 500 ms later.
+    pub fn on_window_shown(&self, hwnd: isize) {
+        if self.inner.stop.load(Ordering::Acquire) || WindowInspector::state(hwnd) != WindowState::Shown {
+            return;
+        }
+        let (Some(w), Some(r)) = (WindowInspector::describe(hwnd), WindowInspector::try_get_bounds(hwnd)) else {
+            return;
+        };
+        let privacy = (self.inner.settings)().privacy;
+        let owner = WindowInspector::titled_owner(hwnd).map_or(0, |(h, _)| h);
+        let certain = GuardrailPolicy::match_deny_lists(&w, &privacy) != GuardReason::None
+            || (privacy.browser_badge_detection && GuardrailPolicy::is_private_firefox(&w));
+        {
+            let mut trail = self.inner.denied.lock().unwrap_or_else(|e| e.into_inner());
+            if certain || (owner != 0 && trail.watches(owner)) {
+                trail.note_shown(hwnd, r, tick_count64());
+            } else if !GuardrailPolicy::is_chromium_browser(w.process_name()) {
+                return;
+            }
+        }
+        self.wake();
+    }
+
+    #[doc(hidden)]
+    pub fn set_shell_for_test(&self, shell: ShellSurfaces) {
+        *self.inner.shell.lock().unwrap_or_else(|e| e.into_inner()) = shell;
     }
 
     #[doc(hidden)]
@@ -721,6 +801,7 @@ fn run_guardrails(inner: Arc<GuardInner>) {
     let mut badge: Option<BrowserBadgeDetector> = None;
     let mut passwords: Option<PasswordFieldProbe> = None;
     let mut last_fg: isize = -1;
+    let mut judged_with = None;
 
     while !inner.stop.load(Ordering::Acquire) {
         let s = (inner.settings)();
@@ -822,17 +903,35 @@ fn run_guardrails(inner: Arc<GuardInner>) {
             denied.push((fg_w.hwnd, fr));
         }
         let masks = denied.iter().map(|&(_, r)| r).collect();
+        let denied_tab = ShellSurfaces::denied_tab(&s.privacy);
+        let judged_by = (
+            s.privacy.browser_badge_detection,
+            s.privacy.deny_processes.clone(),
+            s.privacy.deny_path_prefixes.clone(),
+            s.privacy.deny_title_patterns.clone(),
+        );
         let watching = {
             let mut trail = inner.denied.lock().unwrap_or_else(|e| e.into_inner());
             let now = tick_count64();
+            if judged_with.as_ref().is_some_and(|p| *p != judged_by) {
+                trail.forget_allowed();
+            }
+            judged_with = Some(judged_by);
             trail.scanned(&denied, now);
+            trail.note_denied_tab(denied_tab);
             trail.scanned_unshown(&scan.unshown, &scan.allowed, now);
             trail.has_thumbnails()
         };
+        let mut open = false;
         if watching {
             let found = ShellSurfaces::find_others();
+            open = found.visible().contains(&MASK_EVERYTHING);
             *inner.shell.lock().unwrap_or_else(|e| e.into_inner()) = found;
         }
+        let since = inner.surface_since_ms.load(Ordering::Acquire);
+        inner
+            .surface_since_ms
+            .store(GuardrailService::surface_since(since, open, tick_count64()), Ordering::Release);
 
         let mut secrets = None;
         if s.privacy.redact_passwords && GuardrailService::password_fields_wanted(&decision) && !probes_off

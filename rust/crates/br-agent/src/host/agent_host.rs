@@ -529,6 +529,16 @@ impl AgentHost {
                 super::fallbacks::clear("capture-wgc");
             }
         }
+        if enabled && !paused && self.guard().is_some_and(|g| g.surface_stuck()) {
+            super::fallbacks::set(
+                super::fallbacks::SHELL_SURFACE_ID,
+                "Alt+Tab, Task View or a taskbar preview stays open, all screens are masked",
+                None,
+                1,
+            );
+        } else {
+            super::fallbacks::clear(super::fallbacks::SHELL_SURFACE_ID);
+        }
         // PRIVACY: tell the user when a memory-isolation step that protects captured screens did not
         // take effect, and clear the alert when the step recovers or memory isolation is turned off.
         let mem_iso = self.settings().security.memory_isolation;
@@ -1539,6 +1549,12 @@ impl AgentHost {
             window.set_on_foreground_changed(Arc::new(move || {
                 if let Some(g) = g_weak.upgrade() {
                     g.on_foreground_event();
+                }
+            }));
+            let g_weak = Arc::downgrade(&guard);
+            window.set_on_window_shown(Arc::new(move |hwnd| {
+                if let Some(g) = g_weak.upgrade() {
+                    g.on_window_shown(hwnd);
                 }
             }));
         }

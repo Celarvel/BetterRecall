@@ -166,6 +166,7 @@
  "Already used by {0}. Remove it there first.": "すでに「{0}」で使用されています。先にそちらから削除してください。",
  "Also take a keyframe on app switch, scroll stop and typing pause.": "アプリの切り替え、スクロール停止、入力停止時にもキーフレームを取得します。",
  "Alt": "Alt",
+ "Alt+Tab, Task View or a taskbar preview has been open for over 30 seconds. It can show an excluded or private window, so the replay is black and no screens are saved. This goes away by itself when it closes. If you don't see one, restart Windows Explorer in Task Manager.": "Alt+Tab、タスク ビュー、またはタスク バーのプレビューが 30 秒以上開いたままです。除外したウィンドウやプライベート ウィンドウが表示される可能性があるため、リプレイは黒くなり、画面は保存されません。閉じるとこの表示は自動的に消えます。何も開いていない場合は、タスク マネージャーでエクスプローラーを再起動してください。",
  "Always allow this program": "このプログラムを常に許可",
  "An AI model": "AI モデル",
  "An AI model kept failing on a device and now runs on another one.": "AI モデルがあるデバイスで失敗し続けたため、別のデバイスで動作しています。",
