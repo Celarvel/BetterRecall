@@ -13,9 +13,10 @@ use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAtt
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow,
     GetWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, WDA_NONE, WS_EX_TOOLWINDOW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, WDA_NONE, WS_EX_APPWINDOW,
+    WS_EX_TOOLWINDOW,
 };
-use windows::core::{BOOL, PCWSTR, w};
+use windows::core::{BOOL, HSTRING, PCWSTR, w};
 
 use crate::guardrails::policy::{BadgeResult, GuardDecision, GuardReason, GuardrailPolicy, WindowInfo};
 use crate::native::{
@@ -75,9 +76,27 @@ impl GuardSnapshot {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowState {
+    Shown,
+    Minimized,
+    Cloaked,
+    Hidden,
+    Gone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnshownWindow {
+    pub hwnd: isize,
+    pub state: WindowState,
+    pub certain: bool,
+}
+
 pub struct ScanResult {
     pub any_affinity: bool,
     pub denied: Vec<(isize, Rect)>,
+    pub allowed: Vec<isize>,
+    pub unshown: Vec<UnshownWindow>,
     pub per_monitor: HashMap<i32, MonitorTop>,
 }
 
@@ -132,8 +151,21 @@ impl WindowInspector {
                     PCWSTR::null(),
                 )
             };
-            core.map_or(0, |c| Self::window_pid(c.0 as isize))
+            core.map_or_else(|_| Self::detached_core_pid(hwnd), |c| Self::window_pid(c.0 as isize))
         })
+    }
+
+    // PRIVACY: while a Store app is minimized or suspended its core window is a top-level window of its own with the title of the frame.
+    fn detached_core_pid(frame: isize) -> u32 {
+        let title = get_window_text(frame);
+        if title.is_empty() {
+            return 0;
+        }
+        // SAFETY: the class name is a static NUL-terminated string and the title is a live HSTRING.
+        let core = unsafe {
+            FindWindowExW(None, None, w!("Windows.UI.Core.CoreWindow"), &HSTRING::from(title.as_str()))
+        };
+        core.map_or(0, |c| Self::window_pid(c.0 as isize))
     }
 
     // PRIVACY: a Store app's window belongs to ApplicationFrameHost, so exclusions must look at the app that owns the core window inside it.
@@ -244,13 +276,62 @@ impl WindowInspector {
         list
     }
 
-    pub fn is_shown(hwnd: isize) -> bool {
+    pub fn state(hwnd: isize) -> WindowState {
         let h = HWND(hwnd as *mut c_void);
-        // SAFETY: IsWindowVisible validates `h` internally.
-        unsafe { IsWindowVisible(h) }.as_bool()
-            // SAFETY: IsIconic validates `h` internally.
-            && !unsafe { IsIconic(h) }.as_bool()
-            && !is_cloaked(hwnd)
+        // SAFETY: IsWindowVisible, IsWindow and IsIconic validate `h` internally.
+        unsafe {
+            if !IsWindowVisible(h).as_bool() {
+                return if IsWindow(Some(h)).as_bool() { WindowState::Hidden } else { WindowState::Gone };
+            }
+            if IsIconic(h).as_bool() {
+                return WindowState::Minimized;
+            }
+        }
+        if is_cloaked(hwnd) { WindowState::Cloaked } else { WindowState::Shown }
+    }
+
+    pub const MIN_VISIBLE_PX: i32 = 16;
+
+    pub fn is_visible_size(r: Rect) -> bool {
+        r.width() >= Self::MIN_VISIBLE_PX && r.height() >= Self::MIN_VISIBLE_PX
+    }
+
+    // PRIVACY: menus, tooltips and dialogs come and go inside their window; only main windows are animated by the shell.
+    pub fn is_main_window(hwnd: isize) -> bool {
+        let h = HWND(hwnd as *mut c_void);
+        // SAFETY: GetWindowLongPtrW and GetWindow validate `h` internally.
+        let (style, owner) = unsafe { (GetWindowLongPtrW(h, GWL_EXSTYLE) as u32, GetWindow(h, GW_OWNER)) };
+        style & WS_EX_APPWINDOW.0 != 0
+            || (style & WS_EX_TOOLWINDOW.0 == 0 && owner.map_or(true, |o| o.0.is_null()))
+    }
+
+    // PRIVACY: Some(true) is excluded or private, Some(false) cannot be judged while it is not shown: a browser window is only probed while it is shown, and a Store app without a core window has no program to look at.
+    pub fn judge_unshown(
+        w: &WindowInfo,
+        p: &PrivacySettings,
+        own: bool,
+        private_check: bool,
+    ) -> Option<bool> {
+        if SHELL_CLASSES.contains(&w.class_name.as_str()) {
+            return None;
+        }
+        if GuardrailPolicy::match_deny_lists(w, p) != GuardReason::None
+            || (!own && private_check && GuardrailPolicy::is_private_firefox(w))
+        {
+            return Some(true);
+        }
+        let browser = private_check
+            && !w.title.is_empty()
+            && GuardrailPolicy::is_chromium_browser(w.process_name());
+        let store = w.class_name == Self::STORE_FRAME_CLASS
+            && w.process_name().eq_ignore_ascii_case("ApplicationFrameHost.exe");
+        (!own && (browser || store)).then_some(false)
+    }
+
+    // PRIVACY: suspended Store apps keep cloaked frames all the time; nobody sees those before they are shown and checked.
+    pub fn counts_unchecked(state: WindowState, class: &str) -> bool {
+        state == WindowState::Minimized
+            || (state == WindowState::Cloaked && class != Self::STORE_FRAME_CLASS)
     }
 
     pub fn titled_owner(hwnd: isize) -> Option<(isize, String)> {
@@ -287,7 +368,7 @@ impl WindowInspector {
             .collect()
     }
 
-    fn window_pid(hwnd: isize) -> u32 {
+    pub(crate) fn window_pid(hwnd: isize) -> u32 {
         let mut pid = 0u32;
         // SAFETY: GetWindowThreadProcessId validates the HWND and `pid` is a valid stack out-pointer.
         unsafe {
@@ -331,12 +412,36 @@ impl WindowInspector {
     {
         let mut any_affinity = false;
         let mut denied_windows = Vec::new();
+        let mut allowed = Vec::new();
+        let mut unshown = Vec::new();
+        let is_own = |pid: u32, exe: &str| {
+            pid == own_pid
+                || (!install_dir.is_empty()
+                    && exe.len() >= install_dir.len()
+                    && exe.is_char_boundary(install_dir.len())
+                    && exe[..install_dir.len()].eq_ignore_ascii_case(install_dir))
+        };
         let mut tops: HashMap<i32, WindowInfo> = HashMap::new();
         let mut denied: HashMap<i32, bool> = HashMap::new();
 
         for hwnd in Self::top_level_windows() {
             let h = HWND(hwnd as *mut c_void);
-            if !Self::is_shown(hwnd) {
+            let state = Self::state(hwnd);
+            if state == WindowState::Hidden {
+                if Self::is_main_window(hwnd) {
+                    unshown.push(UnshownWindow { hwnd, state, certain: false });
+                }
+                continue;
+            }
+            if state != WindowState::Shown {
+                if (state == WindowState::Minimized || Self::is_main_window(hwnd))
+                    && let Some(w) = Self::describe(hwnd)
+                    && let Some(certain) =
+                        Self::judge_unshown(&w, p, is_own(w.pid, &w.exe_path), is_private.is_some())
+                    && (certain || Self::counts_unchecked(state, &w.class_name))
+                {
+                    unshown.push(UnshownWindow { hwnd, state, certain });
+                }
                 continue;
             }
             let Some(r) = Self::try_get_bounds(hwnd) else {
@@ -345,11 +450,7 @@ impl WindowInspector {
             let cls = get_class_name(hwnd);
             let pid = Self::app_pid(hwnd, &cls);
             let exe = Self::process_path(pid);
-            let own = pid == own_pid
-                || (!install_dir.is_empty()
-                    && exe.len() >= install_dir.len()
-                    && exe.is_char_boundary(install_dir.len())
-                    && exe[..install_dir.len()].eq_ignore_ascii_case(install_dir));
+            let own = is_own(pid, &exe);
             let mut aff = 0u32;
             // PRIVACY: detect non-WDA_NONE display affinity on other apps so capture pauses when DRM or anti-capture windows are visible.
             if !own
@@ -375,6 +476,8 @@ impl WindowInspector {
             // PRIVACY: mask every visible denied or private window in replay and mark intersecting monitors as denied_visible.
             if deny {
                 denied_windows.push((hwnd, r));
+            } else {
+                allowed.push(hwnd);
             }
             // SAFETY: GetWindowLongPtrW validates `h` internally.
             let ex_style = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32;
@@ -411,6 +514,8 @@ impl WindowInspector {
         ScanResult {
             any_affinity,
             denied: denied_windows,
+            allowed,
+            unshown,
             per_monitor,
         }
     }

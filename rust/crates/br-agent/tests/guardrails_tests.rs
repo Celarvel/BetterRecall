@@ -10,7 +10,7 @@ use br_contracts::{PrivacySettings, Settings};
 use br_agent::guardrails::{
     AudioGate, AudioVerdict, BadgeResult, BrowserBadgeDetector, DeniedTrail, GrabApproval,
     GuardDecision, GuardReason, GuardSnapshot, GuardrailPolicy, GuardrailService, MonitorTop,
-    PasswordBoxes, PasswordFieldProbe, WindowInfo,
+    PasswordBoxes, PasswordFieldProbe, ShellSurfaces, UnshownWindow, WindowInfo, WindowInspector, WindowState,
 };
 use br_agent::native::Rect;
 use br_agent::native::{session_locked, session_locked_now};
@@ -554,6 +554,341 @@ fn denied_window_stays_masked_where_it_was_for_half_a_second() {
         "kept from the scan that missed it, however old the last look was"
     );
     assert!(t.refresh(2_401, |_| Some(b)).is_empty(), "gone for KEEP_MS");
+}
+
+fn unshown(hwnd: isize, state: WindowState, certain: bool) -> [UnshownWindow; 1] {
+    [UnshownWindow { hwnd, state, certain }]
+}
+
+#[test]
+fn denied_window_is_hidden_on_its_way_from_and_to_the_taskbar() {
+    let _why = br_testwhy::why!("hand check r2 replay-box: an excluded window that was minimized, restored or brought back by Win+D showed beside or without its black box for up to 0.3 s, because Windows draws it outside its bounds on the way and unshown windows were not watched; every change between shown and minimized, cloaked or hidden masks everything for KEEP_MS from the first look");
+    let everything = br_agent::native::MASK_EVERYTHING;
+    let place = Rect::new(100, 100, 900, 700);
+    for away in [WindowState::Minimized, WindowState::Cloaked, WindowState::Hidden] {
+        let mut t = DeniedTrail::default();
+        t.scanned(&[(7, place)], 1_000);
+        t.scanned_unshown(&[], &[], 1_000);
+        let look = |t: &mut DeniedTrail, state, at| {
+            t.note_states(at, |_| state, |_| true);
+            t.refresh(at, |_| Some(place))
+        };
+        assert_eq!(vec![place], look(&mut t, WindowState::Shown, 1_010));
+        assert_eq!(vec![everything], look(&mut t, away, 1_020), "{away:?}: on its way out");
+        t.scanned(&[], 1_100);
+        t.scanned_unshown(&unshown(7, away, true), &[], 1_100);
+        assert_eq!(vec![everything], look(&mut t, away, 1_520), "{away:?}");
+        for at in [1_600, 2_100, 2_600] {
+            t.scanned(&[], at);
+            t.scanned_unshown(&unshown(7, away, true), &[], at);
+            assert!(look(&mut t, away, at).is_empty(), "{away:?}: nothing is black while it is away");
+        }
+        assert_eq!(vec![everything], look(&mut t, WindowState::Shown, 2_616), "{away:?}: first look, before any scan");
+        t.scanned(&[(7, place)], 2_650);
+        t.scanned_unshown(&[], &[], 2_650);
+        assert_eq!(vec![everything], look(&mut t, WindowState::Shown, 3_116));
+        assert_eq!(vec![place], look(&mut t, WindowState::Shown, 3_117), "only its box after KEEP_MS");
+    }
+
+    let mut t = DeniedTrail::default();
+    t.scanned_unshown(&unshown(7, WindowState::Minimized, true), &[], 900);
+    t.scanned(&[(7, place)], 1_000);
+    assert_eq!(vec![everything], t.refresh(1_000, |_| Some(place)), "the scan saw it first");
+
+    let mut t = DeniedTrail::default();
+    t.scanned(&[(7, place)], 1_000);
+    t.note_states(1_010, |_| WindowState::Hidden, |_| false);
+    assert_eq!(vec![place], t.refresh(1_010, |_| None), "a menu or tooltip keeps only its box");
+}
+
+#[test]
+fn minimized_browser_window_known_to_be_normal_is_left_alone() {
+    let _why = br_testwhy::why!("hand check r2 replay-box: browser windows cannot be probed while minimized, so an unknown one counts as private, but one that was seen open and normal must not turn the replay black");
+    let place = Rect::new(100, 100, 900, 700);
+    let everything = br_agent::native::MASK_EVERYTHING;
+    let mut t = DeniedTrail::default();
+    t.scanned_unshown(&[], &[8], 500);
+    for at in [1_000, 1_500] {
+        t.scanned(&[], at);
+        t.scanned_unshown(&unshown(8, WindowState::Minimized, false), &[], at);
+    }
+    t.note_states(1_600, |_| WindowState::Shown, |_| true);
+    assert!(t.refresh(1_600, |_| Some(place)).is_empty(), "known to be normal");
+    assert!(!t.has_thumbnails());
+    t.scanned_unshown(&unshown(9, WindowState::Minimized, false), &[], 1_650);
+    assert!(t.has_thumbnails());
+    t.note_states(1_700, |_| WindowState::Shown, |_| true);
+    assert_eq!(vec![everything], t.refresh(1_700, |_| Some(place)), "never checked while shown");
+
+    let mut t = DeniedTrail::default();
+    t.scanned_unshown(&[], &[8], 0);
+    t.forget_allowed();
+    t.scanned_unshown(&unshown(8, WindowState::Minimized, false), &[], 10);
+    assert!(t.has_thumbnails(), "allowed before private window detection was turned on");
+}
+
+#[test]
+fn window_pictures_of_the_shell_are_hidden_while_a_denied_window_exists() {
+    let _why = br_testwhy::why!("hand check r2 replay-box: Alt+Tab showed a readable thumbnail of an excluded window for as long as it was open; the switcher, Task View and taskbar previews are masked while a denied window is shown, minimized or cloaked, and KEEP_MS after they close");
+    let r = Rect::new(0, 0, 500, 300);
+    let mut t = DeniedTrail::default();
+    assert!(!t.has_thumbnails());
+    for (state, on_a_desktop) in [
+        (WindowState::Minimized, true),
+        (WindowState::Cloaked, true),
+        (WindowState::Shown, true),
+        (WindowState::Hidden, false),
+    ] {
+        t.scanned_unshown(&unshown(7, state, true), &[], 0);
+        assert_eq!(on_a_desktop, t.has_thumbnails(), "{state:?}");
+    }
+    let mut t = DeniedTrail::default();
+    t.scanned_unshown(&unshown(7, WindowState::Hidden, false), &[], 0);
+    t.note_states(10, |_| WindowState::Shown, |_| true);
+    assert!(t.refresh(10, |_| Some(r)).is_empty(), "a hidden window nobody watched");
+    t.note_surfaces(&[r], 1_000);
+    t.note_surfaces(&[r], 5_000);
+    t.scanned(&[], 5_100);
+    assert_eq!(vec![r], t.refresh(5_500, |_| None), "closing animation");
+    assert!(t.refresh(5_501, |_| None).is_empty());
+}
+
+#[test]
+fn unshown_windows_are_judged_without_a_probe() {
+    let _why = br_testwhy::why!("hand check r2 replay-box: minimized windows were skipped by the guard scan, so nothing knew that a restored window was excluded; excluded ones are certain, browser and unresolved Store windows stay unchecked, others are left alone");
+    let p = PrivacySettings {
+        deny_processes: vec!["signal.exe".to_string()],
+        ..Default::default()
+    };
+    let judge = |exe: &str, title: &str| {
+        WindowInspector::judge_unshown(&browser_win(exe, title), &p, false, true)
+    };
+    assert_eq!(Some(true), judge("Signal.exe", "Signal"));
+    assert_eq!(Some(true), judge("firefox.exe", "Mozilla Firefox Private Browsing"));
+    assert_eq!(Some(false), judge("chrome.exe", "News - Google Chrome"));
+    assert_eq!(None, judge("notepad.exe", "notes"));
+    let mut store = browser_win("ApplicationFrameHost.exe", "Mail");
+    store.class_name = WindowInspector::STORE_FRAME_CLASS.to_string();
+    assert_eq!(Some(false), WindowInspector::judge_unshown(&store, &p, false, true));
+
+    let frame = WindowInspector::STORE_FRAME_CLASS;
+    assert!(WindowInspector::counts_unchecked(WindowState::Minimized, frame));
+    assert!(!WindowInspector::counts_unchecked(WindowState::Cloaked, frame), "suspended apps are always there");
+    assert!(WindowInspector::counts_unchecked(WindowState::Cloaked, "Chrome_WidgetWin_1"), "another desktop");
+}
+
+struct OffScreen(windows::Win32::Foundation::HWND);
+
+impl OffScreen {
+    fn new(class: windows::core::PCWSTR, title: windows::core::PCWSTR, size: i32) -> Self {
+        use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, RegisterClassW, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+        };
+        unsafe extern "system" fn proc(
+            h: windows::Win32::Foundation::HWND,
+            m: u32,
+            a: windows::Win32::Foundation::WPARAM,
+            b: windows::Win32::Foundation::LPARAM,
+        ) -> windows::Win32::Foundation::LRESULT {
+            // SAFETY: forwards the message parameters verbatim.
+            unsafe { DefWindowProcW(h, m, a, b) }
+        }
+        // SAFETY: the names are static, the window stays on this thread and Drop destroys it.
+        unsafe {
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), lpszClassName: class, ..Default::default() });
+            let h = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class, title, WS_POPUP, -30_000, -30_000, size, size, None, None, None, None,
+            )
+            .expect("window");
+            let off = windows::core::BOOL(1);
+            let _ = DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, (&raw const off).cast(), 4);
+            Self(h)
+        }
+    }
+
+    fn show(&self, how: windows::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD) {
+        // SAFETY: the window belongs to this thread.
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::ShowWindow(self.0, how) };
+    }
+
+    fn id(&self) -> isize {
+        self.0.0 as isize
+    }
+}
+
+impl Drop for OffScreen {
+    fn drop(&mut self) {
+        // SAFETY: the window belongs to this thread.
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(self.0) };
+    }
+}
+
+static SHELL_WINDOWS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn quiet_guard(settings: Settings) -> std::sync::Arc<GuardrailService> {
+    GuardrailService::new(move || settings.clone(), || false, Vec::new, Path::new("K:/none"))
+}
+
+#[test]
+fn switcher_window_is_found_by_the_look_of_a_frame() {
+    let _why = br_testwhy::why!("hand check r2 replay-box: EnumWindows does not list the window of Task View, so the guard could not see it; ShellSurfaces must find a shown one, ignore a leftover that cannot show a picture (off screen, a few pixels, transparent), and must not count the taskbar, the desktop or File Explorer");
+    use windows::Win32::Foundation::COLORREF;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SW_HIDE, SW_SHOWNOACTIVATE, SetLayeredWindowAttributes, SetWindowLongPtrW,
+        WS_EX_LAYERED,
+    };
+    use windows::core::w;
+    let _one = SHELL_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+    let everything = vec![br_agent::native::MASK_EVERYTHING];
+    let any = ShellSurfaces::counting_off_screen();
+    let h = OffScreen::new(w!("MultitaskingViewFrame"), w!(""), 50);
+    assert_eq!(WindowState::Hidden, WindowInspector::state(h.id()));
+    assert!(!WindowInspector::is_main_window(h.id()));
+    h.show(SW_SHOWNOACTIVATE);
+    assert_eq!(WindowState::Shown, WindowInspector::state(h.id()));
+    assert_eq!(everything, any.visible());
+    assert_ne!(everything, ShellSurfaces::default().visible(), "off every monitor");
+    // SAFETY: the window belongs to this thread.
+    unsafe {
+        SetWindowLongPtrW(h.0, GWL_EXSTYLE, GetWindowLongPtrW(h.0, GWL_EXSTYLE) | WS_EX_LAYERED.0 as isize);
+        SetLayeredWindowAttributes(h.0, COLORREF(0), 0, LWA_ALPHA).expect("alpha");
+    }
+    assert_ne!(everything, any.visible(), "transparent");
+    h.show(SW_HIDE);
+    let id = h.id();
+    drop(h);
+    assert_eq!(WindowState::Gone, WindowInspector::state(id));
+    let small = OffScreen::new(w!("MultitaskingViewFrame"), w!(""), 8);
+    small.show(SW_SHOWNOACTIVATE);
+    assert_ne!(everything, any.visible(), "a few pixels");
+    for plain in ["Shell_TrayWnd", "Progman", "WorkerW", "CabinetWClass", "#32768"] {
+        assert!(ShellSurfaces::is_plain(plain), "{plain}");
+    }
+    assert!(!ShellSurfaces::is_plain("XamlExplorerHostIslandWindow"));
+}
+
+#[test]
+fn denied_rects_looks_at_the_real_windows_each_time() {
+    let _why = br_testwhy::why!("hand check r2 replay-box: the rules for minimized windows and for Alt+Tab only help if denied_rects() asks Windows at every frame; without note_states a minimized window, and without note_surfaces an open switcher, was in the replay");
+    use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE};
+    use windows::core::w;
+    let _one = SHELL_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+    let everything = br_agent::native::MASK_EVERYTHING;
+    let place = Rect::new(-30_000, -30_000, -29_950, -29_950);
+
+    let g = quiet_guard(Settings::default());
+    let h = OffScreen::new(w!("BrTestDenied"), w!("denied"), 50);
+    h.show(SW_SHOWNOACTIVATE);
+    g.set_denied_for_test(&[(h.id(), place)]);
+    assert_eq!(vec![place], g.denied_rects(), "control: only its box");
+    h.show(SW_SHOWMINNOACTIVE);
+    assert_eq!(WindowState::Minimized, WindowInspector::state(h.id()));
+    assert_eq!(vec![everything], g.denied_rects(), "minimized");
+
+    let g = quiet_guard(Settings::default());
+    g.set_shell_for_test(ShellSurfaces::counting_off_screen());
+    let shown = OffScreen::new(w!("BrTestDenied"), w!("denied"), 50);
+    shown.show(SW_SHOWNOACTIVATE);
+    g.set_denied_for_test(&[(shown.id(), place)]);
+    assert_eq!(vec![place], g.denied_rects(), "control: no switcher");
+    let switcher = OffScreen::new(w!("MultitaskingViewFrame"), w!(""), 50);
+    switcher.show(SW_SHOWNOACTIVATE);
+    assert!(g.denied_rects().contains(&everything), "switcher open");
+}
+
+#[test]
+fn window_that_opens_without_focus_gets_its_box_at_once() {
+    let _why = br_testwhy::why!("hand check r2 replay-box: only a change of the window in front woke the guard, so the popup of an excluded program had no box until the next scan, up to 500 ms; the show event judges it at once");
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE;
+    use windows::core::w;
+    let h = OffScreen::new(w!("BrTestPopup"), w!("zebra popup"), 50);
+    h.show(SW_SHOWNOACTIVATE);
+    let mut s = Settings::default();
+    let allowed = quiet_guard(s.clone());
+    allowed.on_window_shown(h.id());
+    assert!(allowed.denied_rects().is_empty(), "a normal window gets no box");
+    s.privacy.deny_title_patterns = vec!["zebra".to_string()];
+    let g = quiet_guard(s);
+    g.on_window_shown(h.id());
+    assert_eq!(vec![Rect::new(-30_000, -30_000, -29_950, -29_950)], g.denied_rects());
+}
+
+#[test]
+fn excluded_page_in_a_background_tab_counts_for_alt_tab() {
+    let _why = br_testwhy::why!("hand check r2 replay-box: Alt+Tab can show a picture of an Edge tab that is not in front, and nothing compared the titles of the tab windows with the excluded titles");
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE;
+    use windows::core::w;
+    let tab = OffScreen::new(w!("Windows.Internal.Shell.TabProxyWindow"), w!("My quokkabank page 7731"), 50);
+    tab.show(SW_SHOWNOACTIVATE);
+    let with = |t: &str| PrivacySettings { deny_title_patterns: vec![t.to_string()], ..Default::default() };
+    assert!(ShellSurfaces::denied_tab(&with("quokkabank page 7731")));
+    assert!(!ShellSurfaces::denied_tab(&with("quokkabank page 9999")));
+    assert!(!ShellSurfaces::denied_tab(&with(" ")));
+    let mut t = DeniedTrail::default();
+    t.note_denied_tab(true);
+    assert!(t.has_thumbnails());
+}
+
+#[test]
+fn surface_that_stays_open_is_reported_after_half_a_minute() {
+    let _why = br_testwhy::why!("hand check r2 replay-box review: a switcher window that Explorer never closed kept the replay black and stopped saving without a trace; one unbroken surface is reported after SURFACE_STUCK_MS, a new one starts again");
+    let since = GuardrailService::surface_since(0, true, 1_000);
+    assert_eq!(1_000, since);
+    assert_eq!(1_000, GuardrailService::surface_since(since, true, 40_000));
+    assert_eq!(0, GuardrailService::surface_since(since, false, 40_500));
+    assert!(!quiet_guard(Settings::default()).surface_stuck());
+}
+
+#[test]
+fn scans_of_the_guard_thread_do_not_break_an_open_surface() {
+    let _why = br_testwhy::why!("hand check r2 replay-box: the alert for a switcher window that stays open never came; besides the pause, the time must start at the first scan that sees it, stay over later scans and end when it closes");
+    use std::time::Duration;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, SW_HIDE, SW_SHOWNOACTIVATE,
+    };
+    use windows::core::w;
+    let _one = SHELL_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = Settings::default();
+    s.privacy.browser_badge_detection = false;
+    s.privacy.record_site = false;
+    s.privacy.redact_passwords = false;
+    s.privacy.deny_processes = Vec::new();
+    s.privacy.deny_path_prefixes = Vec::new();
+    s.privacy.deny_title_patterns = vec!["okapi thread window".to_string()];
+    let denied = OffScreen::new(w!("BrTestDenied"), w!("okapi thread window"), 50);
+    denied.show(SW_SHOWNOACTIVATE);
+    let switcher = OffScreen::new(w!("MultitaskingViewFrame"), w!(""), 50);
+    switcher.show(SW_SHOWNOACTIVATE);
+    let g = quiet_guard(s);
+    g.set_shell_for_test(ShellSurfaces::counting_off_screen());
+    g.start();
+    // LOCK: the guard thread reads the titles of windows of this thread, which only answers while it takes messages.
+    let wait = |ms: u64| {
+        let end = std::time::Instant::now() + Duration::from_millis(ms);
+        while std::time::Instant::now() < end {
+            let mut m = MSG::default();
+            // SAFETY: `m` is a valid out-pointer and only messages of this thread are taken.
+            while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
+                // SAFETY: `m` was filled by PeekMessageW.
+                unsafe { DispatchMessageW(&m) };
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let until = |want: bool| {
+        (0..100).any(|_| {
+            wait(50);
+            g.surface_open_since().is_some() == want
+        })
+    };
+    assert!(until(true), "seen by a scan");
+    let first = g.surface_open_since();
+    wait(1_300);
+    assert_eq!(first, g.surface_open_since(), "later scans keep the start");
+    switcher.show(SW_HIDE);
+    assert!(until(false), "closed");
+    g.stop();
 }
 
 #[test]

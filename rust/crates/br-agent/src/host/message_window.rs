@@ -31,7 +31,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetCursorPos, GetMessageW,
+    DestroyWindow, DispatchMessageW, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, GA_ROOT, GetAncestor, GetCursorPos, GetMessageW,
     GetSystemMetrics, HICON, IDI_APPLICATION, IMAGE_ICON, LR_LOADFROMFILE, LoadIconW, LoadImageW,
     MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
     RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD,
@@ -139,6 +139,8 @@ pub type SessionHandler = Arc<dyn Fn(i32) + Send + Sync>;
 pub type SimpleHandler = Arc<dyn Fn() + Send + Sync>;
 pub type MenuStateProvider = Arc<dyn Fn() -> MenuStateSnapshot + Send + Sync>;
 
+pub type WindowHandler = Arc<dyn Fn(isize) + Send + Sync>;
+
 struct WindowCallbacks {
     hotkey: Option<HotkeyHandler>,
     command: Option<CommandHandler>,
@@ -147,13 +149,14 @@ struct WindowCallbacks {
     display_changed: Option<SimpleHandler>,
     end_session: Option<SimpleHandler>,
     foreground_changed: Option<SimpleHandler>,
+    window_shown: Option<WindowHandler>,
     power_changed: Option<SimpleHandler>,
     menu_state: Option<MenuStateProvider>,
 }
 
 struct WindowInner {
     hwnd: AtomicIsize,
-    win_event_hook: AtomicIsize,
+    win_event_hooks: [AtomicIsize; 3],
     session_events_on: AtomicBool,
     session_fail_logged: AtomicBool,
     icon_added: AtomicBool,
@@ -212,7 +215,7 @@ impl MessageWindow {
         let _ = taskbar_created_msg();
         let inner = Arc::new(WindowInner {
             hwnd: AtomicIsize::new(0),
-            win_event_hook: AtomicIsize::new(0),
+            win_event_hooks: [const { AtomicIsize::new(0) }; 3],
             session_events_on: AtomicBool::new(false),
             session_fail_logged: AtomicBool::new(false),
             icon_added: AtomicBool::new(false),
@@ -232,6 +235,7 @@ impl MessageWindow {
                 display_changed: None,
                 end_session: None,
                 foreground_changed: None,
+                window_shown: None,
                 power_changed: None,
                 menu_state: None,
             }),
@@ -288,16 +292,19 @@ impl MessageWindow {
         inner.hwnd.store(hwnd.0 as isize, Ordering::Release);
         // SAFETY: hwnd is a valid top-level window on this STA thread, on_win_event matches WINEVENTPROC, and the hook is removed in dispose().
         unsafe {
-            let hook = SetWinEventHook(
-                EVENT_SYSTEM_FOREGROUND,
-                EVENT_SYSTEM_FOREGROUND,
-                None,
-                Some(on_win_event),
-                0,
-                0,
-                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-            );
-            inner.win_event_hook.store(hook.0 as isize, Ordering::Release);
+            let events = [EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED];
+            for (slot, event) in inner.win_event_hooks.iter().zip(events) {
+                let hook = SetWinEventHook(
+                    event,
+                    event,
+                    None,
+                    Some(on_win_event),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                );
+                slot.store(hook.0 as isize, Ordering::Release);
+            }
         }
 
         let win = Arc::new(Self { inner });
@@ -388,6 +395,14 @@ impl MessageWindow {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .foreground_changed = Some(cb);
+    }
+
+    pub fn set_on_window_shown(&self, cb: WindowHandler) {
+        self.inner
+            .callbacks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .window_shown = Some(cb);
     }
 
     pub fn set_on_power_changed(&self, cb: SimpleHandler) {
@@ -598,11 +613,13 @@ impl MessageWindow {
                 let _ = UnregisterHotKey(Some(hwnd), id);
             }
         }
-        let hook = self.inner.win_event_hook.swap(0, Ordering::AcqRel);
-        if hook != 0 {
-            // SAFETY: hook was returned by SetWinEventHook on this thread and swapped out once here.
-            unsafe {
-                let _ = UnhookWinEvent(HWINEVENTHOOK(hook as *mut c_void));
+        for slot in &self.inner.win_event_hooks {
+            let hook = slot.swap(0, Ordering::AcqRel);
+            if hook != 0 {
+                // SAFETY: hook was returned by SetWinEventHook on this thread and swapped out once here.
+                unsafe {
+                    let _ = UnhookWinEvent(HWINEVENTHOOK(hook as *mut c_void));
+                }
             }
         }
         // SAFETY: hwnd was registered with WTSRegisterSessionNotification and created by this window; atomic swap guarantees single destruction.
@@ -887,8 +904,8 @@ fn show_menu(inner: &WindowInner) {
 
 unsafe extern "system" fn on_win_event(
     _hook: HWINEVENTHOOK,
-    _event: u32,
-    _hwnd: HWND,
+    event: u32,
+    hwnd: HWND,
     id_object: i32,
     _id_child: i32,
     _thread: u32,
@@ -897,20 +914,29 @@ unsafe extern "system" fn on_win_event(
     if id_object != 0 {
         return;
     }
+    let shown = event != EVENT_SYSTEM_FOREGROUND;
+    // SAFETY: GetAncestor validates the HWND internally.
+    if shown && unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd {
+        return;
+    }
     let inner = ACTIVE_WINDOW
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     if let Some(w) = inner {
-        let cb = w
-            .callbacks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .foreground_changed
-            .clone();
-        if let Some(cb) = cb {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb()));
-        }
+        let (foreground, window) = {
+            let cbs = w.callbacks.lock().unwrap_or_else(|e| e.into_inner());
+            (cbs.foreground_changed.clone(), cbs.window_shown.clone())
+        };
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if shown {
+                if let Some(cb) = window {
+                    cb(hwnd.0 as isize);
+                }
+            } else if let Some(cb) = foreground {
+                cb();
+            }
+        }));
     }
 }
 

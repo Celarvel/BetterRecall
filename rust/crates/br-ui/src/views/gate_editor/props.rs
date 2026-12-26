@@ -841,9 +841,14 @@ impl GateEditor {
                             .child(body_strong(tr(step_label(&n.kind)))),
                     );
                     if powerful {
+                        let on = g.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
                         col = col.child(
-                            caption(tr("Powerful step: saving asks for Windows Hello or your password."))
-                                .text_color(t.system_caution),
+                            caption(if on {
+                                tr("Powerful step: saving asks for Windows Hello or your password.")
+                            } else {
+                                tr("Powerful step: turning this rule on asks for Windows Hello or your password.")
+                            })
+                            .text_color(t.system_caution),
                         );
                     }
                     for (i, f) in self.props.fields.iter().enumerate() {
