@@ -106,20 +106,20 @@ pub fn guarantee_status(s: &Settings, agent: AgentExits) -> GuaranteeStatus {
         .iter()
         .filter(|e| !(shots && **e == DataExit::GateHosts))
         .map(|e| match e {
-            DataExit::CloudAi => (tr("Off: cloud AI is on"), "ai"),
-            DataExit::LocalCloudModel => (tr("Off: the Local AI model runs in the cloud"), "ai"),
-            DataExit::Screenshots => (tr("Off: Recall Gate can send screenshots to other hosts"), "gate"),
-            DataExit::GateHosts => (tr("Off: Recall Gate can reach other hosts"), "integrations"),
-            DataExit::Integrations => (tr("Off: integrations can reach the network"), "integrations"),
-            DataExit::LocalApi => (tr("Off: the localhost API is on"), "integrations"),
-            DataExit::Mcp => (tr("Off: AI assistants (MCP) are allowed"), "mcp.enabled"),
-            DataExit::Ipc => (tr("Off: scripts (IPC) are allowed"), "ipc.enabled"),
+            DataExit::CloudAi => (tr("Not available: cloud AI is on"), "ai"),
+            DataExit::LocalCloudModel => (tr("Not available: the Local AI model runs in the cloud"), "ai"),
+            DataExit::Screenshots => (tr("Not available: Recall Gate can send screenshots to other hosts"), "gate"),
+            DataExit::GateHosts => (tr("Not available: Recall Gate can reach other hosts"), "integrations"),
+            DataExit::Integrations => (tr("Not available: integrations can reach the network"), "integrations"),
+            DataExit::LocalApi => (tr("Not available: the localhost API is on"), "integrations"),
+            DataExit::Mcp => (tr("Not available: AI assistants (MCP) are allowed"), "mcp.enabled"),
+            DataExit::Ipc => (tr("Not available: scripts (IPC) are allowed"), "ipc.enabled"),
             DataExit::GatePrograms if !agent.gate_programs => {
                 (tr("Off until BetterRecall restarts: a Recall Gate rule started a program or script that may still be running"), "gate")
             }
-            DataExit::GatePrograms => (tr("Off: Recall Gate rules run programs or scripts"), "gate"),
+            DataExit::GatePrograms => (tr("Not available: Recall Gate rules run programs or scripts"), "gate"),
             DataExit::NetworkFolder => {
-                (tr("Off: files can be saved to a network folder"), agent.network_folder.unwrap_or("gate.writeFolders"))
+                (tr("Not available: files can be saved to a network folder"), agent.network_folder.unwrap_or("gate.writeFolders"))
             }
         })
         .collect();

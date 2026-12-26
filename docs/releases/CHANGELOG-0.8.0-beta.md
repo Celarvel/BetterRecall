@@ -464,6 +464,7 @@ Decisions of the user D-51 to D-79. Each part had a review, and the faults it fo
 ## About page (2026-12-26)
 
 - (D-95) One version card. The version stood there twice, once as "Version" and once as "Installed version". Now the name and version are the title, with the update state, the last check and both buttons beside it. Publisher, licence, signer and trust list are at the bottom. "Installed version" only shows while the installed version differs from the running one.
+- (D-96) The no-network guarantee says "Not available" with the reason, for example "Not available: cloud AI is on", in place of "Off".
 
 ## Tests and texts
 
