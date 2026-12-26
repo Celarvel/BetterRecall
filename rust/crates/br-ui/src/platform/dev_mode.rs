@@ -89,6 +89,9 @@ impl DevModeMachineFlag for MemoryDevModeMachineFlag {
 
 #[cfg(windows)]
 fn create_flag_elevated_windows() -> Result<(), String> {
+    if cfg!(test) {
+        return Err("not in tests".into());
+    }
     use std::ffi::OsString;
     use std::mem::size_of;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};

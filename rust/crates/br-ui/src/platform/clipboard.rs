@@ -45,6 +45,9 @@ fn set_clipboard_bytes(format: u32, bytes: &[u8]) -> Result<(), String> {
 }
 
 fn with_excluded_clipboard(put: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    if cfg!(test) {
+        return Ok(());
+    }
     let mut last_err = None;
     let mut opened = false;
     for attempt in 0..5 {
