@@ -39,7 +39,7 @@ Checked in the code of 0.8.0 (`br-agent/src/scheduling/embedding_scheduler.rs`, 
 
 - Both models make mistakes in both directions. They are a help, not a guarantee.
 - The training images are not published. The public ones are listed with author and licence in `ATTRIBUTION.csv` of each model.
-- Files whose labels, tags, titles or categories point to children were filtered out of every downloaded source. This relies on those records.
+- Files whose labels, tags, titles or categories point to children were filtered out of every downloaded source. For 1.1 this relies on those records; the maintainer also checked images by hand alongside the AI agent, but not every safe photo.
 - Some training drawings (Danbooru) have no open licence of their own. LAION-derived and research-only sets were not used for training.
 
 ## Pages
