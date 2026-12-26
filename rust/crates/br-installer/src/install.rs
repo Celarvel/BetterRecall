@@ -128,6 +128,7 @@ pub struct UninstallOpts {
 pub struct DataLeft {
     pub files: Vec<PathBuf>,
     pub folders: Vec<PathBuf>,
+    pub exports: Vec<PathBuf>,
     pub tpm_key: bool,
 }
 
@@ -1801,6 +1802,7 @@ const DELETE_RETRY_DELAY: Duration = Duration::from_millis(250);
 // PRIVACY: deletes every item it can and returns what is left, so one open file never keeps the rest of the history on disk.
 fn delete_home_data(home: &Path, keep_models: bool) -> Result<(Option<PathBuf>, DataLeft), InstallError> {
     validate_delete_data_home(home)?;
+    let mut exports = br_contracts::export_folders::with_videos(home);
     if !home.exists() {
         let folders = if is_link(home) { vec![link_target(home)] } else { Vec::new() };
         return Ok((None, DataLeft { folders, ..Default::default() }));
@@ -1828,6 +1830,7 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<(Option<PathBuf>, 
         DataPaths::settings_file(home),
         home.join("settings.json.bad"),
         home.join("exports.pending"),
+        DataPaths::export_folders_file(home),
         DataPaths::replay_folders_file(home),
         DataPaths::replay_folders_file(home).with_extension("json.tmp"),
         home.join("capture-monitors.txt"),
@@ -1925,6 +1928,8 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<(Option<PathBuf>, 
     left.append(&mut linked_clips);
     folders.sort();
     folders.dedup();
+    exports.retain(|d| br_contracts::export_folders::has_video(d));
+    exports.sort();
 
     let bin_dir = home.join("app").join("bin");
     if bin_dir.is_dir() {
@@ -1933,7 +1938,7 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<(Option<PathBuf>, 
         let _ = fs::remove_dir(home.join("app"));
     }
 
-    Ok((kept, DataLeft { files: left, folders, tpm_key: false }))
+    Ok((kept, DataLeft { files: left, folders, exports, tpm_key: false }))
 }
 
 fn is_link(path: &Path) -> bool {
