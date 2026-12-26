@@ -271,7 +271,7 @@ impl WhatsNewView {
             (gpui::rgb(0x211c24), gpui::rgba(0x211c2459), gpui::rgb(0xe8f4fb), gpui::rgb(0xa3c4da))
         };
         let shot = self.banners.get(self.selected).and_then(|b| b.as_ref()).filter(|_| width >= SHOT_FROM).map(|b| b.get(dark));
-        let version = r.version.replacen("-beta", "-Beta", 1);
+        let version = r.version.clone();
         let heading = tr("What's new in {0}");
         let (before, after) = heading.split_once("{0}").unwrap_or((heading, ""));
         let line = |text: &str| (!text.trim().is_empty()).then(|| title(text.trim().to_string()).text_size(px(26.0)).line_height(px(34.0)).text_color(ink));
@@ -337,7 +337,7 @@ impl WhatsNewView {
             .w_full()
             .p(px(COLUMN_MARGIN))
             .gap(px(12.0))
-            .child(title(trf("Release v{0}", &[&r.version])).text_color(t.text_primary))
+            .child(title(trf("Release {0}", &[&r.version])).text_color(t.text_primary))
             .child(
                 h_flex()
                     .flex_wrap()

@@ -1479,7 +1479,7 @@
  "Release notes are in English only.": "릴리스 노트는 영어로만 제공됩니다.",
  "Release notes are not included in this install.": "이 설치에는 릴리스 정보가 포함되어 있지 않습니다.",
  "Release notes: {0}": "릴리스 정보: {0}",
- "Release v{0}": "릴리스 v{0}",
+ "Release {0}": "릴리스 {0}",
  "Releases": "릴리스",
  "Reload": "다시 불러오기",
  "Relock after closing or minimizing": "닫거나 최소화한 후 다시 잠그기",

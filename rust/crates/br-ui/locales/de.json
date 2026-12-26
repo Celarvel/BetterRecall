@@ -1479,7 +1479,7 @@
  "Release notes are in English only.": "Die Versionshinweise gibt es nur auf Englisch.",
  "Release notes are not included in this install.": "Die Versionshinweise sind in dieser Installation nicht enthalten.",
  "Release notes: {0}": "Versionshinweise: {0}",
- "Release v{0}": "Version v{0}",
+ "Release {0}": "Version {0}",
  "Releases": "Versionen",
  "Reload": "Neu laden",
  "Relock after closing or minimizing": "Sperren nach Schließen/Minimieren",

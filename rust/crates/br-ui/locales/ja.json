@@ -1479,7 +1479,7 @@
  "Release notes are in English only.": "リリース ノートは英語版のみです。",
  "Release notes are not included in this install.": "このインストールにはリリース ノートが含まれていません。",
  "Release notes: {0}": "リリース ノート: {0}",
- "Release v{0}": "リリース v{0}",
+ "Release {0}": "リリース {0}",
  "Releases": "リリース",
  "Reload": "再読み込み",
  "Relock after closing or minimizing": "閉じた後または最小化後の再ロック時間",
