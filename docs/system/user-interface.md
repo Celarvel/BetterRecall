@@ -101,7 +101,7 @@ The search window opens with a shortcut and closes after use. The main window ha
 | Shortcuts editor & probe | `rust/crates/br-ui/src/views/shortcuts.rs`, `ShortcutsView::new` | Records a shortcut and tests if it is free. |
 | Donate prompt & Help | `rust/crates/br-ui/src/views/donate.rs`, `render_donate_dialog` | A request for support after the first start. "Report a problem" opens a GitHub issue. |
 | User guide pages | `rust/crates/br-ui/src/views/help.rs`, `HelpView::arrive` | New in 0.8.0. The user guide inside Settings, with a tree and search. |
-| What's new window | `rust/crates/br-ui/src/views/whats_new.rs`, `open` | New in 0.8.0. A window with the changes, once after an update. |
+| What's new window | `rust/crates/br-ui/src/views/whats_new.rs`, `open` | New in 0.7.0. A window with the changes, once after an update. |
 
 ### User guide
 

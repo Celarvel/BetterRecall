@@ -397,6 +397,10 @@ User decision D-52, added after the freeze.
 
 - (D-94) A prompt darkens the whole window. The Settings menu, the page heading and the title bar stayed bright, because each part of the window drew its own dark strip and new parts were forgotten. Now one sheet covers the window, painted last, right under the prompt. A picture test opens a prompt on every page it can reach and checks each edge of the window; with the old code it failed on every page that had a prompt.
 
+### What's new window (2026-12-27)
+
+- (D-106) The "What's new" window of 0.7.0 also shows the changes of this version. The release notes start with a short list; the full text is folded below it.
+
 ## Tests and texts
 
 - `8d28b5bf`: The capture interval test follows the worker setting; the desktop handle test runs without an input desktop (A10, A2 of sweep 20).

@@ -107,7 +107,7 @@ Unsigned builds are flagged more often by heuristic engines; that is one reason 
 
 1. Tag `v<version>` on the release commit and push the tag.
 2. Create the GitHub release from the tag. Attach the installer, its notices file, `update.json`, `update.pq.sig.json` and `update.sig.json`, and `emergency.json` with its two signatures if the build made them (section 7). Without `update.pq.sig.json`, versions from 0.4.5 on do not see the release. The agent's update check only accepts releases under `https://github.com/Celarvel/BetterRecall/releases/`.
-3. Release notes: what changed, known issues, the VirusTotal links, and any documented detections. Since 0.4.3 they live in two files under `docs/releases/`: `v<version>-release-notes.md` (new features and changes, upgrade notes, known issues, downloads and checks) and `CHANGELOG-<version>.md` (every fix and every problem found, by area, with sweep IDs and commits). The GitHub release text is the release notes file; attach or link the changelog.
+3. Release notes: what changed, known issues, the VirusTotal links, and any documented detections. Since 0.4.3 they live in two files under `docs/releases/`: `v<version>-release-notes.md` (new features and changes, upgrade notes, known issues, downloads and checks) and `CHANGELOG-<version>.md` (every fix and every problem found, by area, with sweep IDs and commits). The GitHub release text is the release notes file; attach or link the changelog. The notes open with two or three sentences on what is new, never with "is a beta release" or "Install it over ...", then short lists (New, Changed, Fixed, at most six entries each). Longer text goes below them, folded in `<details>`; the "What's new" window stops reading there.
 
 ## 6. After release
 
