@@ -478,6 +478,16 @@ Decisions of the user D-51 to D-79. Each part had a review, and the faults it fo
 - (D-102) "Export video" is a button of its own on each replay, in its menu and in the player. It keeps the warning and the choice of the place. The finished export has an "Open" button and no longer opens by itself.
 - (D-102) A video that Windows cannot decode shows which extension is missing, with "Export video" in the message.
 
+## Small faults from the 0.7.0 hand check (2026-12-26)
+
+- (D-104) The last page of Uninstall names the folders that still hold exported replay videos (`export-folders.json`, `br_contracts::export_folders`). Setup still counts as successful. Also in 0.7.0 and 0.7.1.
+- (D-104) The Models page and the outside programs of Recall Gate load after an unlock while their Settings page is open.
+- (D-104) A webhook or Home Assistant call that is answered with HTTP 400 or higher stands as "error: answered HTTP ..." in the steps of the run. The run itself goes on as before.
+- (D-104) A script that was edited replaces the question about its older version in "Waiting for your answer".
+- (D-104) The reasons why Describe sends no image are translated.
+- (D-104) Rule Assist accepts an answer that starts with the `version` line of a rules file.
+- (D-104) The text of "Search model" says that only a change to or from SigLIP 2 indexes the history again.
+
 ## Tests and texts
 
 - `50cc8af8` `fa95d31f` `cd321d03` `f4d87e76` `10fb80b9` `9915b2b7` `d2a8f43b` `97d92812` `f80c0c18`: Tests no longer depend on the load of the PC.

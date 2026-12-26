@@ -327,7 +327,7 @@ pub fn friendly_server_error(error: Option<&str>) -> String {
             let key = AgentErrors::invalid_key(error).unwrap_or_default();
             trf("Invalid value for {0}.", &[&key])
         }
-        Some(raw) => raw.to_string(),
+        Some(raw) => crate::agent_text::agent_text(raw),
     }
 }
 

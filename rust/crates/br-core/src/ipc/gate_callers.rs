@@ -158,6 +158,12 @@ impl GateCallers {
         }) {
             return (CallerVerdict::Prompted, None);
         }
+        // PRIVACY: an edited script replaces the question about its older version; the new question has a new id, so an answer to the old one allows nothing.
+        if info.check == McpClientCheck::ScriptHost && info.key.is_some() {
+            pending.retain(|p| {
+                !(p.key.is_some() && p.display == info.display && p.image.eq_ignore_ascii_case(image))
+            });
+        }
         // PRIVACY: a flood of new callers never pushes out a prompt the user may be answering.
         let same_image = pending
             .iter()
@@ -320,6 +326,23 @@ mod tests {
         assert_eq!(1 + PENDING_PER_IMAGE, pending.len());
         assert_eq!(Some(0), g.toast_allowed());
         assert_eq!(None, g.toast_allowed());
+    }
+
+    #[test]
+    fn an_edited_script_replaces_the_question_about_its_older_version() {
+        let _why = br_testwhy::why!("r2-pin-script: a script refused twice in different versions stood twice in the waiting list with the same text; the newer question replaces the older one, and an answer to the old one allows nothing");
+        const IMAGE: &str = r"C:\tools\powershell.exe";
+        let g = GateCallers::new();
+        let info = |key: &str| McpClientInfo { display: r"PowerShell running C:\x\a.ps1".into(), ..caller(key) };
+        let ask = |key: &str| g.check(&info(key), IMAGE, Some(key), &[], &[], false).0;
+        assert_eq!(CallerVerdict::Prompted, ask("script:one"));
+        let old = g.pending()[0].id.clone();
+        assert_eq!(CallerVerdict::Prompted, ask("script:two"));
+        let now = g.pending();
+        assert_eq!(1, now.len());
+        assert_ne!(old, now[0].id);
+        assert_eq!(None, g.answer(&old, CallerAnswer::AllowOnce));
+        assert_eq!(CallerVerdict::Prompted, ask("script:one"));
     }
 
     #[test]

@@ -5083,6 +5083,31 @@ fn dead_junction(link: &Path, target: &Path) {
 const CLIP: &str = "20261212T101112345Z.mp4";
 
 #[test]
+fn delete_everything_names_the_folder_with_exported_videos() {
+    let _why = br_testwhy::why!("r2-p25-01: after a replay was played or exported as a video, the last page of Uninstall did not say that the readable video is still in the chosen folder; the folder is noted at the export and named, and Setup still counts as successful");
+    use br_installer::wizard::model::format_finish_outcome;
+    let env = TestEnv::new("p25-01-exports");
+    let home = env.ctx.home.clone();
+    let videos = env.root.join("Videos of a user with a long folder name");
+    let emptied = env.root.join("Emptied");
+    write_file(&home.join("store.db"));
+    write_file(&videos.join("My clip.mp4"));
+    fs::create_dir_all(&emptied).unwrap();
+    for dir in [&videos, &videos, &emptied] {
+        br_contracts::export_folders::remember(&home, dir).unwrap();
+    }
+    install_plain(&env);
+    let out = delete_everything(&env).expect("uninstall");
+    let Outcome::Uninstalled { data_left, .. } = &out else { panic!("{out:?}") };
+    assert!(data_left.is_empty(), "an exported video is not data that could not be deleted");
+    let detail = format_finish_outcome(Action::Uninstall, &out).detail;
+    assert!(detail.contains(&videos.display().to_string()), "{detail}");
+    assert!(!detail.contains(&emptied.display().to_string()), "{detail}");
+    assert!(videos.join("My clip.mp4").exists());
+    assert!(!home.join("export-folders.json").exists());
+}
+
+#[test]
 fn delete_everything_goes_on_after_an_open_clip_and_names_it() {
     let _why = br_testwhy::why!("s21 I1: one open clip stopped Delete everything, so all other clips, gate rules, models and the TPM key stayed after the program was gone; every item is tried and the rest is named");
     use br_installer::wizard::model::format_finish_outcome;
@@ -5525,7 +5550,7 @@ fn delete_everything_names_clips_in_an_earlier_replay_folder_it_cannot_delete() 
     let Outcome::Uninstalled { data_left, .. } = delete_everything(&env).expect("uninstall") else {
         panic!("not an uninstall");
     };
-    assert_eq!(data_left, DataLeft { files: vec![linked.join(CLIP)], folders: vec![behind], tpm_key: false });
+    assert_eq!(data_left, DataLeft { files: vec![linked.join(CLIP)], folders: vec![behind], exports: Vec::new(), tpm_key: false });
     assert!(target.join(CLIP).is_file() && target.join("holiday.mp4").is_file());
 }
 

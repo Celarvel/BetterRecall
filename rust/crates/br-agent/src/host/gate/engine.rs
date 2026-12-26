@@ -4266,13 +4266,16 @@ impl Scheduler {
             let locks = matches!(&s.action, ActionDef::Ipc { line }
                 if line.literal_prefix().split_whitespace().next().is_some_and(|v| v.eq_ignore_ascii_case("lock")));
             let runs_on = self.rule_index.get(&r.rule_name).is_some_and(|&i| self.rules[i].def.while_locked == Some(true));
-            Some((step_label(&s.action), s.id.clone(), taint, locks && runs_on))
+            let integration = matches!(&s.action, ActionDef::Webhook { .. } | ActionDef::HomeAssistant { .. });
+            Some((step_label(&s.action), s.id.clone(), taint, locks && runs_on, integration))
         });
-        let Some((label, step_id, taint, locked_itself)) = step_info else {
+        let Some((label, step_id, taint, locked_itself, integration)) = step_info else {
             return;
         };
         match res {
             Ok(val) => {
+                let refused = super::integrations::refused_status(&val).filter(|_| integration);
+                let record = refused.map_or("ok".to_string(), |code| format!("error: answered HTTP {code}"));
                 let val = if check_json_payload_size(&val).is_ok() {
                     val
                 } else {
@@ -4296,7 +4299,7 @@ impl Scheduler {
                     if locked_itself {
                         run.own_lock = Some(Instant::now() + OWN_LOCK_GRACE);
                     }
-                    push_step_record(run, label, "ok".to_string());
+                    push_step_record(run, label, record);
                     if let Some(frame) = run.stack.last_mut() {
                         frame.idx += 1;
                         frame.attempt = 0;

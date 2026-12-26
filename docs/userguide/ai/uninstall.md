@@ -1,6 +1,6 @@
 ---
 about: remove app, keep or delete data
-full: 0031fa46b792
+full: 4133aee6446f
 ---
 Windows settings > Apps > Installed apps > BetterRecall > Uninstall. Choice:
 - Keep my data and models: for later install.

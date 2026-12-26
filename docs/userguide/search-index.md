@@ -10,7 +10,7 @@ related: search, models, benchmark, troubleshooting
 ---
 BetterRecall stores a row of numbers for each capture. It describes what the capture is about. That is how a search finds a picture that shows what you typed.
 
-- **Search model**: a change makes BetterRecall read your whole history again. Until that is done, search by meaning finds only the captures that are already done.
+- **Search model**: changing to SigLIP 2 or back makes BetterRecall read your whole history again. Automatic, BetterRecall and Text only share one index. Until that is done, search by meaning finds only the captures that are already done.
 - **Runtime and device**: where the model runs. If your choice does not work on this PC, Automatic is used.
 - **Vector size**: smaller needs less space and is faster but less accurate. A smaller size also shortens what is already stored. Going back up needs the pictures.
 - **Label results below this score as weak matches (0 turns it off)**: only changes the label of a result. Nothing is hidden.

@@ -13,6 +13,6 @@ Open the Windows settings, go to Apps > Installed apps > BetterRecall, and selec
 
 If a file is open in another program, the last page lists what is left. Close that program and delete the file yourself. Folders that may hold your own files are listed too and not deleted.
 
-Files you exported or saved yourself stay.
+Files you exported or saved yourself stay. Replay videos are not encrypted, so the last page names the folders that still hold some.
 
 To remove data that an earlier uninstall left behind, run Setup again. It offers to delete the data without installing the app.

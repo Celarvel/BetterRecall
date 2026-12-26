@@ -1569,7 +1569,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "inference.embeddingModel", group: "index", kind: SettingKind::Choice,
         label: "Search model",
-        description: Some("Changing the search model indexes your whole history again. A model that is not installed downloads after Save."),
+        description: Some("Switching to or from SigLIP 2 indexes your whole history again. A model that is not installed downloads after Save."),
         min: None, max: None, choices: engine_choice::CHOICES_EMBEDDING_MODEL, warning: None,
         enabled_when: None,
     },

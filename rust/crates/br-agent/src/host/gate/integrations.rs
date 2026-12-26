@@ -97,6 +97,10 @@ pub(crate) fn clear_all_alerts() {
     crate::host::fallbacks::clear(super::ha_watch::HA_LINK_FALLBACK_ID);
 }
 
+pub(crate) fn refused_status(reply: &Value) -> Option<u64> {
+    reply.get("status").and_then(Value::as_u64).filter(|c| *c >= 400)
+}
+
 fn is_delivery_failure(res: &Result<Value, String>) -> bool {
     match res {
         Ok(v) => v.get("status").and_then(Value::as_u64).is_some_and(|c| c >= 500),

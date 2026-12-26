@@ -1517,6 +1517,14 @@ impl SettingsShellView {
             self.reload_integration_secrets(cx);
             cx.notify();
         }
+        if self.active_group == "models" {
+            self.models_view.update(cx, |v, cx| v.reload(cx));
+        }
+        if self.active_group == "gate" {
+            self.outside_error = None;
+            self.gate_view.update(cx, |v, cx| v.reload(cx));
+            self.reload_gate_callers(cx);
+        }
     }
 
     pub fn reload_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {

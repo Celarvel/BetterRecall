@@ -12,6 +12,7 @@ pub mod cpu_threads;
 pub mod developer;
 pub mod edition;
 pub mod embedding_models;
+pub mod export_folders;
 pub mod framing;
 pub mod gate_names;
 pub mod gpu_adapters;

@@ -8,6 +8,12 @@ use std::fmt::Display;
 use crate::i18n::trf;
 
 const AGENT_TEXTS: &[&str] = &[
+    "Text recognition timed out, so the image was not checked and is not sent. Try again.",
+    "Text recognition is busy with other work, so the image was not checked and is not sent. Try again in a minute.",
+    "Text recognition is starting, so the image was not checked and is not sent. Try again in a minute.",
+    "Text recognition failed, so the image was not checked and is not sent. Try again.",
+    "The image could not be read.",
+    "The provider returned no text.",
     "The automatic backup was stopped several times. It is tried again every hour.",
     "The restored history did not open, so your history is as it was before.",
     "BetterRecall could not read its notes about a restore, so it started with the history that is complete. Nothing is recorded until you close this message.",
@@ -285,7 +291,9 @@ mod tests {
             include_str!("../../br-core/src/backup/restore.rs"),
             include_str!("../../br-core/src/backup/service.rs"),
             include_str!("../../br-osintegrity/src/checks.rs"),
-            include_str!("../../br-osintegrity/src/provider.rs")
+            include_str!("../../br-osintegrity/src/provider.rs"),
+            include_str!("../../br-agent/src/privacy/describe_redactor.rs"),
+            include_str!("../../br-core/src/ai/cloud_describer.rs")
         );
         let agent = without_names(agent).replace("\\\\", "\\");
         for t in AGENT_TEXTS {

@@ -134,6 +134,7 @@
  "The installer file may be incomplete or damaged. Download BetterRecall Setup again.": "安装文件可能不完整或已损坏。请重新下载 BetterRecall 安装程序。",
  "The model download was stopped. BetterRecall is installed and your model choice was saved. Partly downloaded models are kept: Settings > Models in the app resumes them, or run Setup again (Apps > Installed apps > Modify).": "模型下载已停止。BetterRecall 已安装，你的模型选择也已保存。未下载完的模型会保留：可在应用的“设置 > 模型”中继续下载，或重新运行安装程序（应用 > 安装的应用 > 修改）。",
  "The new models could not be downloaded now. BetterRecall downloads them when this PC is online and uses the old ones until then.": "现在无法下载新模型。此电脑联网后 BetterRecall 会下载它们，在此之前使用旧模型。",
+ "Replay videos you exported were kept. They are not encrypted. Look in these folders and delete the ones you no longer need:": "您导出的回放视频已保留。这些视频未加密。请查看以下文件夹并删除不再需要的视频：",
  "These folders were not deleted. Check them for BetterRecall data, they may also hold your own files:": "以下文件夹未被删除。请检查其中是否有 BetterRecall 数据，它们也可能包含你自己的文件：",
  "Third-party licences are listed in LICENSES\\third-party\\README.txt in the install folder.": "第三方许可证列在安装文件夹的 LICENSES\\third-party\\README.txt 中。",
  "This PC is below what BetterRecall is built for:": "此电脑低于 BetterRecall 的推荐配置：",

@@ -252,7 +252,7 @@ pub fn prepare_review(
     let parsed = answer_toml
         .parse::<DocumentMut>()
         .map_err(|e| trf("The AI answer is not valid TOML: {0}", &[&e.message()]))?;
-    if let Some((key, _)) = parsed.as_table().iter().find(|(k, _)| *k != "rule") {
+    if let Some((key, _)) = parsed.as_table().iter().find(|(k, _)| !matches!(*k, "rule" | "version")) {
         return Err(trf(
             "Blocked: the AI answer included \"{0}\", which is not part of a rule.",
             &[&key],
@@ -718,6 +718,17 @@ mod tests {
         s.ui.notices_hidden = crate::views::notices::append_notice(NOTICE_PREVIEW, cloud).unwrap();
         assert_eq!(None, br_contracts::validate_settings(&s), "{}", s.ui.notices_hidden);
         assert!(!needs_preview(&plain, cloud, &s.ui.notices_hidden, None));
+    }
+
+    #[test]
+    fn an_answer_with_the_version_line_is_accepted() {
+        let _why = br_testwhy::why!("ed-rule-assist: an AI answer that began with 'version = 1', as a rules file does, was refused as not part of a rule; only that line is let through, any other key is still refused");
+        let review = |head: &str| {
+            let toml = format!("{head}\n[[rule]]\nname = \"a\"\n[[rule.on]]\nlock = true\n[[rule.do]]\nlog = \"x\"\n");
+            prepare_review("version = 1\n", None, &toml, Vec::new(), Vec::new(), 0).map(|_| ())
+        };
+        assert_eq!(review(""), review("version = 1"));
+        assert!(review("other = 1").unwrap_err().contains("other"));
     }
 
     #[test]
