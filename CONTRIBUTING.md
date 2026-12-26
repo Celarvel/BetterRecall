@@ -18,4 +18,4 @@ Thanks for helping. BetterRecall is published by its contributors under AGPL-3.0
 
 ## Docs
 
-User-facing changes update `README.md` and the page in `docs\wiki`; `python Scripts\wiki.py check` names settings and pages without one. Design notes live in `docs\` and are listed in `docs\documentations_summary.md`.
+User-facing changes update `README.md` and the page in `docs\userguide`; `python Scripts\wiki.py check` names settings and pages without one. Design notes live in `docs\` and are listed in `docs\documentations_summary.md`.

@@ -42,8 +42,8 @@ use crate::{motion, platform, theme};
 
 use graph::{RuleGraph, StepNode};
 
-pub const CODE_DOCS: &str = include_str!("../../../../../../docs/recall-gate/code.md");
-pub const VISUAL_DOCS: &str = include_str!("../../../../../../docs/recall-gate/visual.md");
+pub const CODE_DOCS: &str = include_str!("../../../../../../docs/system/recall-gate/code.md");
+pub const VISUAL_DOCS: &str = include_str!("../../../../../../docs/system/recall-gate/visual.md");
 
 const RULE_LIST_W: f32 = 240.0;
 const DOCS_W: f32 = 420.0;

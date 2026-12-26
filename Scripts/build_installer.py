@@ -59,7 +59,7 @@ BUILD_INPUTS = ["rust", "native", "assets", "Scripts/build_installer.py", "Scrip
                 "Scripts/build_env.py",
                 "Scripts/release_layout.py", "Scripts/native_deps.py", "Scripts/models/common.py",
                 "Scripts/models/stage_genai_runtime.py", "LICENSE", "LICENSING.md", "LICENSES",
-                "docs/releases", "docs/recall-gate"]
+                "docs/releases", "docs/system/recall-gate"]
 BUILD_STAMP = "build-stamp.json"
 DEV_ENV = "BR_DEV_BUILD"
 MODELS_CATALOG = ROOT / "rust" / "crates" / "br-fetch" / "models-catalog.json"

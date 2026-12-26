@@ -1350,7 +1350,7 @@ fn dominant_app(rows: &[br_contracts::CaptureMeta]) -> String {
         .unwrap_or_default()
 }
 
-const GATE_DOCS: &str = include_str!("../../../../../../docs/recall-gate/code.mcp.md");
+const GATE_DOCS: &str = include_str!("../../../../../../docs/system/recall-gate/code.mcp.md");
 const GATE_RULE_MAX_BYTES: usize = 60 * 1024;
 
 #[derive(Default)]

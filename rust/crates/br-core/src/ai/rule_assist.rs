@@ -13,7 +13,7 @@ use serde::Serialize;
 use crate::ai::chat_share::TextRedactor;
 use crate::text_redaction::merge;
 
-pub const GATE_DOCS: &str = include_str!("../../../../../docs/recall-gate/code.mcp.md");
+pub const GATE_DOCS: &str = include_str!("../../../../../docs/system/recall-gate/code.mcp.md");
 
 pub const SYSTEM_PROMPT: &str = "You edit Recall Gate rules for BetterRecall. Reply with the complete rule as Recall Gate TOML for the schema in the docs below and nothing else: no prose, no code fences. Never weaken or remove gate.protectSystem, never change BetterRecall settings, never add steps the request did not ask for. Keep every placeholder such as <secret-1>, and the folder %USERPROFILE%, exactly as it is, also inside a longer value; never invent new placeholders. If the request is unclear or cannot be done with the schema, reply with one line starting with QUESTION: and ask instead of guessing.";
 

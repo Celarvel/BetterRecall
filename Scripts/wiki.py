@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-# User guide (docs/wiki): one Markdown file per page, built into the app and the command line by br-wiki/build.rs and usable
-# for a website. docs/wiki/ai: the short version of each page for the MCP tool `wiki`. How to write a page: docs/wiki-writing.md.
+# User guide (docs/userguide): one Markdown file per page, built into the app and the command line by br-wiki/build.rs and usable
+# for a website. docs/userguide/ai: the short version of each page for the MCP tool `wiki`. How to write a page: docs/wiki-writing.md.
 # `check` and `text` need cargo: the ASCII text comes from br-wiki.
-#   python -I -X utf8 Scripts/wiki.py check        -> every setting, settings page and app page is covered, links work, README.md is current
-#   python -I -X utf8 Scripts/wiki.py write        -> writes the contents list docs/wiki/README.md
+#   python -I -X utf8 Scripts/wiki.py check        -> every setting, settings page and app page is covered, links work, SUMMARY.md is current
+#   python -I -X utf8 Scripts/wiki.py write        -> writes the contents list docs/userguide/SUMMARY.md
 #   python -I -X utf8 Scripts/wiki.py text PAGE    -> the page as `betterrecall wiki PAGE` shows it
 #   python -I -X utf8 Scripts/wiki.py stamp PAGE.. -> the AI text of the page was written again: puts the hash of the full page into its header
 #   python -I -X utf8 Scripts/wiki.py index [OUT]  -> page, title, group, summary, headings, settings and app pages as JSON
@@ -16,7 +16,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-WIKI = os.path.join(ROOT, "docs", "wiki")
+WIKI = os.path.join(ROOT, "docs", "userguide")
 AI = os.path.join(WIKI, "ai")
 UI = os.path.join(ROOT, "rust", "crates", "br-ui", "src")
 FIELDS = {"title", "group", "order", "summary", "pages", "settings", "keys", "related", "source", "draft", "asks"}
@@ -48,7 +48,7 @@ def anchor(heading):
 def load():
     pages, bad = [], []
     for name in sorted(os.listdir(WIKI)):
-        if not name.endswith(".md") or name == "README.md":
+        if not name.endswith(".md") or name == "SUMMARY.md":
             continue
         text = read(WIKI, name)
         m = re.match(r"---\n(.*?)\n---\n", text, re.S)
@@ -366,7 +366,7 @@ def stamp(pages, names):
     known = {p["id"]: p for p in pages}
     for name in names:
         if name not in known or not ai_text(name):
-            sys.exit(f"no page {name}, or no docs/wiki/ai/{name}.md with a header")
+            sys.exit(f"no page {name}, or no docs/userguide/ai/{name}.md with a header")
         path = os.path.join(AI, name + ".md")
         text, found = re.subn(r"^full:.*$", f"full: {full_hash(known[name])}", read(path), count=1, flags=re.M)
         if not found:
@@ -380,9 +380,9 @@ def check(pages, bad):
     keys, groups, nav = app()
     shown = [p for p in pages if not p["draft"]]
     for what, field, known, fix in (
-        ("setting", "keys", keys, "describe it in a page of docs/wiki and add its key to 'keys:' there"),
-        ("settings page", "settings", groups, "write a page in docs/wiki and add the id to 'settings:' there"),
-        ("page of the app", "pages", nav, "write a page in docs/wiki and add the id to 'pages:' there"),
+        ("setting", "keys", keys, "describe it in a page of docs/userguide and add its key to 'keys:' there"),
+        ("settings page", "settings", groups, "write a page in docs/userguide and add the id to 'settings:' there"),
+        ("page of the app", "pages", nav, "write a page in docs/userguide and add the id to 'pages:' there"),
     ):
         owner = {}
         for p in shown:
@@ -417,9 +417,9 @@ def check(pages, bad):
         check_defaults(p, keys, bad)
     check_ascii(shown, bad)
     check_ai(shown, keys, bad)
-    path = os.path.join(WIKI, "README.md")
+    path = os.path.join(WIKI, "SUMMARY.md")
     if not os.path.exists(path) or read(path) != readme(pages):
-        bad.append("docs/wiki/README.md is not current: run python Scripts/wiki.py write")
+        bad.append("docs/userguide/SUMMARY.md is not current: run python Scripts/wiki.py write")
     for line in bad:
         print(line)
     drafts = [p["id"] for p in pages if p["draft"]]
@@ -439,7 +439,7 @@ if __name__ == "__main__":
     if cmd == "check":
         sys.exit(0 if check(found, problems) else 1)
     elif cmd == "write":
-        with open(os.path.join(WIKI, "README.md"), "w", encoding="utf-8", newline="\n") as f:
+        with open(os.path.join(WIKI, "SUMMARY.md"), "w", encoding="utf-8", newline="\n") as f:
             f.write(readme(found))
     elif cmd == "text" and len(sys.argv) == 3:
         sys.stdout.write(ascii_text(sys.argv[2]))

@@ -59,10 +59,10 @@ The same pages are built into BetterRecall: Settings > User guide. They describe
 ## Recall Gate
 
 - [Recall Gate](recall-gate.md): Rules that do something when something happens on your PC.
-- [Recall Gate: visual editor](../recall-gate/visual.md): The window, the steps and the keys of the visual view.
-- [Recall Gate: rules file](../recall-gate/code.md): Every trigger, step, value and limit of a rule.
+- [Recall Gate: visual editor](../system/recall-gate/visual.md): The window, the steps and the keys of the visual view.
+- [Recall Gate: rules file](../system/recall-gate/code.md): Every trigger, step, value and limit of a rule.
 - [Integrations](integrations.md): Connect rules with web addresses, Home Assistant and your own tools.
-- [Localhost API](../recall-gate/localhost-api.md): Addresses, security rules and examples for scripts.
+- [Localhost API](../system/recall-gate/localhost-api.md): Addresses, security rules and examples for scripts.
 
 ## Problems and updates
 

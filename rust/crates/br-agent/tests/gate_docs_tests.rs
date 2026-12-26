@@ -25,8 +25,8 @@ fn toml_blocks(md: &str) -> Vec<String> {
 
 #[test]
 fn code_docs_examples_parse() {
-    let _why = br_testwhy::why!("v061: Recall Gate code docs (docs/recall-gate/code.md, also served by MCP gate_docs) must only show TOML the parser accepts; checked against RuleSet::parse");
-    let md = include_str!("../../../../docs/recall-gate/code.md");
+    let _why = br_testwhy::why!("v061: Recall Gate code docs (docs/system/recall-gate/code.md, also served by MCP gate_docs) must only show TOML the parser accepts; checked against RuleSet::parse");
+    let md = include_str!("../../../../docs/system/recall-gate/code.md");
     let blocks = toml_blocks(md);
     assert!(blocks.len() >= 2, "expected toml examples in code.md");
     for b in blocks {
@@ -38,8 +38,8 @@ fn code_docs_examples_parse() {
 
 #[test]
 fn mcp_docs_examples_parse() {
-    let _why = br_testwhy::why!("v061: compressed agent docs (docs/recall-gate/code.mcp.md, returned by MCP gate_docs) must only show TOML the parser accepts; checked against RuleSet::parse");
-    let md = include_str!("../../../../docs/recall-gate/code.mcp.md");
+    let _why = br_testwhy::why!("v061: compressed agent docs (docs/system/recall-gate/code.mcp.md, returned by MCP gate_docs) must only show TOML the parser accepts; checked against RuleSet::parse");
+    let md = include_str!("../../../../docs/system/recall-gate/code.mcp.md");
     let blocks = toml_blocks(md);
     assert!(blocks.len() >= 2, "expected toml examples in code.mcp.md");
     for b in blocks {

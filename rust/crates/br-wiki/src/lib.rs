@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! The user guide: the pages of `docs/wiki` built in, their index, the way between them and the search over them.
+//! The user guide: the pages of `docs/userguide` built in, their index, the way between them and the search over them.
 
 pub mod ai;
 pub mod ascii;

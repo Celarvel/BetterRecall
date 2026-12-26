@@ -1,10 +1,10 @@
-//! Lists the pages of `docs\wiki` and their short versions in `docs\wiki\ai` and translations in `docs\wiki\<language>` for `src\lib.rs`.
+//! Lists the pages of `docs\userguide` and their short versions in `docs\userguide\ai` and translations in `docs\userguide\<language>` for `src\lib.rs`.
 
 use std::path::{Path, PathBuf};
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("..\\..\\..\\docs\\wiki");
+    let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("..\\..\\..\\docs\\userguide");
     println!("cargo:rerun-if-changed={}", dir.display());
     let mut pages = String::from("&[\n");
     let mut short = String::from("&[\n");
@@ -72,7 +72,7 @@ fn markdown_files(dir: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .unwrap_or_else(|e| panic!("reading {}: {e}", dir.display()))
         .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|x| x == "md") && p.file_stem().is_some_and(|s| s != "README"))
+        .filter(|p| p.extension().is_some_and(|x| x == "md") && p.file_stem().is_some_and(|s| s != "SUMMARY"))
         .collect();
     files.sort();
     files
