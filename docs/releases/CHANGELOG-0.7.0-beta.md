@@ -369,7 +369,7 @@ Found by a check of features that contradict each other. Older versions have all
 
 ### What's new window (2026-12-27)
 
-- (D-106) "What's new" on Home and in Settings > About opens a window with the last 11 releases and their most important changes, instead of the full release notes. It opens once after an update (`ui.whatsNewSeen`). Taken over from 0.8.0. The release notes start with a short list; the full text is folded below it. The page of a release starts with a banner (from 0.7.0 on, in a dark and a light version) and Highlights, and every section has an icon. "View on GitHub" opens the release on GitHub.
+- (D-106) "What's new" on Home and in Settings > About opens a window with the last 11 releases and their most important changes, instead of the full release notes. It opens once after an update (`ui.whatsNewSeen`). Taken over from 0.8.0. The release notes start with a short list; the full text is folded below it. The page of a release starts with a banner (from 0.7.0 on, in a dark and a light version) and Highlights, and every section has an icon. "View on GitHub" opens the release on GitHub. Links in the texts work. The list shows the version first and the full date below it.
 
 ## Tests and harness
 

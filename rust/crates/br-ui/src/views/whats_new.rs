@@ -7,10 +7,12 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, Div, FocusHandle, FontWeight, Global, HighlightStyle, Image, ImageFormat, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, StyledText,
-    WindowBounds, WindowHandle, WindowsWindowBackground, Window, div, img, px, size, linear_color_stop, linear_gradient,
+    AnyElement, App, AppContext as _, Bounds, Context, Div, FocusHandle, FontWeight, Global,
+    HighlightStyle, Image, ImageFormat, InteractiveElement as _, InteractiveText, IntoElement,
+    KeyDownEvent, ObjectFit, ParentElement as _, Render, ScrollHandle,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, StyledText, UnderlineStyle,
+    Window, WindowBounds, WindowHandle, WindowsWindowBackground, combine_highlights, div, img,
+    linear_color_stop, linear_gradient, px, size,
 };
 use gpui_component::{Root, TitleBar, h_flex, v_flex};
 
@@ -171,7 +173,11 @@ impl WhatsNewView {
         let Some(url) = self.releases.get(self.selected).map(|r| format!("{RELEASE_URL}{}", r.version)) else {
             return;
         };
-        self.error = crate::links::open_url(&url, self.no_shell)
+        self.open_link(&url, cx);
+    }
+
+    fn open_link(&mut self, url: &str, cx: &mut Context<Self>) {
+        self.error = crate::links::open_url(url, self.no_shell)
             .err()
             .map(|e| trf("Could not open the changelog: {0}", &[&e]));
         cx.notify();
@@ -206,12 +212,8 @@ impl WhatsNewView {
                             .bg(t.accent_fill_default),
                     )
                 })
-                .child(
-                    body(r.date.map_or_else(|| r.version.clone(), i18n::month_year)).text_color(t.text_primary),
-                )
-                .when(r.date.is_some(), |d| {
-                    d.child(caption(r.version.clone()).text_color(t.text_secondary))
-                })
+                .child(body(r.version.clone()).text_color(t.text_primary))
+                .children(r.date.map(|d| caption(i18n::day_month_year(d)).text_color(t.text_secondary)))
                 .on_click(cx.listener(move |this, _, _, cx| this.select(i, cx)))
         });
         let list = keyboard_target(
@@ -353,9 +355,9 @@ impl WhatsNewView {
             .children(self.error.as_ref().map(|e| caption(e.clone()).text_color(t.system_critical)))
             .when(!r.summary.text.is_empty(), |d| {
                 d.child(section(STAR, tr("Highlights").to_string(), t).mt(px(12.0)))
-                    .child(rich(&r.summary, t))
+                    .child(rich(("whats-new-summary", 0), &r.summary, t, cx))
             });
-        for g in &r.groups {
+        for (group, g) in r.groups.iter().enumerate() {
             let more = g.items.len().saturating_sub(PER_GROUP);
             page = page.child(
                 v_flex()
@@ -363,13 +365,13 @@ impl WhatsNewView {
                     .mt(px(8.0))
                     .gap(px(6.0))
                     .child(section(section_icon(&g.name), g.name.clone(), t))
-                    .children(g.items.iter().take(PER_GROUP).map(|text| {
+                    .children(g.items.iter().take(PER_GROUP).enumerate().map(|(i, text)| {
                         h_flex()
                             .w_full()
                             .items_start()
                             .gap(px(6.0))
                             .child(body("\u{2022}").text_color(t.text_primary))
-                            .child(rich(text, t).flex_1().min_w_0())
+                            .child(rich(("whats-new-text", group * PER_GROUP + i), text, t, cx).flex_1().min_w_0())
                     }))
                     .when(more > 0, |d| {
                         d.child(
@@ -443,11 +445,27 @@ fn section(icon: &'static str, name: String, t: &FluentTheme) -> Div {
         .child(subtitle(name).text_color(t.text_primary))
 }
 
-fn rich(text: &NewsText, t: &FluentTheme) -> Div {
+fn rich(id: (&'static str, usize), text: &NewsText, t: &FluentTheme, cx: &mut Context<WhatsNewView>) -> Div {
     let strong = HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
-    body("").text_color(t.text_primary).child(
-        StyledText::new(text.text.clone()).with_highlights(text.bold.iter().map(|r| (r.clone(), strong))),
-    )
+    let link = HighlightStyle {
+        color: Some(t.accent_text_primary),
+        underline: Some(UnderlineStyle { thickness: px(1.0), ..Default::default() }),
+        ..Default::default()
+    };
+    let highlights = combine_highlights(
+        text.bold.iter().map(|r| (r.clone(), strong)),
+        text.links.iter().map(|(r, _)| (r.clone(), link)),
+    );
+    let styled = StyledText::new(text.text.clone()).with_highlights(highlights);
+    let line = body("").text_color(t.text_primary);
+    if text.links.is_empty() {
+        return line.child(styled);
+    }
+    let (ranges, urls): (Vec<_>, Vec<_>) = text.links.iter().cloned().unzip();
+    let view = cx.weak_entity();
+    line.child(InteractiveText::new(id, styled).on_click(ranges, move |i, _, cx| {
+        let _ = view.update(cx, |this, cx| this.open_link(&urls[i], cx));
+    }))
 }
 
 fn column_width(viewport_w: f32) -> f32 {
