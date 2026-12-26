@@ -707,7 +707,15 @@ impl<V: View> Element for ViewElement<V> {
                             let rendered_now = element.is_none();
                             let mut element = match element.take() {
                                 Some(element) => element,
-                                None => self.render_into_island(&mut state, window, cx),
+                                None => {
+                                    let element = self.render_into_island(&mut state, window, cx);
+                                    // The parents were laid out before this render. If it changed
+                                    // the content, they have to be laid out again.
+                                    if !fixed && window.outdate_island_parents(state.island.id()) {
+                                        window.request_animation_frame();
+                                    }
+                                    element
+                                }
                             };
                             if fixed || rendered_now {
                                 window.layout_island(state.island.id(), bounds.size, cx);

@@ -1488,6 +1488,8 @@ impl GateView {
                                 .gap(px(8.0))
                                 .children(runs.into_iter().map(|run| {
                                     let is_err = run.result.starts_with("error");
+                                    let partly = run.result == "ok" && run.steps.iter().any(|s| s.result.starts_with("error"));
+                                    let heading = if partly { format!("{} · {}", run.result, tr("some steps failed")) } else { run.result };
                                     let when_text = format!(
                                         "{} ({})",
                                         format_unix_relative(run.start, now),
@@ -1495,6 +1497,8 @@ impl GateView {
                                     );
                                     let result_color = if is_err {
                                         t.system_critical
+                                    } else if partly {
+                                        t.system_caution
                                     } else {
                                         t.text_primary
                                     };
@@ -1512,7 +1516,7 @@ impl GateView {
                                                 .justify_between()
                                                 .gap(px(8.0))
                                                 .child(
-                                                    body_strong(run.result)
+                                                    body_strong(heading)
                                                         .flex_1()
                                                         .min_w_0()
                                                         .text_color(result_color),

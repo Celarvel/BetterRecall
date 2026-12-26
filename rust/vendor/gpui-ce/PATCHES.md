@@ -93,3 +93,13 @@ Symptom: Tab moved the focus to a control below the visible part of a settings p
 Cause: gpui-ce knows which element has the focus, but not where it is, unless a screen reader is active.
 
 Fix: the focused element leaves its bounds in the window when it is laid out. `PageArea` in `br-ui/src/fluent/controls.rs` takes them after its content and moves the page.
+
+## 10. A view that changes late in a frame gets its new size (0.8.0)
+
+Files: `src/taffy.rs` (`outdate_island_parents`), `src/window.rs` (same name), `src/view.rs` (`ViewElement::prepaint`).
+
+Symptom: in AI Ask, a new answer was drawn over its own source buttons and could not be scrolled. Reopening the chat fixed it.
+
+Cause: a view keeps its layout between frames. If it moves, it is rendered again during prepaint, after its parents were laid out. If its content changed as well, the parents kept the old size, and in the next frame the changed mark was already gone, so the old size stayed for good.
+
+Fix: when such a render changed the content, the kept layouts of the parents are cleared and one more frame is requested.

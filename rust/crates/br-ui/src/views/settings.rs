@@ -7433,6 +7433,9 @@ fn edition_description(
         "storage.maxGb" if !on(Feature::InstantReplay) => {
             Some("Stored captures (database and keyframes). Above this, capture pauses, or the oldest captures are deleted when overwrite is on.")
         }
+        "privacy.requireTextRecognition" if !on(Feature::InstantReplay) => {
+            Some("While text recognition is not installed, private text cannot be hidden, so new screens are not saved. When off, they are saved without text redaction.")
+        }
         "ai.share" if !on(Feature::ImageTools) => {
             Some("What a chat may send about a capture. Sensitive details are redacted. BetterRecall Lite sends no images in a chat.")
         }

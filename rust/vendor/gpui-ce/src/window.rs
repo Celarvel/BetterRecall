@@ -5189,6 +5189,13 @@ impl Window {
         self.layout_engine.as_mut().unwrap().request_island(island)
     }
 
+    pub(crate) fn outdate_island_parents(&mut self, island: crate::taffy::IslandId) -> bool {
+        self.layout_engine
+            .as_mut()
+            .unwrap()
+            .outdate_island_parents(island)
+    }
+
     pub(crate) fn anchor_layout_island(
         &mut self,
         island: crate::taffy::IslandId,

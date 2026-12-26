@@ -487,6 +487,12 @@ Decisions of the user D-51 to D-79. Each part had a review, and the faults it fo
 - (D-104) The reasons why Describe sends no image are translated.
 - (D-104) Rule Assist accepts an answer that starts with the `version` line of a rules file.
 - (D-104) The text of "Search model" says that only a change to or from SigLIP 2 indexes the history again.
+- (D-105) A new answer in AI Ask gets its full height. It could be drawn over its own source buttons, without a way to scroll, until the chat was opened again (patch 10 in `rust/vendor/gpui-ce/PATCHES.md`).
+- (D-105) The share question of AI Ask keeps its buttons in view in a small window, and the notice at the top is no longer cut off in a narrow chat.
+- (D-105) An error from Describe uses the full width of the details pane.
+- (D-105) In Lite, the text of "Save only with text recognition" no longer names replays.
+- (D-105) "Local AI" is translated where the AI provider is named.
+- (D-105) The history of a Recall Gate rule says "some steps failed" next to "ok" when the run went on after a failed step.
 
 ## Tests and texts
 

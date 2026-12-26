@@ -41,6 +41,8 @@ fn draft_to_keep(draft: &str, question: &str) -> bool {
     !draft.trim().is_empty() && draft.trim() != question.trim()
 }
 
+const MIN_BARS_W: f32 = 120.0;
+
 pub struct ChatView {
     agent: Arc<dyn AgentApi>,
     m: ChatModel,
@@ -469,7 +471,7 @@ impl Render for ChatView {
             String::new()
         };
 
-        let bars_w = self.bars_w.max(240.0);
+        let bars_w = self.bars_w.max(MIN_BARS_W);
         let mut top_bars: Vec<AnyElement> = Vec::new();
         if let Some((severity, text)) = local_bar {
             top_bars.push(
@@ -829,7 +831,7 @@ impl Render for ChatView {
                             gpui::canvas(
                                 move |bounds, window, _| {
                                     let w = f32::from(bounds.size.width);
-                                    if (w - bars_w).abs() > 0.5 && w >= 240.0 {
+                                    if (w - bars_w).abs() > 0.5 && w >= MIN_BARS_W {
                                         window.on_next_frame(move |_, cx| {
                                             let _ = weak.update(cx, |this, cx| {
                                                 this.bars_w = w;
@@ -950,6 +952,7 @@ impl ChatView {
         Some(
             v_flex()
                 .w_full()
+                .min_h_0()
                 .my(px(4.0))
                 .p(px(12.0))
                 .gap(px(8.0))
@@ -962,6 +965,7 @@ impl ChatView {
                 .child(
                     div()
                         .id("chat-approval-list")
+                        .min_h_0()
                         .max_h(px(220.0))
                         .overflow_y_scroll()
                         .child(v_flex().w_full().children(rows)),
@@ -969,6 +973,7 @@ impl ChatView {
                 .child(
                     h_flex()
                         .w_full()
+                        .flex_shrink_0()
                         .mt(px(4.0))
                         .gap(px(8.0))
                         .flex_wrap()
@@ -1064,5 +1069,123 @@ mod draft_tests {
         assert!(draft_to_keep("a new question", "the old one"));
         assert!(!draft_to_keep(" the old one ", "the old one"));
         assert!(!draft_to_keep("  ", "the old one"));
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use crate::mock::{CaptureKind, ChatMessage, ChatSource, MockAgent, MockOptions};
+    use crate::views::chat_model::ApprovalRow;
+    use gpui::HeadlessAppContext;
+    use std::time::Duration;
+
+    struct Host(Entity<ChatView>);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let t = FluentTheme::of(cx);
+            div().size_full().font(crate::i18n::ui_font()).bg(t.solid_bg_base).text_color(t.text_primary).child(self.0.clone())
+        }
+    }
+
+    struct Stage {
+        view: Entity<ChatView>,
+        win: gpui::AnyWindowHandle,
+        cx: HeadlessAppContext,
+    }
+
+    impl Stage {
+        fn new() -> Self {
+            let text = gpui_ce_windows::headless::text_system().expect("text system");
+            let mut cx = HeadlessAppContext::with_platform(text, Arc::new(()), gpui_ce_windows::headless::renderer);
+            cx.allow_parking();
+            cx.update(|cx| {
+                gpui_component::init(cx);
+                crate::theme::apply_theme_setting("light", "mauve", cx);
+            });
+            let mut view = None;
+            let win = cx
+                .open_window(gpui::size(px(556.0), px(420.0)), |window, cx| {
+                    let agent: Arc<dyn AgentApi> = Arc::new(MockAgent::new(MockOptions::default()));
+                    let v = cx.new(|cx| ChatView::new(agent, Rc::new(|_, _| {}), Some(Rc::new(|_, _, _| {})), None, window, cx));
+                    view = Some(v.clone());
+                    let host = cx.new(|_| Host(v));
+                    cx.new(|cx| gpui_component::Root::new(host, window, cx))
+                })
+                .expect("window");
+            Self { view: view.expect("view"), win: win.into(), cx }
+        }
+
+        fn put(&mut self, f: impl Fn(&mut ChatModel)) {
+            let view = self.view.clone();
+            self.cx
+                .update_window(self.win, |_, _, cx| {
+                    view.update(cx, |v, cx| {
+                        f(&mut v.m);
+                        cx.notify();
+                    })
+                })
+                .expect("change");
+            for _ in 0..8 {
+                let _ = self.cx.update_window(self.win, |_, w, _| w.refresh());
+                self.cx.run_until_parked();
+                self.cx.advance_clock(Duration::from_millis(16));
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            self.cx.run_until_parked();
+        }
+
+        fn overflow(&mut self) -> f32 {
+            let view = self.view.clone();
+            let max = self.cx.update_window(self.win, |_, _, cx| view.read(cx).msgs_scroll.max_offset()).expect("window");
+            f32::from(max.y)
+        }
+    }
+
+    fn msg(role: &str, text: &str, sources: i32) -> ChatMessage {
+        let source = |i: i32| ChatSource {
+            id: i.to_string(),
+            ts: chrono::Utc::now(),
+            kind: CaptureKind::Screen,
+            app: "Notes".into(),
+            title: String::new(),
+            site: String::new(),
+            replay_id: None,
+            replay_offset_ms: None,
+            num: Some(i),
+        };
+        ChatMessage { seq: 0, ts: chrono::Utc::now(), role: role.into(), text: text.into(), sources: (1..=sources).map(source).collect() }
+    }
+
+    fn row(i: usize) -> ApprovalRow {
+        let item = serde_json::json!({"id": i.to_string(), "ts": "2026-12-26T10:00:00.000Z", "kind": "screen", "app": "Notes", "title": "", "site": "", "text": "one\ntwo\nthree"});
+        ApprovalRow { item: serde_json::from_value(item).expect("item"), include: true, thumb: None }
+    }
+
+    #[test]
+    fn an_answer_that_arrives_at_once_gets_its_full_height() {
+        let _why = br_testwhy::why!("D-105 (Optiplex r3-80-ask-200): after the share question a new answer had its source buttons drawn over its text and could not be scrolled, because the text was drawn late in a frame and the parts around it kept the old height; gpui-ce patch 10 lays them out again");
+        if gpui_ce_windows::headless::renderer().is_err() {
+            println!("skipped, no graphics device");
+            return;
+        }
+        let answer = "**Short answer:** several screens [S1].\n\n## What was seen\n\n- One [S1]\n- Two [S2]\n- Three [S3]\n\n## Order\n\n1. First\n2. Second\n3. Third\n\nThe end.";
+        let mut s = Stage::new();
+        s.put(|m| m.messages = vec![msg("user", "What was open?", 0), msg("assistant", "", 0)]);
+        s.put(|m| m.approval = (0..5).map(row).collect());
+        if let Ok(dir) = std::env::var("BR_PROMPT_SHOTS") {
+            let _ = s.cx.capture_screenshot(s.win).expect("picture").save(format!("{dir}/ask-share.png"));
+        }
+        s.put(|m| {
+            m.approval.clear();
+            m.messages = vec![msg("user", "What was open?", 0), msg("assistant", answer, 8)];
+        });
+        let live = s.overflow();
+        let mut again = Stage::new();
+        again.put(|m| m.messages = vec![msg("user", "What was open?", 0), msg("assistant", answer, 8)]);
+        let reopened = again.overflow();
+        assert!(reopened > 50.0, "the answer is taller than the pane: {reopened}");
+        assert!((live - reopened).abs() < 1.0, "live {live}, reopened {reopened}");
     }
 }

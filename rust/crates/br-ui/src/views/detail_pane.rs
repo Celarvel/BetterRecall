@@ -368,6 +368,7 @@ pub fn render_detail_pane(
                     .gap(px(8.0))
                     .child(
                         FluentInfoBar::new("detail-describe-bar", banner.severity, banner.title, message)
+                            .available_width(inner_w)
                             .closable(true)
                             .on_close(move |ev, window, cx| close_cb(ev, window, cx)),
                     )

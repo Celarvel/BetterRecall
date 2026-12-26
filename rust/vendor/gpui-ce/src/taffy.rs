@@ -605,6 +605,17 @@ impl TaffyLayoutEngine {
         }
     }
 
+    /// Clears the cached layout of everything above `island` if its last render changed it.
+    /// Returns whether it did.
+    pub(crate) fn outdate_island_parents(&mut self, island: IslandId) -> bool {
+        let island = &self.islands[island as usize];
+        let Some(anchor) = island.anchor.filter(|_| island.changed) else {
+            return false;
+        };
+        self.mark_dirty(anchor);
+        true
+    }
+
     fn anchor_of_root(&self, node_id: LayoutId) -> Option<LayoutId> {
         let island = &self.islands[node_id.island() as usize];
         (island.root == Some(node_id))

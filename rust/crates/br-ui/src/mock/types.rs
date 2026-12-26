@@ -1633,7 +1633,7 @@ pub fn provider_display_name(provider: &str) -> &str {
         "gemini" => "Google Gemini",
         "openai-compatible" => "OpenAI-compatible",
         "claude" => "Anthropic Claude",
-        "local" => "Local AI",
+        "local" => crate::i18n::tr("Local AI"),
         other => other,
     }
 }
