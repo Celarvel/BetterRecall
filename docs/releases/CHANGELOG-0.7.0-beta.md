@@ -328,6 +328,7 @@ Sources: sweep 22, sandbox test of Lite (F1 to F18), first pass on the Optiplex 
 - **D-88** (high, usability; found by the 0.7.0 hand check): AI Ask, Rule Assist and image descriptions said "Provider unreachable" for Gemini, OpenAI, Claude, OpenRouter, Groq, xAI and Mistral although the internet worked. The app checked certificates against a root list built into it, and the path Windows builds for certificates of Google Trust Services ends outside that list. Fix: the AI connection, webhooks and downloads trust the certificates that Windows trusts, as browsers do. Checked with 14 servers: 8 failed before, 0 after; self-signed, expired and wrong-name certificates are still refused.
 - **Hand check r2 1** (medium, usability): While BetterRecall was locked, the Recall Gate page said that there are no rules. Fix: it shows the unlock page like Timeline and loads the rules after the unlock; the number of rules shows only after the list has arrived.
 - **Hand check r2 2** (low, text): The editor said that saving a powerful step asks for Windows Hello, also for a rule that is off. Fix: for a rule that is off it says that turning the rule on asks; the docs say the same.
+- **Hand check r2 3** (low, text): Setup in Vietnamese used the wrong word for light and dark mode. Fix: "Chế độ sáng" and "Chế độ tối".
 
 ### Lite
 
