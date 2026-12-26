@@ -20,9 +20,8 @@ use crate::fluent::controls::{
     fluent_card, fluent_keycap,
 };
 use crate::fluent::icons::{
-    CHAT, CHEVRON_RIGHT, CLOUD, CODE_PROMPT, DIAGNOSTIC, FONT_SIZE, GLOBE, HISTORY, HOME, KEYBOARD, LIGHTNING,
-    LINK, MICROPHONE, MONITOR, OPEN_IN_NEW, PHOTO, RINGER, ROBOT, SEARCH, SEND, SETTINGS, SHIELD,
-    SPEED_HIGH, SYNC, VIDEO, VOLUME, WARNING, glyph_icon,
+    CHAT, CHEVRON_RIGHT, CLOUD, CODE_PROMPT, DIAGNOSTIC, FONT_SIZE, HISTORY, MICROPHONE, MONITOR,
+    ROBOT, SEARCH, SETTINGS, SHIELD, SPEED_HIGH, SYNC, VIDEO, VOLUME, WARNING, glyph_icon,
 };
 use crate::fluent::page::{page_column, row_width};
 use crate::fluent::tokens::{FillStyle, FluentTheme};
@@ -58,26 +57,16 @@ const TILES: [(&str, &str, Option<Page>); 10] = [
     (SETTINGS, "Settings", Some(Page::Settings)),
 ];
 
-const FEATURES: [(&str, &str, &str, &str); 19] = [
+const FEATURES: [(&str, &str, &str, &str); 9] = [
     ("capture.enabled", MONITOR, "Capture keyframes", "capture"),
-    ("keyframes.enabled", PHOTO, "Keep keyframe images", "keyframes"),
     ("ocr.enabled", FONT_SIZE, "Text recognition", "ocr"),
     ("replay.enabled", VIDEO, "Instant replay", "replay"),
     ("audio.system", VOLUME, "Transcribe system audio", "audio"),
     ("audio.mic", MICROPHONE, "Transcribe microphone", "audio"),
     ("privacy.nsfwFilter", SHIELD, "Filter explicit images", "nsfw"),
     ("ai.enabled", CLOUD, "AI Features", "ai"),
-    ("ai.askEnabled", CHAT, "AI Ask", "ai"),
-    ("ai.ruleAssist", LIGHTNING, "AI Rule Assist", "ai"),
     ("gate.enabled", CODE_PROMPT, "Recall Gate", "gate"),
-    ("gate.allowOutsideTrigger", OPEN_IN_NEW, "Let other programs run rules", "gate"),
-    ("integrations.http", GLOBE, "HTTP to other hosts", "integrations"),
-    ("integrations.webhooks", SEND, "Webhooks", "integrations"),
-    ("integrations.homeAssistant", HOME, "Home Assistant", "integrations"),
-    ("integrations.localApi", KEYBOARD, "Localhost API", "integrations"),
-    ("ipc.enabled", LINK, "Allow scripts (IPC)", "ipc"),
     ("mcp.enabled", ROBOT, "Allow AI assistants (MCP)", MCP_PAGE),
-    ("notifications.quietFullscreen", RINGER, "Quiet notifications in full screen", "notifications"),
 ];
 
 const MCP_PAGE: &str = "mcpPage";

@@ -1,8 +1,8 @@
 ---
 about: state, switches, pause, tray, fallbacks
-full: c4c9a8427420
+full: 4aa2e6966a2e
 ---
-Shows version, state of capture, updates, Recall Gate, fallbacks. History card: Pause, Lock. Feature switches = same settings as in Settings. Switches that lower privacy ask for Windows Hello or unlock password.
+Shows version, state of capture, updates, Recall Gate, fallbacks. History card: Pause, Lock. Switches for the 9 main features = same settings as in Settings; detail switches only in Settings. Switches that lower privacy ask for Windows Hello or unlock password.
 
 ## Pause
 From Home, tray icon or shortcut. Tray: 15 minutes, 1 hour, until resumed. Survives restart of app and PC. Automatic updates wait until resume.

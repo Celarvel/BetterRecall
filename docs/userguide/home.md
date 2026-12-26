@@ -11,7 +11,7 @@ Home shows the state of BetterRecall in one place.
 
 - The top shows the version and the state of capture, updates, Recall Gate and features that run on a fallback.
 - The History card has Pause and Lock.
-- Below are quick links, your shortcuts, and a list of features with a switch for each. The switches are the same settings as in Settings.
+- Below are quick links, your shortcuts, and the main features with a switch for each. The switches are the same settings as in Settings. The arrow in a row opens its settings. The switches for details, such as webhooks or AI Ask, are only there.
 
 Some switches lower your privacy, for example turning text recognition off or allowing AI assistants. BetterRecall then asks for Windows Hello or your unlock password.
 

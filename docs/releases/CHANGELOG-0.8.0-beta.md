@@ -449,6 +449,10 @@ Decisions of the user D-51 to D-79. Each part had a review, and the faults it fo
 - `bf5eb79e`: Screen readers get the text of the backup dialogs.
 - `098d1eec`: The first-start guide links to backups.
 
+### Home
+
+- Home feature list 19 -> 9 switches (user decision 2026-12-26): capture, text recognition, replay, system audio, microphone, image filter, AI Features, Recall Gate, MCP. Removed there, still in Settings: `keyframes.enabled`, `ai.askEnabled`, `ai.ruleAssist`, `gate.allowOutsideTrigger`, `integrations.http`, `integrations.webhooks`, `integrations.homeAssistant`, `integrations.localApi`, `ipc.enabled`, `notifications.quietFullscreen`.
+
 ### Build and release
 
 - `f0b05739` `2f8a5df7` `dcf065ed`: Release pack attests `build-info.json`, Setup is packed from its signed copy, and the public trust pins are in the repository.

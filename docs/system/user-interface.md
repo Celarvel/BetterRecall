@@ -81,7 +81,7 @@ The search window opens with a shortcut and closes after use. The main window ha
 | Prompt Allow delay | `rust/crates/br-ui/src/prompt_guard.rs`, `AllowDelay` | Allow and Send buttons work only after the window was active for 500 ms. |
 | Dialog epoch | `rust/crates/br-ui/src/views/presence.rs`, `DialogEpoch` | An answer that comes after Cancel or a lock is dropped. |
 | Home dashboard | `rust/crates/br-ui/src/views/home.rs`, `render_home_page` | State of capture, updates and Recall Gate, history, shortcuts and quick access. |
-| Home feature switches | `rust/crates/br-ui/src/views/home.rs`, `FEATURES` | 19 switches for the main functions, the same as in Settings. |
+| Home feature switches | `rust/crates/br-ui/src/views/home.rs`, `FEATURES` | 9 switches for the main functions, the same as in Settings. The detail switches (AI Ask, integrations, IPC and so on) are only in Settings. |
 | No-network guarantee state | `rust/crates/br-ui/src/views/notices.rs`, `guarantee_status` | The About page lists every function that can send data out of the PC and leads to its setting. |
 | No-network integrations reason | `rust/crates/br-ui/src/views/notices.rs`, `integrations_reach_network` | Webhooks and Home Assistant as reasons. |
 | No-network localhost API + screenshots reasons | `rust/crates/br-ui/src/views/notices.rs`, `local_api_on` | The localhost API and screenshots of rules as reasons. |
