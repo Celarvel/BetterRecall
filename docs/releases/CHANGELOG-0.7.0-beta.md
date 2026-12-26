@@ -325,6 +325,7 @@ Sources: sweep 22, sandbox test of Lite (F1 to F18), first pass on the Optiplex 
 - **B1, B3** (medium) `8080b50a`: "Run the test" in the guide waited for a question on a hidden page; Escape in that question started the benchmark. Fix: the question is drawn over every page, and Escape backs out.
 - **B6** (medium, text) `c96eb857`: The panic key card promised a delete that is off by default.
 - **D-87** (high, usability, since the Rust port of 2026-11-21; found by the 0.7.0 hand check): A quarter of the PC's sound was lost, in replays and in speech recognition. Windows keeps about 30 ms of loopback sound and the capture looked every 40 ms. Fix: Windows wakes the capture for every packet, and the capture thread runs at audio priority. Lost packets: 25 % before, 0 % after, measured on two PCs (Windows 11 26100 and 29728), also under full CPU load.
+- **D-88** (high, usability; found by the 0.7.0 hand check): AI Ask, Rule Assist and image descriptions said "Provider unreachable" for Gemini, OpenAI, Claude, OpenRouter, Groq, xAI and Mistral although the internet worked. The app checked certificates against a root list built into it, and the path Windows builds for certificates of Google Trust Services ends outside that list. Fix: the AI connection, webhooks and downloads trust the certificates that Windows trusts, as browsers do. Checked with 14 servers: 8 failed before, 0 after; self-signed, expired and wrong-name certificates are still refused.
 
 ### Lite
 
