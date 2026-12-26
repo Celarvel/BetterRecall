@@ -1,8 +1,8 @@
 # Developer Mode
 
-For testing only. It turns protections off. The setting keys are `developer.mode` and `inference.fake`. This page is not part of the user guide.
+Developer Mode turns protections off for people who test BetterRecall. Leave it off on a PC with real data.
 
-**Developer Mode** is for people who test BetterRecall. Leave it off on a PC with real data.
+The setting keys are `developer.mode` and `inference.fake`. This page is not part of the user guide.
 
 ## What it turns off
 
@@ -19,3 +19,7 @@ After you turn it off, a yellow banner says that Developer Mode was used. It sta
 ## Fake inference
 
 **Fake inference** appears only while Developer Mode is on. Captures get test results instead of real ones, so search and text recognition do not work.
+
+## In the code
+
+A release needs two things: the setting `developer.mode` and a value in the machine part of the registry that only the administrator prompt can write. The check is `active` in `rust/crates/br-contracts/src/developer.rs`. Development builds count as having the registry value and turn the mode on at every start. More: [build and tests](build-and-tests.md) and [integrity and signing](integrity-and-signing.md).

@@ -15,7 +15,7 @@ A rule has a trigger and steps. Triggers are for example a capture, text on the 
 
 ## Make a rule
 
-Open the Recall Gate page and select "Open editor". The visual view shows a rule as a flow of steps. The code view shows the same rule as text. Each has its own guide: [Visual editor](gate-visual.md) and [Rules file](gate-code.md).
+Open the Recall Gate page and select "Open editor". The visual view shows a rule as a flow of steps. The code view shows the same rule as text. Each has its own guide: [Visual editor](../recall-gate/visual.md) and [Rules file](../recall-gate/code.md).
 
 When you save a rule with powerful steps, such as programs, files, web requests or running while locked, BetterRecall asks for Windows Hello or your password.
 

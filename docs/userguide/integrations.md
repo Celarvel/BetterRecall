@@ -13,7 +13,7 @@ Integrations work with Recall Gate rules. All are off by default. Turning one on
 - **HTTP to other hosts**: rules may call the addresses in the list of allowed websites. Addresses on the internet need https.
 - **Webhooks**: rules send a message to an address, signed when you give a secret.
 - **Home Assistant**: rules can call services of your Home Assistant and start when something changes there. You need its address (**Home Assistant URL**) and a long-lived access token.
-- **Localhost API**: programs on this PC can use BetterRecall over HTTP. It needs a token that is shown once. Any program that has the token can search your history, after you allowed it to read. **Localhost API port** 0 picks a free port. See [Localhost API](localhost-api.md).
+- **Localhost API**: programs on this PC can use BetterRecall over HTTP. It needs a token that is shown once. Any program that has the token can search your history, after you allowed it to read. **Localhost API port** 0 picks a free port. See [Localhost API](../recall-gate/localhost-api.md).
 
 Tokens and secrets are stored encrypted by Windows. They are not in your rules and not in exports.
 

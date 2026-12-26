@@ -1,6 +1,6 @@
 # Release Authenticode signing
 
-BetterRecall ships as a self-extracting Windows installer (`BetterRecall-Setup-<version>.exe`: PE stub + payload zip + 64-byte `BRSETUP1` trailer) plus per-user binaries in the install folder. Authenticode signing is planned for 1.0.0; this document covers the certificate options, the signing order in `Scripts/build_installer.py`, how Authenticode interacts with our own release key, and how to test signed installers offline in Windows Sandbox.
+BetterRecall ships as a self-extracting Windows installer (`BetterRecall-Setup-<version>.exe`: PE stub + payload zip + 64-byte `BRSETUP1` trailer) plus per-user binaries in the install folder. Authenticode is the Windows signature that shows a verified publisher. It is planned for 1.0.0, no release has it yet, and the chosen route is SignPath Foundation (free signing for open-source projects), called from CI: see [ci-release-pipeline.md](ci-release-pipeline.md). This page covers the certificate options, the signing order in `Scripts/build_installer.py`, how Authenticode interacts with our own release key, and how to test signed installers offline in Windows Sandbox.
 
 ## Certificate routes
 
@@ -30,29 +30,29 @@ Without `--sign`, `build_installer.py` skips steps 1 and 4 and behaves unchanged
 
 ## Why the installed `BetterRecall-Setup.exe` stays unsigned (and 1.0 follow-up)
 
-During install, `copy_stub_exe` extracts the first `trailer.offset` bytes of the running installer to `<install>\BetterRecall-Setup.exe` (used later for Modify and Uninstall), and `br_integrity::check_single_file` checks its SHA-256 against `integrity.json`. Because Authenticode signing in step 4 modifies the PE optional header `CheckSum` and data directory 4 (`IMAGE_DIRECTORY_ENTRY_SECURITY`) of the packed installer, `copy_stub_exe` zeroes those two header fields in the copied stub so it is byte-identical to the unsigned stub hashed in step 2.
+During install, the function `copy_stub_exe` extracts the first `trailer.offset` bytes of the running installer to `<install>\BetterRecall-Setup.exe` (used later for Modify and Uninstall), and `br_integrity::check_single_file` checks its SHA-256 against `integrity.json`. Because Authenticode signing in step 4 modifies the PE optional header `CheckSum` and data directory 4 (`IMAGE_DIRECTORY_ENTRY_SECURITY`) of the packed installer, `copy_stub_exe` zeroes those two header fields in the copied stub so it is byte-identical to the unsigned stub hashed in step 2.
 
-That means the installed `<install>\BetterRecall-Setup.exe` is unsigned in 0.4, which is acceptable because Modify/Uninstall run from an already-installed local folder.
+That means the installed `<install>\BetterRecall-Setup.exe` is unsigned, which is acceptable because Modify/Uninstall run from an already-installed local folder.
 
-**Smart App Control and Modify/Uninstall (checkpoint 5 C8):** until the 1.0 follow-up below lands, the installed `BetterRecall-Setup.exe` is unsigned even when the downloaded installer is signed. On a PC with Smart App Control in enforcement mode, Windows can block that unsigned copy, so "Modify" and "Uninstall" from Settings > Apps would fail while the downloaded, signed installer still works (`BetterRecall-Setup-<version>.exe /modify` or `/uninstall`). This has not been tested: Windows Sandbox has Smart App Control off. Release notes for signed builds before 1.0 must say so.
+**Smart App Control and Modify/Uninstall:** until the 1.0 follow-up below lands, the installed `BetterRecall-Setup.exe` is unsigned even when the downloaded installer is signed. On a PC with Smart App Control in enforcement mode, Windows can block that unsigned copy, so "Modify" and "Uninstall" from Settings > Apps would fail while the downloaded, signed installer still works (`BetterRecall-Setup-<version>.exe /modify` or `/uninstall`). This has not been tested: Windows Sandbox has Smart App Control off. Release notes for signed builds before 1.0 must say so.
 
-**1.0 follow-up**: sign `br-installer.exe` *before* step 2 (so `integrity.json` hashes a signed stub), record its original `CheckSum` and `IMAGE_DIRECTORY_ENTRY_SECURITY` values (or embed them in the trailer), and restore them when copying the stub—while also copying the stub's own certificate table—so the installed `BetterRecall-Setup.exe` retains a valid Authenticode signature.
+**1.0 follow-up**: sign `br-installer.exe` *before* step 2 (so `integrity.json` hashes a signed stub), record its original `CheckSum` and `IMAGE_DIRECTORY_ENTRY_SECURITY` values (or embed them in the trailer), and restore them when copying the stub, together with the stub's own certificate table, so the installed `BetterRecall-Setup.exe` retains a valid Authenticode signature.
 
 ## What in the app depends on the signature
 
 Checked 2026-12-22 in the code (every use of the trust root, the signer and `WinVerifyTrust`):
 
 - **Release key.** The signer's name is only shown (About, updates, `betterrecall --version`, install log), never compared. Features depend on whether a trust chain is embedded (`br_integrity::is_release_build`), not on which one. The state of the key matters on purpose: a retired key can start and install but not update, a revoked key shows a warning. Another trust chain means another root: such a build refuses updates signed under ours, and ours refuses its updates.
-- **Windows signature.** BetterRecall never requires one on its own files; it checks them by hash. One difference: the Recall Gate allow-list remembers `betterrecall.exe` by hash when it is unsigned (asks again after every update) and by signer name when it is signed (asks once). To be fixed before the first SignPath build: `docs/versions/plan/v0.7.1-plan.md` R15.
+- **Windows signature.** BetterRecall never requires one on its own files; it checks them by hash. One difference: the Recall Gate allow-list remembers `betterrecall.exe` by hash when it is unsigned (asks again after every update) and by signer name when it is signed (asks once). It has to be fixed before the first SignPath build: [v0.7.1-plan.md](../versions/plan/v0.7.1-plan.md) R15.
 - **Windows itself** treats signed files differently (SmartScreen, Smart App Control, virus scanners). That is the purpose of the signature.
 
 Test: the same build unsigned and with a throwaway Windows signature on its 5 programs and 4 codec DLLs; the 45 end-to-end tests of agent and worker passed on both. The certificate was not trusted by Windows, so R15 comes from the code, not from this test. The user interface is not part of these tests.
 
-## Relation to the release key (`docs/system/key-trust.md`)
+## Relation to the release key
 
 Authenticode and BetterRecall's ECDSA P-256 release key serve different layers and complement each other:
 - **Authenticode (X.509 / Windows CA)** establishes OS-level publisher identity and SmartScreen reputation when a user downloads and runs `BetterRecall-Setup-<version>.exe` or Windows inspects our binaries.
-- **Release key (`integrity.json` / `update.json`, see `docs/system/key-trust.md`)** provides BetterRecall's own offline file-by-file tamper check at startup and authenticated auto-updates, without depending on online CA/OCSP checks or trusting any external CA.
+- **Release key (`integrity.json` / `update.json`, see [key-trust.md](../system/key-trust.md))** provides BetterRecall's own offline file-by-file tamper check at startup and authenticated auto-updates, without depending on online CA/OCSP checks or trusting any external CA.
 
 ## Running the offline Windows Sandbox signing test
 
@@ -60,11 +60,11 @@ Authenticode and BetterRecall's ECDSA P-256 release key serve different layers a
 
 It refuses to run unless `USERNAME=WDAGUtilityAccount` so it can never modify the host certificate store.
 
-Inside Windows Sandbox (networking disabled, with the unsigned installer and Windows Kits `bin` folder mapped read-only):
+Run it inside Windows Sandbox, with networking off and with the unsigned installer and the Windows Kits `bin` folder mapped read-only. The folders below are examples inside the sandbox:
 
 ```powershell
 python C:\BRTest\in\sandbox_sign_test.py `
-  --installer C:\BRTest\in\BetterRecall-Setup-0.4.0-dev.exe `
+  --installer C:\BRTest\in\BetterRecall-Setup-<version>.exe `
   --kits-bin C:\BRTest\kits `
   --out C:\BRTest\results\sign_results.json
 ```

@@ -1,6 +1,10 @@
 # Writing a page of the user guide
 
-The user guide is `docs/wiki/*.md`. The same page is shown in three places:
+How a page of the user guide is written, turned into command line text and shortened for AI apps.
+
+**Where the pages are.** On `main` the Markdown pages are in [docs/userguide](../userguide/), for reading on GitHub. On the branch `v080` (0.8.0, not released) they are in `docs/wiki`, and only there are they part of the program: `Scripts/wiki.py`, `Scripts/meaning.py`, the crate `br-wiki`, the AI texts in `docs/wiki/ai` and the command `betterrecall wiki` do not exist on `main`. Until `v080` has moved its pages to `docs/userguide` too, edit a page on `v080` in `docs/wiki` and copy the Markdown to `docs/userguide` on `main`. The paths and commands below are those of `v080`.
+
+The same page is shown in three places:
 
 - in the window (Settings > User guide), as Markdown
 - on the command line (`betterrecall wiki <page>`), as plain ASCII, made from the Markdown by fixed rules
@@ -171,7 +175,7 @@ full: 0123456789ab
 
 Rules:
 
-- Caveman ultra: fragments, each fact once, no filler. No invented abbreviations. Never drop "not", "only", "never", a number or a unit.
+- Very short: fragments, each fact once, no filler. No invented abbreviations. Never drop "not", "only", "never", a number or a unit.
 - Keep: what it does, setting keys, defaults, limits, values, menu paths, commands, what can go wrong, what can't be undone.
 - Leave out: greetings, reasons, repeated things, how something looks.
 - Name every key of the page's `keys` line. A setting is one line: key in code marks, name in "quotes", default, values, limits. The default stands behind the key as "default X", because a search for the key gives only this line: `on`, `off`, a number, `empty`, or the value in code marks.

@@ -1,20 +1,24 @@
 # Release procedure
 
-How a BetterRecall release is built, checked and published. Written for 0.4.0-dev. Authenticode signing details are in `docs\procedures\release-signing.md`, release-key trust in `docs\system\key-trust.md`.
+How a BetterRecall release is built, checked and published. Only the maintainer signs, tags and publishes; everybody else can use sections 1 to 3 to check a build.
+
+Parts marked "0.7.1" or "0.8.0" need scripts that are on the branches `v071` and `v080` and not on `main` yet. On 2026-12-26 the newest release is 0.6.1-beta; 0.7.0 and 0.7.1 are finished and in hand checks, 0.8.0 is in development.
+
+Related pages: [release-signing.md](release-signing.md) (Windows signature), [ci-release-pipeline.md](ci-release-pipeline.md) (the build on GitHub), [key-trust.md](../system/key-trust.md) (release keys), [hand-checks.md](hand-checks.md) (the hand test in detail).
 
 ## 1. Before the build
 
-1. `main` is green: `python Scripts/dev_build.py --test` and `cargo clippy --workspace --all-targets -- -D warnings` in `rust\`.
-2. The version is set in `rust\Cargo.toml` (`[workspace.package]`, the only version source since 0.4.3). Pre-release parts that carry a number are written with a dot (`hotfix.10`, not `hotfix10`, which would sort below `hotfix9`); `build_installer.py` refuses the second form.
-3. The architecture docs and `docs\versions\plan\rust-port.md` describe the release commit.
+1. `main` is green: `python Scripts/dev_build.py --test` and `cargo clippy --workspace --all-targets -- -D warnings` in `rust/`.
+2. The version is set in `rust/Cargo.toml` (`[workspace.package]`, the only version source since 0.4.3). Pre-release parts that carry a number are written with a dot (`hotfix.10`, not `hotfix10`, which would sort below `hotfix9`); `build_installer.py` refuses the second form.
+3. The docs in [docs/system](../system/) describe the release commit ([docs-upkeep.md](docs-upkeep.md)).
 4. Open GitHub issues labelled `release-blocker` are closed.
 5. Only when a new search model makes vectors that do not fit the ones of the last release: raise the index version, see below. Never for a release whose vectors still fit.
 
-### Raise the index version
+### Raise the index version (0.8.0)
 
-The index version is one number. It says which generation of our search model made the vectors of a history, and it only goes up. Embedding 1.0, 1.1 and 1.2, Full and Lite, are version 1.
+The index version is one number. It says which generation of BetterRecall's search model made the vectors of a history, and it only goes up. Embedding 1.0, 1.1 and 1.2, Full and Lite, are version 1.
 
-1. Raise `INDEX_VERSION` in `rust\crates\br-contracts\src\embedding_models.rs` by one. This is the only place where the number is written by hand.
+1. Raise `INDEX_VERSION` in `rust/crates/br-contracts/src/embedding_models.rs` by one. This is the only place where the number is written by hand.
 2. Export the search model, Full first, then Lite. `export_embeddinggemma2.py` writes the number into `manifest.json`, `export_lite.py` takes it from there. A staging script that starts from the last manifest keeps the old number, so set `indexVersion` in it.
 3. Upload the models and run `python Scripts/models/model_catalog.py <revision>`. It copies the number from the manifests into the catalog.
 4. `cargo test -p br-contracts` fails while the app and the catalog have different numbers.
@@ -33,50 +37,50 @@ Once per worktree, before the first full build: `python Scripts/models/stage_gen
 
 Dev builds are unsigned and need no passphrase: `python Scripts/build_installer.py --dev` writes `BetterRecall-Setup-<version>-dev.exe` to `artifacts/release-dev`. Binaries built with `BR_DEV_BUILD=1` count as having the Developer Mode machine flag, and the agent turns on Developer Mode, sets the log level to Debug and turns off hiding BetterRecall's own windows from capture at every start. `--dev` refuses `--trust`, `--key` and `--sign`, and `release_keys.py sign` refuses `--dev`. Never publish a dev build.
 
-Before signing, build a hand-check build with `python Scripts/build_installer.py --handcheck` and test it. It is signed with the evaluation key of this PC, never updates itself and is never published. Install the signed release over it afterwards.
+Before signing (0.7.1 and 0.8.0), build a hand-check build with `python Scripts/build_installer.py --handcheck` and test it. It is signed with an evaluation key of its own that releases do not trust, never updates itself and is never published. Install the signed release over it afterwards. See [hand-checks.md](hand-checks.md).
 
-Output in `artifacts\release\`: `BetterRecall-Setup-<version>.exe`, its notices file, `update.json` and two signatures of it:
+Output in `artifacts/release/`: `BetterRecall-Setup-<version>.exe`, its notices file, `update.json` and two signatures of it:
 
 - `update.pq.sig.json`: hybrid signature (ECDSA P-256 + ML-DSA-65). Versions from 0.4.5 on need it.
 - `update.sig.json`: P-256 only, for 0.4.4 and older.
 
-An unsigned build without `--dev` has its own folder from 0.7.1 on, `artifacts\release-unsigned\`, so it never replaces the signed Setup. `build_installer.py` refuses an unsigned build into a folder that holds `update*.json`, and it refuses `--payload-version` for a signed build. In 0.7.0 and older, an unsigned build still writes to `artifacts\release\`: build the signed release last.
+An unsigned build without `--dev` has its own folder from 0.7.1 on, `artifacts/release-unsigned/`, so it never replaces the signed Setup. `build_installer.py` refuses an unsigned build into a folder that holds `update*.json`, and it refuses `--payload-version` for a signed build. In 0.7.0 and older, an unsigned build still writes to `artifacts/release/`: build the signed release last.
 
-Which path: hand-test rounds (checks on the dev machine) use the PC build above, signed once, locally only. Releases use CI (once `docs\procedures\ci-release-pipeline.md` is set up): sign on the PC -> SignPath on CI -> sign on the PC, all from one `python Scripts/ci_sign.py release` run (asks the passphrase once, starts and waits for both CI runs, signs both files); approve the `release-signing` review on GitHub when it asks. The files land in `artifacts\release-ci\<version>\` and go through sections 3 to 6 like a PC build. Keep the `symbols\` folder in there for crash reports (`Scripts\symbolize_crash.py`); it is not a release asset. The PC build stays the fallback for a release if CI is down.
+Which path: hand-test rounds use a build made on the PC. Releases use CI ([ci-release-pipeline.md](ci-release-pipeline.md); no release has been made with it yet): sign on the PC -> SignPath on CI -> sign on the PC, all from one `python Scripts/ci_sign.py release` run (asks the passphrase once, starts and waits for both CI runs, signs both files); approve the `release-signing` review on GitHub when it asks. The files land in `artifacts/release-ci/<version>/` and go through sections 3 to 6 like a PC build. Keep the `symbols/` folder in there for crash reports (`Scripts/symbolize_crash.py`); it is not a release asset. The PC build stays the fallback for a release if CI is down.
 
 ## 3. Test
 
 1. Windows Sandbox install test: `python Scripts/sandbox_installer_test.py` (fresh install, upgrade from the previous release, Modify, uninstall with and without data).
-2. With `--sign`: `Scripts\sandbox_sign_test.py` in the sandbox. It signs a copy of the unsigned installer with a throwaway certificate and checks the trailer and stub; it does not cover the layout signing of `build_installer.py --sign` or the agent's integrity check on signed binaries, so also run the installer sandbox test on the signed build.
+2. With `--sign`: `Scripts/sandbox_sign_test.py` in the sandbox. It signs a copy of the unsigned installer with a throwaway certificate and checks the trailer and stub; it does not cover the layout signing of `build_installer.py --sign` or the agent's integrity check on signed binaries, so also run the installer sandbox test on the signed build.
 3. Start the installed app in the sandbox, run a search, save a replay, open every settings page.
 4. Silent uninstall: do not judge it by the exit code of `QuietUninstallString`. Setup starts from the install folder, restarts itself from the temp folder and returns 0 at once, so Windows and winget always see 0, also when the uninstall fails. The real code is visible only when Setup is started from another folder: `BetterRecall-Setup-<version>.exe /uninstall /S`. `QuietUninstallString` keeps the data; with `/deletedata` added, code 1 also means that data is left. In a test, wait until the install folder is gone and check the folders yourself.
 
-### Hand test on the dev machine (required from 0.6.1)
+### Hand test on a real PC (required from 0.6.1)
 
 Many 0.6.0-beta bugs and regressions reached users because the release was checked by automated tests and the sandbox only. From 0.6.1 on, no release is published until this has been done:
 
-1. Install the release build on the dev machine with the installer (upgrade over the installed version, the way users get it), not from the build folder and not as a `--dev` build.
+1. Install the release build on a real PC with the installer (upgrade over the installed version, the way users get it), not from the build folder and not as a `--dev` build.
 2. Test every new feature and every fix in the release plan and changelog by hand on the installed app. Follow the steps a user would take, not only the code path the fix touched.
 3. Inspect every changed screen visually: light and dark theme, at least one Catppuccin flavor and accent, reduced motion on and off, 100 % and 150 % display scaling, window resized narrow and wide, keyboard-only use.
 4. Record the result for each item in the hand-test checklist (below). An item that could not be checked by hand goes into the release notes under "Not checked by hand"; a failed item blocks the release until it is fixed and checked again.
-5. The automated suite (`python Scripts/run_tests.py`), the sandbox install test and the Optiplex checks still run; they do not replace this step.
+5. The automated suite (`python Scripts/run_tests.py`), the sandbox install test and the checks on the slow test PC (i5-7500) still run; they do not replace this step.
 
 ### Hand-test checklist (from 0.7.0)
 
 The hand test is recorded in a local checklist page instead of the release plan.
 
-- **Before release and before each round:** write `HandTestChecklist\<version>\checklist-<round>.json` listing every new feature and every fix to test since the last release (sections of items with `id`, `title`, `steps`, `expect`, `source`, `priority`, `status: null`, `note: ""`). `priority` is High (private text, the lock, a security question or data at risk), Medium (a feature does not do its job) or Low (looks, wording, rare cases); in each section High comes first, then Medium, then Low, and the page sorts by it. Round 2 and later repeat the items that were not "works as intended". Everything that changed because of round n-1 (each fix, each behavior change, and any other code change since that round's build) must be hand tested again in round n, even if its item was "works as intended" before; a release needs a final round with no such change left untested.
-- **Run it locally:** `python Scripts/hand_test_checklist.py serve --version <version> [--round <n>]` serves the page on 127.0.0.1 only and opens `hand-testing-checklist-<version>-<round>.html`. The HTML, CSS and JS in `HandTestChecklist\app\` are shared by every version and round; only the JSON changes. Each item gets one of: Tested, works as intended; Tested, need fixing; Deferred; Deferred to next round; Can't test; Changing behavior; AI assisted testing (the test needs a script or system setup, so an agent runs it under supervision). Notes grow with their text and take images (the + button, paste or drop); the All view ends with a large Additional note for bugs and behaviour changes found outside the items. Results, notes and the additional note save into the round JSON as you go; images save into `HandTestChecklist\<version>\images\`.
+- **Before release and before each round:** write `HandTestChecklist/<version>/checklist-<round>.json` listing every new feature and every fix to test since the last release (sections of items with `id`, `title`, `steps`, `expect`, `source`, `priority`, `status: null`, `note: ""`). `priority` is High (private text, the lock, a security question or data at risk), Medium (a feature does not do its job) or Low (looks, wording, rare cases); in each section High comes first, then Medium, then Low, and the page sorts by it. Round 2 and later repeat the items that were not "works as intended". Everything that changed because of round n-1 (each fix, each behavior change, and any other code change since that round's build) must be hand tested again in round n, even if its item was "works as intended" before; a release needs a final round with no such change left untested.
+- **Run it locally:** `python Scripts/hand_test_checklist.py serve --version <version> [--round <n>]` serves the page on 127.0.0.1 only and opens `hand-testing-checklist-<version>-<round>.html`. The HTML, CSS and JS in `HandTestChecklist/app/` are shared by every version and round; only the JSON changes. Each item gets one of: Tested, works as intended; Tested, need fixing; Deferred; Deferred to next round; Can't test; Changing behavior; AI assisted testing (the test needs a script or system setup, so an agent runs it under supervision). Notes grow with their text and take images (the + button, paste or drop); the All view ends with a large Additional note for bugs and behaviour changes found outside the items. Results, notes and the additional note save into the round JSON as you go; images save into `HandTestChecklist/<version>/images/`.
 - **During the rounds:** no new feature can be added. Existing features can be changed (mark them "Changing behavior"); a change goes into the next round's checklist.
 - **Release gate:** an item marked "need fixing" blocks the release until a later round marks it works. "Deferred to next round" and "AI assisted testing" items must be settled in a later round. "Can't test" and "Deferred" items go into the release notes under "Not checked by hand".
-- **After release:** `python Scripts/hand_test_checklist.py summarize --version <version> --remove-json` writes `HandTestChecklist\<version>\hand-test-summary-<version>.md` with every round and the final state, then deletes the round JSON files and the images folder. The summary counts images but does not include them.
+- **After release:** `python Scripts/hand_test_checklist.py summarize --version <version> --remove-json` writes `HandTestChecklist/<version>/hand-test-summary-<version>.md` with every round and the final state, then deletes the round JSON files and the images folder. The summary counts images but does not include them.
 - The round JSON files and images are never committed or pushed (`.gitignore`). The page code and the summary Markdown are committed.
 
 ## 4. VirusTotal
 
-Every release is checked before it is published:
+Every release is checked before it is published.
 
-Once per PC, save the API key (VirusTotal account > API key) in Windows Credential Manager. The script asks for it without echo, checks it with one hash lookup, and saves it as `BetterRecall/VirusTotal`:
+Once per PC, store the API key (VirusTotal account > API key). The script asks for it without showing it, checks it with one hash lookup, and stores it with Windows' own protection:
 
 ```powershell
 python Scripts/virustotal_check.py --store-key
@@ -115,7 +119,7 @@ Unsigned builds are flagged more often by heuristic engines; that is one reason 
 An emergency release makes installed copies update at once instead of waiting until the PC is idle. Use it only for a critical fault: a privacy leak, lost data, a security hole, or something as bad. It is a patch that holds critical fixes and nothing else. No feature goes in, and no fix for anything else.
 
 1. Take the last published version, add only the critical fixes, and raise only the last number (0.8.0 to 0.8.1).
-2. Write `docs\releases\CHANGELOG-<version>.md`. It holds only this: one title (`# ...`), one paragraph of intro, the heading `## Critical fixes` with one bullet for each fix (`- **privacy** ...`, `- **data-loss** ...`, `- **security** ...` or `- **other-critical** ...`), and, if you want, the heading `## Checked` with one paragraph. Indent a second line of a bullet by two spaces. Other headings, lists, tables and paragraphs are refused.
+2. Write `docs/releases/CHANGELOG-<version>.md`. It holds only this: one title (`# ...`), one paragraph of intro, the heading `## Critical fixes` with one bullet for each fix (`- **privacy** ...`, `- **data-loss** ...`, `- **security** ...` or `- **other-critical** ...`), and, if you want, the heading `## Checked` with one paragraph. Indent a second line of a bullet by two spaces. Other headings, lists, tables and paragraphs are refused.
 3. Start the release with the class and a reason in one plain English sentence of at most 120 characters. An emoji counts as two or more. Web addresses and invisible characters are refused. Users see the reason in the notification.
 
 ```powershell
@@ -130,7 +134,7 @@ An emergency mark can't be taken back quickly. A copy that has read it keeps it 
 
 Later releases with the same major and minor number carry the mark on by themselves: `emergencySince` keeps the version of the last emergency patch, so a PC that missed 0.8.1 still updates at once to 0.8.2, and a PC that has 0.8.1 updates to 0.8.2 as usual. The build adds these files without the option; attach them. A new minor version starts without a mark.
 
-Before a mark is carried on, the scripts download it with its `update.json` and check both signatures against the pinned trust files (`ci\trust-pins.json`). A published mark that is not signed with the release key, or belongs to another `update.json`, stops the release: somebody changed that GitHub release, so look at it first. `ci_sign.py` also shows the class and the reason and asks you to type the version since which the mark counts. Without a terminal it stops. The scripts read the list of releases from GitHub; set `GH_TOKEN` if GitHub says that the limit for requests is used up.
+Before a mark is carried on, the scripts download it with its `update.json` and check both signatures against the pinned trust files (`ci/trust-pins.json`). A published mark that is not signed with the release key, or belongs to another `update.json`, stops the release: somebody changed that GitHub release, so look at it first. `ci_sign.py` also shows the class and the reason and asks you to type the version since which the mark counts. Without a terminal it stops. The scripts read the list of releases from GitHub; set `GH_TOKEN` if GitHub says that the limit for requests is used up.
 
 What an installed copy does with it:
 

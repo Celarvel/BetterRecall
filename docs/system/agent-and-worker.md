@@ -1,0 +1,134 @@
+# Agent and worker
+
+The agent is the background program that does all the work, and the worker is its helper process for the AI models.
+
+## What it does
+
+The agent starts with Windows and shows an icon in the tray. It captures, stores and answers searches. The worker starts when a model is needed and ends when there is nothing to do, so its memory is free again. The user can choose a performance mode, and another one for battery. A benchmark finds good settings for the PC. When another program needs the graphics card, BetterRecall can step aside.
+
+## How it works
+
+**Start.** The agent checks its files, waits for Setup if one runs, takes a lock so that only one copy serves a data folder, and writes its process number to `agent.pid`. Then it opens the pipes and the database. Capture starts only after the user has agreed to it.
+
+**Threads.** The agent has no async runtime. Each job has its own thread:
+
+| Thread | Job |
+|---|---|
+| Main | Tray, shortcuts, Windows messages |
+| One per screen | Copy the screen |
+| `keyframes` | Text recognition, redaction, encoding, storing |
+| `guardrails` | Check the visible windows, twice a second and after each change |
+| `replay-engine` and one per encoder | Video of the replay |
+| Audio threads | PC sound, microphone, transcripts |
+| `BetterRecall.EmbeddingScheduler` | Jobs for the worker |
+| Timers | Status (1 second), storage (30 seconds), maintenance (1 hour), updates, backup |
+| One per pipe connection | Commands |
+| `BetterRecall.RecallGate` and helpers | Rules |
+
+**Worker link.** The agent creates a pipe, starts the worker and gives it the settings through standard input. Requests carry an urgency, so a search never waits behind the backlog. The worker runs three lanes side by side: text recognition, search and filter models, and speech. A worker that gives no sign of life for 90 seconds is ended. After a crash the wait before the next start doubles from 1 to 60 seconds. If a job crashed the worker three times, it is given up.
+
+**Performance modes.** The six modes set 18 setting keys and internal limits, for example the share of processor time for image encoding. A key that the user changes by hand is listed in `performance.custom` and keeps its value in every mode.
+
+**Background work waits** on battery, in full screen, and while the processor or graphics card is busier than the limits. The mode `fullSteam` does not wait.
+
+**Editions.** Full needs Windows 11. Lite runs on weaker PCs and on Windows 10 from build 19041. Lite has no replays, no speech, no image search, no name redaction and no image tools for AI clients. The worker may use about 2,200 MB for models in Full and 600 MB in Lite.
+
+**Stop.** Quitting is limited to about 10 seconds. At sign-out the agent has less time and saves only what is needed. The panic, lock and pause keys work until the end.
+
+## Features
+
+### Agent process
+
+| Feature | Code entry point | Notes |
+|---|---|---|
+| Agent start | `rust/crates/br-agent/src/lib.rs`, `run_with_args` | Start options: `--no-autostart`, `--unregister`, `--from-setup` and the `--selftest-*` tests. Runs the integrity check first. A development build refuses the normal data folder. |
+| Setup mutex gate | `rust/crates/br-agent/src/lib.rs`, `setup_gate` | The agent exits with code 4 while Setup runs. With `--from-setup` it waits up to 7 minutes instead. |
+| Second-instance routing | `rust/crates/br-agent/src/lib.rs`, `second_instance_action` | A second start without options shows the search window of the running copy. There is never a second agent for one data folder. |
+| Agent host coordinator | `rust/crates/br-agent/src/host/agent_host.rs`, `AgentHost::run` | Connects capture, audio, replay, the scheduler, re-indexing, the pipes, the tray icon, the updater and OS Integrity. |
+| First-run UI auto-open | `rust/crates/br-agent/src/host/agent_host.rs`, `ui_due_at_start` | Opens Home when `ui.startMinimized` is off, before consent, and after an upgrade by Setup. |
+| UI tether job | `rust/crates/br-agent/src/host/ui_tether.rs`, `UiTether::attach` | A Windows job object ties the window program to the agent. When the user quits the window program, the agent ends too. |
+| Side windows | `rust/crates/br-agent/src/host/ui_tether.rs`, `SideWindows` | New in 0.8.0. The approval, "program asks often" and screenshot windows are recognised by their command line and are not treated as the main window. They end with the agent. |
+| UI restart after crash | `rust/crates/br-agent/src/host/ui_tether.rs`, `ui_end_action` | After a crash the window starts again once, hidden and locked. A second crash within 10 minutes ends the agent. No pipe connection within 60 seconds counts as a crash. |
+| Autostart registration | `rust/crates/br-agent/src/host/shell.rs`, `StartupRegistration::register` | Writes the `Run` value of the current user. Only an installed copy with the normal data folder does this. |
+| UI launcher activation | `rust/crates/br-agent/src/host/shell.rs`, `UiLauncher::show_launcher` | Shows the search window through a named event, or starts the verified window program. |
+| Restart at end of quit | `rust/crates/br-agent/src/lib.rs`, `LastStep` | New in 0.8.0. The new agent waits up to 15 seconds for the old one and takes over the panic, lock and pause keys early. |
+| Logoff shutdown | `rust/crates/br-agent/src/host/agent_host.rs`, `AgentHost::end_session_shutdown` | At sign-out the agent stops the writers side by side, saves transcripts that wait, and writes the database log back, within the time Windows gives. |
+| Hardware capability probe | `rust/crates/br-agent/src/host/hardware_probe.rs`, `HardwareProbe::collect` | Finds the processor, memory, battery, graphics cards, AI accelerator and screens. |
+| Laptop power mode switch | `rust/crates/br-agent/src/host/laptop_power.rs`, `LaptopPower::tick` | Chooses the performance mode and the allowed accelerators when the power source changes. |
+
+### Scheduling and link to the worker
+
+| Feature | Code entry point | Notes |
+|---|---|---|
+| Resource governance | `rust/crates/br-agent/src/scheduling/governance.rs`, `Governance::decide` | Background work waits on battery, in full screen and above the limits `governance.deferCpuPercent` and `governance.deferGpuPercent`. |
+| GPU load probe | `rust/crates/br-agent/src/scheduling/governance.rs`, `busiest_engine_percent` | Reads the busiest graphics engine of all cards without BetterRecall's own load. |
+| External GPU AI & game scanner | `rust/crates/br-agent/src/scheduling/gpu_apps.rs`, `GpuApps::scan` | Finds other AI programs and games that use the graphics card. |
+| GPU yield coordinator | `rust/crates/br-agent/src/host/gpu_yield.rs`, `GpuYield::tick` | `governance.gpuYield`: moves the models off the graphics card or pauses indexing while another program needs it. See [add-ons](addons.md). |
+| Worker supervisor & liveness | `rust/crates/br-agent/src/worker/worker_supervisor.rs`, `WorkerSupervisor::ensure` | Starts one worker, watches it (90 seconds without a sign of life ends it) and waits longer after each crash. A damaged file (exit code 86) stops new starts. |
+| Old worker exit before next start | `rust/crates/br-agent/src/worker/worker_supervisor.rs`, `WorkerSupervisor::wait_for_retired` | A new worker starts only after the old one has ended. After 5 seconds the old one is ended by force. |
+| Per-lane worker liveness & crash blame | `rust/crates/br-agent/src/worker/worker_connection.rs`, `WorkerConnection::oldest` | Knows for each lane which job runs, so that only the job that caused a crash is blamed. |
+| Worker lanes flag | `rust/crates/br-agent/src/worker/worker_client.rs`, `WorkerClient::worker_lanes` | The worker reports how many jobs it can run side by side. |
+| Worker restart on settings change | `rust/crates/br-agent/src/worker/worker_supervisor.rs`, `WorkerSupervisor::request_restart_drain` | After a change of a model setting, new jobs wait, running ones finish (up to 10 seconds) and the worker restarts. |
+| Worker 5-lane write gate | `rust/crates/br-agent/src/worker/worker_connection.rs`, `WorkerConnection::new` | Jobs go to the worker in 5 orders of urgency: search, current screen, replay sample, normal, backlog. |
+| Worker client & screen-reads-first | `rust/crates/br-agent/src/worker/worker_client.rs`, `ScreenReadsFirst::read` | The text of the current screen is read before speech is transcribed. |
+| Worker kill-on-close job | `rust/crates/br-agent/src/worker/kill_on_close_job.rs`, `KillOnCloseJob::assign` | If the agent ends, Windows ends the worker too. |
+| Worker settings stdin diff | `rust/crates/br-agent/src/worker/worker_settings_diff.rs`, `WorkerSettingsDiff::changed` | Sends 33 settings and the performance limits to the worker when it starts. It restarts when one of them changes. |
+| VC++ runtime probe | `rust/crates/br-agent/src/worker/vc_runtime.rs`, `VcRuntime::probe` | Checks the Visual C++ files before the worker starts. Raises `vc-runtime-missing`. |
+
+### Benchmark, models, updates and approvals in the agent
+
+| Feature | Code entry point | Notes |
+|---|---|---|
+| Full & encoder benchmark | `rust/crates/br-agent/src/host/bench.rs`, `BenchRunner::run` | Measures the models and the video encoders on this PC and proposes settings. The report is encrypted. Without replay in the edition, the encoder part is skipped. |
+
+### Worker process
+
+| Feature | Code entry point | Notes |
+|---|---|---|
+| Worker entry & --bench-once | `rust/crates/br-worker/src/lib.rs`, `run` | Checks its own files, then serves the agent. `--bench-once` is a single test run for Setup. |
+| Stdin settings parser | `rust/crates/br-worker/src/hosting/settings.rs`, `WorkerSettings::read_agent_input` | Reads its settings from the agent through standard input. Invalid input ends it with code 2. |
+| Binary pipe loop & keepalives | `rust/crates/br-worker/src/protocol/worker_loop.rs`, `WorkerLoop::run` | Three lanes run side by side: text recognition, search and filter models, speech. Other jobs wait until the lanes are free. A sign of life goes out every 20 seconds. |
+| Agent pipe verification | `rust/crates/br-worker/src/protocol/agent_pipe.rs`, `AgentPipe::verify_server` | The worker checks that the pipe belongs to the agent in its own install folder. |
+| Operation router | `rust/crates/br-worker/src/protocol/handler.rs`, `RequestHandler::handle` | Sends each request to the right function: greeting, embeddings, filter, speech, text recognition, benchmark, end. |
+| Worker fallback resend | `rust/crates/br-worker/src/protocol/handler.rs`, `RequestHandler::attach_fallbacks` | Reports parts that run on a fallback. A lost report is sent again. |
+| Process hardening | `rust/crates/br-worker/src/hosting/hardening.rs`, `ProcessHardening::apply` | Runs in efficiency mode with low memory priority. Since 0.8.0 failed protections are reported to the agent. |
+| Hybrid CPU topology & threads | `rust/crates/br-worker/src/hosting/cpu_topology.rs`, `CpuTopology::resolve_threads` | `inference.cpuThreads`, else the measured number, else the efficiency cores. |
+| Laptop power watcher | `rust/crates/br-worker/src/hosting/power.rs`, `PowerWatch::plan` | Moves models to another device when the power source changes. |
+| Memory priority, trim & probes | `rust/crates/br-worker/src/memory.rs`, `MemProbe::start` | Measures the memory of each model and gives unused memory back. |
+| LRU model residency | `rust/crates/br-worker/src/engine/residency.rs`, `Residency::make_room_except` | `inference.residencyEnabled`, off by default: unloads the model that was not used for the longest time. |
+
+### Core and database
+
+| Feature | Code entry point | Notes |
+|---|---|---|
+| Benchmark recommender | `rust/crates/br-core/src/recommender.rs`, `Recommender::recommend` | Turns benchmark results into proposals for capture, replay, models and text recognition. |
+| Cancellation timer thread | `rust/crates/br-core/src/cancel.rs`, `CancelSource::with_timeout` | One shared timer thread for all time limits. |
+
+### Shared types and settings
+
+| Feature | Code entry point | Notes |
+|---|---|---|
+| Worker exec lanes | `rust/crates/br-contracts/src/worker_lanes.rs`, `ExecLane::of` | Says which jobs may run side by side. |
+| Side window flags & process command line | `rust/crates/br-contracts/src/process_args.rs`, `is_side_window` | New in 0.8.0. The list of start options of side windows. |
+| Worker fallback contract | `rust/crates/br-contracts/src/models.rs`, `WorkerFallbacks` | The form in which the worker reports fallbacks. |
+| Performance modes | `rust/crates/br-contracts/src/performance.rs`, `apply` | Six modes set 18 keys and the internal limits. `performance.batteryMode` applies on battery. |
+| Editions | `rust/crates/br-contracts/src/edition.rs`, `effective_settings` | `inference.edition`: Full or Lite. Lite has no replay, no speech, no image search, no name redaction and no image tools. |
+| Performance.mode | `rust/crates/br-contracts/src/settings.rs`, `PerformanceSettings.mode` | `throttled`, `low`, `normal`, `high`, `highest`, `fullSteam`. |
+| Inference.residencyEnabled | `rust/crates/br-contracts/src/settings.rs`, `InferenceSettings.residency_enabled` | Off by default. |
+| Governance.gpuYield | `rust/crates/br-contracts/src/settings.rs`, `GovernanceSettings.gpu_yield` | `cpu`, `pause` or `off`. |
+
+### Window program: pages
+
+| Feature | Code entry point | Notes |
+|---|---|---|
+| Benchmark page | `rust/crates/br-ui/src/views/bench.rs`, `BenchView::new` | Runs the test, shows the proposals and can undo them. |
+
+## Settings
+
+See `inference.*`, `governance.*` and `performance.*` in [settings](settings.md).
+
+## Known limits
+
+- One worker serves all models. On a slow PC the backlog can grow faster than it is worked off. A banner says so.
+- AMD accelerators are experimental and not tested on real hardware.
+- While Setup exchanges the program files, no agent runs, so the global shortcuts do nothing.

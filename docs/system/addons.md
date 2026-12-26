@@ -1,8 +1,6 @@
 # BetterRecall add-ons
 
-Written 2026-12-04 for 0.4.5-beta.part2.
-
-An add-on is a separate program that talks to the BetterRecall agent over its public named pipe. It does not run inside BetterRecall and gets nothing the pipe does not offer. The protocol reference is `docs/versions/plan/research/research.md` section 7 (framing, verbs, errors, subscribe); this guide covers what an add-on needs to get started.
+An add-on is a separate program that talks to the BetterRecall agent over its public named pipe. It does not run inside BetterRecall and gets nothing the pipe does not offer. All commands are listed in [MCP, scripts and the command line](mcp-ipc-cli.md). The first design of the protocol is in the [research notes](../versions/plan/research/research.md), section 7. This guide covers what an add-on needs to get started.
 
 ## Turning it on
 
@@ -15,13 +13,17 @@ The pipe is off by default. In Settings, IPC and MCP:
 | `ipc.allowPurge` | off | `purge` (with `ipc.allowControl`) |
 | `ipc.allowThumbnails` | off | `thumb` |
 | `ipc.allowClients` | empty | Optional allow-list of client program paths |
-| `ipc.requireUnlocked` | on | Data verbs (`search`, `get`, `replay list`, `pauses`) answer only while BetterRecall is unlocked |
+| `ipc.workWhileLocked` | on | Data verbs (`search`, `latest`, `get`, `replay list`, `pauses`) go on after BetterRecall locked by timer. A lock by the user stops them always. Before 0.6.0 this was `ipc.requireUnlocked` with the opposite meaning |
 
 Status verbs (`ping`, `version`, `help`, `status`, `gpu`, `subscribe`) and `lock` always answer.
 
+## Approval to read (0.8.0)
+
+From 0.8.0 a connected add-on may not read by itself. The first data verb gets an answer with `"ok":false` and the error `approval_pending`, and BetterRecall asks the user. Send the request again after a second, for up to a minute. The other errors are `approval_denied` (BetterRecall asks again after 10 minutes at the earliest) and `approval_blocked`. The user can allow the program for 15 minutes or always. The approval is tied to the program file. A script can get a lasting approval only if it is one file that is started with its full path.
+
 ## Talking to the pipe
 
-The pipe accepts only programs of the same Windows user in the same session, at medium integrity or higher (and, when `ipc.allowClients` is set, only the listed programs). A careful client also checks that the pipe's server is the installed `BetterRecall.Agent.exe` (`docs/versions/plan/research/research.md` 7.4). One request per line, UTF-8, at most 4096 bytes (128 KB for `gate` lines). Each answer is one line: `{"ok":true,"data":...}` or `{"ok":false,"error":"..."}`. `help` lists the verbs this connection may use with the current settings.
+The pipe accepts only programs of the same Windows user in the same session, at medium integrity or higher (and, when `ipc.allowClients` is set, only the listed programs). A careful client also checks that the pipe's server is the installed `BetterRecall.Agent.exe` ([research notes](../versions/plan/research/research.md), 7.4). One request per line, UTF-8, at most 4096 bytes (128 KB for `gate` lines). Each answer is one line: `{"ok":true,"data":...}` or `{"ok":false,"error":"..."}`. `help` lists the verbs this connection may use with the current settings.
 
 From a shell, the CLI sends one request and prints the answer:
 
@@ -54,7 +56,7 @@ print(br("status")["paused"])
 
 ## Example: give the GPU to an image generator
 
-Since 0.4.5 BetterRecall moves its own models off the graphics card while another program runs AI work on it (`governance.gpuYield`). It finds such programs by themselves: a process that loaded CUDA, DirectML, OpenVINO, TensorRT, ROCm or a llama.cpp GPU back end and holds at least 512 MB of video memory or keeps a compute engine 10% busy. Detection is checked every 5 seconds. An add-on can ask before it loads models, so the memory is free by the time it needs it:
+Since 0.4.5 BetterRecall moves its own models off the graphics card while another program runs AI work on it (`governance.gpuYield`). It finds such programs by itself: a process that loaded CUDA, DirectML, OpenVINO, TensorRT, ROCm or a llama.cpp GPU back end and holds at least 512 MB of video memory or keeps a compute engine 10% busy. Detection is checked every 5 seconds. An add-on can ask before it loads models, so the memory is free by the time it needs it:
 
 ```python
 br("gpu yield 3600 ComfyUI")   # needs ipc.allowControl
@@ -70,7 +72,7 @@ br("gpu release")
 
 ## Limits
 
-- No verb changes settings, unlocks, deletes everything, exports or deletes replay files: those stay in the app behind Windows Hello or the password.
+- No verb changes settings, unlocks, deletes everything, exports or deletes replay files: those stay in the app behind Windows Hello or the password. `purge` can delete captures by time, app, site or id if both switches are on.
 - Every data verb an add-on calls is written to the audit log (Settings, Audit log) with the pipe it came from.
 - `search` is rate limited (`ipc.maxSearchPerMinute`) and capped (`ipc.maxResults`, `ipc.maxResponseBytes`).
 - AI assistants should use the MCP server instead (`betterrecall mcp`), which asks before image and control tools.
