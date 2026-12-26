@@ -59,6 +59,8 @@ features = [
 
 [dev-dependencies]
 br-testwhy = { path = "../br-testwhy" }
+gpui = { package = "gpui-ce", version = "=0.3.0", features = ["test-support"] }
+gpui_ce_windows = { version = "=0.3.0", features = ["test-support"] }
 
 [lints]
 workspace = true

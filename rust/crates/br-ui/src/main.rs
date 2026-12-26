@@ -17,6 +17,8 @@ mod motion;
 mod platform;
 mod presence;
 mod prompt_guard;
+#[cfg(test)]
+mod prompt_sheet_tests;
 mod shot_prompt;
 mod theme;
 mod views;

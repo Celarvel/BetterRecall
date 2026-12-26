@@ -564,9 +564,9 @@ pub fn render_capture_viewer(v: ViewerInput, t: &FluentTheme, cb: ViewerCallback
         .id("viewer-host")
         .absolute()
         .inset_0()
-        .bg(t.smoke_fill_default)
         .p(px(layout.margin))
-        .on_mouse_down(MouseButton::Left, move |_, window, cx| close(window, cx))
+        .child(crate::fluent::controls::window_smoke(t))
+        .child(div().absolute().inset_0().on_mouse_down(MouseButton::Left, move |_, window, cx| close(window, cx)))
         .child(crate::motion::rise_in(
             card,
             "viewer-card-enter",
@@ -574,12 +574,11 @@ pub fn render_capture_viewer(v: ViewerInput, t: &FluentTheme, cb: ViewerCallback
             crate::motion::NORMAL,
             0.0,
         ));
-    crate::motion::fade_in(
+    crate::fluent::controls::over_window(crate::motion::fade_in(
         crate::fluent::controls::dialog_focus_trap(host, "viewer-host"),
         "viewer-backdrop-enter",
         crate::motion::NORMAL,
-    )
-    .into_any_element()
+    ))
 }
 
 fn render_details(

@@ -742,11 +742,11 @@ impl ReplaysView {
 
                 crate::fluent::controls::note_modal();
                 Some(
-                    crate::fluent::controls::dialog_focus_trap(div()
+                    crate::fluent::controls::over_window(crate::fluent::controls::dialog_focus_trap(div()
                         .id("replay-inapp-backdrop")
                         .absolute()
                         .inset_0()
-                        .bg(t.smoke_fill_default)
+                        .child(crate::fluent::controls::window_smoke(t))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -824,8 +824,7 @@ impl ReplaysView {
                                                 })),
                                         ),
                                 ),
-                        ), "replay-inapp-backdrop")
-                        .into_any_element(),
+                        ), "replay-inapp-backdrop")),
                 )
             }
         }

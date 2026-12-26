@@ -393,6 +393,10 @@ User decision D-52, added after the freeze.
 
 - (low) `aa490708`: The "What's new" guide could open for a moment after the consent page of a fresh install, before the first guide. It stays away until the first guide is done.
 
+### Window
+
+- (D-94) A prompt darkens the whole window. The Settings menu, the page heading and the title bar stayed bright, because each part of the window drew its own dark strip and new parts were forgotten. Now one sheet covers the window, painted last, right under the prompt. A picture test opens a prompt on every page it can reach and checks each edge of the window; with the old code it failed on every page that had a prompt.
+
 ## Tests and texts
 
 - `8d28b5bf`: The capture interval test follows the worker setting; the desktop handle test runs without an input desktop (A10, A2 of sweep 20).

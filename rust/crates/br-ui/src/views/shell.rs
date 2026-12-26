@@ -2685,8 +2685,7 @@ impl Render for MainShell {
                             .id("content-banners-scrollbar")
                             .mode(ScrollbarMode::Always)
                             .styles(move |s| s.thumb(move |b| b.bg(banner_thumb))),
-                    )
-                    .child(crate::fluent::controls::modal_smoke_layer(&t)),
+                    ),
             )
             .when(show_status_bar, |d| {
                 d.child(
@@ -2694,8 +2693,7 @@ impl Render for MainShell {
                         .relative()
                         .w_full()
                         .flex_shrink_0()
-                        .child(self.render_status_bar(content_width, &t, cx))
-                        .child(crate::fluent::controls::modal_smoke_layer(&t)),
+                        .child(self.render_status_bar(content_width, &t, cx)),
                 )
             });
 
@@ -2780,7 +2778,7 @@ impl Render for MainShell {
                 |d, dlg| d.child(dlg),
             )
             .when(self.reset_confirm_open, |d| {
-                d.child(crate::motion::fade_in(
+                d.child(crate::fluent::controls::over_window(crate::motion::fade_in(
                     self.modal_keys(
                         div().id("shell-reset-backdrop"),
                         true,
@@ -2793,7 +2791,7 @@ impl Render for MainShell {
                     )
                         .absolute()
                         .inset_0()
-                        .bg(t.smoke_fill_default)
+                        .child(crate::fluent::controls::window_smoke(&t))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -2866,7 +2864,7 @@ impl Render for MainShell {
                         )),
                     "shell-reset-enter",
                     crate::motion::NORMAL,
-                ))
+                )))
             })
     }
 }
@@ -2924,7 +2922,7 @@ impl MainShell {
                     })),
             );
         }
-        crate::motion::fade_in(
+        crate::fluent::controls::over_window(crate::motion::fade_in(
             self.modal_keys(
                 div().id("shell-border-backdrop"),
                 open.is_some(),
@@ -2933,7 +2931,7 @@ impl MainShell {
             )
                 .absolute()
                 .inset_0()
-                .bg(t.smoke_fill_default)
+                .child(crate::fluent::controls::window_smoke(t))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -2953,8 +2951,7 @@ impl MainShell {
                 )),
             "shell-border-enter",
             crate::motion::NORMAL,
-        )
-        .into_any_element()
+        ))
     }
 
     fn render_recovery_dialog(
@@ -2967,7 +2964,7 @@ impl MainShell {
             .id("shell-recovery-backdrop")
             .absolute()
             .inset_0()
-            .bg(t.smoke_fill_default)
+            .child(crate::fluent::controls::window_smoke(t))
             .flex()
             .items_center()
             .justify_center()
@@ -3061,7 +3058,7 @@ impl MainShell {
                 0.0,
             ));
         let backdrop = crate::fluent::controls::dialog_focus_trap(backdrop, "shell-recovery-backdrop");
-        crate::motion::fade_in(backdrop, "shell-recovery-enter", crate::motion::NORMAL).into_any_element()
+        crate::fluent::controls::over_window(crate::motion::fade_in(backdrop, "shell-recovery-enter", crate::motion::NORMAL))
     }
 }
 

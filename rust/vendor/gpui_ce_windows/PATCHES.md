@@ -17,3 +17,9 @@ Not covered: failures after the renderer of the first window exists (resize, fir
 The module logs one line per created device ("using <adapter> (Direct3D <level>)") and one per failed adapter, target `gpui_ce_windows::directx_devices`; br-ui writes them to its log.
 
 Tests: `directx_devices::tests`. The tests of the published crate need `gpui-ce-fonts` and the `test-support` feature, which are not here, so `cargo test -p gpui_ce_windows` does not compile; to run these three, switch the other `#[cfg(test)]` modules off in a scratch copy.
+
+## 2. Pictures of a window that is never shown (tests only, 0.7.1)
+
+Files: `src/headless.rs`, one `mod` line in `src/gpui_windows.rs`, both behind the feature `test-support`.
+
+`renderer` and `text_system` give gpui's `HeadlessAppContext` the real Direct3D renderer and DirectWrite text, so a test can compare pictures of the window. Release builds do not have the feature.

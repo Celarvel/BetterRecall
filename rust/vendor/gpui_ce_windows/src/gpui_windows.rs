@@ -19,6 +19,8 @@ mod util;
 mod vsync;
 mod window;
 mod wrapper;
+#[cfg(feature = "test-support")]
+pub mod headless;
 
 pub(crate) use clipboard::*;
 pub(crate) use destination_list::*;

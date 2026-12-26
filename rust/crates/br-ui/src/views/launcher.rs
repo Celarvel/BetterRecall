@@ -3708,6 +3708,10 @@ impl Render for LauncherView {
         let footer_bar = (!locked).then(|| self.render_footer_bar(&t, cx));
         let dropdown_overlay = self.render_dropdown_overlay(&t, cx);
         let menu_overlay = self.render_card_menu_overlay(&t, cx);
+        if let Some(start) = self.closing {
+            let left = crate::motion::exit_frame(start.elapsed(), crate::motion::EXIT_FAST, crate::motion::EXIT_DY, false);
+            crate::fluent::controls::fade_prompts(left.map_or(0.0, |(opacity, _)| opacity));
+        }
         let viewer_overlay = if locked { None } else { self.render_viewer(window, cx) };
         let modal_overlay = self.render_modal_overlay(&t, cx);
 
