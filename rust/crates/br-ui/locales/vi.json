@@ -743,7 +743,6 @@
  "Folders rules can write to": "Thư mục quy tắc có thể ghi vào",
  "Follow Windows": "Theo Windows",
  "Follows \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" in Settings.": "Theo \"Giữ tập lệnh, MCP và Recall Gate hoạt động khi BetterRecall tự khóa\" trong Cài đặt.",
- "For complete changelog": "Xem toàn bộ nhật ký thay đổi",
  "For each": "Lặp từng mục",
  "For example http://homeassistant.local:8123. Internet addresses need https.": "Ví dụ http://homeassistant.local:8123. Địa chỉ Internet cần https.",
  "For the whole canvas in Composited layout, or for each monitor in Per monitor layout. Higher uses more memory.": "Cho toàn vùng vẽ ở chế độ Gộp chung, hoặc mỗi màn hình ở chế độ Theo màn hình. Cao hơn tốn nhiều RAM hơn.",

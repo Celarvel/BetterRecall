@@ -399,7 +399,7 @@ User decision D-52, added after the freeze.
 
 ### What's new window (2026-12-27)
 
-- (D-106) The "What's new" window of 0.7.0 also shows the changes of this version. The release notes start with a short list; the full text is folded below it.
+- (D-106) The "What's new" window of 0.7.0 also shows the changes of this version. The release notes start with a short list; the full text is folded below it. The page of a release starts with a banner (from 0.7.0 on, in a dark and a light version) and Highlights, and every section has an icon. "View on GitHub" opens the release on GitHub.
 
 ## Tests and texts
 

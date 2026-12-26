@@ -743,7 +743,6 @@
  "Folders rules can write to": "규칙이 쓸 수 있는 폴더",
  "Follow Windows": "Windows 설정 따르기",
  "Follows \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" in Settings.": "설정의 \"BetterRecall이 자동 잠금될 때도 스크립트, MCP 및 Recall Gate 계속 작동\"을(를) 따릅니다.",
- "For complete changelog": "전체 변경 내역 보기",
  "For each": "각 항목 반복",
  "For example http://homeassistant.local:8123. Internet addresses need https.": "예: http://homeassistant.local:8123. 인터넷 주소는 https가 필요합니다.",
  "For the whole canvas in Composited layout, or for each monitor in Per monitor layout. Higher uses more memory.": "통합에서는 전체 화면, 모니터별에서는 각 모니터에 적용됩니다. 높을수록 메모리를 더 사용합니다.",
