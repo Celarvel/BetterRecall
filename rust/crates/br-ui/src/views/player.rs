@@ -25,6 +25,7 @@ use crate::fluent::typography::{body, caption};
 use crate::i18n::tr;
 use crate::mock::format_duration;
 use crate::platform;
+use crate::platform::clip::Clip;
 use crate::platform::video::{MediaPlayer, PlayerSnapshot};
 use crate::views::templates::CaptureImageSource;
 use crate::views::tip::render_tip;
@@ -45,7 +46,7 @@ const PLAYER_TICK: Duration = Duration::from_millis(16);
 
 pub struct PlayerView {
     player: Option<MediaPlayer>,
-    video_path: Option<PathBuf>,
+    clip: Option<Clip>,
     initial_offset_ms: u64,
     clip_title: Option<String>,
     mock_play: Option<MockPlayback>,
@@ -66,6 +67,7 @@ pub struct PlayerView {
     last_stderr_log: Instant,
     on_full_window: Option<FullWindowCallback>,
     on_close_request: Option<PlayerCloseCallback>,
+    on_export: Option<PlayerCloseCallback>,
     focus_handle: FocusHandle,
     parked: bool,
     window: AnyWindowHandle,
@@ -97,7 +99,7 @@ impl PlayerView {
 
         Self {
             player: None,
-            video_path,
+            clip: video_path.map(Clip::File),
             initial_offset_ms: offset_ms,
             clip_title: None,
             mock_play: None,
@@ -118,6 +120,7 @@ impl PlayerView {
             last_stderr_log: Instant::now(),
             on_full_window: None,
             on_close_request: None,
+            on_export: None,
             focus_handle,
             parked: false,
             window: window.window_handle(),
@@ -177,6 +180,10 @@ impl PlayerView {
         self.on_close_request = Some(cb);
     }
 
+    pub fn set_on_export(&mut self, cb: PlayerCloseCallback) {
+        self.on_export = Some(cb);
+    }
+
     pub fn is_full_window(&self) -> bool {
         self.full_window
     }
@@ -193,7 +200,7 @@ impl PlayerView {
 
     pub fn open_replay(
         &mut self,
-        path: Option<PathBuf>,
+        clip: Option<Clip>,
         title: String,
         offset_ms: u64,
         duration_ms: i64,
@@ -211,17 +218,15 @@ impl PlayerView {
         self.initial_offset_ms = offset_ms;
         self.dragging_slider = false;
 
-        if let Some(p) = path
-            && p.is_file()
-        {
-            self.video_path = Some(p.clone());
-            let player = MediaPlayer::open(p, offset_ms);
+        if let Some(clip) = clip {
+            self.clip = Some(clip.clone());
+            let player = MediaPlayer::open(clip, offset_ms);
             player.set_volume(self.volume);
             player.set_muted(self.muted);
             self.snapshot = player.snapshot();
             self.player = Some(player);
         } else {
-            self.video_path = None;
+            self.clip = None;
             let dur = duration_ms.max(1_000);
             let pos = (offset_ms as i64).clamp(0, dur);
             self.snapshot = PlayerSnapshot {
@@ -251,6 +256,9 @@ impl PlayerView {
         }
         self.player = None;
         self.mock_play = None;
+        if matches!(self.clip, Some(Clip::Parts(_))) {
+            self.clip = None;
+        }
         if let Some(old) = self.current_frame.take() {
             let _ = window.drop_image(old);
         }
@@ -274,9 +282,9 @@ impl PlayerView {
         }
         if self.player.is_none()
             && self.mock_play.is_none()
-            && let Some(path) = self.video_path.clone()
+            && let Some(clip) = self.clip.clone()
         {
-            let player = MediaPlayer::open(path, self.initial_offset_ms);
+            let player = MediaPlayer::open(clip, self.initial_offset_ms);
             player.set_volume(self.volume);
             player.set_muted(self.muted);
             self.snapshot = player.snapshot();
@@ -498,15 +506,25 @@ impl Render for PlayerView {
         let can_control = self.player.is_some() || self.mock_play.is_some();
 
         let viewport_content = if let Some(ref err) = self.snapshot.error {
-            div()
+            v_flex()
                 .max_w(gpui::relative(0.9))
                 .px(px(16.0))
                 .py(px(10.0))
+                .gap(px(10.0))
+                .items_start()
                 .rounded(px(4.0))
-                .bg(t.system_critical_bg)
+                .bg(t.solid_bg_base)
                 .border_1()
                 .border_color(t.system_critical)
                 .child(body(err.clone()).text_color(t.text_primary))
+                .when_some(self.on_export.clone(), |d, export| {
+                    d.child(body(tr("You can also export the replay and open it in another video app.")).text_color(t.text_primary))
+                        .child(
+                            FluentButton::new("player-error-export")
+                                .label(tr("Export video"))
+                                .on_click(move |_, window, cx| export(window, cx)),
+                        )
+                })
                 .into_any_element()
         } else if let Some(ref frame) = self.current_frame {
             img(frame.clone())
@@ -552,7 +570,7 @@ impl Render for PlayerView {
                         ),
                 )
                 .into_any_element()
-        } else if self.video_path.is_none() {
+        } else if self.clip.is_none() {
             v_flex()
                 .items_center()
                 .gap(px(8.0))
@@ -779,9 +797,9 @@ impl Render for PlayerView {
                             cx.notify();
                             cx.stop_propagation();
                         } else if this.embedded
-                            && let Some(ref cb) = this.on_close_request
+                            && let Some(cb) = this.on_close_request.clone()
                         {
-                            cb(window, cx);
+                            window.defer(cx, move |window, cx| cb(window, cx));
                             cx.stop_propagation();
                         }
                     }

@@ -62,13 +62,14 @@ A pause or a lock clears sound that was not transcribed yet.
 
 | Feature | Code entry point | Notes |
 |---|---|---|
-| Hardware NV12 replay player | `rust/crates/br-ui/src/platform/video.rs`, `MediaPlayer::open` | Plays replays in the app with the video hardware. |
+| Hardware NV12 replay player | `rust/crates/br-ui/src/platform/video.rs`, `MediaPlayer::open` | Plays replays in the app with the video hardware. Names the missing extension when Windows has no decoder. |
+| Playback from memory | `rust/crates/br-ui/src/platform/clip.rs`, `Parts` | Since 0.8.0. The player asks the agent for the parts it needs (`replay read`, up to 1 MiB each). It keeps at most 12 and wipes them when it closes, stops or locks. No unencrypted file is written. |
 
 ### Window program: pages
 
 | Feature | Code entry point | Notes |
 |---|---|---|
-| Replays browser & player | `rust/crates/br-ui/src/views/replays.rs`, `ReplaysView::new` | List, player, export and delete. |
+| Replays browser & player | `rust/crates/br-ui/src/views/replays.rs`, `ReplaysView::new` | List, "Play" in the app, "Export video", delete. |
 
 ## Settings
 

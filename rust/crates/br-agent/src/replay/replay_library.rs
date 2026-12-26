@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek as _, SeekFrom, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use br_contracts::{DataPaths, ReplayClip, Settings, full_path};
 use br_core::{AgentError, BlobCipher, BlobWriter, CancelSource, CancelToken, ExportJournal};
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Utc};
+use zeroize::Zeroize as _;
 
 use crate::util::AgentLog;
 
@@ -33,6 +34,9 @@ impl ReplayBlobWriter for BlobWriter {
 pub trait ReplayBlobCipher: Send + Sync {
     fn open_write(&self, path: &Path) -> Result<Box<dyn ReplayBlobWriter>, String>;
     fn open_read(&self, path: &Path) -> Result<Box<dyn Read + Send>, String>;
+    fn read_at(&self, _path: &Path, _offset: u64, _len: usize) -> Result<(Vec<u8>, u64), String> {
+        Err("Not supported.".to_string())
+    }
 }
 
 impl ReplayBlobCipher for BlobCipher {
@@ -46,6 +50,10 @@ impl ReplayBlobCipher for BlobCipher {
         BlobCipher::open_read(self, path)
             .map(|r| Box::new(r) as Box<dyn Read + Send>)
             .map_err(|e| e.to_string())
+    }
+
+    fn read_at(&self, path: &Path, offset: u64, len: usize) -> Result<(Vec<u8>, u64), String> {
+        BlobCipher::read_at(self, path, offset, len).map_err(|e| e.to_string())
     }
 }
 
@@ -484,6 +492,42 @@ impl ReplayLibrary {
             pos += size;
         }
         0
+    }
+
+    pub fn read_part(&self, id: &str, offset: u64) -> Result<br_contracts::ReplayPart, AgentError> {
+        let open = || {
+            if self.is_purging() {
+                Err(AgentError::InvalidOperation("Purge all is running.".to_string()))
+            } else if self.is_locked() {
+                Err(AgentError::InvalidOperation("Store is locked.".to_string()))
+            } else {
+                Ok(())
+            }
+        };
+        open()?;
+        let clip = self.find(id).ok_or(AgentError::NotFound)?;
+        let (path, len) = (Path::new(&clip.path), br_contracts::REPLAY_PART_BYTES);
+        let (bytes, total) = if clip.encrypted {
+            self.cipher
+                .as_ref()
+                .ok_or_else(|| AgentError::InvalidOperation("Store is locked.".to_string()))?
+                .read_at(path, offset, len)
+                .map_err(AgentError::Other)?
+        } else {
+            let mut file = File::open(path).map_err(|e| AgentError::Other(e.to_string()))?;
+            let total = file.metadata().map_err(|e| AgentError::Other(e.to_string()))?.len();
+            let mut bytes = Vec::new();
+            file.seek(SeekFrom::Start(offset))
+                .and_then(|_| file.take(len as u64).read_to_end(&mut bytes))
+                .map_err(|e| AgentError::Other(e.to_string()))?;
+            (bytes, total)
+        };
+        let mut part = br_contracts::ReplayPart { total, bytes };
+        if let Err(e) = open() {
+            part.bytes.zeroize();
+            return Err(e);
+        }
+        Ok(part)
     }
 
     pub fn export(&self, id: &str, target: &Path, ct: &CancelToken) -> Result<(), AgentError> {

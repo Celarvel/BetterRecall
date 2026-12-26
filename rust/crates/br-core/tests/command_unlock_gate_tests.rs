@@ -337,7 +337,18 @@ fn lock_during_embed_wait_and_mid_export_and_replay_export_aborts() {
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_LOCKED, err.unwrap());
 
+    let _why = br_testwhy::why!("D-102: a replay is played in pieces; each piece checks the lock, and only the BetterRecall window can ask for one");
+    let (ok, _, err) = f2.call(&mut ui_s2, "replay read r1 0");
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_LOCKED, err.unwrap());
+    assert!(!f2.agent.calls.lock().unwrap().iter().any(|c| c.starts_with("read ")));
+
     f2.agent.unlocked.store(true, Ordering::Release);
+    let (ok, part, _) = f2.call(&mut ui_s2, "replay read r1 0");
+    assert!(ok);
+    assert_eq!((json!(3), json!("AQID")), (part.as_ref().unwrap()["total"].clone(), part.as_ref().unwrap()["base64"].clone()));
+    let mut public = br_core::ClientSession::new(br_core::PipeKind::Public, 1, "cli.exe");
+    assert!(!f2.call(&mut public, "replay read r1 0").0);
     *f2.agent.on_export_replay.lock().unwrap() = Some(Box::new(|_, _, _| Err(AgentError::Locked)));
     let (ok, _, err) = f2.call(&mut ui_s2, &format!("replay export r1 {}", mp4.display()));
     assert!(!ok);

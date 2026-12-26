@@ -13,9 +13,13 @@ While instant replay is on, the last minutes of your screen and the sound of the
 
 ## Watch and export
 
-Saved replays are on the Replays page. They play in BetterRecall. In the player, Space starts and stops, the arrow keys jump 5 seconds, M mutes and F fills the window.
+Saved replays are on the Replays page. "Play" opens them in BetterRecall and writes no file: the video is decrypted in memory only. Locking BetterRecall stops it. In the player, Space starts and stops, the arrow keys jump 5 seconds, M mutes and F fills the window.
 
-"Open in default player" writes an MP4 file that is not encrypted to a place you choose. Anyone who can open that folder can watch it. Delete the copy when you are done.
+"Export video" writes an MP4 file that is not encrypted to a place you choose. Anyone who can open that folder can watch it. Delete the copy when you are done.
+
+If the player says that Windows has no decoder, install the HEVC or AV1 video extension from the Microsoft Store, or export the replay and open it in another video app.
+
+Before version 0.8.0, playing a replay also wrote such an unencrypted copy. Look for files named `BetterRecall-` with a date in the folder you picked then, usually Videos, and delete the ones you don't need.
 
 ## Private text in replays
 

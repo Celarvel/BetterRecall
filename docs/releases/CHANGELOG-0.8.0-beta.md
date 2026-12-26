@@ -472,6 +472,12 @@ Decisions of the user D-51 to D-79. Each part had a review, and the faults it fo
 - (D-99) A source number in an AI Ask answer, such as [S1], can be clicked and opens that capture. Before, only the source buttons below the answer did that.
 - (D-100) Well-known apps show under the name people know: "Microsoft Teams" instead of `ms-teams`, "Microsoft Word" instead of `winword`. This applies to the search window, Timeline, details, filters and AI Ask. Other programs keep their program name. Stored history, rules and exclusions do not change.
 
+## Replays play from memory (2026-12-26)
+
+- (D-102) "Play" on the Replays page and "Play from" on a replay match open the built-in player at once. New verb `replay read <id> <offset>` (window only) returns up to 1 MiB of the decrypted clip; the read lock is checked for every piece. The player keeps at most 12 pieces and wipes them when it closes, stops or locks. No unencrypted file is written.
+- (D-102) "Export video" is a button of its own on each replay, in its menu and in the player. It keeps the warning and the choice of the place. The finished export has an "Open" button and no longer opens by itself.
+- (D-102) A video that Windows cannot decode shows which extension is missing, with "Export video" in the message.
+
 ## Tests and texts
 
 - `50cc8af8` `fa95d31f` `cd321d03` `f4d87e76` `10fb80b9` `9915b2b7` `d2a8f43b` `97d92812` `f80c0c18`: Tests no longer depend on the load of the PC.

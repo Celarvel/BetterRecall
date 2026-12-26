@@ -87,7 +87,7 @@ pub use models::{
     PurgeResult, PurgeScope, PurgedWindowError, QueueState, Recommendation, RecoveryCodeReply,
     RecoveryStatus, ReindexStatus, RemovedEvent, ReplayClip, ReplayTextReason, ReplayTextStatus,
     SearchBench, SearchHit, SearchMode, SearchRequest,
-    SearchResponse, StorageUse, StoreStats, ThumbData, TokenBench, TranscribeResult,
+    SearchResponse, REPLAY_PART_BYTES, ReplayPart, StorageUse, StoreStats, ThumbData, TokenBench, TranscribeResult,
     TranscriptSegment, UnlockReply, UpdateOffer, UpdateProgress, UpdateStatus, UrgentUpdate, VersionReply, WorkerHello,
     WorkerRequest, WorkerResponse,
 };

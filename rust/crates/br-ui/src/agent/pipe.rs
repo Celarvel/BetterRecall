@@ -1441,6 +1441,11 @@ impl AgentApi for PipeAgent {
         WireAgentApi::new(&*self.main_client).replay_delete(id, &ct)
     }
 
+    fn replay_part(&self, id: &str, offset: u64) -> Result<br_contracts::ReplayPart, AgentError> {
+        self.send_media_raw(&format!("replay read {id} {offset}"))
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
     fn replay_export(&self, id: &str, path: &str) -> Result<(), AgentError> {
         let ct = self.ct();
         let run = self.new_run_client();

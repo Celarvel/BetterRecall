@@ -4,7 +4,6 @@
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::os::windows::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -14,7 +13,7 @@ use gpui::RenderImage;
 use image::{Frame, ImageBuffer, Rgba};
 use smallvec::smallvec;
 use windows::Win32::Media::MediaFoundation::{
-    IMFMediaType, IMFSample, IMFSourceReader, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
+    IMFAttributes, IMFMediaType, IMFSample, MF_BYTESTREAM_CONTENT_TYPE, IMFSourceReader, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
     MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
     MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_MINIMUM_DISPLAY_APERTURE,
     MF_E_TOPO_CODEC_NOT_FOUND, MF_MT_SUBTYPE, MF_PD_DURATION, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
@@ -22,7 +21,7 @@ use windows::Win32::Media::MediaFoundation::{
     MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE,
     MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION,
     MFAudioFormat_Float, MFAudioFormat_PCM, MFCreateAttributes, MFCreateMediaType,
-    MFCreateSourceReaderFromURL, MFMediaType_Audio, MFMediaType_Video, MFShutdown, MFStartup,
+    MFCreateMFByteStreamOnStream, MFCreateSourceReaderFromByteStream, MFCreateSourceReaderFromURL, MFMediaType_Audio, MFMediaType_Video, MFShutdown, MFStartup,
     MFSTARTUP_NOSOCKET, MFVideoArea, MFVideoFormat_NV12, MFVideoFormat_RGB32,
 };
 use windows::Win32::System::Com::StructuredStorage::{
@@ -30,9 +29,10 @@ use windows::Win32::System::Com::StructuredStorage::{
 };
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Variant::{VT_I8, VT_UI8};
-use windows::core::{GUID, PCWSTR};
+use windows::core::{GUID, Interface as _, PCWSTR, w};
 
 use super::audio::WasapiPlayer;
+use super::clip::{Clip, stream};
 
 const MAX_QUEUED_FRAMES: usize = 3;
 
@@ -148,7 +148,7 @@ pub struct MediaPlayer {
 }
 
 impl MediaPlayer {
-    pub fn open(path: PathBuf, start_offset_ms: u64) -> Self {
+    pub fn open(clip: Clip, start_offset_ms: u64) -> Self {
         let shared = Arc::new(SharedState {
             frames: Mutex::new(VecDeque::with_capacity(MAX_QUEUED_FRAMES)),
             snapshot: Mutex::new(PlayerSnapshot {
@@ -166,7 +166,7 @@ impl MediaPlayer {
         if let Err(e) = thread::Builder::new()
             .name("br-ui-mf-decode".into())
             .spawn(move || {
-                run_decode_thread(path, start_offset_ms as i64, bg_shared, cmd_rx);
+                run_decode_thread(clip, start_offset_ms as i64, bg_shared, cmd_rx);
             })
         {
             set_error(&shared, crate::i18n::trf("Failed to start decode thread: {0}", &[&e]));
@@ -268,12 +268,14 @@ fn set_error(shared: &SharedState, msg: String) {
 }
 
 fn run_decode_thread(
-    path: PathBuf,
+    clip: Clip,
     start_offset_ms: i64,
     shared: Arc<SharedState>,
     cmd_rx: mpsc::Receiver<DecodeCmd>,
 ) {
-    if !path.exists() {
+    if let Clip::File(path) = &clip
+        && !path.exists()
+    {
         set_error(&shared, crate::i18n::trf("Video file not found: {0}", &[&path.display()]));
         return;
     }
@@ -290,9 +292,16 @@ fn run_decode_thread(
         return;
     }
 
-    let result = decode_loop(&path, start_offset_ms, &shared, &cmd_rx);
+    let result = decode_loop(&clip, start_offset_ms, &shared, &cmd_rx);
+    let read_error = match &clip {
+        Clip::Parts(parts) => {
+            parts.forget();
+            parts.take_error()
+        }
+        Clip::File(_) => None,
+    };
     if let Err(e) = result {
-        set_error(&shared, e);
+        set_error(&shared, read_error.unwrap_or(e));
     }
 
     // SAFETY: all Media Foundation COM objects were dropped when decode_loop returned; balances MFStartup and CoInitializeEx.
@@ -304,7 +313,7 @@ fn run_decode_thread(
     }
 }
 
-fn create_source_reader(path: &Path, video_processing: bool) -> Result<IMFSourceReader, String> {
+fn create_source_reader(clip: &Clip, video_processing: bool) -> Result<IMFSourceReader, String> {
     let mut attrs = None;
     // SAFETY: MF is initialized on this thread and attrs is a valid out-pointer for IMFAttributes.
     unsafe { MFCreateAttributes(&mut attrs, 2) }
@@ -322,6 +331,21 @@ fn create_source_reader(path: &Path, video_processing: bool) -> Result<IMFSource
             .map_err(|e| format!("SetUINT32(HARDWARE_TRANSFORMS): {e}"))?;
     }
 
+    let path = match clip {
+        Clip::File(path) => path,
+        Clip::Parts(parts) => {
+            // SAFETY: the stream, the byte stream and attrs are valid COM interfaces on this MF-initialized thread, and the reader keeps its own references.
+            return unsafe {
+                let bytes = MFCreateMFByteStreamOnStream(&stream(parts))
+                    .map_err(|e| format!("MFCreateMFByteStreamOnStream: {e}"))?;
+                if let Ok(a) = bytes.cast::<IMFAttributes>() {
+                    let _ = a.SetString(&MF_BYTESTREAM_CONTENT_TYPE, w!("video/mp4"));
+                }
+                MFCreateSourceReaderFromByteStream(&bytes, &attrs)
+                    .map_err(|e| format!("MFCreateSourceReaderFromByteStream: {e}"))
+            };
+        }
+    };
     let wide: Vec<u16> = path
         .as_os_str()
         .encode_wide()
@@ -446,13 +470,13 @@ fn configure_video_stream(reader: &IMFSourceReader, nv12: bool) -> Result<VideoF
     read_video_format(reader, nv12)
 }
 
-fn open_video(path: &Path) -> Result<(IMFSourceReader, VideoFormat), String> {
-    let reader = create_source_reader(path, false)?;
+fn open_video(clip: &Clip) -> Result<(IMFSourceReader, VideoFormat), String> {
+    let reader = create_source_reader(clip, false)?;
     match configure_video_stream(&reader, true) {
         Ok(fmt) => Ok((reader, fmt)),
         Err(_) => {
             drop(reader);
-            let reader = create_source_reader(path, true)?;
+            let reader = create_source_reader(clip, true)?;
             let fmt = configure_video_stream(&reader, false)?;
             Ok((reader, fmt))
         }
@@ -461,14 +485,14 @@ fn open_video(path: &Path) -> Result<(IMFSourceReader, VideoFormat), String> {
 
 type OpenedReader = (IMFSourceReader, VideoFormat, Option<WasapiPlayer>, i64);
 
-fn open_reader(path: &Path, nv12: Option<bool>) -> Result<OpenedReader, String> {
+fn open_reader(clip: &Clip, nv12: Option<bool>) -> Result<OpenedReader, String> {
     let (reader, fmt) = match nv12 {
         Some(false) => {
-            let reader = create_source_reader(path, true)?;
+            let reader = create_source_reader(clip, true)?;
             let fmt = configure_video_stream(&reader, false)?;
             (reader, fmt)
         }
-        _ => open_video(path)?,
+        _ => open_video(clip)?,
     };
     let duration_ms = read_duration_ms(&reader);
     let audio = configure_audio_stream(&reader);
@@ -783,12 +807,12 @@ fn show_still(shared: &SharedState, image: Arc<RenderImage>, at_ms: i64) {
 }
 
 fn decode_loop(
-    path: &Path,
+    clip: &Clip,
     start_offset_ms: i64,
     shared: &Arc<SharedState>,
     cmd_rx: &mpsc::Receiver<DecodeCmd>,
 ) -> Result<(), String> {
-    let (first_reader, mut video_fmt, mut audio, mut duration_ms) = open_reader(path, None)?;
+    let (first_reader, mut video_fmt, mut audio, mut duration_ms) = open_reader(clip, None)?;
     let mut reader = Some(first_reader);
 
     let mut playing = true;
@@ -937,6 +961,9 @@ fn decode_loop(
                     audio = None;
                     sound = None;
                     reader = None;
+                    if let Clip::Parts(parts) = clip {
+                        parts.forget();
+                    }
                     if let Ok(mut snap) = shared.snapshot.lock() {
                         snap.playing = false;
                         snap.queue_len = 0;
@@ -946,7 +973,7 @@ fn decode_loop(
                 }
                 PlayAction::Reopen { at_ms, play } => {
                     video_done = false;
-                    let (r, fmt, a, dur) = open_reader(path, Some(video_fmt.nv12))?;
+                    let (r, fmt, a, dur) = open_reader(clip, Some(video_fmt.nv12))?;
                     video_fmt = fmt;
                     if dur > 0 {
                         duration_ms = dur;
@@ -1272,7 +1299,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, include_bytes!("testdata/still.mp4")).unwrap();
         let started = std::time::Instant::now();
-        let player = super::MediaPlayer::open(path.clone(), 2_500);
+        let player = super::MediaPlayer::open(super::Clip::File(path.clone()), 2_500);
         let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
         let end = loop {
             let _ = player.take_due_frame();
@@ -1291,6 +1318,71 @@ mod tests {
         assert!(end.eof);
         assert_eq!((4_000, 4_000), (end.position_ms, end.duration_ms));
         assert!(started.elapsed() >= std::time::Duration::from_millis(1_400), "the rest is played, not skipped");
+    }
+
+    fn from_memory(data: Vec<u8>, locked: std::sync::Arc<std::sync::atomic::AtomicBool>) -> super::Clip {
+        super::Clip::parts(move |at| {
+            if locked.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("locked".to_string());
+            }
+            let end = data.len().min(at as usize + br_contracts::REPLAY_PART_BYTES);
+            Ok(br_contracts::ReplayPart { total: data.len() as u64, bytes: data[at as usize..end].to_vec() })
+        })
+    }
+
+    fn wait(player: &super::MediaPlayer, done: impl Fn(&super::PlayerSnapshot, i64) -> bool) -> super::PlayerSnapshot {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut shown = -1;
+        loop {
+            if let Some(frame) = player.take_due_frame() {
+                shown = frame.pts_ms;
+            }
+            let s = player.snapshot();
+            if done(&s, shown) || s.error.is_some() || std::time::Instant::now() > until {
+                return s;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_replay_plays_from_memory_and_stops_when_it_locks() {
+        let _why = br_testwhy::why!("D-102: Play wrote an unencrypted copy to the drive first; a replay now plays from pieces in memory, jumps both ways, and shows nothing more once the pieces are refused");
+        let locked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let player = super::MediaPlayer::open(from_memory(include_bytes!("testdata/still.mp4").to_vec(), locked.clone()), 0);
+        player.set_muted(true);
+        let s = wait(&player, |s, shown| s.duration_ms > 0 && shown >= 0);
+        if let Some(e) = s.error {
+            eprintln!("skipped, this PC cannot decode H.264: {e}");
+            return;
+        }
+        assert_eq!(4_000, s.duration_ms);
+        for target in [2_500, 500] {
+            player.seek_ms(target);
+            let s = wait(&player, |s, _| (target..target + 1_500).contains(&s.position_ms));
+            assert!(s.error.is_none() && (target..target + 1_500).contains(&s.position_ms), "{target}: {s:?}");
+        }
+        player.release();
+        wait(&player, |s, _| s.idle && !s.playing);
+        locked.store(true, std::sync::atomic::Ordering::SeqCst);
+        player.play();
+        let s = wait(&player, |s, _| s.error.is_some());
+        assert_eq!((Some("locked"), false), (s.error.as_deref(), s.playing));
+        assert!(player.take_due_frame().is_none());
+    }
+
+    #[test]
+    fn a_missing_video_extension_is_named() {
+        let _why = br_testwhy::why!("D-102: a replay whose format Windows cannot decode must say which extension is missing, not stay a black box");
+        let mut data = include_bytes!("testdata/still.mp4").to_vec();
+        for i in 0..data.len() - 4 {
+            if &data[i..i + 4] == b"avc1" {
+                data[i..i + 4].copy_from_slice(b"zzc1");
+            }
+        }
+        let player = super::MediaPlayer::open(from_memory(data, std::sync::Arc::default()), 0);
+        let s = wait(&player, |s, _| s.error.is_some());
+        assert!(s.error.as_deref().is_some_and(|e| e.contains("HEVC") && e.contains("AV1")), "{s:?}");
     }
 
     #[test]

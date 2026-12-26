@@ -2,8 +2,8 @@
 // Copyright (c) Celarvel
 
 //! WinUI 3 `ReplaysPage` port (`src/BetterRecall.UI/Views/ReplaysPage.xaml(.cs)`):
-//! Instant replays toolbar ("Save replay now", "Refresh"), permanent unencrypted-export
-//! warning InfoBar, closable result/replay-match InfoBar, 57px replay rows with icon,
+//! Instant replays toolbar ("Save replay now", "Refresh"), in-app player, unencrypted-export
+//! dialog, closable result/replay-match InfoBar, 57px replay rows with icon,
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -20,7 +20,7 @@ use crate::fluent::controls::{
     FluentButton, FluentInfoBar, FluentProgressRing, InfoBarSeverity, MenuFlyoutEntry,
     flyout_shadows, menu_action, render_content_dialog, render_context_menu, render_menu_flyout,
 };
-use crate::fluent::icons::{DELETE, PLAY, VIDEO, glyph_icon};
+use crate::fluent::icons::{DELETE, PLAY, SAVE_AS, VIDEO, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
 use crate::i18n::{tr, trf};
@@ -28,6 +28,7 @@ use crate::mock::{
     AgentApi, AgentError, AgentErrorKind, ReplayClip, format_duration,
     format_full_date_time_f, friendly_error_text, parse_replay_link,
 };
+use crate::platform::clip::Clip;
 use crate::views::player::PlayerView;
 use crate::views::templates::{CaptureImageSource, demo_image_path_for_index};
 
@@ -63,14 +64,13 @@ struct ReplayMenuState {
 enum ReplayDialog {
     ExportWarn {
         clip: ReplayClip,
-        offset_ms: Option<i32>,
     },
     DeleteConfirm {
         clip: ReplayClip,
     },
     InAppPlayer {
         title: String,
-        exported_path: String,
+        clip: ReplayClip,
     },
 }
 
@@ -111,6 +111,10 @@ impl ReplaysView {
                 let _ = weak_for_close.update(cx, |this, cx| {
                     this.close_in_app_player(window, cx);
                 });
+            }));
+            let weak_for_export = weak_self.clone();
+            p.set_on_export(Rc::new(move |window, cx| {
+                let _ = weak_for_export.update(cx, |this, cx| this.export_from_player(window, cx));
             }));
             p
         });
@@ -303,75 +307,48 @@ impl ReplaysView {
         .detach();
     }
 
-    fn start_play_flow(&mut self, clip: ReplayClip, offset_ms: Option<i32>, cx: &mut Context<Self>) {
+    // PRIVACY: a saved replay plays from pieces the agent decrypts into memory; no unencrypted file is written.
+    fn play(&mut self, clip: ReplayClip, offset_ms: i32, window: &mut Window, cx: &mut Context<Self>) {
         self.row_menu = None;
-        self.dialog = Some(ReplayDialog::ExportWarn { clip, offset_ms });
+        if self.agent.status().locked {
+            cx.notify();
+            return;
+        }
+        let source = if self.agent.is_live() {
+            let (agent, id) = (self.agent.clone(), clip.id.clone());
+            Some(Clip::parts(move |offset| {
+                agent.replay_part(&id, offset).map_err(|e| friendly_error_text(e.kind, Some(&e.message)))
+            }))
+        } else {
+            self.fallback_video.clone().filter(|v| v.is_file()).map(Clip::File)
+        };
+        self.open_in_app_player(clip, offset_ms, source, window, cx);
+    }
+
+    fn start_export_flow(&mut self, clip: ReplayClip, cx: &mut Context<Self>) {
+        self.row_menu = None;
+        self.dialog = Some(ReplayDialog::ExportWarn { clip });
         cx.notify();
     }
 
-    fn confirm_export_and_play(
-        &mut self,
-        clip: ReplayClip,
-        offset_ms: Option<i32>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn confirm_export(&mut self, clip: ReplayClip, window: &mut Window, cx: &mut Context<Self>) {
         let suggested_name = format!(
             "BetterRecall-{}.mp4",
             clip.ts.with_timezone(&chrono::Local).format("%Y%m%d-%H%M%S")
         );
-        if self.agent.is_live() {
-            self.dialog = None;
-            cx.notify();
-            self.start_live_export(clip, offset_ms, suggested_name, window, cx);
-            return;
-        }
-        let offset_ms = offset_ms.unwrap_or(0);
-        let export_path = crate::platform::save_dialog_dir(crate::platform::videos_dir()).join(&suggested_name);
-        let export_str = export_path.display().to_string();
-
         self.dialog = None;
-        self.busy = true;
         cx.notify();
-
-        let agent = self.agent.clone();
-        let id = clip.id.clone();
-        let out = export_str.clone();
-        cx.spawn_in(window, async move |weak, cx| {
-            let res = cx
-                .background_spawn(async move { agent.replay_export(&id, &out) })
-                .await;
-            let _ = weak.update_in(cx, |this, window, cx| {
-                this.busy = false;
-                if let Err(err) = res {
-                    this.banner = Some(ReplayBanner {
-                        severity: InfoBarSeverity::Error,
-                        title: String::new(),
-                        message: err.message,
-                        action: None,
-                    });
-                    cx.notify();
-                    return;
-                }
-                this.banner = Some(ReplayBanner {
-                    severity: InfoBarSeverity::Success,
-                    title: tr("Exported").to_string(),
-                    message: trf("Saved to {0}. This copy is not encrypted.", &[&export_str]),
-                    action: Some(ReplayBannerAction::OpenExported {
-                        clip: clip.clone(),
-                        path: export_str.clone(),
-                    }),
-                });
-                this.open_in_app_player(clip, offset_ms, export_str, window, cx);
-            });
-        })
-        .detach();
+        if self.agent.is_live() {
+            self.start_live_export(clip, suggested_name, window, cx);
+        } else {
+            let path = crate::platform::save_dialog_dir(crate::platform::videos_dir()).join(&suggested_name);
+            self.run_live_export(clip, path, window, cx);
+        }
     }
 
     fn start_live_export(
         &mut self,
         clip: ReplayClip,
-        offset_ms: Option<i32>,
         suggested_name: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -402,7 +379,7 @@ impl ReplaysView {
                 path.set_extension("mp4");
             }
             let _ = weak.update_in(cx, |this, window, cx| {
-                this.run_live_export(clip, offset_ms, path, window, cx);
+                this.run_live_export(clip, path, window, cx);
             });
         })
         .detach();
@@ -411,7 +388,6 @@ impl ReplaysView {
     fn run_live_export(
         &mut self,
         clip: ReplayClip,
-        offset_ms: Option<i32>,
         path: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -441,17 +417,8 @@ impl ReplaysView {
             let res = cx
                 .background_spawn(async move { agent.replay_export_ct(&id, &out, &ct_bg) })
                 .await;
-            let _ = weak.update_in(cx, |this, window, cx| {
-                this.finish_live_export(
-                    seq,
-                    res,
-                    ct.is_cancelled(),
-                    clip,
-                    offset_ms,
-                    path_str,
-                    window,
-                    cx,
-                );
+            let _ = weak.update(cx, |this, cx| {
+                this.finish_live_export(seq, res, ct.is_cancelled(), clip, path_str, cx);
             });
         })
         .detach();
@@ -471,16 +438,13 @@ impl ReplaysView {
         true
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn finish_live_export(
         &mut self,
         seq: u64,
         res: Result<(), AgentError>,
         cancelled: bool,
         clip: ReplayClip,
-        offset_ms: Option<i32>,
         path: String,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.export_cancel.as_ref().is_some_and(|(s, _)| *s == seq) {
@@ -516,18 +480,11 @@ impl ReplaysView {
             severity: InfoBarSeverity::Success,
             title: tr("Exported").to_string(),
             message: trf("Saved to {0}. This copy is not encrypted.", &[&path]),
-            action: exists.then(|| ReplayBannerAction::OpenExported {
-                clip: clip.clone(),
-                path: path.clone(),
+            action: exists.then_some(ReplayBannerAction::OpenExported {
+                clip,
+                path,
             }),
         });
-        if exists && !self.away {
-            match offset_ms {
-                Some(at) => self.open_in_app_player(clip, at, path, window, cx),
-                None if !crate::platform::shell::has_video_app() => self.open_in_app_player(clip, 0, path, window, cx),
-                None => cx.open_with_system(Path::new(&path)),
-            }
-        }
         cx.notify();
     }
 
@@ -535,7 +492,7 @@ impl ReplaysView {
         &mut self,
         clip: ReplayClip,
         offset_ms: i32,
-        exported_path: String,
+        source: Option<Clip>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -546,14 +503,6 @@ impl ReplaysView {
             trf("Replay of {0}", &[&when])
         };
 
-        let candidate_path = {
-            let p = PathBuf::from(&exported_path);
-            if p.is_file() {
-                Some(p)
-            } else {
-                self.fallback_video.clone().filter(|v| v.is_file())
-            }
-        };
         let preview = self.assets_dir.as_deref().and_then(|dir| {
             let idx = self
                 .replays
@@ -566,14 +515,14 @@ impl ReplaysView {
         let dur_ms = i64::from(clip.duration_ms);
         let start_ms = offset_ms.max(0) as u64;
         self.in_app_player.update(cx, |p, cx| {
-            p.open_replay(candidate_path, title_str.clone(), start_ms, dur_ms, preview, cx);
+            p.open_replay(source, title_str.clone(), start_ms, dur_ms, preview, cx);
         });
         let player_focus = self.in_app_player.read(cx).focus_handle();
         window.focus(&player_focus, cx);
 
         self.dialog = Some(ReplayDialog::InAppPlayer {
             title: title_str,
-            exported_path,
+            clip,
         });
         cx.notify();
     }
@@ -585,6 +534,15 @@ impl ReplaysView {
         let back = crate::fluent::controls::take_return_focus(window).unwrap_or_else(|| self.focus_handle.clone());
         window.focus(&back, cx);
         cx.notify();
+    }
+
+    fn export_from_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ReplayDialog::InAppPlayer { clip, .. }) = &self.dialog else {
+            return;
+        };
+        let clip = clip.clone();
+        self.close_in_app_player(window, cx);
+        self.start_export_flow(clip, cx);
     }
 
     fn start_delete_flow(&mut self, clip: ReplayClip, cx: &mut Context<Self>) {
@@ -620,6 +578,8 @@ impl ReplaysView {
     fn render_row_menu(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.row_menu.as_ref()?;
         let clip_play = menu.clip.clone();
+        let clip_export = menu.clip.clone();
+        let weak_play = cx.entity().downgrade();
         let clip_del = menu.clip.clone();
         let entries = vec![
             MenuFlyoutEntry::Item {
@@ -627,8 +587,17 @@ impl ReplaysView {
                 label: tr("Play").into(),
                 glyph: PLAY,
                 accelerator: None,
+                on_click: Rc::new(move |window, cx| {
+                    let _ = weak_play.update(cx, |this, cx| this.play(clip_play.clone(), 0, window, cx));
+                }),
+            },
+            MenuFlyoutEntry::Item {
+                id: "replay-menu-export",
+                label: tr("Export video").into(),
+                glyph: SAVE_AS,
+                accelerator: None,
                 on_click: menu_action(cx, move |this, cx| {
-                    this.start_play_flow(clip_play.clone(), None, cx);
+                    this.start_export_flow(clip_export.clone(), cx);
                 }),
             },
             MenuFlyoutEntry::Separator,
@@ -660,14 +629,13 @@ impl ReplaysView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         match self.dialog.as_ref()? {
-            ReplayDialog::ExportWarn { clip, offset_ms } => {
+            ReplayDialog::ExportWarn { clip } => {
                 let clip = clip.clone();
-                let offset = *offset_ms;
                 Some(render_content_dialog(
                     "replay-export-warn",
                     tr("Export an unencrypted copy?"),
                     body(
-                        tr("To play this replay, BetterRecall writes a decrypted MP4 to the place you choose next. That copy is not encrypted and stays until you delete it."),
+                        tr("BetterRecall writes a normal MP4 to the place you choose next. That copy is not encrypted: anyone who can open the folder can watch it. It stays until you delete it."),
                     )
                     .text_color(t.text_primary)
                     .into_any_element(),
@@ -677,7 +645,7 @@ impl ReplaysView {
                     false,
                     t,
                     cx.listener(move |this, _, window, cx| {
-                        this.confirm_export_and_play(clip.clone(), offset, window, cx);
+                        this.confirm_export(clip.clone(), window, cx);
                     }),
                     cx.listener(|this, _, _, cx| {
                         this.dialog = None;
@@ -712,8 +680,7 @@ impl ReplaysView {
                 ))
             }
             ReplayDialog::InAppPlayer {
-                title: dlg_title,
-                exported_path,
+                title: dlg_title, ..
             } => {
                 let full_win = self.in_app_player.read(cx).is_full_window();
                 if full_win {
@@ -735,7 +702,6 @@ impl ReplaysView {
                 let vp = window.viewport_size();
                 let (player_w, player_h) =
                     inapp_player_size(f32::from(vp.width), f32::from(vp.height));
-                let path_for_open = exported_path.clone();
 
                 crate::fluent::controls::note_modal();
                 Some(
@@ -783,35 +749,15 @@ impl ReplaysView {
                                         .gap(px(8.0))
                                         .justify_end()
                                         .child(
-                                            FluentButton::new("replay-player-open-ext")
-                                                .accent()
-                                                .label(tr("Open in default player"))
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        if this.agent.is_live() {
-                                                            this.close_in_app_player(window, cx);
-                                                            if !this.agent.status().locked {
-                                                                cx.open_with_system(Path::new(
-                                                                    &path_for_open,
-                                                                ));
-                                                            }
-                                                            return;
-                                                        }
-                                                        this.banner = Some(ReplayBanner {
-                                                            severity: InfoBarSeverity::Informational,
-                                                            title: "Open in default player"
-                                                                .to_string(),
-                                                            message: format!(
-                                                                "Mock mode: would open {path_for_open}."
-                                                            ),
-                                                            action: None,
-                                                        });
-                                                        this.close_in_app_player(window, cx);
-                                                    },
-                                                )),
+                                            FluentButton::new("replay-player-export")
+                                                .label(tr("Export video"))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.export_from_player(window, cx);
+                                                })),
                                         )
                                         .child(
                                             FluentButton::new("replay-player-close")
+                                                .accent()
                                                 .label(tr("Close"))
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.close_in_app_player(window, cx);
@@ -919,14 +865,6 @@ impl Render for ReplaysView {
                 d.child(FluentProgressRing::new("replays-busy-ring").size(20.0))
             });
 
-        let warning_bar = FluentInfoBar::new(
-            "replays-export-warning",
-            InfoBarSeverity::Warning,
-            tr("Exported copies are not encrypted"),
-            tr("Play writes a decrypted MP4 to a place you pick. Anyone who can open that folder can watch it. Delete the copy when you are done."),
-        )
-        .closable(false);
-
         let result_bar = self.banner.clone().map(|b| {
             let mut bar = FluentInfoBar::new("replays-result-bar", b.severity, b.title, b.message)
                 .closable(true)
@@ -943,8 +881,8 @@ impl Render for ReplaysView {
                     } => {
                         bar = bar.action(
                             label,
-                            cx.listener(move |this, _, _, cx| {
-                                this.start_play_flow(clip.clone(), Some(offset_ms), cx);
+                            cx.listener(move |this, _, window, cx| {
+                                this.play(clip.clone(), offset_ms, window, cx);
                             }),
                         );
                     }
@@ -961,7 +899,7 @@ impl Render for ReplaysView {
                                 this.open_in_app_player(
                                     clip.clone(),
                                     0,
-                                    path.clone(),
+                                    Path::new(&path).is_file().then(|| Clip::File(PathBuf::from(&path))),
                                     window,
                                     cx,
                                 );
@@ -981,12 +919,6 @@ impl Render for ReplaysView {
             }
             bar
         });
-
-        let banners = v_flex()
-            .w_full()
-            .gap(px(8.0))
-            .child(warning_bar)
-            .when_some(result_bar, |d, bar| d.child(bar));
 
         let passive_hover = t.passive_fill(t.subtle_fill_secondary);
         let list_body: AnyElement = if self.replays.is_empty() {
@@ -1019,6 +951,7 @@ impl Render for ReplaysView {
                         crate::views::settings_schema::format_size(clip.bytes)
                     );
                     let clip_play = clip.clone();
+                    let clip_export = clip.clone();
                     let clip_del = clip.clone();
                     let clip_ctx = clip.clone();
 
@@ -1076,8 +1009,15 @@ impl Render for ReplaysView {
                                 .child(
                                     FluentButton::new(("replay-play-btn", i))
                                         .label(tr("Play"))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.play(clip_play.clone(), 0, window, cx);
+                                        })),
+                                )
+                                .child(
+                                    FluentButton::new(("replay-export-btn", i))
+                                        .label(tr("Export video"))
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.start_play_flow(clip_play.clone(), None, cx);
+                                            this.start_export_flow(clip_export.clone(), cx);
                                         })),
                                 )
                                 .child(
@@ -1158,7 +1098,7 @@ impl Render for ReplaysView {
                             .mb(px(12.0)), "replays", cx),
                     )
                     .child(toolbar)
-                    .child(banners)
+                    .when_some(result_bar, |d, bar| d.child(bar))
                     .child(list_body),
             )
             .when_some(menu_overlay, |d, el| d.child(el))

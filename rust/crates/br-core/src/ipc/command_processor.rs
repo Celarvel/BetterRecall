@@ -526,7 +526,7 @@ impl CommandProcessor {
     pub const ERR_NOTHING_TO_RESET: &'static str =
         "settings.json loaded; there is nothing to reset.";
     pub const USAGE_REPLAY: &'static str =
-        "Usage: replay save | replay list | replay export <id> <path> | replay delete <id>";
+        "Usage: replay save | replay list | replay read <id> <offset> | replay export <id> <path> | replay delete <id>";
     pub const USAGE_AUDIT: &'static str = "Usage: audit [limit]";
     pub const USAGE_BENCH: &'static str =
         "Usage: bench | bench full | bench last | bench cancel | bench remember <json> | bench undo";
@@ -5449,6 +5449,27 @@ impl CommandProcessor {
                         self.audit(s, "replay export", 1, "");
                         Reply::ok("null".to_string())
                     })
+            }
+            // PRIVACY: a replay is played from pieces in memory, so no unencrypted file is written; the lock is checked for every piece.
+            "read" if args.len() == 2 => {
+                let Ok(offset) = args[1].parse::<u64>() else {
+                    return Reply::err(Self::USAGE_REPLAY);
+                };
+                if let Some(locked) = self.lock_error_for(s) {
+                    return Reply::err(locked);
+                }
+                self.d.agent.read_replay(args[0], offset).map(|mut part| {
+                    let reply = if self.is_locked(s.kind) {
+                        Reply::err(Self::ERR_LOCKED)
+                    } else {
+                        Reply::ok(CoreJson::to_string(&part).unwrap())
+                    };
+                    part.bytes.zeroize();
+                    if offset == 0 {
+                        self.audit(s, "replay play", 1, "");
+                    }
+                    reply
+                })
             }
             "delete" if args.len() == 1 => {
                 if let Some(locked) = self.lock_error_for(s) {

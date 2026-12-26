@@ -1,11 +1,11 @@
 ---
 about: last minutes in memory, save, watch, settings
-full: 8064abc0ae78
+full: a748aaa4ac70
 ---
 Last minutes of screen and PC sound kept in memory; nothing on drive until saved. Save: Ctrl+Alt+R, or "Save replay now" on Replays page. Not in Lite. Settings > Capture & Search > Instant replay.
 
 ## Watch and export
-Player: Space play/pause, arrows 5 seconds, M mute, F fill. "Open in default player" writes unencrypted MP4 where you choose: anyone with folder access can watch, delete it after.
+Player: Space play/pause, arrows 5 seconds, M mute, F fill. Decrypted in memory only, no file; locking stops it. "Export video" writes unencrypted MP4 where you choose: anyone with folder access can watch, delete it after. "No decoder" message: install HEVC or AV1 extension from Microsoft Store, or export. Before 0.8.0 playing left unencrypted `BetterRecall-<date>.mp4` in the chosen folder: delete.
 
 ## Private text in replays
 - Text blacked out only after the screen was read. New text readable until then: a few seconds, on slow PC up to a minute. Check before sharing.

@@ -569,6 +569,9 @@ pub trait AgentApi: Send + Sync {
     fn replays(&self) -> Result<Vec<ReplayClip>, AgentError>;
     fn save_replay(&self) -> Result<ReplayClip, AgentError>;
     fn delete_replay(&self, id: &str) -> Result<(), AgentError>;
+    fn replay_part(&self, _id: &str, _offset: u64) -> Result<br_contracts::ReplayPart, AgentError> {
+        Err(AgentError { kind: AgentErrorKind::Server, message: String::new() })
+    }
     fn replay_export(&self, id: &str, path: &str) -> Result<(), AgentError>;
     fn replay_export_ct(&self, id: &str, path: &str, _ct: &CancelToken) -> Result<(), AgentError> {
         self.replay_export(id, path)

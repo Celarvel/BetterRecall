@@ -338,6 +338,16 @@ pub struct CaptureInfo {
     pub image_bytes: i64,
 }
 
+pub const REPLAY_PART_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayPart {
+    pub total: u64,
+    #[serde(rename = "base64", with = "dotnet_base64")]
+    pub bytes: Vec<u8>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThumbData {

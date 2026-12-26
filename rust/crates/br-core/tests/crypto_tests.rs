@@ -48,6 +48,36 @@ fn write_blob(c: &BlobCipher, dir: &Path, data: &[u8]) -> PathBuf {
     p
 }
 
+#[test]
+fn a_blob_is_read_in_pieces_from_any_place() {
+    let _why = br_testwhy::why!("D-102: a replay is played from pieces read at any place; each piece must equal the file, and a changed, cut or extended file must be refused");
+    let dir = new_home();
+    let c = cipher(vec![7u8; 32]);
+    let chunk = BlobCipher::CHUNK_BYTES;
+    for size in [0, 1, chunk, chunk + 1, chunk * 3 + 77] {
+        let data: Vec<u8> = (0..size).map(|i| (i * 31 % 251) as u8).collect();
+        let p = write_blob(&c, dir.path(), &data);
+        for at in [0, 1, chunk - 1, chunk, chunk * 2 + 5, size, size + 9] {
+            for len in [1, 100, chunk, chunk * 2 + 3] {
+                let (part, total) = c.read_at(&p, at as u64, len).unwrap();
+                assert_eq!(size as u64, total);
+                assert!(part == data[at.min(size)..(at + len).min(size)], "size {size} at {at} len {len}");
+            }
+        }
+        let whole = std::fs::read(&p).unwrap();
+        let end = whole.len();
+        let mut changed = whole.clone();
+        changed[end - 1] ^= 1;
+        std::fs::write(&p, &changed).unwrap();
+        assert!(size == 0 || c.read_at(&p, size as u64 - 1, 1).is_err(), "changed, size {size}");
+        if size > chunk {
+            std::fs::write(&p, &whole[..BlobCipher::HEADER_BYTES + chunk + BlobCipher::TAG_BYTES]).unwrap();
+            assert!(c.read_at(&p, 0, 1).is_err(), "cut at a chunk edge, size {size}");
+        }
+        std::fs::remove_file(&p).unwrap();
+    }
+}
+
 fn read_blob(c: &BlobCipher, p: &Path) -> Result<Vec<u8>, String> {
     let mut r = c.open_read(p).map_err(|e| e.to_string())?;
     let mut out = Vec::new();

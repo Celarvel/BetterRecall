@@ -133,6 +133,9 @@ pub trait AgentControl: Send + Sync {
     fn save_replay(&self, ct: &CancelToken) -> Result<ReplayClip, AgentError>;
     fn list_replays(&self) -> Vec<ReplayClip>;
     fn export_replay(&self, id: &str, path: &Path, ct: &CancelToken) -> Result<(), AgentError>;
+    fn read_replay(&self, _id: &str, _offset: u64) -> Result<br_contracts::ReplayPart, AgentError> {
+        Err(AgentError::NotFound)
+    }
     fn delete_replay(&self, id: &str) -> Result<(), AgentError>;
     fn panic(&self);
     fn bench(&self, ct: &CancelToken) -> Result<BenchResult, AgentError>;

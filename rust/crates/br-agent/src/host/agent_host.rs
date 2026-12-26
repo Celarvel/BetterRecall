@@ -9245,6 +9245,10 @@ impl AgentControl for AgentHost {
         self.replays().export(id, path, ct)
     }
 
+    fn read_replay(&self, id: &str, offset: u64) -> Result<br_contracts::ReplayPart, AgentError> {
+        self.replays().read_part(id, offset)
+    }
+
     fn delete_replay(&self, id: &str) -> Result<(), AgentError> {
         self.replays().delete(id)?;
         if let Some(st) = self.store()

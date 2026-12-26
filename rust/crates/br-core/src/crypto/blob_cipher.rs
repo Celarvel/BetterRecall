@@ -2,7 +2,7 @@
 // Copyright (c) Celarvel
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use std::sync::Arc;
 use aes_gcm::aead::AeadInPlace;
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, Tag};
 use br_contracts::full_path;
-use windows::Win32::Storage::FileSystem::{FILE_FLAG_SEQUENTIAL_SCAN, FILE_SHARE_READ};
+use windows::Win32::Storage::FileSystem::{FILE_FLAG_SEQUENTIAL_SCAN, FILE_SHARE_DELETE, FILE_SHARE_READ};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::{CryptoError, KeyVault};
@@ -75,6 +75,56 @@ impl BlobCipher {
             .custom_flags(FILE_FLAG_SEQUENTIAL_SCAN.0)
             .open(path)?;
         BlobReader::new(fs, key)
+    }
+
+    // PRIVACY: decrypts only the chunks asked for; each chunk is checked for its place in the file, and the last one for being the last.
+    pub fn read_at(&self, path: &Path, offset: u64, len: usize) -> Result<(Vec<u8>, u64), CryptoError> {
+        let damaged = || CryptoError::Cryptographic("Blob is damaged.".to_string());
+        let key = (self.key_provider)()?;
+        let gcm = Aes256Gcm::new_from_slice(&key)
+            .map_err(|_| CryptoError::InvalidArgument("Key must be 32 bytes.".to_string()))?;
+        let mut fs = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_DELETE.0)
+            .open(path)?;
+        let mut header = [0u8; Self::HEADER_BYTES];
+        if read_full(&mut fs, &mut header)? != Self::HEADER_BYTES || header[..4] != Self::MAGIC || header[4] != 1 {
+            return Err(damaged());
+        }
+        let (chunk, tag) = (Self::CHUNK_BYTES as u64, Self::TAG_BYTES as u64);
+        let body = fs.metadata()?.len().saturating_sub(Self::HEADER_BYTES as u64);
+        let chunks = body.div_ceil(chunk + tag);
+        if chunks == 0 || body - (chunks - 1) * (chunk + tag) < tag {
+            return Err(damaged());
+        }
+        let total = body - chunks * tag;
+        let end = offset.saturating_add(len as u64).min(total);
+        let mut out = Vec::with_capacity(end.saturating_sub(offset) as usize);
+        let mut file_nonce = [0u8; 12];
+        file_nonce.copy_from_slice(&header[8..20]);
+        let mut buf = Zeroizing::new(vec![0u8; Self::CHUNK_BYTES + Self::TAG_BYTES]);
+        let mut at = offset;
+        while at < end {
+            let index = at / chunk;
+            let plain = (total - index * chunk).min(chunk) as usize;
+            fs.seek(SeekFrom::Start(Self::HEADER_BYTES as u64 + index * (chunk + tag)))?;
+            if read_full(&mut fs, &mut buf[..plain + Self::TAG_BYTES])? != plain + Self::TAG_BYTES {
+                out.zeroize();
+                return Err(damaged());
+            }
+            let (data, mark) = buf[..plain + Self::TAG_BYTES].split_at_mut(plain);
+            let nonce = Self::chunk_nonce(&file_nonce, index as i64);
+            let aad = Self::aad(&header, index + 1 == chunks);
+            if gcm.decrypt_in_place_detached(Nonce::from_slice(&nonce), &aad, data, Tag::from_slice(mark)).is_err() {
+                out.zeroize();
+                return Err(damaged());
+            }
+            let from = (at - index * chunk) as usize;
+            let to = ((end - index * chunk).min(plain as u64)) as usize;
+            out.extend_from_slice(&data[from..to]);
+            at = index * chunk + to as u64;
+        }
+        Ok((out, total))
     }
 
     // PRIVACY: XORs the chunk index into the per-file nonce so chunks cannot be reordered or duplicated without failing authentication.

@@ -4,6 +4,8 @@
 #[cfg(windows)]
 pub mod audio;
 #[cfg(windows)]
+pub mod clip;
+#[cfg(windows)]
 pub mod clipboard;
 pub mod dev_mode;
 #[cfg(windows)]

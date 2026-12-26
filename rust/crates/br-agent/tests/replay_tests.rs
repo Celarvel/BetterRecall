@@ -2174,6 +2174,38 @@ impl ReplayBlobCipher for LockMidExportCipher {
 }
 
 #[test]
+fn a_replay_is_read_in_pieces_and_refused_once_locked() {
+    let _why = br_testwhy::why!("D-102: the player gets a saved replay in pieces; together they are the clip, and none is given while locked or after a delete");
+    let dir = TempDir::new("readpart");
+    let locked = Arc::new(AtomicBool::new(false));
+    let cipher = br_core::BlobCipher::new(|| Ok(vec![9u8; 32].into()));
+    let id = new_clip(dir.path());
+    let data: Vec<u8> = (0..br_contracts::REPLAY_PART_BYTES * 2 + 5_000).map(|i| (i % 253) as u8).collect();
+    let path = dir.path().join("replays").join(format!("{id}.mp4.enc"));
+    let mut w = cipher.open_write(&path).unwrap();
+    std::io::Write::write_all(&mut w, &data).unwrap();
+    w.finish().unwrap();
+    let lib = ReplayLibrary::new(dir.path().to_path_buf(), Arc::new(Settings::default), Some(Arc::new(cipher)));
+    let l = locked.clone();
+    lib.set_locked(Some(Arc::new(move || l.load(Ordering::Acquire))));
+    let mut got = Vec::new();
+    loop {
+        let part = lib.read_part(&id, got.len() as u64).unwrap();
+        assert_eq!(data.len() as u64, part.total);
+        if part.bytes.is_empty() {
+            break;
+        }
+        got.extend(part.bytes);
+    }
+    assert!(got == data);
+    locked.store(true, Ordering::Release);
+    assert!(lib.read_part(&id, 0).is_err());
+    locked.store(false, Ordering::Release);
+    lib.delete(&id).unwrap();
+    assert!(matches!(lib.read_part(&id, 0), Err(AgentError::NotFound)));
+}
+
+#[test]
 fn b1_replay_library_aborts_and_deletes_partial_when_gate_locks_mid_export() {
     let _why = br_testwhy::why!("PRIVACY / 5bdf397: if the security gate locks mid-export, ReplayLibrary::export must abort and delete the .partial copy (agents.md 5)");
     let dir = TempDir::new("b1lock");

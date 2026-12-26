@@ -786,6 +786,11 @@ impl AgentControl for FakeAgent {
         self.replays.lock().unwrap().clone()
     }
 
+    fn read_replay(&self, id: &str, offset: u64) -> Result<br_contracts::ReplayPart, AgentError> {
+        self.calls.lock().unwrap().push(format!("read {id} {offset}"));
+        Ok(br_contracts::ReplayPart { total: 3, bytes: vec![1, 2, 3] })
+    }
+
     fn export_replay(&self, id: &str, path: &Path, ct: &CancelToken) -> Result<(), AgentError> {
         if let Some(ref f) = *self.on_export_replay.lock().unwrap() {
             return f(id, path, ct);
