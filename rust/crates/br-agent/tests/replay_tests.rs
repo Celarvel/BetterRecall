@@ -2931,7 +2931,9 @@ fn black_out_keeps_the_time_line_and_nothing_of_the_picture_d15() {
     assert_eq!(2, live.ring().formats_in_use().len());
     let (black_ms, fragments) = clip();
     assert_eq!(ms, black_ms);
-    assert_eq!(20 * 48_000 / 1024, fragments.iter().sum::<u32>() as usize - live.ring().count() - ended.ring().count());
+    let picture_end = 1020 * SEC + SEC / 2 - 1000 * SEC;
+    let sound_frames = (picture_end * 48_000 / SEC + 1023) / 1024;
+    assert_eq!(sound_frames as usize, fragments.iter().sum::<u32>() as usize - live.ring().count() - ended.ring().count(), "sound, then silence up to the end of the picture");
     assert!(fragments.iter().all(|&n| n <= 60), "{fragments:?}");
 
     live.on_packet(running, &make_av1_frame(&seq, true, 7), 1021 * SEC, true);
