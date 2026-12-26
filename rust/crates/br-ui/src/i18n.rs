@@ -199,6 +199,10 @@ pub fn long_date(d: NaiveDate) -> String {
     win::date(d, win::DateStyle::Long).unwrap_or_else(|| d.format("%A, %B %-d, %Y").to_string())
 }
 
+pub fn day_month_year(d: NaiveDate) -> String {
+    win::date(d, win::DateStyle::NoWeekday).unwrap_or_else(|| d.format("%B %-d, %Y").to_string())
+}
+
 pub fn month_year(d: NaiveDate) -> String {
     win::date(d, win::DateStyle::YearMonth).unwrap_or_else(|| d.format("%B %Y").to_string())
 }
@@ -284,15 +288,16 @@ mod win {
     use windows::Win32::Foundation::SYSTEMTIME;
     use windows::Win32::Globalization::{
         DATE_LONGDATE, DATE_SHORTDATE, DATE_YEARMONTH, ENUM_DATE_FORMATS_FLAGS, GetDateFormatEx, GetLocaleInfoEx,
-        GetTimeFormatEx, GetUserDefaultUILanguage, LCIDToLocaleName, LOCALE_SDECIMAL, LOCALE_SSHORTESTDAYNAME1,
+        GetTimeFormatEx, GetUserDefaultUILanguage, LCIDToLocaleName, LOCALE_SDECIMAL, LOCALE_SLONGDATE, LOCALE_SSHORTESTDAYNAME1,
         LOCALE_SSHORTESTDAYNAME7, LOCALE_STHOUSAND, TIME_NOSECONDS,
     };
-    use windows::core::PCWSTR;
+    use windows::core::{HSTRING, PCWSTR};
 
     pub enum DateStyle {
         Short,
         Long,
         YearMonth,
+        NoWeekday,
     }
 
     fn text(buf: &[u16], n: i32) -> Option<String> {
@@ -314,11 +319,20 @@ mod win {
             DateStyle::Short => DATE_SHORTDATE,
             DateStyle::Long => DATE_LONGDATE,
             DateStyle::YearMonth => DATE_YEARMONTH,
+            DateStyle::NoWeekday => ENUM_DATE_FORMATS_FLAGS(0),
         };
+        let picture = match style {
+            DateStyle::NoWeekday => {
+                let long = locale_info(LOCALE_SLONGDATE)?.replace("dddd", "");
+                HSTRING::from(long.trim_matches([' ', ',']))
+            }
+            _ => HSTRING::new(),
+        };
+        let picture_ptr = if picture.is_empty() { PCWSTR::null() } else { PCWSTR(picture.as_ptr()) };
         let mut buf = [0u16; 128];
-        // SAFETY: st is an initialized SYSTEMTIME, buf is a valid mutable UTF-16 slice, and null
-        //  PCWSTR selects the user default locale and date picture.
-        let n = unsafe { GetDateFormatEx(PCWSTR::null(), flags, Some(&st), PCWSTR::null(), Some(&mut buf), PCWSTR::null()) };
+        // SAFETY: st is an initialized SYSTEMTIME, buf is a valid mutable UTF-16 slice, picture is null or
+        //  a zero-terminated string that lives past the call, and a null locale selects the user default.
+        let n = unsafe { GetDateFormatEx(PCWSTR::null(), flags, Some(&st), picture_ptr, Some(&mut buf), PCWSTR::null()) };
         text(&buf, n)
     }
 
@@ -349,7 +363,7 @@ mod win {
     }
 
     fn locale_info(lctype: u32) -> Option<String> {
-        let mut buf = [0u16; 32];
+        let mut buf = [0u16; 96];
         // SAFETY: buf is a valid mutable UTF-16 slice and null PCWSTR selects the user default locale.
         let n = unsafe { GetLocaleInfoEx(PCWSTR::null(), lctype, Some(&mut buf)) };
         text(&buf, n)
@@ -391,6 +405,7 @@ mod win {
         Short,
         Long,
         YearMonth,
+        NoWeekday,
     }
 
     pub fn date(_: NaiveDate, _: DateStyle) -> Option<String> {

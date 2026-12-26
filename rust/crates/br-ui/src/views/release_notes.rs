@@ -73,6 +73,7 @@ const NOT_NEWS_FIRST_WORDS: &[&str] = &["reporting", "virustotal", "downloads", 
 pub struct NewsText {
     pub text: String,
     pub bold: Vec<Range<usize>>,
+    pub links: Vec<(Range<usize>, String)>,
 }
 
 impl NewsText {
@@ -82,11 +83,41 @@ impl NewsText {
         }
         for (i, part) in md.split("**").enumerate() {
             let from = self.text.len();
-            self.text.push_str(&inline_text(part));
+            self.push_inline(part);
             if i % 2 == 1 && self.text.len() > from {
                 self.bold.push(from..self.text.len());
             }
         }
+    }
+
+    fn push_inline(&mut self, md: &str) {
+        let md = md.replace("__", "").replace('`', "");
+        let mut rest = md.as_str();
+        while let Some(at) = [rest.find('['), rest.find("https://")].into_iter().flatten().min() {
+            self.text.push_str(&rest[..at]);
+            rest = &rest[at..];
+            let from = self.text.len();
+            if rest.starts_with('[') {
+                let link = rest[1..].split_once("](").and_then(|(text, tail)| Some((text, tail.split_once(')')?)));
+                let Some((text, (url, after))) = link.filter(|(text, _)| !text.contains('[')) else {
+                    self.text.push('[');
+                    rest = &rest[1..];
+                    continue;
+                };
+                self.text.push_str(text);
+                if let Some(url) = link_target(url) {
+                    self.links.push((from..self.text.len(), url));
+                }
+                rest = after;
+            } else {
+                let end = rest.find(|c: char| c.is_whitespace() || matches!(c, ')' | '"' | '>' | ',')).unwrap_or(rest.len());
+                let url = rest[..end].trim_end_matches(['.', ';', ':']);
+                self.text.push_str(url);
+                self.links.push((from..self.text.len(), url.to_string()));
+                rest = &rest[url.len()..];
+            }
+        }
+        self.text.push_str(rest);
     }
 
     fn of(md: &str) -> Self {
@@ -145,7 +176,7 @@ fn release(version: &str, date: Option<NaiveDate>, md: &str) -> Release {
                 out.groups.push(NewsGroup { name, items: Vec::new() });
                 texts.push(Vec::new());
             }
-        } else if line.is_empty() || line.starts_with(['#', '|', ' ', '<']) || !news {
+        } else if line.is_empty() || line.starts_with(['#', '|', ' ', '<', '!']) || !news {
             continue;
         } else if let Some((group, text)) = out.groups.last_mut().zip(texts.last_mut()) {
             match line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
@@ -165,32 +196,20 @@ fn release(version: &str, date: Option<NaiveDate>, md: &str) -> Release {
     out
 }
 
-fn inline_text(s: &str) -> String {
-    let s = s.replace("**", "").replace("__", "").replace('`', "");
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s.as_str();
-    while let Some(open) = rest.find('[') {
-        let after = &rest[open + 1..];
-        let Some(close) = after.find("](") else {
-            break;
-        };
-        let tail = &after[close + 2..];
-        let Some(end) = tail.find(')') else {
-            break;
-        };
-        out.push_str(&rest[..open]);
-        let text = &after[..close];
-        let url = &tail[..end];
-        out.push_str(text);
-        if !url.is_empty() && url != text {
-            out.push_str(" (");
-            out.push_str(url);
-            out.push(')');
-        }
-        rest = &tail[end + 1..];
+const RELEASE_FILES: &str = "https://github.com/Celarvel/BetterRecall/blob/main/docs/releases/";
+
+fn link_target(url: &str) -> Option<String> {
+    if url.starts_with("https://") {
+        return Some(url.to_string());
     }
-    out.push_str(rest);
-    out
+    let own_file = url.ends_with(".md") && !url.contains([':', '/', '\\', '%']) && !url.contains("..");
+    own_file.then(|| format!("{RELEASE_FILES}{url}"))
+}
+
+fn inline_text(s: &str) -> String {
+    let mut out = NewsText::default();
+    out.push_inline(&s.replace("**", ""));
+    out.text
 }
 
 #[cfg(test)]
@@ -252,5 +271,22 @@ mod tests {
         assert_eq!(items, ["One x", "Two"]);
         assert_eq!(all[0].groups[0].items[0].bold.first(), Some(&(0..3)));
         assert_eq!(all[1..], releases(None, current)[1..]);
+    }
+
+    #[test]
+    fn pictures_stay_on_github_and_only_safe_links_open() {
+        let _why = br_testwhy::why!("D-106: the banner picture of the GitHub page showed up as raw text in the What's new window; pictures are left out there, and of the links only https and our own notes files open");
+        for r in releases(None, env!("CARGO_PKG_VERSION")) {
+            let texts = std::iter::once(&r.summary).chain(r.groups.iter().flat_map(|g| &g.items));
+            for text in texts {
+                assert!(!text.text.contains("docs/images") && !text.text.contains("<img"), "{}: {}", r.version, text.text);
+                assert!(text.links.iter().all(|(_, url)| url.starts_with("https://")), "{}", r.version);
+            }
+        }
+        let t = NewsText::of("**See** [the list](CHANGELOG-0.7.0-beta.md), https://celarvel.com. [no](javascript:x) [no](../x.md)");
+        assert_eq!(t.text, "See the list, https://celarvel.com. no no");
+        let links: Vec<_> = t.links.iter().map(|(r, url)| (&t.text[r.clone()], url.as_str())).collect();
+        let list = format!("{RELEASE_FILES}CHANGELOG-0.7.0-beta.md");
+        assert_eq!(links, [("the list", list.as_str()), ("https://celarvel.com", "https://celarvel.com")]);
     }
 }
