@@ -119,7 +119,7 @@ Build a full layout into `artifacts\dev\` with `python Scripts/dev_build.py` (ad
 
 - Source: [github.com/Celarvel/BetterRecall](https://github.com/Celarvel/BetterRecall)
 - Models: [huggingface.co/Celarvel/BetterRecall-models](https://huggingface.co/Celarvel/BetterRecall-models)
-- Docs: [`docs/`](docs/documentations_summary.md)
+- Docs: [`docs/`](docs/README.md)
 
 ## Licence
 

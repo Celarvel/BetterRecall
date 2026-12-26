@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) Celarvel
-r"""PC side of the CI release pipeline (docs\ci-release-pipeline.md): the release key signs here, never on CI.
+r"""PC side of the CI release pipeline (docs\procedures\ci-release-pipeline.md): the release key signs here, never on CI.
 
   python Scripts/ci_sign.py seal --run <release-build run id> [--vault DIR] [--br-sign EXE] [--no-push]
   python Scripts/ci_sign.py update --run <release-pack run id> [--vault DIR] [--br-sign EXE]
@@ -16,7 +16,7 @@ seal    downloads the small "seal-request" artifact of a release-build run (inte
         signature that is already on GitHub is used again, so a run that stopped halfway can be repeated.
 update  downloads the "release" artifact of a release-pack run into artifacts\release-ci\<version>\, checks
         the run, the attestations and that update.json names the installer's hash, then signs update.json
-        (update.pq.sig.json + update.sig.json). The folder then holds what docs\release-procedure.md publishes,
+        (update.pq.sig.json + update.sig.json). The folder then holds what docs\procedures\release-procedure.md publishes,
         plus symbols\: the exes and PDBs of the release-build run, checked against the exes in the installer.
         They map tester crash lines to functions (symbolize_crash.py). Keep them, do not publish them.
 release the whole round with one passphrase prompt: starts release-build on main (or continues --run),

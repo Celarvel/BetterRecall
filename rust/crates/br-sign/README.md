@@ -1,8 +1,8 @@
 # br-sign
 
-Offline release signing tool for BetterRecall (R8/R9/R10, not shipped). ECDSA P-256 keys, signatures in the JSON form `{"signatures":[{"keyid":"...","sig":"<base64 P1363>"}]}`. Design: `docs\key-trust.md`; final decisions: `docs\v0.4.2-plan.md` sections 5 and 6.
+Offline release signing tool for BetterRecall (R8/R9/R10, not shipped). ECDSA P-256 keys, signatures in the JSON form `{"signatures":[{"keyid":"...","sig":"<base64 P1363>"}]}`. Design: `docs\system\key-trust.md`; final decisions: `docs\versions\plan\v0.4.2-plan.md` sections 5 and 6.
 
-0.4.5 adds hybrid signatures (`docs\v0.4.5-pqc-plan.md`): every key gets an ML-DSA-65 (FIPS 204) half, and a trust file with `"format": 2` lists both halves; each signature under it carries an `mldsa65` field next to `sig`, and clients need both to verify. The half sits next to its P-256 file with `.mldsa65` appended to the full name (`release-1.pem.mldsa65`, `release-1.pub.mldsa65`): private as PKCS#8 holding the 32-byte seed, encrypted with the same passphrase; public as one base64 line. Signing commands pick the scheme from the trust chain: a format-2 chain signs hybrid, a format-1 chain signs P-256 only.
+0.4.5 adds hybrid signatures (`docs\versions\plan\v0.4.5-pqc-plan.md`): every key gets an ML-DSA-65 (FIPS 204) half, and a trust file with `"format": 2` lists both halves; each signature under it carries an `mldsa65` field next to `sig`, and clients need both to verify. The half sits next to its P-256 file with `.mldsa65` appended to the full name (`release-1.pem.mldsa65`, `release-1.pub.mldsa65`): private as PKCS#8 holding the 32-byte seed, encrypted with the same passphrase; public as one base64 line. Signing commands pick the scheme from the trust chain: a format-2 chain signs hybrid, a format-1 chain signs P-256 only.
 
 ## Commands
 

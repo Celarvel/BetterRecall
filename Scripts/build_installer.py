@@ -618,7 +618,7 @@ def main() -> None:
     ap.add_argument("--skip-build", action="store_true", help="skip dev_build.py and static-CRT cargo builds")
     ap.add_argument("--self-test", action="store_true", help="run PE parser and version-check self-tests")
     ap.add_argument("--ci-stage", choices=("layout",), default="",
-                    help="CI release build without the release key (docs/ci-release-pipeline.md): builds and checks "
+                    help="CI release build without the release key (docs/procedures/ci-release-pipeline.md): builds and checks "
                          "the layout with --trust embedded, copies br-sign.exe and the stub to tools/ and the "
                          "exes with their PDBs to symbols/; "
                          "Scripts/ci_release.py does the rest")

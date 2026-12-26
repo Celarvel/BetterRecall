@@ -1,4 +1,4 @@
-# Run B of the release pipeline (docs/ci-release-pipeline.md). Scripts/ci_sign.py seal pushes the branch
+# Run B of the release pipeline (docs/procedures/ci-release-pipeline.md). Scripts/ci_sign.py seal pushes the branch
 # release-sigs/<version>-<run> (one commit on top of the commit release-build built, adding only
 # ci/release-request/integrity.sig.json, made with the release key on the maintainer's PC, and
 # ci-request.json) and then starts this workflow on main with that branch as input, so the checks below are
@@ -115,7 +115,7 @@ jobs:
             branches=$(gh api "repos/$REPO/environments/release-pack/deployment-branch-policies" \
               --jq '[.branch_policies[] | "\(.type // "branch"):\(.name)"] | join(" ")') || branches="unknown ($branches)"
             if [ "$branches" != "branch:main" ]; then
-              echo "::error::environment release-pack must allow the branch main and nothing else (docs/ci-release-pipeline.md section 8; now: ${branches:-none})"
+              echo "::error::environment release-pack must allow the branch main and nothing else (docs/procedures/ci-release-pipeline.md section 8; now: ${branches:-none})"
               exit 1
             fi
           fi

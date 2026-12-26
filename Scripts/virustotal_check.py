@@ -6,7 +6,7 @@ Looks up the SHA-256 of the installer and of every PE file (.exe, .dll) in the r
 unless --upload is given: an upload makes the file public on VirusTotal, so only upload the final release build.
 Needs an API key: the VT_API_KEY environment variable, or else the Windows Credential Manager entry
 "BetterRecall/VirusTotal" saved once with --store-key (asks for the key without echo; the key is never printed).
-Run by hand at release time (docs/release-procedure.md); never from tests or CI.
+Run by hand at release time (docs/procedures/release-procedure.md); never from tests or CI.
 
 usage: python Scripts/virustotal_check.py --installer PATH [--layout DIR] [--upload] [--json OUT]
        python Scripts/virustotal_check.py --store-key | --forget-key | --key-status

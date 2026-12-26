@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # User guide (docs/userguide): one Markdown file per page, built into the app and the command line by br-wiki/build.rs and usable
-# for a website. docs/userguide/ai: the short version of each page for the MCP tool `wiki`. How to write a page: docs/wiki-writing.md.
+# for a website. docs/userguide/ai: the short version of each page for the MCP tool `wiki`. How to write a page: docs/procedures/wiki-writing.md.
 # `check` and `text` need cargo: the ASCII text comes from br-wiki.
 #   python -I -X utf8 Scripts/wiki.py check        -> every setting, settings page and app page is covered, links work, SUMMARY.md is current
 #   python -I -X utf8 Scripts/wiki.py write        -> writes the contents list docs/userguide/SUMMARY.md
@@ -23,7 +23,7 @@ FIELDS = {"title", "group", "order", "summary", "pages", "settings", "keys", "re
 MAIL = "mailto:br-feedback@celarvel.com"
 CONTROLS = r"^<!-- controls: ([a-z-]+(?:, [a-z-]+)*) -->$"
 LISTS = ("pages", "settings", "keys", "related")
-# Settings that the guide leaves out on purpose (D-66): docs/developer-mode.md is for people who read the source.
+# Settings that the guide leaves out on purpose (D-66): docs/system/developer-mode.md is for people who read the source.
 NOT_IN_GUIDE = {"developer.mode", "inference.fake", "notifications.show.developerMode"}
 NOT_ALLOWED = (
     (r"^#{4,} ", "headings go down to ### only"),
@@ -269,7 +269,7 @@ def check_asks(p, bad):
     """Example questions for the search by meaning: 3 to 10, each once, with the name of a section that exists."""
     asks = [q.strip() for q in p.get("asks", "").split("|") if q.strip()]
     if not 3 <= len(asks) <= 10:
-        bad.append(f"{p['id']}.md: {len(asks)} example questions in 'asks:', 3 to 10 are needed (docs/wiki-writing.md)")
+        bad.append(f"{p['id']}.md: {len(asks)} example questions in 'asks:', 3 to 10 are needed (docs/procedures/wiki-writing.md)")
     known, seen = {anchor(h) for h in p["anchors"]}, set()
     for ask in asks:
         section, question = re.match(r"(?:#(\S+)\s+)?(.*)", ask).groups()
@@ -287,7 +287,7 @@ def check_markdown(p, bad):
     prose = re.sub(r"`[^`\n]*`", "`x`", re.sub(CONTROLS, "", p["prose"], flags=re.M))
     for rule, why in NOT_ALLOWED:
         for m in re.finditer(rule, prose, re.M):
-            bad.append(f"{p['id']}.md: {m[0].strip()!r}: {why} (docs/wiki-writing.md)")
+            bad.append(f"{p['id']}.md: {m[0].strip()!r}: {why} (docs/procedures/wiki-writing.md)")
 
 
 def check_ascii(shown, bad):
@@ -332,7 +332,7 @@ def check_ai(shown, keys, bad):
         name = f"ai/{p['id']}.md"
         found = ai_text(p["id"])
         if not found:
-            bad.append(f"{name}: missing, or no header: write the short version of the page (docs/wiki-writing.md, step 3)")
+            bad.append(f"{name}: missing, or no header: write the short version of the page (docs/procedures/wiki-writing.md, step 3)")
             continue
         head, text = found
         if head.get("full") != full_hash(p):

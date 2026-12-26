@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! The .brarchive container: salt, masked header, AES-256-GCM chunks (docs/brarchive-format.md).
+//! The .brarchive container: salt, masked header, AES-256-GCM chunks (docs/system/brarchive-format.md).
 
 use super::target::TargetFile;
 use std::io::{self, Read, Seek, SeekFrom, Write};

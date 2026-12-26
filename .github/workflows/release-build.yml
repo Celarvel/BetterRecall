@@ -1,4 +1,4 @@
-# Run A of the release pipeline (docs/ci-release-pipeline.md): tests, the release layout and its unsigned
+# Run A of the release pipeline (docs/procedures/ci-release-pipeline.md): tests, the release layout and its unsigned
 # integrity.json. No private key is ever here; the maintainer signs integrity.json on his PC with
 # Scripts/ci_sign.py seal, which pushes release-sigs/<version>-<run> and starts release-pack.yml on main.
 # Started by hand only (Actions > release-build > Run workflow). A push to ci/dry-run runs it with the
@@ -63,7 +63,7 @@ jobs:
             fi
             case "$rules" in ''|*[!0-9]*) rules=0 ;; esac
             if [ "$rules" -lt 1 ]; then
-              echo "::error::environment release-signing with a required reviewer is missing or could not be read (see the API answer above; setup: docs/ci-release-pipeline.md section 8)"
+              echo "::error::environment release-signing with a required reviewer is missing or could not be read (see the API answer above; setup: docs/procedures/ci-release-pipeline.md section 8)"
               exit 1
             fi
           fi

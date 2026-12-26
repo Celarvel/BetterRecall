@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! The guide as plain ASCII text for the command line. The forms are listed in `docs/wiki-writing.md`.
+//! The guide as plain ASCII text for the command line. The forms are listed in `docs/procedures/wiki-writing.md`.
 
 use crate::markdown::{Block, Inline};
 use crate::{WikiPage, WikiSearch, find, groups, page, suggest, target, typed};
@@ -337,7 +337,7 @@ mod tests {
 
     #[test]
     fn each_element_has_one_form_u7() {
-        let _why = br_testwhy::why!("documented: the forms of docs/wiki-writing.md; the same Markdown always gives the same command line text (0.8.0 U7, D-62)");
+        let _why = br_testwhy::why!("documented: the forms of docs/procedures/wiki-writing.md; the same Markdown always gives the same command line text (0.8.0 U7, D-62)");
         for (from, to) in [
             ("## Heading", "--- Heading ---\n"),
             ("### Heading", "-- Heading --\n"),

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) Celarvel
-"""Rules for emergency.json, the mark that makes installed copies take a patch at once (docs/release-procedure.md).
+"""Rules for emergency.json, the mark that makes installed copies take a patch at once (docs/procedures/release-procedure.md).
 
 Used by ci_release.py (makes the unsigned mark in release-pack) and ci_sign.py (checks it before it is signed).
 

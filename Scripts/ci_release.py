@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) Celarvel
-r"""CI halves of the release build (docs\ci-release-pipeline.md); none of them touches a private key.
+r"""CI halves of the release build (docs\procedures\ci-release-pipeline.md); none of them touches a private key.
 
   python Scripts/ci_release.py trust --kind test|release --out DIR
   python Scripts/ci_release.py test-dlls --out DIR
