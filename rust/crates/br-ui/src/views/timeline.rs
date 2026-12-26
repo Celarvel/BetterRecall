@@ -925,7 +925,7 @@ impl TimelineView {
                         |i| i.app.as_str(),
                         tr("All apps"),
                         &self.filter.app,
-                        |a| app_name(a).to_string(),
+                        |a| br_contracts::app_names::label(a).to_string(),
                     )
                 } else {
                     facet_options(
@@ -2563,7 +2563,7 @@ mod tests {
         item.app = "chrome.exe".to_string();
         let when = crate::mock::format_date_time_upper_g(item.ts);
         let (_, body) = delete_texts(&PurgeScope::Id(item.id.clone()), &item.name_lines(), 1);
-        assert!(body.starts_with(&format!("Acme invoice 4471\nchrome · {when}\n\n")), "{body}");
+        assert!(body.starts_with(&format!("Acme invoice 4471\nGoogle Chrome · {when}\n\n")), "{body}");
         item.title = "x".repeat(300);
         assert!(item.name_lines().starts_with(&format!("{}…\n", "x".repeat(120))));
         item.title.clear();

@@ -56,8 +56,8 @@ pub struct CaptureDetail {
 }
 
 pub fn audio_source_text(app: &str, fg_app: &str) -> String {
-    let src = app_name(app.trim());
-    let fg = app_name(fg_app.trim());
+    let src = br_contracts::app_names::label(app);
+    let fg = br_contracts::app_names::label(fg_app);
     if src.is_empty() {
         return String::new();
     }
@@ -403,7 +403,7 @@ impl CaptureItem {
             name.push('…');
         }
         let when = format_date_time_upper_g(self.ts);
-        let app = app_name(&self.app);
+        let app = br_contracts::app_names::label(&self.app);
         let below = if self.title.trim().is_empty() || app.is_empty() {
             when
         } else {
@@ -416,7 +416,7 @@ impl CaptureItem {
         if !self.site.is_empty() {
             &self.site
         } else {
-            app_name(&self.app)
+            br_contracts::app_names::label(&self.app)
         }
     }
 
@@ -1390,12 +1390,7 @@ pub fn status_full_parts(st: &AgentStatus, now: DateTime<Utc>) -> Vec<String> {
 }
 
 pub fn app_name(app: &str) -> &str {
-    let n = app.len();
-    if n >= 4 && app.as_bytes()[n - 4..].eq_ignore_ascii_case(b".exe") {
-        &app[..n - 4]
-    } else {
-        app
-    }
+    br_contracts::app_names::stem(app)
 }
 
 pub fn format_date_time_g(ts: DateTime<Utc>) -> String {

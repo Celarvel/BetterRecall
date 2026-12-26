@@ -770,7 +770,8 @@ impl MockAgent {
             .iter()
             .filter(|r| r.meta.kind == CaptureKind::Screen)
             .take(2)
-            .map(|r| chat_source_of(&r.meta))
+            .zip(1..)
+            .map(|(r, n)| ChatSource { num: Some(n), ..chat_source_of(&r.meta) })
             .collect();
         let sample_summary = ChatSummary {
             id: sample_id.clone(),

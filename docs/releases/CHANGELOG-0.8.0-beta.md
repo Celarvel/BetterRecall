@@ -466,6 +466,12 @@ Decisions of the user D-51 to D-79. Each part had a review, and the faults it fo
 - (D-95) One version card. The version stood there twice, once as "Version" and once as "Installed version". Now the name and version are the title, with the update state, the last check and both buttons beside it. Publisher, licence, signer and trust list are at the bottom. "Installed version" only shows while the installed version differs from the running one.
 - (D-96) The no-network guarantee says "Not available" with the reason, for example "Not available: cloud AI is on", in place of "Off".
 
+## AI text with formatting (2026-12-26)
+
+- (D-98) Answers in AI Ask and the result of Describe show bold, lists, tables, headings and code, and their text can be selected. Before, the raw signs (`**`, `*`) were visible. Links, pictures and HTML an AI writes stay plain text: nothing is opened or loaded.
+- (D-99) A source number in an AI Ask answer, such as [S1], can be clicked and opens that capture. Before, only the source buttons below the answer did that.
+- (D-100) Well-known apps show under the name people know: "Microsoft Teams" instead of `ms-teams`, "Microsoft Word" instead of `winword`. This applies to the search window, Timeline, details, filters and AI Ask. Other programs keep their program name. Stored history, rules and exclusions do not change.
+
 ## Tests and texts
 
 - `50cc8af8` `fa95d31f` `cd321d03` `f4d87e76` `10fb80b9` `9915b2b7` `d2a8f43b` `97d92812` `f80c0c18`: Tests no longer depend on the load of the PC.

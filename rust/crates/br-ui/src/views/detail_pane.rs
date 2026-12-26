@@ -269,9 +269,9 @@ pub fn render_detail_pane(
     let app_text = if item.is_audio() {
         crate::mock::types::audio_source_text(&item.app, &state.fg_app)
     } else if item.has_site() {
-        format!("{}  ·  {}", item.app, item.site)
+        format!("{}  ·  {}", br_contracts::app_names::label(&item.app), item.site)
     } else {
-        item.app.clone()
+        br_contracts::app_names::label(&item.app).to_string()
     };
 
     let time_text = if item.is_audio()
@@ -358,17 +358,22 @@ pub fn render_detail_pane(
         })
         .when_some(describe_banner, |d, banner| {
             let close_cb = on_close_describe.clone();
+            let formatted = banner.severity == InfoBarSeverity::Informational;
+            let message = if formatted { String::new() } else { banner.message.clone() };
             d.child(
-                div().mt(px(6.0)).child(
-                    FluentInfoBar::new(
-                        "detail-describe-bar",
-                        banner.severity,
-                        banner.title,
-                        banner.message,
+                v_flex()
+                    .mt(px(6.0))
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(8.0))
+                    .child(
+                        FluentInfoBar::new("detail-describe-bar", banner.severity, banner.title, message)
+                            .closable(true)
+                            .on_close(move |ev, window, cx| close_cb(ev, window, cx)),
                     )
-                    .closable(true)
-                    .on_close(move |ev, window, cx| close_cb(ev, window, cx)),
-                ),
+                    .when(formatted, |d| {
+                        d.child(crate::views::ai_text::ai_text("detail-describe-text", &banner.message, t).px(px(4.0)))
+                    }),
             )
         });
 

@@ -38,7 +38,7 @@ use crate::fluent::typography::{FONT_TEXT, body, body_strong, caption};
 use crate::i18n::{tr, trf, trn};
 use crate::mock::{
     AgentApi, AgentError, AgentErrorKind, CaptureItem, DescribePreview, FacetsReply, KindFilter, PurgeScope,
-    ResultGroup, ResultGroupKind, SearchQuery, TimeRange, app_name, friendly_error_text, provider_display_name,
+    ResultGroup, ResultGroupKind, SearchQuery, TimeRange, friendly_error_text, provider_display_name,
     status_full_parts,
 };
 use crate::platform;
@@ -1362,14 +1362,14 @@ impl LauncherView {
         let mut opts = vec![(tr("All apps").to_string(), String::new())];
         let mut found = self.app_filter.is_empty();
         for f in &self.facets.apps {
-            let label = format!("{} ({})", app_name(&f.name), f.count);
+            let label = format!("{} ({})", br_contracts::app_names::label(&f.name), f.count);
             if f.name.eq_ignore_ascii_case(&self.app_filter) {
                 found = true;
             }
             opts.push((label, f.name.clone()));
         }
         if !found && !self.app_filter.is_empty() {
-            opts.push((app_name(&self.app_filter).to_string(), self.app_filter.clone()));
+            opts.push((br_contracts::app_names::label(&self.app_filter).to_string(), self.app_filter.clone()));
         }
         opts
     }
@@ -2674,7 +2674,7 @@ impl LauncherView {
         if !item.app.is_empty() {
             entries.push(MenuFlyoutEntry::DangerItem {
                 id: "menu-delete-app",
-                label: trf("Delete all from {0}", &[&app_name(&item.app)]).into(),
+                label: trf("Delete all from {0}", &[&br_contracts::app_names::label(&item.app)]).into(),
                 glyph: DELETE,
                 accelerator: None,
                 on_click: make_cb(next_idx),

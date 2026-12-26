@@ -14,7 +14,7 @@ use crate::fluent::tokens::FluentTheme;
 use crate::i18n::{tr, trf};
 use crate::mock::{
     AgentApi, AgentError, CaptureItem, DescribePreview, FreshPurge, PURGE_CONFIRM_ROUNDS, PurgeScope,
-    app_name, friendly_error_text, provider_display_name, purge_confirm_fresh,
+    friendly_error_text, provider_display_name, purge_confirm_fresh,
 };
 use crate::platform::{self, clipboard};
 use crate::views::detail_pane::{DescribeBanner, DetailCallbacks, DetailState};
@@ -50,7 +50,7 @@ impl DeleteAsk {
     }
 
     pub fn app(item: &CaptureItem) -> (PurgeScope, String) {
-        (PurgeScope::App(item.app.clone()), app_name(&item.app).to_string())
+        (PurgeScope::App(item.app.clone()), br_contracts::app_names::label(&item.app).to_string())
     }
 
     pub fn site(item: &CaptureItem) -> (PurgeScope, String) {

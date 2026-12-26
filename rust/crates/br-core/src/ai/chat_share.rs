@@ -391,7 +391,7 @@ impl ChatShareGate {
             "[{ref_id}] {} | {} | app: {}",
             local.format("%Y-%m-%d %H:%M %:z"),
             kind_name(h.kind),
-            h.app
+            br_contracts::app_names::label_with_program(&h.app)
         );
         if !h.site.is_empty() {
             sb.push_str(" | site: ");

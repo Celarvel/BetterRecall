@@ -184,10 +184,10 @@ pub fn viewer_rows(
     let mut rows = vec![("Time", format_date_time_upper_g(item.ts))];
     let app = match info.map(|i| i.exe.trim()).filter(|e| !e.is_empty()) {
         Some(exe) if !exe.eq_ignore_ascii_case(item.app.trim()) && !item.app.trim().is_empty() => {
-            format!("{} ({})", item.app.trim(), exe)
+            format!("{} ({})", br_contracts::app_names::label(&item.app), exe)
         }
         Some(exe) if item.app.trim().is_empty() => exe.to_string(),
-        _ => item.app.trim().to_string(),
+        _ => br_contracts::app_names::label(&item.app).to_string(),
     };
     if !app.is_empty() {
         rows.push(("App", app));

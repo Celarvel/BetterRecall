@@ -26,7 +26,7 @@ use br_contracts::ChatEvent;
 use br_core::CancelSource;
 
 use crate::mock::{
-    AgentApi, AgentErrorKind, AiUsage, ChatDetail, ChatSource, app_name, format_date_time_g,
+    AgentApi, AgentErrorKind, AiUsage, ChatDetail, ChatSource, format_date_time_g,
     format_int_commas, format_short_time, provider_display_name,
 };
 use crate::views::chat_model::{ChatModel, route, status_text};
@@ -312,6 +312,11 @@ impl ChatView {
         .detach();
     }
 
+    fn cited(&self, num: i32) -> Option<(ChatSourceCb, ChatSource)> {
+        let source = self.m.messages.iter().flat_map(|m| &m.sources).find(|s| s.num == Some(num))?;
+        Some((self.on_source.clone()?, source.clone()))
+    }
+
     fn on_event(&mut self, generation: u64, e: &ChatEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.m.handle_at(generation, e) {
             return;
@@ -395,7 +400,7 @@ pub fn source_header(app: &str, site: &str) -> String {
     if !site.is_empty() {
         site.to_string()
     } else {
-        app_name(app).to_string()
+        br_contracts::app_names::label(app).to_string()
     }
 }
 
@@ -580,6 +585,11 @@ impl Render for ChatView {
                 .into_any_element()
         } else {
             let last_idx = self.m.messages.len().saturating_sub(1);
+            let source_nums: Vec<i32> = if self.on_source.is_some() {
+                self.m.messages.iter().flat_map(|m| &m.sources).filter_map(|s| s.num).collect()
+            } else {
+                Vec::new()
+            };
             let status_line = status_text(&self.m.status);
             let bubbles: Vec<AnyElement> = self
                 .m
@@ -672,6 +682,7 @@ impl Render for ChatView {
                                 .py(px(4.0))
                                 .child(
                                     v_flex()
+                                        .min_w_0()
                                         .max_w(px(720.0))
                                         .px(px(12.0))
                                         .py(px(10.0))
@@ -683,7 +694,20 @@ impl Render for ChatView {
                                         .bg(t.card_bg_default)
                                         .border_1()
                                         .border_color(t.card_stroke_default)
-                                        .child(body(msg.text.clone()).text_color(t.text_primary))
+                                        .child(crate::views::ai_text::ai_text_with_sources(
+                                            ("chat-answer", idx),
+                                            &msg.text,
+                                            &source_nums,
+                                            {
+                                                let view = cx.entity().downgrade();
+                                                move |num, window, cx| {
+                                                    if let Ok(Some((open, source))) = view.read_with(cx, |this, _| this.cited(num)) {
+                                                        open(source, window, cx);
+                                                    }
+                                                }
+                                            },
+                                            &t,
+                                        ))
                                         .when(idx == last_idx && !status_line.is_empty(), |col| {
                                             col.child(
                                                 body(status_line.clone())

@@ -76,6 +76,8 @@ A lock, a panic or turning AI off stops all chats. Chats are stored encrypted. A
 | Feature | Code entry point | Notes |
 |---|---|---|
 | AI Ask chat page | `rust/crates/br-ui/src/views/chat.rs`, `ChatPageView::new` | The AI Ask page with approvals and links to the sources. |
+| AI text with formatting | `rust/crates/br-ui/src/views/ai_text.rs`, `ai_text` | Shows bold, lists, tables and code in AI Ask answers and Describe results. A source number such as [S1] opens that capture. All other links, pictures and HTML stay plain text; nothing is opened or loaded. |
+| App names people know | `rust/crates/br-contracts/src/app_names.rs`, `label` | Shows "Microsoft Teams" for `ms-teams` in the app and in what AI Ask reads. A fixed list; other programs keep their program name. |
 | AI Ask off state | `rust/crates/br-ui/src/views/chat_view.rs`, `ask_block_reason` | Says why AI Ask cannot be used now. |
 | Cloud provider switch warning | `rust/crates/br-ui/src/views/settings.rs`, `provider_ends_guarantee` | Asks before a change from a local to a cloud provider. |
 | Local AI setup card | `rust/crates/br-ui/src/views/settings.rs`, `SettingsShellView::render_local_ai_card` | Finds the local server, tests it and lists the models. |

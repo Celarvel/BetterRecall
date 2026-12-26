@@ -2,6 +2,7 @@
 // Copyright (c) Celarvel
 
 pub mod about;
+pub mod ai_text;
 pub mod bypass;
 pub mod program_access;
 pub mod audit;

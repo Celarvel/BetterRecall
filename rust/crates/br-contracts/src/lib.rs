@@ -4,6 +4,7 @@
 //! Wire types, pipe framing (line and binary), full settings schema and validation,
 //! install/data layout, and Whisper language table shared across BetterRecall crates.
 
+pub mod app_names;
 pub mod atomic_file;
 pub mod backup;
 pub mod bypass;
