@@ -4,7 +4,7 @@ Covers `v045` on top of 0.4.4-beta.hotfix3 (`35b92d8`).
 
 0.4.5-beta ships in two parts (user decision 2026-12-04): part 1 carries every fix and change below; the fine-tuned BetterRecall OCR (Vietnamese recogniser) and BetterRecall Embedding models follow in 0.4.5-beta.part2. Part 1 uses the same model files as 0.4.4.
 
-Status is "fixed" unless an entry says otherwise. Plan: [v0.4.5-plan.md](../v0.4.5-plan.md); OCR details: [v0.4.5-vi-ocr-plan.md](../v0.4.5-vi-ocr-plan.md).
+Status is "fixed" unless an entry says otherwise. Plan: [v0.4.5-plan.md](../versions/plan/v0.4.5-plan.md); OCR details: [v0.4.5-vi-ocr-plan.md](../versions/plan/v0.4.5-vi-ocr-plan.md).
 
 ## From 0.4.4-beta.hotfix3 (published on GitHub as notes only, no installer)
 
@@ -69,10 +69,10 @@ Exported logs from an i7-14700K + RTX 4060 + UHD 770 PC (0.4.4-beta.hotfix2): th
 
 ## Security
 
-Plan: [v0.4.5-pqc-plan.md](../v0.4.5-pqc-plan.md).
+Plan: [v0.4.5-pqc-plan.md](../versions/plan/v0.4.5-pqc-plan.md).
 
 - **TPM data key sealed in the TPM**. With TPM protection, the data key is now a sealed object under the Windows storage root key (SHA-256, AES-128-CFB parent), so the key file opens only on this PC's TPM. Before, the key was wrapped with an RSA-2048 TPM key (OAEP with SHA-1), which a quantum computer could open from the key file alone. Existing installs re-seal on their next unlock; the old RSA key is deleted only after the sealed file is written and reads back. If sealing fails (an old or busy TPM), the RSA wrap stays as before. Passphrase (Argon2id + AES-256-GCM) and DPAPI modes, store.db (SQLCipher, 256-bit key) and replay encryption (AES-256-GCM) are unchanged: symmetric 256-bit keys already hold against quantum attacks.
-- **Hybrid release signatures (ECDSA P-256 + ML-DSA-65)**. Installer, integrity and update signatures from 0.4.5 on carry an ML-DSA-65 (FIPS 204) signature next to the ECDSA one, and the app needs both. The trust chain for this is published as `trust-pq-N` next to the classical `trust-N`; 0.4.4 and older keep reading the classical files and `update.sig.json`, so they can still update to 0.4.5. Signing tools: `br-sign pq-keygen`, `trust init --pq`, `update --classic-trust`; `release_keys.py ceremony --pq` adds the ML-DSA halves to the existing keys. Details: [key-trust.md](../key-trust.md).
+- **Hybrid release signatures (ECDSA P-256 + ML-DSA-65)**. Installer, integrity and update signatures from 0.4.5 on carry an ML-DSA-65 (FIPS 204) signature next to the ECDSA one, and the app needs both. The trust chain for this is published as `trust-pq-N` next to the classical `trust-N`; 0.4.4 and older keep reading the classical files and `update.sig.json`, so they can still update to 0.4.5. Signing tools: `br-sign pq-keygen`, `trust init --pq`, `update --classic-trust`; `release_keys.py ceremony --pq` adds the ML-DSA halves to the existing keys. Details: [key-trust.md](../system/key-trust.md).
 
 ## Checked
 
