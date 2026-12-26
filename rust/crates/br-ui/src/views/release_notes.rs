@@ -36,12 +36,23 @@ pub fn load_notes(ui_exe_dir: Option<&Path>) -> Option<String> {
     None
 }
 
+const BANNER_070: Banner = Banner {
+    dark: include_bytes!("../../assets/whats-new/0.7.0-dark.png"),
+    light: include_bytes!("../../assets/whats-new/0.7.0-light.png"),
+};
+
 pub const RELEASES_BEFORE: usize = 10;
 
-type BuiltIn = (&'static str, Option<(i32, u32, u32)>, &'static str, Option<&'static [u8]>);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Banner {
+    pub dark: &'static [u8],
+    pub light: &'static [u8],
+}
+
+type BuiltIn = (&'static str, Option<(i32, u32, u32)>, &'static str, Option<Banner>);
 
 const BUILT_IN: &[BuiltIn] = &[
-    ("0.7.0-beta", None, include_str!("../../../../../docs/releases/v0.7.0-beta-release-notes.md"), None),
+    ("0.7.0-beta", None, include_str!("../../../../../docs/releases/v0.7.0-beta-release-notes.md"), Some(BANNER_070)),
     ("0.6.1-beta", Some((2026, 12, 20)), include_str!("../../../../../docs/releases/v0.6.1-beta-release-notes.md"), None),
     ("0.6.0-beta", Some((2026, 12, 20)), include_str!("../../../../../docs/releases/v0.6.0-beta-release-notes.md"), None),
     ("0.5.3-beta", Some((2026, 12, 15)), include_str!("../../../../../docs/releases/v0.5.3-beta-release-notes.md"), None),
@@ -54,6 +65,7 @@ const BUILT_IN: &[BuiltIn] = &[
     ("0.4.5-beta.part2", Some((2026, 12, 4)), include_str!("../../../../../docs/releases/v0.4.5-beta.part2-release-notes.md"), None),
 ];
 
+const HIGHLIGHTS: &str = "Highlights";
 const FULL_TEXT: &str = "<details>";
 const NOT_NEWS_FIRST_WORDS: &[&str] = &["reporting", "virustotal", "downloads", "not", "needs"];
 
@@ -94,7 +106,7 @@ pub struct NewsGroup {
 pub struct Release {
     pub version: String,
     pub date: Option<NaiveDate>,
-    pub banner: Option<&'static [u8]>,
+    pub banner: Option<Banner>,
     pub summary: NewsText,
     pub groups: Vec<NewsGroup>,
 }
@@ -126,11 +138,14 @@ fn release(version: &str, date: Option<NaiveDate>, md: &str) -> Release {
         if let Some(name) = line.strip_prefix("## ") {
             let name = inline_text(name.trim());
             news = !name.split(' ').next().is_some_and(|w| NOT_NEWS_FIRST_WORDS.contains(&w.to_lowercase().as_str()));
+            if name == HIGHLIGHTS {
+                continue;
+            }
             if news {
                 out.groups.push(NewsGroup { name, items: Vec::new() });
                 texts.push(Vec::new());
             }
-        } else if line.is_empty() || line.starts_with(['#', '|', ' ']) || !news {
+        } else if line.is_empty() || line.starts_with(['#', '|', ' ', '<']) || !news {
             continue;
         } else if let Some((group, text)) = out.groups.last_mut().zip(texts.last_mut()) {
             match line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {

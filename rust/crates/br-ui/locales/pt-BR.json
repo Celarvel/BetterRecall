@@ -723,7 +723,6 @@
  "Folders rules can write to": "Pastas em que as regras podem gravar",
  "Follow Windows": "Seguir o Windows",
  "Follows \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" in Settings.": "Segue \"Manter scripts, MCP e Recall Gate funcionando quando o BetterRecall bloqueia automaticamente\" em Configurações.",
- "For complete changelog": "Ver o registro de alterações completo",
  "For each": "Para cada",
  "For example http://homeassistant.local:8123. Internet addresses need https.": "Por exemplo, http://homeassistant.local:8123. Endereços da Internet precisam de https.",
  "For the whole canvas in Composited layout, or for each monitor in Per monitor layout. Higher uses more memory.": "Para toda a tela no layout Composto, ou por monitor no layout Por monitor. Maior usa mais memória.",

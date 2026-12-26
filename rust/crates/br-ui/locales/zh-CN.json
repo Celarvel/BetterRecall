@@ -723,7 +723,6 @@
  "Folders rules can write to": "规则可写入的文件夹",
  "Follow Windows": "跟随 Windows",
  "Follows \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" in Settings.": "跟随设置中的“BetterRecall 自动锁定时继续运行脚本、MCP 和 Recall Gate”。",
- "For complete changelog": "查看完整更新日志",
  "For each": "遍历",
  "For example http://homeassistant.local:8123. Internet addresses need https.": "例如 http://homeassistant.local:8123。互联网地址需要使用 https。",
  "For the whole canvas in Composited layout, or for each monitor in Per monitor layout. Higher uses more memory.": "合成布局对应整个画布，逐显示器布局对应每台显示器。数值越高占用内存越多。",
