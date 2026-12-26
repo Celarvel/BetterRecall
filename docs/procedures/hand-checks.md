@@ -4,6 +4,7 @@ Before a release, a person tests the installed program by hand. This page descri
 
 The rule exists since 0.6.1: several faults of 0.6.0-beta reached users because the release had been checked only by automated tests and in Windows Sandbox.
 
+
 ## 1. Make the list
 
 Write `HandTestChecklist/<version>/checklist-<round>.json`. It lists every new feature and every fix since the last release, in sections of items.
@@ -23,19 +24,18 @@ Priorities: High is private text, the lock, a security question or data at risk.
 
 If an item needs a script, a changed system setting or special hardware, say so in the steps.
 
+
 ## 2. Make the build
 
 Test the program the way users get it: installed with Setup, over the version that is installed now. Not from the build folder and not a development build, because a development build behaves differently.
 
-From 0.7.1 on there is a build type for this: `python Scripts/build_installer.py --handcheck` (on the branches `v071` and `v080`, not on `main` yet). It writes to `artifacts/handcheck`.
+From 0.7.0 on there is a build type for this: `python Scripts/build_installer.py --handcheck` (on the branches `v070`, `v071` and `v080`, not on `main` yet). It writes to `artifacts/handcheck`.
 
 - It behaves like the release: same features, defaults, version number and integrity checks.
 - Its signer is shown as "Claude - Evaluation Build Only" in About, in Setup, in `betterrecall --version` and in the list of installed apps of Windows.
 - It is signed with an evaluation key of its own. `Scripts/handcheck_keys.py create` makes the key once per PC. Releases don't know this key, so they refuse everything signed with it.
 - It never updates itself. The release is installed over it afterwards; data and settings stay.
 - It is never published.
-
-For 0.7.0 the release build itself is used.
 
 ## 3. Run a round
 
@@ -59,12 +59,14 @@ Also look at every changed window: light and dark theme, one Catppuccin flavor w
 
 What you notice outside the items goes into the additional note at the end of the page.
 
+
 ## 4. Between the rounds
 
 - No new features. Existing ones may be changed.
 - The next list repeats every item that was not "works as intended".
 - **Repeat rule:** everything that changed since the build of the last round is tested again, even if its item worked before. That includes each fix, each changed behaviour and every other code change.
 - The release needs a last round after which nothing was changed.
+
 
 ## 5. Finish
 
