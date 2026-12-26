@@ -18,6 +18,13 @@ use br_core::{
     PipeConnectResult, PipeKind, PipeManager, PipeServer, ProcessInfo, SettingsStore,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use windows::Win32::Foundation::{HLOCAL, LocalFree};
+use windows::Win32::Security::Authorization::{
+    ConvertSecurityDescriptorToStringSecurityDescriptorW,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows::Win32::Security::{OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+use windows::core::{PCWSTR, PWSTR};
 
 use common::a3::{FakeAgent, FakeEmbedder, FakeThumbs, test_pipe_name};
 use common::{TempHome, TempStore};
@@ -221,7 +228,7 @@ fn allow_clients_narrows_the_public_pipe() {
 
 #[test]
 fn security_descriptor_has_deny_network_user_only_and_medium_label() {
-    let _why = br_testwhy::why!("documented: named pipe SDDL enforces current-user-only protected DACL, denies NETWORK (NU), and sets medium integrity label (ME) (agents.md 2.2)");
+    let _why = br_testwhy::why!("documented: named pipe SDDL enforces current-user-only protected DACL, denies NETWORK (NU), and sets medium integrity label (ME) (agents.md 2.2); SDDL prints well-known accounts as aliases (built-in Administrator = LA, as on GitHub runners), so the user is matched in SDDL form");
     let probe = PipeServer::new(
         &test_pipe_name("sddl"),
         PipeKind::Public,
@@ -233,7 +240,8 @@ fn security_descriptor_has_deny_network_user_only_and_medium_label() {
     // SAFETY: inst holds an open named pipe handle owned for the duration of read_sddl.
     let sddl = unsafe { PipeServer::read_sddl(inst.raw_handle()) }.expect("read_sddl");
     let sid = PipeNames::user_sid().unwrap();
-    assert!(sddl.contains(&format!("O:{sid}")), "sddl={sddl}");
+    let user = sddl_trustee(&sid);
+    assert!(sddl.contains(&format!("O:{user}")), "sddl={sddl}");
     assert!(sddl.contains("(D;;FA;;;NU)"), "sddl={sddl}");
     assert!(sddl.contains("D:P"), "sddl={sddl}");
     assert!(sddl.contains("(ML;;NWNR;;;ME)"), "sddl={sddl}");
@@ -830,4 +838,45 @@ fn image_moved_away_after_start_is_not_still_at_path() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(Some(true), first, "the program runs from its own path");
     assert_eq!(Some(false), moved, "renamed away and replaced");
+}
+
+fn sddl_trustee(sid: &str) -> String {
+    let wide: Vec<u16> = format!("O:{sid}").encode_utf16().chain(Some(0)).collect();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: `wide` is a NUL-terminated UTF-16 string and `sd` is a valid stack out-pointer.
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            PCWSTR(wide.as_ptr()),
+            SDDL_REVISION_1,
+            &mut sd,
+            None,
+        )
+    }
+    .expect("parse owner SDDL");
+    let mut out = PWSTR::null();
+    // SAFETY: `sd` was allocated by the call above and `out` is a valid stack out-pointer.
+    let conv = unsafe {
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd,
+            SDDL_REVISION_1,
+            OWNER_SECURITY_INFORMATION,
+            &mut out,
+            None,
+        )
+    };
+    let text = if conv.is_ok() {
+        // SAFETY: the conversion succeeded and set `out` to a NUL-terminated UTF-16 string.
+        unsafe { out.to_string().unwrap_or_default() }
+    } else {
+        String::new()
+    };
+    // SAFETY: `out` and `sd` were allocated by the Win32 calls above with LocalAlloc and are freed once here.
+    unsafe {
+        if !out.is_null() {
+            let _ = LocalFree(Some(HLOCAL(out.0.cast())));
+        }
+        let _ = LocalFree(Some(HLOCAL(sd.0)));
+    }
+    conv.expect("print owner SDDL");
+    text.strip_prefix("O:").expect("owner SDDL").to_string()
 }

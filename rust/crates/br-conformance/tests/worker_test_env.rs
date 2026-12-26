@@ -5,7 +5,7 @@
 
 use std::fs;
 
-use br_conformance::worker::{is_test_dir_name, scoped};
+use br_conformance::worker::{is_test_dir_name, scoped, skip_or_fail};
 
 #[test]
 fn only_new_dir_folders_are_swept() {
@@ -20,6 +20,13 @@ fn only_new_dir_folders_are_swept() {
     ] {
         assert_eq!(swept, is_test_dir_name(name), "{name}");
     }
+}
+
+#[test]
+fn missing_layout_fails_when_a_layout_is_required() {
+    let _why = br_testwhy::why!("s20 D39: on CI every agent and worker conformance test passed without a layout; BR_REQUIRE_LAYOUT=1 turns the skip into a failure");
+    let refused = std::panic::catch_unwind(|| skip_or_fail(true, "no built layout"));
+    assert!(refused.is_err());
 }
 
 #[test]

@@ -25,18 +25,15 @@ const STAGED_MARKER: &str = ".conformance-staged";
 impl Install {
     pub fn get(driver_exe: &str) -> Option<&'static Install> {
         static INSTALL: OnceLock<Option<Install>> = OnceLock::new();
-        INSTALL
-            .get_or_init(|| {
-                let Some(layout) = layout_dir() else {
-                    eprintln!(
-                        "br-conformance: skipped, no install layout (set BR_LAYOUT_DIR to a built layout, \
-                         or build <repo>\\artifacts\\dev)"
-                    );
-                    return None;
-                };
-                Some(stage(&layout, Path::new(driver_exe)))
-            })
-            .as_ref()
+        let install = INSTALL
+            .get_or_init(|| layout_dir().map(|layout| stage(&layout, Path::new(driver_exe))))
+            .as_ref();
+        if install.is_none() {
+            crate::worker::skip_without_layout(
+                "no built layout (set BR_LAYOUT_DIR to one, or build <repo>\\artifacts\\dev)",
+            );
+        }
+        install
     }
 
     pub fn agent_exe(&self) -> PathBuf {
