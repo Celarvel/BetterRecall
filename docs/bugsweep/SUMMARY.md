@@ -2,6 +2,8 @@
 
 A bug sweep is a planned search for faults through the whole code or a part of it. Each report lists every finding with its cause, fix and commit. How a sweep is done: [bug-sweep.md](../procedures/bug-sweep.md).
 
+**Numbers.** Two sweeps have the number 19: 19a on 2026-12-19 (0.6.0) and 19b on 2026-12-21 (the changes of 0.7.0). Both are on one page. So sweep 22, which looked only at the optimizations and merged duplicates of 0.8.0, was the 23rd sweep. The next one is number 23.
+
 | Sweep | What it was |
 |---|---|
 | [1](sweep-01.md) | Bug sweep 1 ran on 2026-11-12 and 2026-11-13 against the pre-0.2.1-dev C# codebase, searching across the agent, core, worker, UI, and tests for privacy, data-loss, isolation, reliability, and hardening faults; no standalone sweep report exists, so this page is reconstructed from the commits. |
