@@ -2,7 +2,7 @@
 
 A bug sweep is a planned search for faults through the whole code or a part of it. Each report lists every finding with its cause, fix and commit. How a sweep is done: [bug-sweep.md](../procedures/bug-sweep.md).
 
-**Numbers.** Two sweeps have the number 19: 19a on 2026-12-19 (0.6.0) and 19b on 2026-12-21 (the changes of 0.7.0). Both are on one page. So sweep 22, which looked only at the optimizations and merged duplicates of 0.8.0, was the 23rd sweep. The next one is number 23.
+**Numbers.** Two sweeps have the number 19: 19a on 2026-12-19 (0.6.0) and 19b on 2026-12-21 (the changes of 0.7.0). Both are on one page. So sweep 22, which looked only at the optimizations and merged duplicates of 0.8.0, was the 23rd sweep. It keeps its number, because commits and plans use it. The next sweep is number 24, so that number and count match again; there is no page 23.
 
 | Sweep | What it was |
 |---|---|
