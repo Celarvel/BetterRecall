@@ -1363,6 +1363,7 @@
  "PowerShell command": "PowerShell 命令",
  "Powerful": "高权限",
  "Powerful step: saving asks for Windows Hello or your password.": "高权限步骤：保存时会要求验证 Windows Hello 或输入密码。",
+ "Powerful step: turning this rule on asks for Windows Hello or your password.": "高权限步骤：开启此规则时会要求验证 Windows Hello 或输入密码。",
  "Precision": "精度",
  "Preparing preview…": "正在准备预览…",
  "Press the new key combination.": "请按下新的组合键。",

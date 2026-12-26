@@ -1363,6 +1363,7 @@
  "PowerShell command": "Comando de PowerShell",
  "Powerful": "Potente",
  "Powerful step: saving asks for Windows Hello or your password.": "Paso potente: al guardar se solicita Windows Hello o tu contraseña.",
+ "Powerful step: turning this rule on asks for Windows Hello or your password.": "Paso potente: al activar esta regla se solicita Windows Hello o tu contraseña.",
  "Precision": "Precisión",
  "Preparing preview…": "Preparando vista previa…",
  "Press the new key combination.": "Pulsa la nueva combinación de teclas.",

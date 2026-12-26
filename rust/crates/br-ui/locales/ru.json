@@ -1363,6 +1363,7 @@
  "PowerShell command": "Команда PowerShell",
  "Powerful": "Расширенные права",
  "Powerful step: saving asks for Windows Hello or your password.": "Шаг с расширенными правами: при сохранении потребуется Windows Hello или пароль.",
+ "Powerful step: turning this rule on asks for Windows Hello or your password.": "Шаг с расширенными правами: при включении этого правила потребуется Windows Hello или пароль.",
  "Precision": "Точность",
  "Preparing preview…": "Подготовка предпросмотра…",
  "Press the new key combination.": "Нажмите новое сочетание клавиш.",

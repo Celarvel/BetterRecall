@@ -7,7 +7,7 @@ The visual editor shows each rule as a flow: a trigger node on the left, then th
 - Rules list (left): every rule with its on/off switch. Badges show rules that run while locked and rules with powerful steps. Add rule creates a new rule with a schedule trigger.
 - Canvas (middle): the selected rule's flow.
 - Properties (right): every setting of the selected node.
-- Save checks the whole file and applies it. Powerful rules and rules that run while locked ask for Windows Hello or your password. Discard goes back to the saved rules. When the rules were changed somewhere else in the meantime (Recall Gate page, MCP), an editor without unsaved changes shows the newer rules when you return to it; with unsaved changes, Save asks whether to reload them or save yours anyway.
+- Save checks the whole file and applies it. Powerful rules and rules that run while locked ask for Windows Hello or your password when they are on or you turn them on. Discard goes back to the saved rules. When the rules were changed somewhere else in the meantime (Recall Gate page, MCP), an editor without unsaved changes shows the newer rules when you return to it; with unsaved changes, Save asks whether to reload them or save yours anyway.
 - The editor closes when BetterRecall locks. Unsaved changes stay in memory, are never written to disk, and come back after you unlock.
 
 ## Canvas
