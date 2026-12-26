@@ -22,6 +22,6 @@ One page per version: new features, changes, fixes with their commits, and known
 | [0.3.0](0.3.0.md) | BetterRecall 0.3.0 (`0.3.0-dev`, 2026-11-21 to 2026-11-24, not released) ported the entire backend, CLI, and MCP server from C#/.NET to Rust and added the offline per-user installer, verified Hugging Face model downloads, signed auto-updates, and startup integrity checks. |
 | [0.2.0](0.2.0.md) | BetterRecall 0.2.0 covers the first public source release (`0.2.0-dev`, 2026-11-11) through the follow-up development milestones `0.2.1-dev` to `0.2.4-dev` (2026-11-19), none of which shipped as a tagged binary installer. |
 
-0.1.0 has no page: it was built before the git history starts. Its code came into the repository as the first 0.2.0 commits, see [0.2.0](0.2.0.md). Versions that never shipped alone (0.4.6 to 0.4.8, 0.6.2) are on the page of the version that contained them.
+0.1.0 has no page: it was one launcher file on the maintainer's own PC, from before the git history starts. It was never published and no copy is left. The code first came into the repository as 0.2.0, see [0.2.0](0.2.0.md). Versions that never shipped alone (0.4.6 to 0.4.8, 0.6.2) are on the page of the version that contained them.
 
 The text shown to users is in the [release notes and changelogs](../../releases/).
