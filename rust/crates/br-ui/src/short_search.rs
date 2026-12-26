@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! From which text on the searches in Settings and in the guide start, how many hits they show first, and the gray hint behind a text
+//! From which text on the searches in Settings, in the guide and in the docs of the rule editor start, how many hits they show first, and the gray hint behind a text
 //! that is too short. The hint is English only, because the limit is.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,6 +18,7 @@ use crate::fluent::controls::FluentHyperlinkButton;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::body;
 use crate::i18n::{tr, trf, trn};
+use crate::views::gate_editor::docs::Doc;
 use crate::views::settings_schema::{self, SearchHit};
 use crate::wiki::{self, Found};
 
@@ -77,6 +78,14 @@ impl Typed {
         }
     }
 
+    pub fn docs(&self, doc: Doc) -> Option<Vec<usize>> {
+        match self.reach {
+            Reach::Nothing => None,
+            Reach::WholeWords => Some(doc.sections_with(&self.text, true)).filter(|found| !found.is_empty()),
+            Reach::Everything => Some(doc.sections_with(&self.text, false)),
+        }
+    }
+
     pub fn is_complete(&self) -> bool {
         let text = self.text.to_lowercase();
         if text.chars().any(is_cjk) {
@@ -104,7 +113,7 @@ fn in_guide(word: &str) -> bool {
     })
 }
 
-fn is_ideograph(c: char) -> bool {
+pub fn is_ideograph(c: char) -> bool {
     matches!(c, '\u{3400}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{3FFFF}')
 }
 

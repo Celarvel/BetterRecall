@@ -57,7 +57,7 @@ python Scripts/run_tests.py -p br-core # tests of one crate
 | `Scripts/ui_preview.py` | Builds only the window program and takes pictures of it with made-up data |
 | `Scripts/i18n_catalog.py` | Finds, checks and merges translations |
 | `Scripts/wiki.py` | Checks the user guide and its index (0.8.0) |
-| `Scripts/meaning.py` | Vectors for the search by meaning in Settings and guide (0.8.0) |
+| `Scripts/meaning.py` | Vectors for the search by meaning in Settings, guide and the docs of the rule editor (0.8.0) |
 | `Scripts/make_icons.py` | App and tray icons |
 | `Scripts/demo_pages.py` | Made-up windows for the pictures in the README |
 | `Scripts/readme_images.py` | Takes the pictures in the README |

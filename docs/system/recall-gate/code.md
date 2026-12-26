@@ -152,7 +152,7 @@ Expressions are used in `when`, `if`, `where`, `for_each` and as `set` / `let` v
 | Read | `payload.app`, `state.count`, `steps.check.result`, `run.id`, `run.rule`, `run.start`, `now`, `item`, `items[0]` |
 | Compare | `==`, `!=`, `<`, `<=`, `>`, `>=` |
 | Text tests | `a contains b`, `a starts_with b`, `a ends_with b`, `a glob "*.pdf"` |
-| Logic | `and`, `or`, `not` (also `&&`, `||`, `!`) |
+| Logic | `and`, `or`, `not` (also `&&`, `\|\|`, `!`) |
 | Maths | `+`, `-`, `*`, `/` (`+` joins text) |
 | Functions | `len(x)`, `contains(a, b)`, `starts_with(a, b)`, `ends_with(a, b)`, `glob(a, pattern)` |
 

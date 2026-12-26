@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Search by meaning in the settings and the user guide. The vectors of their texts are built in (Scripts/meaning.py makes the file), only the typed words are embedded on this PC.
+//! Search by meaning in the settings, the user guide and the docs of the Recall Gate Editor. The vectors of their texts are built in (Scripts/meaning.py makes the file), only the typed words are embedded on this PC.
 
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -11,6 +11,8 @@ use gpui::{InteractiveElement as _, StatefulInteractiveElement as _};
 
 use crate::i18n::tr;
 use crate::mock::AgentApi;
+use crate::short_search::is_ideograph;
+use crate::views::gate_editor::docs::Doc;
 use crate::views::settings_schema::{self, SettingsRoute};
 
 pub const MAX_NEAR: usize = 5;
@@ -33,7 +35,30 @@ const OFF_TOPIC: &str = include_str!("meaning_off_topic.txt");
 pub enum Target {
     Setting(SettingsRoute),
     Guide { page: &'static str, section: usize },
+    Docs { doc: Doc, place: usize },
     OffTopic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    App,
+    Docs,
+}
+
+impl Scope {
+    fn asks(self, text: &str) -> bool {
+        text.chars().count() >= MIN_CHARS || (self == Scope::Docs && text.chars().any(is_ideograph))
+    }
+}
+
+impl Target {
+    fn is_in(self, scope: Scope) -> bool {
+        match self {
+            Target::Setting(_) | Target::Guide { .. } => scope == Scope::App,
+            Target::Docs { .. } => scope == Scope::Docs,
+            Target::OffTopic => true,
+        }
+    }
 }
 
 fn joined(parts: &[&str]) -> String {
@@ -77,6 +102,11 @@ fn rows() -> Vec<Row> {
         }));
     }
     out.extend(OFF_TOPIC.lines().map(|t| row(Target::OffTopic, t.to_string())));
+    for doc in Doc::ALL {
+        for (place, p) in doc.parts().places.iter().enumerate() {
+            out.extend(p.meant.iter().map(|text| row(Target::Docs { doc, place }, text.clone())));
+        }
+    }
     out
 }
 
@@ -121,7 +151,7 @@ fn index() -> Option<&'static Index> {
         .as_ref()
 }
 
-fn near(typed: &[i8]) -> Vec<Target> {
+fn near(typed: &[i8], scope: Scope) -> Vec<Target> {
     let Some(index) = index() else {
         return Vec::new();
     };
@@ -136,6 +166,7 @@ fn near(typed: &[i8]) -> Vec<Target> {
         .vectors
         .chunks_exact(index.dim)
         .zip(&index.targets)
+        .filter(|(_, (target, _))| target.is_in(scope))
         .map(|(row, (target, margin))| {
             let row = &row[..dim];
             let score = row.iter().zip(typed).map(|(a, b)| f32::from(*a) * f32::from(*b)).sum::<f32>() / (own * length(row)).max(1.0);
@@ -159,6 +190,7 @@ fn near(typed: &[i8]) -> Vec<Target> {
 
 pub struct MeaningBox {
     agent: Arc<dyn AgentApi>,
+    scope: Scope,
     ready: bool,
     asking: bool,
     checking: bool,
@@ -172,8 +204,17 @@ pub struct MeaningBox {
 
 impl MeaningBox {
     pub fn new(agent: Arc<dyn AgentApi>) -> Self {
+        Self::of(agent, Scope::App)
+    }
+
+    pub fn for_docs(agent: Arc<dyn AgentApi>) -> Self {
+        Self::of(agent, Scope::Docs)
+    }
+
+    fn of(agent: Arc<dyn AgentApi>, scope: Scope) -> Self {
         Self {
             agent,
+            scope,
             ready: false,
             asking: false,
             checking: false,
@@ -216,7 +257,7 @@ impl MeaningBox {
                     this.ready = ready;
                     cx.notify();
                 }
-                let unanswered = this.text.chars().count() >= MIN_CHARS && this.found.is_empty() && !this.had_answer;
+                let unanswered = this.scope.asks(&this.text) && this.found.is_empty() && !this.had_answer;
                 if unanswered && !this.asking {
                     if ready {
                         this.answered = false;
@@ -240,7 +281,7 @@ impl MeaningBox {
             cx.background_executor().timer(LOOK_AGAIN).await;
             let _ = weak.update(cx, |this, cx| {
                 this.looking = false;
-                if !this.ready && this.text.chars().count() >= MIN_CHARS {
+                if !this.ready && this.scope.asks(&this.text) {
                     this.check(cx);
                 }
             });
@@ -257,7 +298,7 @@ impl MeaningBox {
         self.changed = Instant::now();
         self.found.clear();
         self.had_answer = false;
-        let ask = self.text.chars().count() >= MIN_CHARS;
+        let ask = self.scope.asks(&self.text);
         self.answered = !ask || !self.ready;
         if !ask {
             return;
@@ -290,20 +331,20 @@ impl MeaningBox {
                 _ => break,
             }
         }
-        let Ok((agent, text)) = weak.update(cx, |this, _| (this.agent.clone(), this.text.clone())) else {
+        let Ok((agent, scope, text)) = weak.update(cx, |this, _| (this.agent.clone(), this.scope, this.text.clone())) else {
             return false;
         };
         let sent = text.clone();
         let answer = cx
             .background_spawn(async move {
-                if sent.chars().count() < MIN_CHARS || index().is_none() {
+                if !scope.asks(&sent) || index().is_none() {
                     return None;
                 }
-                agent.embed_words(&sent).ok().map(|r| (r.ready && !r.vector.is_empty(), near(&r.vector)))
+                agent.embed_words(&sent).ok().map(|r| (r.ready && !r.vector.is_empty(), near(&r.vector, scope)))
             })
             .await;
         weak.update(cx, |this, cx| {
-            if text.chars().count() >= MIN_CHARS {
+            if this.scope.asks(&text) {
                 this.ready = answer.as_ref().is_some_and(|(ready, _)| *ready);
             }
             let current = this.text == text;
@@ -312,7 +353,7 @@ impl MeaningBox {
                 this.answered = true;
                 this.asking = false;
                 this.had_answer = this.ready;
-                if !this.ready && text.chars().count() >= MIN_CHARS {
+                if !this.ready && this.scope.asks(&text) {
                     this.look_again(cx);
                 }
             }
@@ -380,6 +421,30 @@ mod tests {
     fn the_vectors_fit_the_texts_u8() {
         let _why = br_testwhy::why!("U8 review 3: an edited name, description or example question switched the search by meaning off and only the log said so. Rebuild: python Scripts/meaning.py build --model <folder of the search model>");
         assert!(index().is_some(), "meaning.vec does not fit the texts; run: python Scripts/meaning.py build --model <folder of the search model>");
+    }
+
+    #[test]
+    fn the_docs_of_the_rule_editor_stay_out_of_the_other_searches() {
+        let _why = br_testwhy::why!("measured 2026-12-26 with 362 texts: Settings and guide give the same results as before the docs of the rule editor joined the index, and the docs give only their own places");
+        let index = index().unwrap();
+        let mut found = [0, 0];
+        for typed in index.vectors.chunks_exact(index.dim).step_by(19) {
+            for (at, scope) in [Scope::App, Scope::Docs].into_iter().enumerate() {
+                let near = near(typed, scope);
+                assert!(near.iter().all(|t| matches!(t, Target::Docs { .. }) == (scope == Scope::Docs)));
+                found[at] += near.len();
+            }
+        }
+        assert!(found.iter().all(|n| *n > 0));
+    }
+
+    #[test]
+    fn one_ideograph_is_enough_in_the_docs_only() {
+        let _why = br_testwhy::why!("98db797f review 4: one Chinese character passed the word search but was never sent to the search by meaning, and the docs said that nothing matches; one ideograph is enough there, Settings and guide keep 2 characters");
+        assert!(Scope::Docs.asks("\u{9501}"));
+        assert!(!Scope::Docs.asks("a"));
+        assert!(!Scope::App.asks("\u{9501}"));
+        assert!(Scope::App.asks("ab"));
     }
 
     #[test]

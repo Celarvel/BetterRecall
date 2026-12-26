@@ -4,6 +4,7 @@
 //! Recall Gate Editor window: rule list, visual flow and code views of the rules file, docs side panel; saves through GateView's guarded save path.
 
 pub mod canvas;
+pub mod docs;
 pub mod graph;
 pub(crate) mod menu;
 pub mod props;
@@ -21,29 +22,29 @@ use gpui::{
 use gpui_component::input::{Editor, EditorState, InputEvent, InputState, Position};
 use gpui_component_base::input::{Diagnostic, DiagnosticSeverity};
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
-use gpui_component::text::{TableData, TextView, TextViewStyle};
+use gpui_component::text::{RangeHighlight, TableData, TextView, TextViewState, TextViewStyle};
 use gpui_component::{Root, TitleBar, h_flex, v_flex};
 use toml_edit::DocumentMut;
 
 use crate::fluent::controls::{
-    DropdownNav, FluentButton, FluentDropdownButton, FluentToggleSwitch, begin_modal_frame, forget_window,
+    DropdownNav, FluentButton, FluentDropdownButton, FluentSettingsCard, FluentToggleSwitch, begin_modal_frame, forget_window,
     note_return_focus, render_content_dialog, render_content_dialog3, render_fluent_text_box, restore_dialog_focus_in,
 };
-use crate::fluent::icons::{LOCK, WARNING, glyph_icon};
+use crate::fluent::icons::{CHECKLIST, LOCK, RULER, WARNING, glyph_icon};
 use crate::fluent::title_bar::FluentTitleBar;
 use crate::fluent::tokens::{FillStyle, FluentTheme};
 use crate::fluent::typography::{body, body_strong, caption};
 use crate::i18n::{tr, trf};
+use crate::meaning::{MAX_NEAR, MeaningBox, Target, search_icon};
 use crate::mock::{AgentApi, AgentErrorKind, EffectiveUnlockMode, effective_unlock_mode, friendly_error_text};
+use crate::short_search::{self, ShortHint};
 use crate::views::gate_page::{ExternalSave, GateView};
 use crate::views::notices::hide_notice;
 use crate::views::unlock::UnlockPanelView;
 use crate::{motion, platform, theme};
 
+use docs::Doc;
 use graph::{RuleGraph, StepNode};
-
-pub const CODE_DOCS: &str = include_str!("../../../../../../docs/system/recall-gate/code.md");
-pub const VISUAL_DOCS: &str = include_str!("../../../../../../docs/system/recall-gate/visual.md");
 
 const RULE_LIST_W: f32 = 240.0;
 const DOCS_W: f32 = 420.0;
@@ -53,6 +54,7 @@ const PROPS_MIN: f32 = 240.0;
 const DOCS_MIN: f32 = 300.0;
 const CENTER_MIN: f32 = 320.0;
 const SPLIT_W: f32 = 5.0;
+const REVEAL_ROOM: f32 = 48.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Pane {
@@ -419,6 +421,12 @@ pub struct GateEditor {
     docs_open: bool,
     pub(crate) panes: Panes,
     docs_query: Entity<InputState>,
+    docs_searched: SharedString,
+    docs_hint: Entity<ShortHint>,
+    docs_meaning: Entity<MeaningBox>,
+    docs_scroll: gpui::ScrollHandle,
+    docs_focus: FocusHandle,
+    docs_opened: Option<OpenedDoc>,
     loaded: bool,
     load_error: Option<String>,
     pub(crate) text: String,
@@ -538,29 +546,19 @@ fn insert_items(menu: InsertMenu) -> Vec<(&'static str, &'static str)> {
     }
 }
 
-fn docs_sections(text: &str, query: &str) -> String {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return text.to_string();
+fn doc_name(doc: Doc) -> &'static str {
+    match doc {
+        Doc::Visual => tr("Visual editor docs"),
+        Doc::Code => tr("Rules file docs"),
     }
-    let mut out = String::new();
-    let mut current = String::new();
-    let flush = |current: &mut String, out: &mut String| {
-        if current.to_lowercase().contains(&q) {
-            out.push_str(current);
-            out.push('\n');
-        }
-        current.clear();
-    };
-    for line in text.lines() {
-        if line.starts_with("## ") || line.starts_with("### ") {
-            flush(&mut current, &mut out);
-        }
-        current.push_str(line);
-        current.push('\n');
-    }
-    flush(&mut current, &mut out);
-    out
+}
+
+struct OpenedDoc {
+    doc: Doc,
+    place: Option<usize>,
+    text: Entity<TextViewState>,
+    scroll: gpui::ScrollHandle,
+    _parsed: Subscription,
 }
 
 impl GateEditor {
@@ -595,7 +593,26 @@ impl GateEditor {
                 }
             }
         }));
-        subs.push(cx.observe(&docs_query, |_, _, cx| cx.notify()));
+        let docs_meaning = cx.new(|_| MeaningBox::for_docs(agent.clone()));
+        let too_short = |text: &str| Doc::ALL.iter().all(|doc| short_search::typed(text).docs(*doc).is_none());
+        let docs_hint = ShortHint::new(&docs_query, too_short, window, cx);
+        subs.push(cx.observe(&docs_meaning, |_, _, cx| cx.notify()));
+        subs.push(cx.observe(&docs_hint, |_, _, cx| cx.notify()));
+        subs.push(cx.observe(&docs_query, |this, query, cx| {
+            if short_search::follows_input_method() && query.read(cx).value() != this.docs_searched {
+                this.docs_typed(cx);
+            }
+        }));
+        subs.push(cx.subscribe_in(&docs_query, window, |this, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Change if this.docs_query.read(cx).value() != this.docs_searched => this.docs_typed(cx),
+            InputEvent::Focus => this.docs_meaning.update(cx, |m, cx| m.check(cx)),
+            InputEvent::PressEnter { .. } => {
+                if let Some((doc, place)) = this.first_docs_hit(cx) {
+                    this.open_docs_hit(doc, place, window, cx);
+                }
+            }
+            InputEvent::Change | InputEvent::Blur => {}
+        }));
         subs.push(cx.subscribe_in(&palette_input, window, |this, _, ev: &InputEvent, window, cx| {
             match ev {
                 InputEvent::Change => {
@@ -637,6 +654,12 @@ impl GateEditor {
             docs_open: false,
             panes: Panes::default(),
             docs_query,
+            docs_searched: SharedString::default(),
+            docs_hint,
+            docs_meaning,
+            docs_scroll: gpui::ScrollHandle::new(),
+            docs_focus: cx.focus_handle(),
+            docs_opened: None,
             loaded: false,
             load_error: None,
             text: String::new(),
@@ -1432,7 +1455,7 @@ impl GateEditor {
             } else if self.insert_menu.is_some() {
                 self.insert_menu = None;
             } else if self.docs_open {
-                self.docs_open = false;
+                self.close_docs(window, cx);
             } else if self.view == EditorView::Visual && self.props.area_focused(window, cx) {
                 window.focus(&self.canvas_focus, cx);
             } else {
@@ -2183,19 +2206,186 @@ impl GateEditor {
             .into_any_element()
     }
 
-    fn render_docs(&self, t: &FluentTheme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let src = match self.view {
-            EditorView::Visual => VISUAL_DOCS,
-            EditorView::Code => CODE_DOCS,
+    fn doc(&self) -> Doc {
+        match self.view {
+            EditorView::Visual => Doc::Visual,
+            EditorView::Code => Doc::Code,
+        }
+    }
+
+    fn docs_typed(&mut self, cx: &mut Context<Self>) {
+        self.docs_searched = self.docs_query.read(cx).value();
+        let typed = short_search::typed(&self.docs_searched);
+        self.docs_meaning.update(cx, |m, cx| m.typed(typed.for_meaning(), cx));
+        self.docs_opened = None;
+        self.docs_scroll.set_offset(gpui::point(px(0.0), px(0.0)));
+        cx.notify();
+    }
+
+    fn near_docs_hits(&self, words: &[usize], cx: &App) -> Vec<(Doc, usize)> {
+        let shown = self.doc();
+        let found = self.docs_meaning.read(cx).found().iter().filter_map(|target| match target {
+            Target::Docs { doc, place } => Some((*doc, *place)),
+            _ => None,
+        });
+        let known = |place: usize| shown.place(place).row.is_none() && words.contains(&shown.place(place).section);
+        let (own, other): (Vec<_>, Vec<_>) = found.partition(|(doc, _)| *doc == shown);
+        let own: Vec<_> = own.into_iter().filter(|(_, place)| !known(*place)).collect();
+        let hits = if own.is_empty() && words.is_empty() { other } else { own };
+        hits.into_iter().take(MAX_NEAR).collect()
+    }
+
+    fn first_docs_hit(&self, cx: &App) -> Option<(Doc, usize)> {
+        let words = short_search::typed(&self.docs_query.read(cx).value()).docs(self.doc())?;
+        words.first().map(|section| (self.doc(), *section)).or_else(|| self.near_docs_hits(&words, cx).first().copied())
+    }
+
+    fn open_docs_hit(&mut self, doc: Doc, place: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_view(
+            match doc {
+                Doc::Visual => EditorView::Visual,
+                Doc::Code => EditorView::Code,
+            },
+            window,
+            cx,
+        );
+        if self.doc() != doc {
+            return;
+        }
+        let text = cx.new(|cx| TextViewState::markdown(doc.source(), cx));
+        let parsed = cx.observe(&text, |this, _, cx| this.show_docs_place(cx));
+        self.docs_opened = Some(OpenedDoc { doc, place: Some(place), text, scroll: gpui::ScrollHandle::new(), _parsed: parsed });
+        self.show_docs_place(cx);
+        window.focus(&self.docs_focus, cx);
+        cx.notify();
+    }
+
+    fn close_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.docs_open = false;
+        if self.docs_focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn show_docs_place(&mut self, cx: &mut Context<Self>) {
+        let t = FluentTheme::of(cx);
+        let mark = (!t.is_high_contrast()).then_some(gpui::Hsla { alpha: 0.2, ..t.accent_text_primary });
+        let Some(opened) = &mut self.docs_opened else {
+            return;
         };
-        let query = self.docs_query.read(cx).value().to_string();
-        let text = docs_sections(src, &query);
-        let shown: SharedString = if text.trim().is_empty() {
-            tr("Nothing in the docs matches that search.").to_string().into()
-        } else {
-            text.into()
+        let Some(place) = opened.place else {
+            return;
+        };
+        let shown = opened.text.read(cx).rendered_text();
+        let Some(range) = opened.doc.find(place, shown.as_str()) else {
+            return;
+        };
+        opened.place = None;
+        opened.text.update(cx, |text, cx| {
+            let _ = text.set_range_highlights(mark.map(|mark| RangeHighlight::new(range.clone(), mark)), cx);
+            let _ = text.reveal_range(range, cx);
+        });
+    }
+
+    fn docs_text(&self, view: TextView, t: &FluentTheme) -> TextView {
+        view.style(docs_text_style(t))
+            .table_actions(table_scrollbar(t.control_strong_fill_default, [t.solid_bg_base, t.layer_fill_default]))
+            .selectable(true)
+    }
+
+    fn render_opened_doc(&self, opened: &OpenedDoc, t: &FluentTheme) -> AnyElement {
+        let scroll = opened.scroll.clone();
+        let text = self.docs_text(TextView::new(&opened.text), t).on_reveal(move |line, window, _| {
+            let mut offset = scroll.offset();
+            offset.y = (offset.y + scroll.bounds().top() + px(REVEAL_ROOM) - line.top()).clamp(-scroll.max_offset().y, px(0.0));
+            scroll.set_offset(offset);
+            window.refresh();
+        });
+        div()
+            .id("gate-ed-docs-opened")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&opened.scroll)
+            .child(div().w_full().min_w_0().pb(px(12.0)).child(text))
+            .into_any_element()
+    }
+
+    fn render_docs_results(&self, words: &[usize], t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let near = self.near_docs_hits(words, cx);
+        let sections = &self.doc().parts().sections;
+        let text = words.iter().map(|section| sections[*section].text.as_str()).collect::<Vec<_>>().join("\n\n");
+        let nothing = words.is_empty() && near.is_empty() && self.docs_meaning.read(cx).settled();
+        let name = tr("What you might want");
+        v_flex()
+            .id("gate-ed-docs-results")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.docs_scroll)
+            .gap(px(4.0))
+            .pb(px(12.0))
+            .when(!words.is_empty(), |d| {
+                let id = match self.doc() {
+                    Doc::Visual => "gate-ed-docs-words-visual",
+                    Doc::Code => "gate-ed-docs-words-code",
+                };
+                d.child(div().w_full().min_w_0().flex_shrink_0().child(self.docs_text(TextView::markdown(id, text), t)))
+            })
+            .when(nothing, |d| {
+                let text = tr("Nothing in the docs matches that search.");
+                d.child(
+                    div()
+                        .id("gate-ed-docs-nothing")
+                        .role(gpui::Role::Status)
+                        .aria_live(gpui::accesskit::Live::Polite)
+                        .aria_label(text)
+                        .child(body(text)),
+                )
+            })
+            .when(!near.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("gate-ed-docs-near")
+                        .role(gpui::Role::Heading)
+                        .aria_level(2)
+                        .aria_label(name)
+                        .flex_shrink_0()
+                        .pt(px(if words.is_empty() { 0.0 } else { 12.0 }))
+                        .child(body_strong(name).text_color(t.text_primary)),
+                )
+            })
+            .children(near.into_iter().enumerate().map(|(at, (doc, place))| {
+                let title = if doc == self.doc() { doc.title(place) } else { format!("{} > {}", doc_name(doc), doc.title(place)) };
+                let glyph = match doc {
+                    Doc::Visual => RULER,
+                    Doc::Code => CHECKLIST,
+                };
+                div().w_full().min_w_0().flex_shrink_0().child(
+                    FluentSettingsCard::new(("gate-ed-docs-hit", at), glyph, title)
+                        .description(doc.place(place).about.clone())
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_docs_hit(doc, place, window, cx))),
+                )
+            }))
+            .into_any_element()
+    }
+
+    fn render_docs(&self, t: &FluentTheme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let doc = self.doc();
+        let words = short_search::typed(&self.docs_query.read(cx).value()).docs(doc);
+        let opened = self.docs_opened.as_ref().filter(|o| o.doc == doc && words.is_some());
+        let shown = match (opened, &words) {
+            (Some(opened), _) => self.render_opened_doc(opened, t),
+            (None, Some(words)) => self.render_docs_results(words, t, cx),
+            (None, None) => {
+                let id = match doc {
+                    Doc::Visual => "gate-ed-docs-visual",
+                    Doc::Code => "gate-ed-docs-code",
+                };
+                self.docs_text(TextView::markdown(id, doc.source()), t).scrollable(true).into_any_element()
+            }
         };
         v_flex()
+            .track_focus(&self.docs_focus)
             .w(px(self.panes.docs_w))
             .h_full()
             .flex_none()
@@ -2206,45 +2396,34 @@ impl GateEditor {
                     .px(px(12.0))
                     .pt(px(10.0))
                     .gap(px(8.0))
-                    .child(body_strong(match self.view {
-                        EditorView::Visual => tr("Visual editor docs"),
-                        EditorView::Code => tr("Rules file docs"),
-                    }))
+                    .child(body_strong(doc_name(doc)))
                     .child(div().flex_1())
+                    .when(opened.is_some(), |d| {
+                        d.child(FluentButton::new("gate-ed-docs-back").label(tr("Back")).subtle().on_click(cx.listener(|this, _, window, cx| {
+                            this.docs_opened = None;
+                            window.focus(&this.docs_focus, cx);
+                            cx.notify();
+                        })))
+                    })
                     .child(
                         FluentButton::new("gate-ed-docs-close")
                             .label(tr("Close"))
                             .subtle()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.docs_open = false;
-                                cx.notify();
-                            })),
+                            .on_click(cx.listener(|this, _, window, cx| this.close_docs(window, cx))),
                     ),
             )
             .child(
-                div()
-                    .px(px(12.0))
-                    .py(px(8.0))
-                    .child(render_fluent_text_box("gate-ed-docs-q", &self.docs_query, false, false, None, window, cx)),
-            )
-            .child(
-                div().flex_1().min_h_0().px(px(12.0)).child(
-                    TextView::markdown(
-                        match self.view {
-                            EditorView::Visual => "gate-ed-docs-visual",
-                            EditorView::Code => "gate-ed-docs-code",
-                        },
-                        shown,
-                    )
-                    .style(docs_text_style(t))
-                    .table_actions(table_scrollbar(
-                        t.control_strong_fill_default,
-                        [t.solid_bg_base, t.layer_fill_default],
-                    ))
-                    .selectable(true)
-                    .scrollable(true),
+                div().px(px(12.0)).py(px(8.0)).child(
+                    render_fluent_text_box("gate-ed-docs-q", &self.docs_query, false, false, None, window, cx)
+                        .child(div().flex_none().pr(px(7.0)).child(search_icon(
+                            "gate-ed-docs-search-icon",
+                            self.docs_meaning.read(cx).ready(),
+                            t.text_secondary,
+                        )))
+                        .children(self.docs_hint.read(cx).render(33.0, window, cx)),
                 ),
             )
+            .child(div().flex_1().min_h_0().px(px(12.0)).child(shown))
             .into_any_element()
     }
 
