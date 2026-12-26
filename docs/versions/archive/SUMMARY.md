@@ -23,6 +23,6 @@ One page per version: new features, changes, fixes with their commits, and known
 | [0.2.0](0.2.0.md) | BetterRecall 0.2.0 covers the first public source release (`0.2.0-dev`, 2026-11-11) through the follow-up development milestones `0.2.1-dev` to `0.2.4-dev` (2026-11-19), none of which shipped as a tagged binary installer. |
 | [0.1.0](0.1.0.md) | One file that unpacked and started the program, built on 2026-11-11, 38 minutes before the first commit. Never published, no copy is left |
 
-Versions that never shipped alone (0.4.6 to 0.4.8, 0.6.2) are on the page of the version that contained them.
+The working notes of the first days are in [Early diary](Early-diary.md). Versions that never shipped alone (0.4.6 to 0.4.8, 0.6.2) are on the page of the version that contained them.
 
 The text shown to users is in the [release notes and changelogs](../../releases/).
