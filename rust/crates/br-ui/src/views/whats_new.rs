@@ -16,15 +16,13 @@ use gpui::{
 };
 use gpui_component::{Root, TitleBar, h_flex, v_flex};
 
-use crate::args::Page;
-use crate::fluent::controls::{FluentButton, FluentHyperlinkButton, focus_visual_shadows_inset};
-use crate::fluent::icons::{CHECKLIST, LIGHTBULB, REPAIR, SETTINGS, STAR, SWITCH, WARNING, glyph_icon};
+use crate::fluent::controls::{FluentHyperlinkButton, focus_visual_shadows_inset};
+use crate::fluent::icons::{CHECKLIST, LIGHTBULB, REPAIR, STAR, SWITCH, WARNING, glyph_icon};
 use crate::fluent::title_bar::FluentTitleBar;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption, subtitle, title};
 use crate::i18n::{self, tr, trf, trn};
 use crate::mock::AgentApi;
-use crate::views::launcher::ShowMainCallback;
 use crate::views::onboarding::parse_version;
 use crate::views::release_notes::{Banner, NewsText, Release, releases};
 use crate::{motion, platform, theme};
@@ -53,10 +51,6 @@ const PER_GROUP: usize = 6;
 struct OpenGlobal(Option<WindowHandle<Root>>);
 
 impl Global for OpenGlobal {}
-
-pub struct ShowMain(pub ShowMainCallback);
-
-impl Global for ShowMain {}
 
 pub fn due(seen: &str, onboarded: &str, current: &str) -> bool {
     let Some(now) = parse_version(current) else {
@@ -242,26 +236,6 @@ impl WhatsNewView {
         } else {
             list.w_full().flex_shrink_0().overflow_x_scroll().into_any_element()
         }
-    }
-
-    fn settings_button(&self, t: &FluentTheme) -> AnyElement {
-        FluentButton::new("whats-new-settings")
-            .subtle()
-            .accessible_name(tr("Settings"))
-            .content(
-                h_flex()
-                    .gap(px(12.0))
-                    .items_center()
-                    .text_color(t.text_primary)
-                    .child(glyph_icon(SETTINGS, 16.0))
-                    .child(body(tr("Settings"))),
-            )
-            .on_click(|_, window, cx| {
-                if let Some(show) = cx.try_global::<ShowMain>().map(|g| g.0.clone()) {
-                    show(Page::Settings, None, window, cx);
-                }
-            })
-            .into_any_element()
     }
 
     fn banner(&self, r: &Release, width: f32, dark: bool) -> AnyElement {
@@ -481,7 +455,6 @@ impl Render for WhatsNewView {
         let width = column_width(viewport_w);
         let page = self.releases.get(self.selected).map(|r| self.release_page(r, width, &t, cx));
         let list = self.release_list(two_panes, &t, cx);
-        let settings = div().flex_shrink_0().p(px(8.0)).child(self.settings_button(&t));
         let content = v_flex()
             .id("whats-new-page")
             .flex_1()
@@ -494,10 +467,10 @@ impl Render for WhatsNewView {
         let main = if two_panes {
             h_flex()
                 .items_stretch()
-                .child(v_flex().w(px(LIST_W)).flex_shrink_0().h_full().child(list).child(settings))
+                .child(v_flex().w(px(LIST_W)).flex_shrink_0().h_full().child(list))
                 .child(content)
         } else {
-            v_flex().child(list).child(content).child(settings)
+            v_flex().child(list).child(content)
         };
         v_flex()
             .id("whats-new-root")
