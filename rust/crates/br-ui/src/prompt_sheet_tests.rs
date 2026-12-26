@@ -42,6 +42,11 @@ fn keep_com() {
     });
 }
 
+fn today_late() -> chrono::DateTime<chrono::Utc> {
+    let late = chrono::Local::now().date_naive().and_hms_opt(23, 0, 0).expect("time");
+    late.and_local_timezone(chrono::Local).earliest().expect("local time").to_utc()
+}
+
 struct Stage {
     shell: Entity<MainShell>,
     win: AnyWindowHandle,
@@ -62,7 +67,7 @@ impl Stage {
         let mut shell = None;
         let win = cx
             .open_window(size(px(w), px(h)), |window, cx| {
-                let agent: Arc<dyn AgentApi> = Arc::new(MockAgent::new(MockOptions::default()));
+                let agent: Arc<dyn AgentApi> = Arc::new(MockAgent::with_now(MockOptions::default(), today_late()));
                 let s = cx.new(|cx| {
                     MainShell::new(agent, &args, true, None, Rc::new(|_, _| {}), Rc::new(|_, _| {}), window, cx)
                 });
