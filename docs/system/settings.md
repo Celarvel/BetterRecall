@@ -225,7 +225,7 @@ The settings are in `settings.json` in the data folder. Most users change them o
 | `ui.motion` | `system` | Animations: `system`, `full` or `reduced` |  | [User interface](user-interface.md) |
 | `ui.onboarded` | empty | Internal: version whose first start was finished |  | [User interface](user-interface.md) |
 | `ui.donateShown` | empty | Internal: version that last showed the request for support |  | [User interface](user-interface.md) |
-| `ui.whatsNewSeen` | empty | Internal, new in 0.8.0: version whose changes were shown |  | [User interface](user-interface.md) |
+| `ui.whatsNewSeen` | empty | Internal, new in 0.7.0: version whose changes were shown |  | [User interface](user-interface.md) |
 | `ui.donateHidden` | off | Do not show the request for support again |  | [User interface](user-interface.md) |
 | `ui.settingsCollapsed` | empty | Internal: folded sections |  | [User interface](user-interface.md) |
 | `ui.noticesHidden` | empty | Internal: notices closed for good |  | [Notifications and alerts](notifications-and-alerts.md) |

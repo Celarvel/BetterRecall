@@ -54,6 +54,7 @@ const BUILT_IN: &[BuiltIn] = &[
     ("0.4.5-beta.part3.hf1", Some((2026, 12, 6)), include_str!("../../../../../docs/releases/v0.4.5-beta.part3.hf1-release-notes.md"), None),
 ];
 
+const FULL_TEXT: &str = "<details>";
 const NOT_NEWS_FIRST_WORDS: &[&str] = &["reporting", "virustotal", "downloads", "not", "needs"];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -121,7 +122,7 @@ fn release(version: &str, date: Option<NaiveDate>, md: &str) -> Release {
     };
     let mut news = true;
     let mut texts: Vec<Vec<NewsText>> = Vec::new();
-    for line in md.lines().map(str::trim_end) {
+    for line in md.lines().map(str::trim_end).take_while(|l| *l != FULL_TEXT) {
         if let Some(name) = line.strip_prefix("## ") {
             let name = inline_text(name.trim());
             news = !name.split(' ').next().is_some_and(|w| NOT_NEWS_FIRST_WORDS.contains(&w.to_lowercase().as_str()));
@@ -206,6 +207,16 @@ mod tests {
             for g in &r.groups {
                 assert!(!g.name.starts_with("Needs testing") && !g.name.starts_with("Downloads"), "{}: {}", r.version, g.name);
             }
+        }
+    }
+
+    #[test]
+    fn the_folded_full_text_is_not_news() {
+        let _why = br_testwhy::why!("D-106: the 0.7.0 release notes had grown to ten groups, minutes of scrolling; the news are a short list, and everything after the fold line is left to the complete changelog");
+        let folded = release("1.0.0", None, "# T\n\nSum.\n\n## New\n\n- One\n\n<details>\n\n## More\n\n- Two\n");
+        assert_eq!(1, folded.groups.len());
+        for r in releases(None, "0.7.1-beta").iter().take(2) {
+            assert!(r.groups.len() <= 3 && r.groups.iter().all(|g| g.items.len() <= 6), "{}", r.version);
         }
     }
 

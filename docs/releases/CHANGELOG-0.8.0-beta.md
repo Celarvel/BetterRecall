@@ -487,6 +487,7 @@ Decisions of the user D-51 to D-79. Each part had a review, and the faults it fo
 - (D-104) The reasons why Describe sends no image are translated.
 - (D-104) Rule Assist accepts an answer that starts with the `version` line of a rules file.
 - (D-104) The text of "Search model" says that only a change to or from SigLIP 2 indexes the history again.
+- (D-106) The "What's new" window is now also in 0.7.0 and 0.7.1. It shows only the short list at the start of the release notes; the full text is folded below it.
 - (D-105) A new answer in AI Ask gets its full height. It could be drawn over its own source buttons, without a way to scroll, until the chat was opened again (patch 10 in `rust/vendor/gpui-ce/PATCHES.md`).
 - (D-105) The share question of AI Ask keeps its buttons in view in a small window, and the notice at the top is no longer cut off in a narrow chat.
 - (D-105) An error from Describe uses the full width of the details pane.
