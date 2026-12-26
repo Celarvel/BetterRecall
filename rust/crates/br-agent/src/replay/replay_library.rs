@@ -587,6 +587,11 @@ impl ReplayLibrary {
                 let _ = fs::remove_file(&full);
                 return Err(AgentError::InvalidOperation("Store is locked.".to_string()));
             }
+            if let Some(parent) = full.parent()
+                && let Err(e) = br_contracts::export_folders::remember(&self.home, parent)
+            {
+                AgentLog::warn_err("export folder not remembered", &e.to_string());
+            }
             Ok(())
         })();
 

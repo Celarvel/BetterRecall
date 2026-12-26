@@ -117,6 +117,7 @@
  "The full edition needs Windows 11 or later.": "Phiên bản đầy đủ cần Windows 11 trở lên.",
  "The installer file may be incomplete or damaged. Download BetterRecall Setup again.": "Tệp cài đặt có thể bị thiếu hoặc hỏng. Hãy tải lại trình cài đặt BetterRecall.",
  "The model download was stopped. BetterRecall is installed and your model choice was saved. Partly downloaded models are kept: Settings > Models in the app resumes them, or run Setup again (Apps > Installed apps > Modify).": "Đã dừng tải mô hình. BetterRecall đã được cài và lựa chọn mô hình của bạn đã được lưu. Mô hình tải dở được giữ lại: tải tiếp trong Cài đặt > Mô hình của ứng dụng, hoặc chạy lại trình cài đặt (Ứng dụng > Ứng dụng đã cài đặt > Sửa đổi).",
+ "Replay videos you exported were kept. They are not encrypted. Look in these folders and delete the ones you no longer need:": "Các video phát lại bạn đã xuất vẫn được giữ lại. Chúng không được mã hóa. Hãy xem các thư mục này và xóa những video bạn không cần nữa:",
  "These folders were not deleted. Check them for BetterRecall data, they may also hold your own files:": "Các thư mục này chưa bị xóa. Hãy kiểm tra xem có dữ liệu BetterRecall không; chúng cũng có thể chứa tệp riêng của bạn:",
  "Third-party licences are listed in LICENSES\\third-party\\README.txt in the install folder.": "Giấy phép của bên thứ ba được liệt kê trong LICENSES\\third-party\\README.txt ở thư mục cài đặt.",
  "This PC is below what BetterRecall is built for:": "PC này chưa đạt mức cấu hình mà BetterRecall hướng tới:",

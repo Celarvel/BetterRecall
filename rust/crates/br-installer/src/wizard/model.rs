@@ -559,6 +559,8 @@ pub fn format_finish_outcome(action: Action, outcome: &Outcome) -> FinishMessage
             },
             detail: [
                 (!data_left.is_empty()).then(|| strings::finish_uninstalled_data_left(data_left) + "\r\n"),
+                (!data_left.exports.is_empty())
+                    .then(|| strings::finish_uninstalled_exports(&data_left.exports) + "\r\n"),
                 data_folder_kept
                     .as_deref()
                     .map(|h| strings::finish_uninstalled_data_kept(h) + " "),

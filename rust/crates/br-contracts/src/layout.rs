@@ -455,6 +455,10 @@ impl DataPaths {
         home.join("agent.pid")
     }
 
+    pub fn export_folders_file(home: &Path) -> PathBuf {
+        home.join("export-folders.json")
+    }
+
     pub fn holds_file(home: &Path) -> PathBuf {
         home.join("holds.json")
     }

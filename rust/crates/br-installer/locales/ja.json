@@ -117,6 +117,7 @@
  "The full edition needs Windows 11 or later.": "フル エディションには Windows 11 以降が必要です。",
  "The installer file may be incomplete or damaged. Download BetterRecall Setup again.": "インストーラー ファイルが不完全か、破損している可能性があります。BetterRecall セットアップをもう一度ダウンロードしてください。",
  "The model download was stopped. BetterRecall is installed and your model choice was saved. Partly downloaded models are kept: Settings > Models in the app resumes them, or run Setup again (Apps > Installed apps > Modify).": "モデルのダウンロードを中止しました。BetterRecall はインストール済みで、モデルの選択も保存されています。途中までダウンロードしたモデルは残っています。アプリの 設定 > モデル で再開するか、セットアップをもう一度実行してください (アプリ > インストールされているアプリ > 変更)。",
+ "Replay videos you exported were kept. They are not encrypted. Look in these folders and delete the ones you no longer need:": "エクスポートしたリプレイ動画は残っています。暗号化されていません。次のフォルダーを確認し、不要な動画を削除してください:",
  "These folders were not deleted. Check them for BetterRecall data, they may also hold your own files:": "次のフォルダーは削除されていません。BetterRecall のデータが残っていないか確認してください。ご自身のファイルが含まれている場合もあります:",
  "Third-party licences are listed in LICENSES\\third-party\\README.txt in the install folder.": "サードパーティのライセンスは、インストール先フォルダーの LICENSES\\third-party\\README.txt に記載されています。",
  "This PC is below what BetterRecall is built for:": "この PC は BetterRecall の推奨環境を満たしていません:",
