@@ -1517,7 +1517,7 @@
  "Release notes are in English only.": "发行说明仅提供英文版。",
  "Release notes are not included in this install.": "此安装未包含发行说明。",
  "Release notes: {0}": "发行说明：{0}",
- "Release v{0}": "版本 v{0}",
+ "Release {0}": "版本 {0}",
  "Releases": "版本",
  "Reload": "重新加载",
  "Relock after closing or minimizing": "关闭或最小化后自动锁定延迟",

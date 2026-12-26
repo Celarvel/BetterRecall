@@ -1517,7 +1517,7 @@
  "Release notes are in English only.": "Примечания к выпуску есть только на английском языке.",
  "Release notes are not included in this install.": "Список изменений не входит в эту установку.",
  "Release notes: {0}": "Список изменений: {0}",
- "Release v{0}": "Выпуск v{0}",
+ "Release {0}": "Выпуск {0}",
  "Releases": "Выпуски",
  "Reload": "Загрузить заново",
  "Relock after closing or minimizing": "Блокировать при закрытии",

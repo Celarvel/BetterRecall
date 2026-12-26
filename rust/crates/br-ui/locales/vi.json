@@ -1517,7 +1517,7 @@
  "Release notes are in English only.": "Ghi chú phát hành chỉ có bản tiếng Anh.",
  "Release notes are not included in this install.": "Bản cài đặt này không kèm ghi chú phát hành.",
  "Release notes: {0}": "Ghi chú phát hành: {0}",
- "Release v{0}": "Phiên bản v{0}",
+ "Release {0}": "Phiên bản {0}",
  "Releases": "Các phiên bản",
  "Reload": "Tải lại",
  "Relock after closing or minimizing": "Khóa lại sau khi đóng/thu nhỏ",
