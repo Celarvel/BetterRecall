@@ -166,6 +166,7 @@
  "Already used by {0}. Remove it there first.": "Уже занято для «{0}». Сначала удалите его там.",
  "Also take a keyframe on app switch, scroll stop and typing pause.": "Также делать ключевой кадр при смене приложения, остановке прокрутки и паузе ввода.",
  "Alt": "Alt",
+ "Alt+Tab, Task View or a taskbar preview has been open for over 30 seconds. It can show an excluded or private window, so the replay is black and no screens are saved. This goes away by itself when it closes. If you don't see one, restart Windows Explorer in Task Manager.": "Alt+Tab, представление задач или эскиз на панели задач открыты более 30 секунд. Там может быть видно исключённое или приватное окно, поэтому повтор чёрный, а экраны не сохраняются. Сообщение исчезнет само, когда они закроются. Если ничего такого не видно, перезапустите Проводник Windows в диспетчере задач.",
  "Always allow this program": "Всегда разрешать этой программе",
  "An AI model": "Модель ИИ",
  "An AI model kept failing on a device and now runs on another one.": "Модель ИИ постоянно сбоила на одном устройстве и теперь работает на другом.",
