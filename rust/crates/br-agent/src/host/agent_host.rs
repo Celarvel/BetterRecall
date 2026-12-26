@@ -529,7 +529,7 @@ impl AgentHost {
                 super::fallbacks::clear("capture-wgc");
             }
         }
-        if enabled && !paused && self.guard().is_some_and(|g| g.surface_stuck()) {
+        if surface_alert_wanted(enabled, &self.pause, self.guard().is_some_and(|g| g.surface_stuck())) {
             super::fallbacks::set(
                 super::fallbacks::SHELL_SURFACE_ID,
                 "Alt+Tab, Task View or a taskbar preview stays open, all screens are masked",
@@ -7397,6 +7397,11 @@ pub fn ocr_failure_warning_code(s: &Settings) -> &'static str {
 
 pub const OCR_DROP_BALLOON_REPEAT: Duration = Duration::from_secs(6 * 3600);
 
+// PRIVACY: Task View itself covers the whole screen and so sets the full-screen pause; the replay still runs and is black, so only the other pauses keep the alert away.
+pub fn surface_alert_wanted(enabled: bool, pause: &PauseController, stuck: bool) -> bool {
+    enabled && stuck && !pause.continuous_paused(true)
+}
+
 pub fn is_balloon_quiet_state(state: UserNotificationState) -> bool {
     matches!(
         state,
@@ -7632,6 +7637,21 @@ mod ocr_alert_tests {
         assert!(d6.show);
         assert!(d6.next_was_failing);
         assert_eq!(d6.next_last_shown, Some(t6));
+    }
+
+    #[test]
+    fn task_view_does_not_silence_its_own_alert() {
+        let _why = br_testwhy::why!("hand check r2 replay-box: Task View open for 57 s with an excluded window gave no alert, because the full-screen Task View counts as a full-screen program and its pause switched the alert off; only other pauses may do that");
+        use crate::scheduling::fullscreen::is_fullscreen;
+        assert!(is_fullscreen("XamlExplorerHostIslandWindow", 0x9000_0000, true), "why the pause is set");
+        let p = PauseController::new();
+        assert!(surface_alert_wanted(true, &p, true));
+        assert!(!surface_alert_wanted(true, &p, false));
+        assert!(!surface_alert_wanted(false, &p, true));
+        p.set("fullscreen", None);
+        assert!(surface_alert_wanted(true, &p, true), "Task View is open");
+        p.set("user", None);
+        assert!(!surface_alert_wanted(true, &p, true), "paused by the user");
     }
 
     #[test]

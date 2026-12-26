@@ -810,6 +810,57 @@ fn surface_that_stays_open_is_reported_after_half_a_minute() {
 }
 
 #[test]
+fn scans_of_the_guard_thread_do_not_break_an_open_surface() {
+    let _why = br_testwhy::why!("hand check r2 replay-box: the alert for a switcher window that stays open never came; besides the pause, the time must start at the first scan that sees it, stay over later scans and end when it closes");
+    use std::time::Duration;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, SW_HIDE, SW_SHOWNOACTIVATE,
+    };
+    use windows::core::w;
+    let _one = SHELL_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = Settings::default();
+    s.privacy.browser_badge_detection = false;
+    s.privacy.record_site = false;
+    s.privacy.redact_passwords = false;
+    s.privacy.deny_processes = Vec::new();
+    s.privacy.deny_path_prefixes = Vec::new();
+    s.privacy.deny_title_patterns = vec!["okapi thread window".to_string()];
+    let denied = OffScreen::new(w!("BrTestDenied"), w!("okapi thread window"), 50);
+    denied.show(SW_SHOWNOACTIVATE);
+    let switcher = OffScreen::new(w!("MultitaskingViewFrame"), w!(""), 50);
+    switcher.show(SW_SHOWNOACTIVATE);
+    let g = quiet_guard(s);
+    g.set_shell_for_test(ShellSurfaces::counting_off_screen());
+    g.start();
+    // LOCK: the guard thread reads the titles of windows of this thread, which only answers while it takes messages.
+    let wait = |ms: u64| {
+        let end = std::time::Instant::now() + Duration::from_millis(ms);
+        while std::time::Instant::now() < end {
+            let mut m = MSG::default();
+            // SAFETY: `m` is a valid out-pointer and only messages of this thread are taken.
+            while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
+                // SAFETY: `m` was filled by PeekMessageW.
+                unsafe { DispatchMessageW(&m) };
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let until = |want: bool| {
+        (0..100).any(|_| {
+            wait(50);
+            g.surface_open_since().is_some() == want
+        })
+    };
+    assert!(until(true), "seen by a scan");
+    let first = g.surface_open_since();
+    wait(1_300);
+    assert_eq!(first, g.surface_open_since(), "later scans keep the start");
+    switcher.show(SW_HIDE);
+    assert!(until(false), "closed");
+    g.stop();
+}
+
+#[test]
 fn background_browser_window_is_hidden_unless_its_probe_says_normal() {
     let _why = br_testwhy::why!("PRIVACY: visible background browser windows must be black-masked unless badge probe returns NoBadge or NotBrowser; failures fail closed (agents.md 3.2)");
     let cases = [

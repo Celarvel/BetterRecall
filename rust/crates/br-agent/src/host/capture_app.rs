@@ -197,7 +197,7 @@ fn monitor_masks(
         .collect();
     // PRIVACY: with private window detection off nothing is known about browser windows, so an open Alt+Tab, Task View or taskbar preview can show a private one.
     if !privacy.browser_badge_detection {
-        masks.extend(ShellSurfaces::find_others().visible().iter().map(|r| RECT {
+        masks.extend(ShellSurfaces::default().find_others().visible().iter().map(|r| RECT {
             left: r.left,
             top: r.top,
             right: r.right,

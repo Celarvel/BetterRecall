@@ -69,7 +69,7 @@ impl ShellSurfaces {
     }
 
     // PRIVACY: the class names of the shell change between Windows versions, so a shell window of an unknown class counts too; EnumWindows leaves these windows out, FindWindowEx does not.
-    pub fn find_others() -> Self {
+    pub fn find_others(self) -> Self {
         // SAFETY: FindWindowW only reads the static class name.
         let tray = unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) };
         let shell = tray.map_or(0, |h| WindowInspector::window_pid(h.0 as isize));
@@ -81,9 +81,13 @@ impl ShellSurfaces {
                 }
             });
         }
+        Self { others, ..self }
+    }
+
+    pub fn fresh(&self) -> Self {
         Self {
-            others,
-            ..Self::default()
+            others: Vec::new(),
+            on_screen: self.on_screen,
         }
     }
 

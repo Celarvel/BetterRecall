@@ -456,8 +456,12 @@ impl GuardrailService {
     pub const SURFACE_STUCK_MS: i64 = 30_000;
 
     pub fn surface_stuck(&self) -> bool {
-        let since = self.inner.surface_since_ms.load(Ordering::Acquire);
-        since != 0 && tick_count64() - since >= Self::SURFACE_STUCK_MS
+        self.surface_open_since()
+            .is_some_and(|since| tick_count64() - since >= Self::SURFACE_STUCK_MS)
+    }
+
+    pub fn surface_open_since(&self) -> Option<i64> {
+        Some(self.inner.surface_since_ms.load(Ordering::Acquire)).filter(|&since| since != 0)
     }
 
     pub fn surface_since(since: i64, open: bool, now_ms: i64) -> i64 {
@@ -924,7 +928,8 @@ fn run_guardrails(inner: Arc<GuardInner>) {
         };
         let mut open = false;
         if watching {
-            let found = ShellSurfaces::find_others();
+            let fresh = inner.shell.lock().unwrap_or_else(|e| e.into_inner()).fresh();
+            let found = fresh.find_others();
             open = found.visible().contains(&MASK_EVERYTHING);
             *inner.shell.lock().unwrap_or_else(|e| e.into_inner()) = found;
         }
