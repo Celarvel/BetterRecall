@@ -753,9 +753,9 @@ impl Render for PlayerView {
                             cx.notify();
                             cx.stop_propagation();
                         } else if this.embedded
-                            && let Some(ref cb) = this.on_close_request
+                            && let Some(cb) = this.on_close_request.clone()
                         {
-                            cb(window, cx);
+                            window.defer(cx, move |window, cx| cb(window, cx));
                             cx.stop_propagation();
                         }
                     }
