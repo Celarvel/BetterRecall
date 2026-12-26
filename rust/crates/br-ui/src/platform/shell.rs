@@ -47,6 +47,9 @@ pub fn open_in_editor(path: &str) -> Result<(), String> {
 }
 
 fn open_url_blocking(url: &str) -> Result<(), String> {
+    if cfg!(test) {
+        return Ok(());
+    }
     let wide: Vec<u16> = url.encode_utf16().chain(Some(0)).collect();
     // SAFETY: wide is NUL-terminated UTF-16 alive across the call and verb is a static UTF-16 literal.
     let h = unsafe {
@@ -154,12 +157,18 @@ fn assoc(what: windows::Win32::UI::Shell::ASSOCSTR, ext: PCWSTR, verb: PCWSTR) -
 }
 
 fn shell_open(file: PCWSTR, args: PCWSTR, verb: PCWSTR) -> bool {
+    if cfg!(test) {
+        return true;
+    }
     // SAFETY: file, args and verb are NUL-terminated UTF-16 strings alive across the call (or null).
     let h = unsafe { ShellExecuteW(None, verb, file, args, PCWSTR::null(), SW_SHOWNORMAL) };
     (h.0 as isize) > 32
 }
 
 fn open_in_editor_blocking(path: &str) -> Result<(), String> {
+    if cfg!(test) {
+        return Ok(());
+    }
     if let ExternalEditor::VsCode(code) = external_editor() {
         let exe: Vec<u16> = code.as_os_str().to_string_lossy().encode_utf16().chain(Some(0)).collect();
         let args: Vec<u16> = format!("\"{path}\"").encode_utf16().chain(Some(0)).collect();

@@ -45,6 +45,9 @@ fn set_clipboard_bytes(format: u32, bytes: &[u8]) -> Result<(), String> {
 }
 
 fn with_excluded_clipboard(put: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    if cfg!(test) {
+        return Ok(());
+    }
     let mut last_err = None;
     let mut opened = false;
     for attempt in 0..5 {
@@ -159,6 +162,9 @@ pub fn clear_secret() {
 }
 
 fn clear_copy(ours: u32, tries: usize) {
+    if cfg!(test) {
+        return;
+    }
     for _ in 0..tries {
         // SAFETY: the clipboard is opened, emptied only when nobody wrote to it since, and closed on the same thread.
         unsafe {
