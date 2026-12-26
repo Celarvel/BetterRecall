@@ -8,9 +8,9 @@ use std::thread;
 use br_contracts::{PrivacySettings, Settings};
 
 use br_agent::guardrails::{
-    AudioGate, AudioVerdict, BadgeResult, BrowserBadgeDetector, DeniedTrail, GrabApproval, MinimizedWindow,
+    AudioGate, AudioVerdict, BadgeResult, BrowserBadgeDetector, DeniedTrail, GrabApproval,
     GuardDecision, GuardReason, GuardSnapshot, GuardrailPolicy, GuardrailService, MonitorTop,
-    PasswordFieldProbe, WindowInfo, WindowInspector,
+    PasswordFieldProbe, ShellSurfaces, UnshownWindow, WindowInfo, WindowInspector, WindowState,
 };
 use br_agent::native::Rect;
 use br_agent::native::{session_locked, session_locked_now};
@@ -525,58 +525,106 @@ fn denied_window_stays_masked_where_it_was_for_half_a_second() {
     assert!(t.refresh(2_401, |_| Some(b)).is_empty(), "gone for KEEP_MS");
 }
 
+fn unshown(hwnd: isize, state: WindowState, certain: bool) -> [UnshownWindow; 1] {
+    [UnshownWindow { hwnd, state, certain }]
+}
+
 #[test]
-fn restored_denied_window_is_hidden_on_its_way_from_the_taskbar() {
-    let _why = br_testwhy::why!("hand check r2 replay-box: an excluded window restored from the taskbar showed strips beside its black box for 3-4 replay frames, because Windows draws it outside its bounds on the way; minimized denied windows are watched and everything is masked for KEEP_MS from the first look that finds one shown");
+fn denied_window_is_hidden_on_its_way_from_and_to_the_taskbar() {
+    let _why = br_testwhy::why!("hand check r2 replay-box: an excluded window that was minimized, restored or brought back by Win+D showed beside or without its black box for up to 0.3 s, because Windows draws it outside its bounds on the way and unshown windows were not watched; every change between shown and minimized, cloaked or hidden masks everything for KEEP_MS from the first look");
     let everything = br_agent::native::MASK_EVERYTHING;
     let place = Rect::new(100, 100, 900, 700);
-    let watch = |hwnd, certain| [MinimizedWindow { hwnd, certain }];
-
-    let mut t = DeniedTrail::default();
-    for at in [1_000, 1_500, 2_000] {
-        t.scanned(&[], at);
-        t.scanned_minimized(&watch(7, true), &[]);
-        assert!(t.refresh(at, |_| None).is_empty(), "nothing is black while it is minimized");
+    for away in [WindowState::Minimized, WindowState::Cloaked, WindowState::Hidden] {
+        let mut t = DeniedTrail::default();
+        t.scanned(&[(7, place)], 1_000);
+        t.scanned_unshown(&[], &[], 1_000);
+        let look = |t: &mut DeniedTrail, state, at| {
+            t.note_states(at, |_| state, |_| true);
+            t.refresh(at, |_| Some(place))
+        };
+        assert_eq!(vec![place], look(&mut t, WindowState::Shown, 1_010));
+        assert_eq!(vec![everything], look(&mut t, away, 1_020), "{away:?}: on its way out");
+        t.scanned(&[], 1_100);
+        t.scanned_unshown(&unshown(7, away, true), &[], 1_100);
+        assert_eq!(vec![everything], look(&mut t, away, 1_520), "{away:?}");
+        for at in [1_600, 2_100, 2_600] {
+            t.scanned(&[], at);
+            t.scanned_unshown(&unshown(7, away, true), &[], at);
+            assert!(look(&mut t, away, at).is_empty(), "{away:?}: nothing is black while it is away");
+        }
+        assert_eq!(vec![everything], look(&mut t, WindowState::Shown, 2_616), "{away:?}: first look, before any scan");
+        t.scanned(&[(7, place)], 2_650);
+        t.scanned_unshown(&[], &[], 2_650);
+        assert_eq!(vec![everything], look(&mut t, WindowState::Shown, 3_116));
+        assert_eq!(vec![place], look(&mut t, WindowState::Shown, 3_117), "only its box after KEEP_MS");
     }
-    assert_eq!(vec![everything], t.refresh(2_016, |_| Some(place)), "first look, before any scan");
-    t.scanned(&[(7, place)], 2_050);
-    t.scanned_minimized(&[], &[]);
-    assert_eq!(vec![everything], t.refresh(2_516, |_| Some(place)));
-    assert_eq!(vec![place], t.refresh(2_517, |_| Some(place)), "only its box after KEEP_MS");
-
-    t.note_minimized(|h| h == 7);
-    assert_eq!(vec![place], t.refresh(2_600, |_| None), "minimize animation");
-    assert_eq!(
-        vec![everything],
-        t.refresh(2_700, |_| Some(place)),
-        "minimized and restored between two scans"
-    );
 
     let mut t = DeniedTrail::default();
-    t.scanned_minimized(&watch(7, true), &[]);
+    t.scanned_unshown(&unshown(7, WindowState::Minimized, true), &[], 900);
     t.scanned(&[(7, place)], 1_000);
     assert_eq!(vec![everything], t.refresh(1_000, |_| Some(place)), "the scan saw it first");
 
     let mut t = DeniedTrail::default();
-    t.scanned_minimized(&[], &[8]);
+    t.scanned(&[(7, place)], 1_000);
+    t.note_states(1_010, |_| WindowState::Hidden, |_| false);
+    assert_eq!(vec![place], t.refresh(1_010, |_| None), "a menu or tooltip keeps only its box");
+}
+
+#[test]
+fn minimized_browser_window_known_to_be_normal_is_left_alone() {
+    let _why = br_testwhy::why!("hand check r2 replay-box: browser windows cannot be probed while minimized, so an unknown one counts as private, but one that was seen open and normal must not turn the replay black");
+    let place = Rect::new(100, 100, 900, 700);
+    let everything = br_agent::native::MASK_EVERYTHING;
+    let mut t = DeniedTrail::default();
+    t.scanned_unshown(&[], &[8], 500);
     for at in [1_000, 1_500] {
         t.scanned(&[], at);
-        t.scanned_minimized(&watch(8, false), &[]);
+        t.scanned_unshown(&unshown(8, WindowState::Minimized, false), &[], at);
     }
-    assert!(t.refresh(1_600, |_| Some(place)).is_empty(), "a browser window known to be normal");
-    t.scanned_minimized(&watch(9, false), &[]);
+    t.note_states(1_600, |_| WindowState::Shown, |_| true);
+    assert!(t.refresh(1_600, |_| Some(place)).is_empty(), "known to be normal");
+    assert!(!t.has_thumbnails());
+    t.scanned_unshown(&unshown(9, WindowState::Minimized, false), &[], 1_650);
+    assert!(t.has_thumbnails());
+    t.note_states(1_700, |_| WindowState::Shown, |_| true);
     assert_eq!(vec![everything], t.refresh(1_700, |_| Some(place)), "never checked while shown");
 }
 
 #[test]
-fn minimized_windows_are_judged_without_a_probe() {
-    let _why = br_testwhy::why!("hand check r2 replay-box: minimized windows were skipped by the guard scan, so nothing knew that a restored window was excluded; excluded ones are certain, browser and Store windows stay unchecked, others are left alone");
+fn window_pictures_of_the_shell_are_hidden_while_a_denied_window_exists() {
+    let _why = br_testwhy::why!("hand check r2 replay-box: Alt+Tab showed a readable thumbnail of an excluded window for as long as it was open; the switcher, Task View and taskbar previews are masked while a denied window is shown, minimized or cloaked, and KEEP_MS after they close");
+    let r = Rect::new(0, 0, 500, 300);
+    let mut t = DeniedTrail::default();
+    assert!(!t.has_thumbnails());
+    for (state, on_a_desktop) in [
+        (WindowState::Minimized, true),
+        (WindowState::Cloaked, true),
+        (WindowState::Shown, true),
+        (WindowState::Hidden, false),
+    ] {
+        t.scanned_unshown(&unshown(7, state, true), &[], 0);
+        assert_eq!(on_a_desktop, t.has_thumbnails(), "{state:?}");
+    }
+    let mut t = DeniedTrail::default();
+    t.scanned_unshown(&unshown(7, WindowState::Hidden, false), &[], 0);
+    t.note_states(10, |_| WindowState::Shown, |_| true);
+    assert!(t.refresh(10, |_| Some(r)).is_empty(), "a hidden window nobody watched");
+    t.note_surfaces(&[r], 1_000);
+    t.note_surfaces(&[r], 5_000);
+    t.scanned(&[], 5_100);
+    assert_eq!(vec![r], t.refresh(5_500, |_| None), "closing animation");
+    assert!(t.refresh(5_501, |_| None).is_empty());
+}
+
+#[test]
+fn unshown_windows_are_judged_without_a_probe() {
+    let _why = br_testwhy::why!("hand check r2 replay-box: minimized windows were skipped by the guard scan, so nothing knew that a restored window was excluded; excluded ones are certain, browser and unresolved Store windows stay unchecked, others are left alone");
     let p = PrivacySettings {
         deny_processes: vec!["signal.exe".to_string()],
         ..Default::default()
     };
     let judge = |exe: &str, title: &str| {
-        WindowInspector::judge_minimized(&browser_win(exe, title), &p, false, true)
+        WindowInspector::judge_unshown(&browser_win(exe, title), &p, false, true)
     };
     assert_eq!(Some(true), judge("Signal.exe", "Signal"));
     assert_eq!(Some(true), judge("firefox.exe", "Mozilla Firefox Private Browsing"));
@@ -584,7 +632,54 @@ fn minimized_windows_are_judged_without_a_probe() {
     assert_eq!(None, judge("notepad.exe", "notes"));
     let mut store = browser_win("ApplicationFrameHost.exe", "Mail");
     store.class_name = WindowInspector::STORE_FRAME_CLASS.to_string();
-    assert_eq!(Some(false), WindowInspector::judge_minimized(&store, &p, false, true));
+    assert_eq!(Some(false), WindowInspector::judge_unshown(&store, &p, false, true));
+
+    let frame = WindowInspector::STORE_FRAME_CLASS;
+    assert!(WindowInspector::counts_unchecked(WindowState::Minimized, frame));
+    assert!(!WindowInspector::counts_unchecked(WindowState::Cloaked, frame), "suspended apps are always there");
+    assert!(WindowInspector::counts_unchecked(WindowState::Cloaked, "Chrome_WidgetWin_1"), "another desktop");
+}
+
+#[test]
+fn switcher_window_is_found_by_the_look_of_a_frame() {
+    let _why = br_testwhy::why!("hand check r2 replay-box: EnumWindows does not list the window of Alt+Tab, so the guard could not see it; ShellSurfaces must find a shown one, and must not count the taskbar, the desktop or File Explorer");
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow,
+        WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+    use windows::core::w;
+    unsafe extern "system" fn proc(
+        h: windows::Win32::Foundation::HWND,
+        m: u32,
+        a: windows::Win32::Foundation::WPARAM,
+        b: windows::Win32::Foundation::LPARAM,
+    ) -> windows::Win32::Foundation::LRESULT {
+        // SAFETY: forwards the message parameters verbatim.
+        unsafe { DefWindowProcW(h, m, a, b) }
+    }
+    let class = w!("MultitaskingViewFrame");
+    // SAFETY: the class name is static, the window lives off screen on this thread and is destroyed below.
+    unsafe {
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), lpszClassName: class, ..Default::default() });
+        let h = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class, w!(""), WS_POPUP, -30_000, -30_000, 50, 50, None, None, None, None,
+        )
+        .expect("window");
+        let id = h.0 as isize;
+        assert_eq!(WindowState::Hidden, WindowInspector::state(id));
+        assert!(!WindowInspector::is_main_window(id));
+        let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+        assert_eq!(WindowState::Shown, WindowInspector::state(id));
+        assert_eq!(vec![br_agent::native::MASK_EVERYTHING], ShellSurfaces::default().visible());
+        let _ = ShowWindow(h, SW_HIDE);
+        assert_eq!(WindowState::Hidden, WindowInspector::state(id));
+        let _ = DestroyWindow(h);
+        assert_eq!(WindowState::Gone, WindowInspector::state(id));
+    }
+    for plain in ["Shell_TrayWnd", "Progman", "WorkerW", "CabinetWClass", "#32768"] {
+        assert!(ShellSurfaces::is_plain(plain), "{plain}");
+    }
+    assert!(!ShellSurfaces::is_plain("XamlExplorerHostIslandWindow"));
 }
 
 #[test]
