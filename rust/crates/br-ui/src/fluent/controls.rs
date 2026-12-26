@@ -2654,8 +2654,16 @@ pub fn take_faded_out(window: &Window) -> bool {
     modals(|m| std::mem::take(&mut m.frame(window_id(window)).faded_out))
 }
 
-fn modal_opacity(window: &Window) -> f32 {
-    modals(|m| m.frame(window_id(window)).opacity)
+fn prompt_fade() -> f32 {
+    modals(|m| m.drawn().map_or(1.0, |f| f.opacity))
+}
+
+pub fn fade_prompts(opacity: f32) {
+    modals(|m| {
+        if let Some(f) = m.drawn() {
+            f.opacity = opacity;
+        }
+    });
 }
 
 fn dialog_closing(id_prefix: &'static str, window: &Window) -> bool {
@@ -2729,22 +2737,28 @@ fn dialog_shown(window: &Window) -> bool {
     modals(|m| m.frame(window_id(window)).dialog)
 }
 
-pub fn modal_smoke_layer(t: &FluentTheme) -> impl IntoElement {
+const PROMPT_LAYER: usize = 3;
+
+pub fn window_smoke(t: &FluentTheme) -> impl IntoElement {
     let smoke = t.smoke_fill_default;
     gpui::canvas(
-        |bounds, window, _cx| {
-            modal_shown(window).then(|| window.insert_hitbox(bounds, gpui::HitboxBehavior::BlockMouse))
+        |_, window, _cx| {
+            let size = window.viewport_size();
+            let bar = px(super::title_bar::FLUENT_TITLE_BAR_HEIGHT).min(size.height);
+            let below = Bounds::new(point(px(0.0), bar), gpui::size(size.width, size.height - bar));
+            window.insert_hitbox(below, gpui::HitboxBehavior::BlockMouse);
         },
-        move |bounds, hitbox, window, _cx| {
-            if hitbox.is_some() {
-                let mut c = smoke;
-                c.alpha *= modal_opacity(window);
-                window.paint_quad(gpui::PaintQuad::new(bounds).background(c));
-            }
+        move |_, _, window, _cx| {
+            let whole = Bounds::new(point(px(0.0), px(0.0)), window.viewport_size());
+            window.paint_quad(gpui::PaintQuad::new(whole).background(smoke));
         },
     )
     .absolute()
     .inset_0()
+}
+
+pub fn over_window(prompt: impl IntoElement) -> AnyElement {
+    deferred(div().absolute().inset_0().opacity(prompt_fade()).child(prompt)).priority(PROMPT_LAYER).into_any_element()
 }
 
 fn window_shift(area: Bounds<Pixels>, window: gpui::Size<Pixels>, vertical: bool) -> Point<Pixels> {
@@ -3299,9 +3313,6 @@ fn render_content_dialog_with(
         if let Some(d) = m.drawn() {
             d.question = true;
             d.faded_out = false;
-            if let Some((f, _)) = exit {
-                d.opacity = d.opacity.min(f);
-            }
         }
     });
 
@@ -3398,7 +3409,7 @@ fn render_content_dialog_with(
         .id((id_prefix, 0usize))
         .absolute()
         .inset_0()
-        .bg(t.smoke_fill_default)
+        .child(window_smoke(t))
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
@@ -3410,15 +3421,16 @@ fn render_content_dialog_with(
         })
         .when(size == DialogSize::Wide, |d| d.occlude());
     if let Some((f, dy)) = exit {
-        return backdrop
-            .child(dialog_place(card.top(px(dy))))
-            .opacity(f)
-            .child(
-                canvas(|_, _, _| {}, |_, _, window, _| window.request_animation_frame())
-                    .absolute()
-                    .size_0(),
-            )
-            .into_any_element();
+        return over_window(
+            backdrop
+                .child(dialog_place(card.top(px(dy))))
+                .opacity(f)
+                .child(
+                    canvas(|_, _, _| {}, |_, _, window, _| window.request_animation_frame())
+                        .absolute()
+                        .size_0(),
+                ),
+        );
     }
     if let Some(scroll) = DIALOG_SCROLLS.with(|m| m.borrow().get(id_prefix).cloned()) {
         backdrop = backdrop.on_key_down(move |ev: &KeyDownEvent, window, cx| {
@@ -3483,7 +3495,7 @@ fn render_content_dialog_with(
         motion::NORMAL,
         0.0,
     )));
-    motion::fade_in(backdrop, (id_prefix, 9usize), motion::NORMAL).into_any_element()
+    over_window(motion::fade_in(backdrop, (id_prefix, 9usize), motion::NORMAL))
 }
 
 pub fn dialog_focus_trap<E: gpui::InteractiveElement + gpui::ParentElement>(el: E, id_prefix: &'static str) -> E {

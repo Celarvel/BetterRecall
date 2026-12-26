@@ -17,7 +17,7 @@ use gpui_component::{h_flex, v_flex};
 
 use crate::motion;
 
-use super::controls::{focus_visual_shadows, modal_smoke_layer};
+use super::controls::focus_visual_shadows;
 use super::icons::{GLOBAL_NAV, glyph_icon};
 use super::tokens::FluentTheme;
 use super::typography::body;
@@ -489,8 +489,7 @@ impl RenderOnce for FluentNavigationView {
                         &self.footer_item,
                         window,
                         cx,
-                    )))
-                    .child(modal_smoke_layer(&t)),
+                    ))),
             )
         } else {
             None
@@ -606,8 +605,7 @@ impl RenderOnce for FluentNavigationView {
                         self.on_toggle_pane,
                         window,
                         cx,
-                    ))
-                    .child(modal_smoke_layer(&t)),
+                    )),
             )
         } else {
             None

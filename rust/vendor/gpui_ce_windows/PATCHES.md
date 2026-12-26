@@ -37,3 +37,9 @@ Symptom: opening the window during the seconds of a graphics driver restart ende
 Cause: three panics. The start panicked when no device could be created, the vsync thread when the devices could not be created again, and a window when its renderer failed five times within half a second. A failed try also forgot that the window uses DirectComposition, so the next try used the wrong kind of swap chain.
 
 Fix: the start tries for about five seconds and then goes on without devices, so `open_window` returns an error and the app shows its message. A failed recovery is tried again every second until it works. The renderer keeps whether it uses DirectComposition.
+
+## 4. Pictures of a window that is never shown (tests only, 0.7.1)
+
+Files: `src/headless.rs`, one `mod` line in `src/gpui_windows.rs`, both behind the feature `test-support`.
+
+`renderer` and `text_system` give gpui's `HeadlessAppContext` the real Direct3D renderer and DirectWrite text, so a test can compare pictures of the window. Release builds do not have the feature.
