@@ -195,7 +195,7 @@ impl AboutView {
         let presence_input =
             cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("Unlock password")));
         let update_view = cx.new(|cx| {
-            UpdateView::new(agent.clone(), on_settings_changed.clone(), window, cx).with_embedded(true)
+            UpdateView::new(agent.clone(), on_settings_changed.clone(), window, cx)
         });
 
         Self {
@@ -672,41 +672,7 @@ impl Render for AboutView {
                         .gap(px(8.0))
                         .child(
                             fluent_card(&t).p(px(16.0)).child(
-                                v_flex()
-                                    .w_full()
-                                    .gap(px(12.0))
-                                    .child(
-                                        v_flex()
-                                            .gap(px(4.0))
-                                            .child(
-                                                body_strong(trf(
-                                                    "Version {0} \u{b7} {1}",
-                                                    &[
-                                                        &env!("CARGO_PKG_VERSION"),
-                                                        &crate::views::edition::edition(
-                                                            &self.agent.settings(),
-                                                        )
-                                                        .product_name(),
-                                                    ],
-                                                ))
-                                                .text_color(t.text_primary),
-                                            )
-                                            .child(
-                                                body(tr("Publisher: Celarvel"))
-                                                    .text_color(t.text_secondary),
-                                            )
-                                            .child(
-                                                body(tr("Licence: AGPL-3.0-only"))
-                                                    .text_color(t.text_secondary),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .h(px(1.0))
-                                            .bg(t.divider_stroke_default),
-                                    )
-                                    .child(self.update_view.clone()),
+                                self.update_view.clone(),
                             ),
                         )
                         .child(guarantee_card)

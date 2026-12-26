@@ -3454,8 +3454,8 @@ fn build_models_list(st: &MockState) -> ModelsList {
 
 fn build_update_status(st: &MockState) -> UpdateStatus {
     UpdateStatus {
-        current_version: "0.1.0-mock".to_string(),
-        latest_version: Some(st.offered.clone().unwrap_or_else(|| "0.1.0-mock".to_string())),
+        current_version: env!("CARGO_PKG_VERSION").to_string(),
+        latest_version: Some(st.offered.clone().unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())),
         available: st.offered.is_some(),
         can_install: true,
         reason: None,

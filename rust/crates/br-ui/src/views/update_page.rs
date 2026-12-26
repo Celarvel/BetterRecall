@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use gpui::AppContext as _;
 use gpui::{
-    AnyElement, App, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::text::TextView;
@@ -19,11 +19,11 @@ use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{
     FluentButton, FluentHyperlinkButton, FluentInfoBar, FluentProgressBar, FluentProgressRing,
-    FluentToggleSwitch, InfoBarSeverity, fluent_card, render_content_dialog,
+    FluentToggleSwitch, InfoBarSeverity, render_content_dialog,
 };
-use crate::fluent::page::page_column;
+
 use crate::fluent::tokens::FluentTheme;
-use crate::fluent::typography::{body, body_strong, caption, title};
+use crate::fluent::typography::{body, body_strong, caption, subtitle};
 use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, AgentError, UpdateStatus, format_date_time_g};
 use crate::views::gate_editor::docs_text_style;
@@ -62,8 +62,6 @@ pub struct UpdateView {
     bytes_per_second: f64,
     download_cancel: Option<br_core::CancelSource>,
     on_settings_changed: SettingsChangedCallback,
-    focus_handle: FocusHandle,
-    embedded: bool,
     presence: PresencePrompt,
     _presence_enter: Subscription,
 }
@@ -100,16 +98,9 @@ impl UpdateView {
             bytes_per_second: 0.0,
             download_cancel: None,
             on_settings_changed,
-            focus_handle: cx.focus_handle().tab_stop(true),
-            embedded: false,
             presence,
             _presence_enter: presence_enter,
         }
-    }
-
-    pub fn with_embedded(mut self, embedded: bool) -> Self {
-        self.embedded = embedded;
-        self
     }
 
     pub fn is_confirming_install(&self) -> bool {
@@ -487,7 +478,7 @@ impl UpdateView {
 }
 
 impl Render for UpdateView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
         self.drawn = true;
         if self.agent_busy_elsewhere() {
@@ -519,11 +510,16 @@ impl Render for UpdateView {
                 .filter(|&b| b > 0)
                 .map(|b| trf("Download size: {0}", &[&format_decimal_size(b)]));
             (trf("Version {0} is available", &[&ver]), det)
-        } else if says_up_to_date(st) {
-            (tr("BetterRecall is up to date.").to_string(), None)
         } else {
             (String::new(), None)
         };
+        let up_to_date = (headline.is_empty() && says_up_to_date(st)).then(|| tr("BetterRecall is up to date."));
+        let name_and_version = format!(
+            "{} {}",
+            crate::views::edition::edition(&self.agent.settings()).product_name(),
+            env!("CARGO_PKG_VERSION")
+        );
+        let other_installed = other_version(&st.current_version, env!("CARGO_PKG_VERSION"));
 
         let models_detail = (st.available && st.can_install && !self.applying && st.state != "applying").then(|| models_line(st));
         let show_download = st.available && st.state != "applying";
@@ -566,34 +562,46 @@ impl Render for UpdateView {
                 .w_full()
                 .gap(px(10.0))
                 .child(
-                    body_strong(trf("Installed version: {0}", &[&st.current_version]))
-                        .text_color(t.text_primary),
-                )
-                .when_some(installed_signer, |d, line| {
-                    d.child(caption(line).text_color(t.text_secondary))
-                })
-                .when_some(trust_row, |d, line| {
-                    d.child(caption(line).text_color(t.text_secondary))
-                })
-                .when_some(trust_expiry_warning, |d, line| {
-                    d.child(caption(line).text_color(t.text_primary))
-                })
-                .child(
                     h_flex()
-                        .gap(px(10.0))
+                        .w_full()
+                        .flex_wrap()
+                        .justify_between()
                         .items_center()
+                        .gap(px(10.0))
                         .child(
-                            FluentButton::new("update-check-btn")
-                                .label(tr("Check for updates"))
-                                .disabled(busy || br_core::install_integrity::is_eval_build())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.check_now(cx);
-                                })),
+                            v_flex()
+                                .min_w_0()
+                                .gap(px(2.0))
+                                .child(subtitle(name_and_version).text_color(t.text_primary))
+                                .when_some(other_installed, |d, v| {
+                                    d.child(caption(trf("Installed version: {0}", &[&v])).text_color(t.text_primary))
+                                })
+                                .when_some(up_to_date, |d, line| d.child(body(line).text_color(t.text_primary)))
+                                .child(caption(last_check_text).text_color(t.text_secondary)),
                         )
-                        .when(self.checking, |d| {
-                            d.child(FluentProgressRing::new("update-check-ring").size(20.0))
-                        })
-                        .child(caption(last_check_text).text_color(t.text_secondary)),
+                        .child(
+                            h_flex()
+                                .gap(px(8.0))
+                                .items_center()
+                                .when(self.checking, |d| {
+                                    d.child(FluentProgressRing::new("update-check-ring").size(20.0))
+                                })
+                                .child(
+                                    FluentButton::new("update-changelog-btn")
+                                        .label(tr("What's new"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            crate::views::whats_new::open(this.agent.clone(), cx);
+                                        })),
+                                )
+                                .child(
+                                    FluentButton::new("update-check-btn")
+                                        .label(tr("Check for updates"))
+                                        .disabled(busy || br_core::install_integrity::is_eval_build())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.check_now(cx);
+                                        })),
+                                ),
+                        ),
                 )
                 .when(!headline.is_empty(), |d| {
                     d.child(body_strong(headline).text_color(t.text_primary))
@@ -654,8 +662,10 @@ impl Render for UpdateView {
                             ),
                     )
                 })
-                .child(
+                .when(show_download || has_notes, |d| {
+                    d.child(
                         h_flex()
+                            .flex_wrap()
                             .gap(px(12.0))
                             .items_center()
                             .when(show_download, |row| {
@@ -695,15 +705,9 @@ impl Render for UpdateView {
                                             }
                                         })),
                                 )
-                            })
-                            .child(
-                                FluentButton::new("update-changelog-btn")
-                                    .label(tr("What's new"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        crate::views::whats_new::open(this.agent.clone(), cx);
-                                    })),
-                            ),
-                );
+                            }),
+                    )
+                });
 
         let weak_auto = cx.entity().downgrade();
         let is_auto = self.presence.switches().shown(AUTO_KEY, st.auto);
@@ -732,87 +736,42 @@ impl Render for UpdateView {
             )
             .when(!is_auto, |d| d.child(Self::render_auto_off_note(&t, cx)));
 
-        if self.embedded {
-            return v_flex()
-                .id("update-embedded")
-                .w_full()
-                .gap(px(12.0))
-                .when_some(self.result_banner.clone(), |d, (sev, msg)| {
-                    d.child(
-                        FluentInfoBar::new("update-result-bar", sev, "", msg)
-                            .closable(true)
-                            .on_close(cx.listener(|this, _, _, cx| {
-                                this.result_banner = None;
-                                cx.notify();
-                            })),
-                    )
-                })
-                .child(status_body)
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(1.0))
-                        .bg(t.divider_stroke_default),
+        let line = || div().w_full().h(px(1.0)).bg(t.divider_stroke_default);
+        let small = |text: String| caption(text).w_full().min_w_0().text_color(t.text_secondary);
+        let signed = [installed_signer, trust_row].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ");
+        let about_body = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(4.0))
+            .child(small(format!("{} \u{b7} {}", tr("Publisher: Celarvel"), tr("Licence: AGPL-3.0-only"))))
+            .when(!signed.is_empty(), |d| d.child(small(signed)))
+            .when_some(trust_expiry_warning, |d, text| d.child(caption(text).text_color(t.text_primary)));
+
+        v_flex()
+            .id("update-embedded")
+            .w_full()
+            .gap(px(12.0))
+            .when_some(self.result_banner.clone(), |d, (sev, msg)| {
+                d.child(
+                    FluentInfoBar::new("update-result-bar", sev, "", msg)
+                        .closable(true)
+                        .on_close(cx.listener(|this, _, _, cx| {
+                            this.result_banner = None;
+                            cx.notify();
+                        })),
                 )
-                .child(auto_body)
-                .into_any_element();
-        }
-
-        let status_card = fluent_card(&t).py(px(12.0)).px(px(16.0)).child(status_body);
-        let auto_card = fluent_card(&t).py(px(12.0)).px(px(16.0)).child(auto_body);
-
-        let dialog_overlay = self.render_dialog(&t, window, cx);
-
-        div()
-            .id("update-page")
-            .relative()
-            .size_full()
-            .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if ev.keystroke.key.as_str() == "escape" && this.has_dialog() {
-                    this.close_dialog(window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .child(
-                v_flex()
-                    .id("update-scroll")
-                    .size_full()
-                    .min_w_0()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .overflow_x_hidden()
-                    .child(
-                        page_column()
-                            .gap(px(12.0))
-                            .child(
-                                title(tr("Update"))
-                                    .text_color(t.text_primary)
-                                    .min_h(px(38.0))
-                                    .mb(px(12.0)),
-                            )
-                            .child(
-                                body(tr("BetterRecall can update itself from GitHub Releases."))
-                                    .text_color(t.text_secondary)
-                                    .mt(px(-8.0)),
-                            )
-                            .when_some(self.result_banner.clone(), |d, (sev, msg)| {
-                                d.child(
-                                    FluentInfoBar::new("update-result-bar", sev, "", msg)
-                                        .closable(true)
-                                        .on_close(cx.listener(|this, _, _, cx| {
-                                            this.result_banner = None;
-                                            cx.notify();
-                                        })),
-                                )
-                            })
-                            .child(status_card)
-                            .child(auto_card),
-                    ),
-            )
-            .when_some(dialog_overlay, |d, el| d.child(el))
-            .into_any_element()
+            })
+            .child(status_body)
+            .child(line())
+            .child(auto_body)
+            .child(line())
+            .child(about_body)
     }
+}
+
+fn other_version(installed: &str, running: &str) -> Option<String> {
+    let installed = installed.trim();
+    (!installed.is_empty() && installed != running).then(|| installed.to_string())
 }
 
 fn format_trust_date(raw: &str) -> &str {

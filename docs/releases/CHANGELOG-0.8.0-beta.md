@@ -461,6 +461,10 @@ Decisions of the user D-51 to D-79. Each part had a review, and the faults it fo
 
 - The docs in the Recall Gate Editor are also searched by meaning, with the parts of the search in Settings and guide. The index has 152 more texts (sections and table rows, 825 before, `meaning.vec` 508 KB). 40 test questions as people ask them, in English, German and Vietnamese: the word search finds none of them, with the search by meaning 17 have the right place first and 26 have it in the first 5. 15 questions about other things find nothing. Settings and guide give the same results as before for 362 texts.
 
+## About page (2026-12-26)
+
+- (D-95) One version card. The version stood there twice, once as "Version" and once as "Installed version". Now the name and version are the title, with the update state, the last check and both buttons beside it. Publisher, licence, signer and trust list are at the bottom. "Installed version" only shows while the installed version differs from the running one.
+
 ## Tests and texts
 
 - `50cc8af8` `fa95d31f` `cd321d03` `f4d87e76` `10fb80b9` `9915b2b7` `d2a8f43b` `97d92812` `f80c0c18`: Tests no longer depend on the load of the PC.
