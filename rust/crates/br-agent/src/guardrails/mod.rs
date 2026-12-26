@@ -13,4 +13,4 @@ pub use policy::{BadgeResult, GuardDecision, GuardReason, GuardrailPolicy, Windo
 pub use service::{
     AudioGate, AudioVerdict, DeniedTrail, FgEvent, GrabApproval, GuardrailService,
 };
-pub use window_inspector::{GuardSnapshot, MonitorTop, ScanResult, WindowInspector};
+pub use window_inspector::{GuardSnapshot, MinimizedWindow, MonitorTop, ScanResult, WindowInspector};

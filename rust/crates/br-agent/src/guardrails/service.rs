@@ -3,7 +3,7 @@
 
 //! Background MTA guardrail scanner (`GuardrailService.cs`).
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -17,7 +17,7 @@ use crate::capture::output_capture::DirtyMapper;
 use crate::guardrails::browser_badge::BrowserBadgeDetector;
 use crate::guardrails::password_probe::PasswordFieldProbe;
 use crate::guardrails::policy::{BadgeResult, GuardDecision, GuardReason, GuardrailPolicy, WindowInfo};
-use crate::guardrails::window_inspector::{GuardSnapshot, WindowInspector, intersects};
+use crate::guardrails::window_inspector::{GuardSnapshot, MinimizedWindow, WindowInspector, intersects};
 use crate::native::{MASK_EVERYTHING, Rect, current_process_id, tick_count64};
 use crate::util::AgentLog;
 
@@ -66,12 +66,14 @@ pub struct GrabApproval {
 struct DeniedWindow {
     hwnd: isize,
     live: bool,
+    minimized: bool,
     seen: Vec<(Rect, i64)>,
 }
 
 #[derive(Default)]
 pub struct DeniedTrail {
     windows: Vec<DeniedWindow>,
+    allowed: HashSet<isize>,
 }
 
 impl DeniedTrail {
@@ -80,6 +82,7 @@ impl DeniedTrail {
     pub fn scanned(&mut self, denied: &[(isize, Rect)], now_ms: i64) {
         for w in &mut self.windows {
             if w.live
+                && !w.minimized
                 && !denied.iter().any(|&(h, _)| h == w.hwnd)
                 && let Some(last) = w.seen.iter_mut().max_by_key(|(_, at)| *at)
             {
@@ -91,11 +94,12 @@ impl DeniedTrail {
             match self.windows.iter_mut().find(|w| w.hwnd == hwnd) {
                 Some(w) => {
                     w.live = true;
-                    w.note(r, now_ms);
+                    w.shown_at(r, now_ms);
                 }
                 None => self.windows.push(DeniedWindow {
                     hwnd,
                     live: true,
+                    minimized: false,
                     seen: vec![(r, now_ms)],
                 }),
             }
@@ -103,10 +107,44 @@ impl DeniedTrail {
         self.forget_old(now_ms);
     }
 
+    // PRIVACY: a minimized window that is excluded, or that nobody could check while it was shown, is watched so that its way back from the taskbar is hidden.
+    pub fn scanned_minimized(&mut self, minimized: &[MinimizedWindow], allowed: &[isize]) {
+        let mut known: HashSet<isize> = allowed
+            .iter()
+            .copied()
+            .filter(|&h| !self.windows.iter().any(|w| w.live && w.hwnd == h))
+            .collect();
+        for m in minimized {
+            if !m.certain && self.allowed.contains(&m.hwnd) {
+                known.insert(m.hwnd);
+                continue;
+            }
+            match self.windows.iter_mut().find(|w| w.hwnd == m.hwnd) {
+                Some(w) => {
+                    w.live = true;
+                    w.minimized = true;
+                }
+                None => self.windows.push(DeniedWindow {
+                    hwnd: m.hwnd,
+                    live: true,
+                    minimized: true,
+                    seen: Vec::new(),
+                }),
+            }
+        }
+        self.allowed = known;
+    }
+
+    pub fn note_minimized(&mut self, is_minimized: impl Fn(isize) -> bool) {
+        for w in self.windows.iter_mut().filter(|w| w.live && !w.minimized) {
+            w.minimized = is_minimized(w.hwnd);
+        }
+    }
+
     fn forget_old(&mut self, now_ms: i64) {
         self.windows.retain_mut(|w| {
             w.seen.retain(|&(_, at)| now_ms - at <= Self::KEEP_MS);
-            !w.seen.is_empty()
+            !w.seen.is_empty() || (w.live && w.minimized)
         });
     }
 
@@ -122,12 +160,13 @@ impl DeniedTrail {
     ) -> Vec<Rect> {
         for w in self.windows.iter_mut().filter(|w| w.live) {
             if let Some(r) = bounds_of(w.hwnd) {
-                w.note(r, now_ms);
+                w.shown_at(r, now_ms);
             }
         }
         self.forget_old(now_ms);
         self.windows
             .iter()
+            .filter(|w| !w.seen.is_empty())
             .map(|w| {
                 w.seen
                     .iter()
@@ -138,6 +177,14 @@ impl DeniedTrail {
 }
 
 impl DeniedWindow {
+    // PRIVACY: Windows draws a restored window outside its bounds on the way from the taskbar, which can be on any screen, and tells nobody where, so everything is masked for KEEP_MS.
+    fn shown_at(&mut self, r: Rect, now_ms: i64) {
+        if std::mem::take(&mut self.minimized) {
+            self.note(MASK_EVERYTHING, now_ms);
+        }
+        self.note(r, now_ms);
+    }
+
     fn note(&mut self, r: Rect, now_ms: i64) {
         match self.seen.iter_mut().find(|(seen, _)| *seen == r) {
             Some((_, at)) => *at = now_ms,
@@ -301,15 +348,13 @@ impl GuardrailService {
     }
 
     pub fn denied_rects(&self) -> Vec<Rect> {
-        self.inner
-            .denied
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .refresh(tick_count64(), |h| {
-                WindowInspector::is_shown(h)
-                    .then(|| WindowInspector::try_get_bounds(h))
-                    .flatten()
-            })
+        let mut trail = self.inner.denied.lock().unwrap_or_else(|e| e.into_inner());
+        trail.note_minimized(WindowInspector::is_minimized);
+        trail.refresh(tick_count64(), |h| {
+            WindowInspector::is_shown(h)
+                .then(|| WindowInspector::try_get_bounds(h))
+                .flatten()
+        })
     }
 
     #[doc(hidden)]
@@ -712,16 +757,17 @@ fn run_guardrails(inner: Arc<GuardInner>) {
         let mut denied = scan.denied;
         if GuardrailPolicy::badge_hides(badge_result)
             && let Some(ref fg_w) = fg
+            && !WindowInspector::is_minimized(fg_w.hwnd)
             && let Some(fr) = WindowInspector::try_get_bounds(fg_w.hwnd)
         {
             denied.push((fg_w.hwnd, fr));
         }
         let masks = denied.iter().map(|&(_, r)| r).collect();
-        inner
-            .denied
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .scanned(&denied, tick_count64());
+        {
+            let mut trail = inner.denied.lock().unwrap_or_else(|e| e.into_inner());
+            trail.scanned(&denied, tick_count64());
+            trail.scanned_minimized(&scan.minimized, &scan.allowed);
+        }
 
         let mut secrets = None;
         if s.privacy.redact_passwords && GuardrailService::password_fields_wanted(&decision) && !probes_off

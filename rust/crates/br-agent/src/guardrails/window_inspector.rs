@@ -75,9 +75,17 @@ impl GuardSnapshot {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MinimizedWindow {
+    pub hwnd: isize,
+    pub certain: bool,
+}
+
 pub struct ScanResult {
     pub any_affinity: bool,
     pub denied: Vec<(isize, Rect)>,
+    pub allowed: Vec<isize>,
+    pub minimized: Vec<MinimizedWindow>,
     pub per_monitor: HashMap<i32, MonitorTop>,
 }
 
@@ -253,6 +261,34 @@ impl WindowInspector {
             && !is_cloaked(hwnd)
     }
 
+    pub fn is_minimized(hwnd: isize) -> bool {
+        // SAFETY: IsIconic validates the HWND internally.
+        unsafe { IsIconic(HWND(hwnd as *mut c_void)) }.as_bool()
+    }
+
+    // PRIVACY: Some(true) is excluded or private, Some(false) cannot be judged while minimized: a browser window is only probed while it is shown, and a Store app's core window leaves its frame.
+    pub fn judge_minimized(
+        w: &WindowInfo,
+        p: &PrivacySettings,
+        own: bool,
+        private_check: bool,
+    ) -> Option<bool> {
+        if SHELL_CLASSES.contains(&w.class_name.as_str()) {
+            return None;
+        }
+        if GuardrailPolicy::match_deny_lists(w, p) != GuardReason::None
+            || (!own && private_check && GuardrailPolicy::is_private_firefox(w))
+        {
+            return Some(true);
+        }
+        let browser = private_check
+            && !w.title.is_empty()
+            && GuardrailPolicy::is_chromium_browser(w.process_name());
+        let store = w.class_name == Self::STORE_FRAME_CLASS
+            && w.process_name().eq_ignore_ascii_case("ApplicationFrameHost.exe");
+        (!own && (browser || store)).then_some(false)
+    }
+
     pub fn titled_owner(hwnd: isize) -> Option<(isize, String)> {
         let mut cur = hwnd;
         for _ in 0..8 {
@@ -331,11 +367,29 @@ impl WindowInspector {
     {
         let mut any_affinity = false;
         let mut denied_windows = Vec::new();
+        let mut allowed = Vec::new();
+        let mut minimized = Vec::new();
+        let is_own = |pid: u32, exe: &str| {
+            pid == own_pid
+                || (!install_dir.is_empty()
+                    && exe.len() >= install_dir.len()
+                    && exe.is_char_boundary(install_dir.len())
+                    && exe[..install_dir.len()].eq_ignore_ascii_case(install_dir))
+        };
         let mut tops: HashMap<i32, WindowInfo> = HashMap::new();
         let mut denied: HashMap<i32, bool> = HashMap::new();
 
         for hwnd in Self::top_level_windows() {
             let h = HWND(hwnd as *mut c_void);
+            if Self::is_minimized(hwnd) {
+                if let Some(w) = Self::describe(hwnd)
+                    && let Some(certain) =
+                        Self::judge_minimized(&w, p, is_own(w.pid, &w.exe_path), is_private.is_some())
+                {
+                    minimized.push(MinimizedWindow { hwnd, certain });
+                }
+                continue;
+            }
             if !Self::is_shown(hwnd) {
                 continue;
             }
@@ -345,11 +399,7 @@ impl WindowInspector {
             let cls = get_class_name(hwnd);
             let pid = Self::app_pid(hwnd, &cls);
             let exe = Self::process_path(pid);
-            let own = pid == own_pid
-                || (!install_dir.is_empty()
-                    && exe.len() >= install_dir.len()
-                    && exe.is_char_boundary(install_dir.len())
-                    && exe[..install_dir.len()].eq_ignore_ascii_case(install_dir));
+            let own = is_own(pid, &exe);
             let mut aff = 0u32;
             // PRIVACY: detect non-WDA_NONE display affinity on other apps so capture pauses when DRM or anti-capture windows are visible.
             if !own
@@ -375,6 +425,8 @@ impl WindowInspector {
             // PRIVACY: mask every visible denied or private window in replay and mark intersecting monitors as denied_visible.
             if deny {
                 denied_windows.push((hwnd, r));
+            } else {
+                allowed.push(hwnd);
             }
             // SAFETY: GetWindowLongPtrW validates `h` internally.
             let ex_style = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32;
@@ -411,6 +463,8 @@ impl WindowInspector {
         ScanResult {
             any_affinity,
             denied: denied_windows,
+            allowed,
+            minimized,
             per_monitor,
         }
     }

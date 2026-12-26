@@ -8,9 +8,9 @@ use std::thread;
 use br_contracts::{PrivacySettings, Settings};
 
 use br_agent::guardrails::{
-    AudioGate, AudioVerdict, BadgeResult, BrowserBadgeDetector, DeniedTrail, GrabApproval,
+    AudioGate, AudioVerdict, BadgeResult, BrowserBadgeDetector, DeniedTrail, GrabApproval, MinimizedWindow,
     GuardDecision, GuardReason, GuardSnapshot, GuardrailPolicy, GuardrailService, MonitorTop,
-    PasswordFieldProbe, WindowInfo,
+    PasswordFieldProbe, WindowInfo, WindowInspector,
 };
 use br_agent::native::Rect;
 use br_agent::native::{session_locked, session_locked_now};
@@ -523,6 +523,68 @@ fn denied_window_stays_masked_where_it_was_for_half_a_second() {
         "kept from the scan that missed it, however old the last look was"
     );
     assert!(t.refresh(2_401, |_| Some(b)).is_empty(), "gone for KEEP_MS");
+}
+
+#[test]
+fn restored_denied_window_is_hidden_on_its_way_from_the_taskbar() {
+    let _why = br_testwhy::why!("hand check r2 replay-box: an excluded window restored from the taskbar showed strips beside its black box for 3-4 replay frames, because Windows draws it outside its bounds on the way; minimized denied windows are watched and everything is masked for KEEP_MS from the first look that finds one shown");
+    let everything = br_agent::native::MASK_EVERYTHING;
+    let place = Rect::new(100, 100, 900, 700);
+    let watch = |hwnd, certain| [MinimizedWindow { hwnd, certain }];
+
+    let mut t = DeniedTrail::default();
+    for at in [1_000, 1_500, 2_000] {
+        t.scanned(&[], at);
+        t.scanned_minimized(&watch(7, true), &[]);
+        assert!(t.refresh(at, |_| None).is_empty(), "nothing is black while it is minimized");
+    }
+    assert_eq!(vec![everything], t.refresh(2_016, |_| Some(place)), "first look, before any scan");
+    t.scanned(&[(7, place)], 2_050);
+    t.scanned_minimized(&[], &[]);
+    assert_eq!(vec![everything], t.refresh(2_516, |_| Some(place)));
+    assert_eq!(vec![place], t.refresh(2_517, |_| Some(place)), "only its box after KEEP_MS");
+
+    t.note_minimized(|h| h == 7);
+    assert_eq!(vec![place], t.refresh(2_600, |_| None), "minimize animation");
+    assert_eq!(
+        vec![everything],
+        t.refresh(2_700, |_| Some(place)),
+        "minimized and restored between two scans"
+    );
+
+    let mut t = DeniedTrail::default();
+    t.scanned_minimized(&watch(7, true), &[]);
+    t.scanned(&[(7, place)], 1_000);
+    assert_eq!(vec![everything], t.refresh(1_000, |_| Some(place)), "the scan saw it first");
+
+    let mut t = DeniedTrail::default();
+    t.scanned_minimized(&[], &[8]);
+    for at in [1_000, 1_500] {
+        t.scanned(&[], at);
+        t.scanned_minimized(&watch(8, false), &[]);
+    }
+    assert!(t.refresh(1_600, |_| Some(place)).is_empty(), "a browser window known to be normal");
+    t.scanned_minimized(&watch(9, false), &[]);
+    assert_eq!(vec![everything], t.refresh(1_700, |_| Some(place)), "never checked while shown");
+}
+
+#[test]
+fn minimized_windows_are_judged_without_a_probe() {
+    let _why = br_testwhy::why!("hand check r2 replay-box: minimized windows were skipped by the guard scan, so nothing knew that a restored window was excluded; excluded ones are certain, browser and Store windows stay unchecked, others are left alone");
+    let p = PrivacySettings {
+        deny_processes: vec!["signal.exe".to_string()],
+        ..Default::default()
+    };
+    let judge = |exe: &str, title: &str| {
+        WindowInspector::judge_minimized(&browser_win(exe, title), &p, false, true)
+    };
+    assert_eq!(Some(true), judge("Signal.exe", "Signal"));
+    assert_eq!(Some(true), judge("firefox.exe", "Mozilla Firefox Private Browsing"));
+    assert_eq!(Some(false), judge("chrome.exe", "News - Google Chrome"));
+    assert_eq!(None, judge("notepad.exe", "notes"));
+    let mut store = browser_win("ApplicationFrameHost.exe", "Mail");
+    store.class_name = WindowInspector::STORE_FRAME_CLASS.to_string();
+    assert_eq!(Some(false), WindowInspector::judge_minimized(&store, &p, false, true));
 }
 
 #[test]
