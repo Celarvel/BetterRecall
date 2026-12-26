@@ -7,6 +7,8 @@ use gpui::{Div, ParentElement as _, SharedString, Styled, div, px};
 
 use super::typography::FONT_ICON;
 
+pub const LIGHTBULB: &str = "\u{EA80}";
+pub const STAR: &str = "\u{E735}";
 pub const GLOBAL_NAV: &str = "\u{E700}";
 pub const CHROME_MINIMIZE: &str = "\u{E921}";
 pub const CHROME_MAXIMIZE: &str = "\u{E922}";

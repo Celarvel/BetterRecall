@@ -275,7 +275,6 @@ fn main() {
                     });
                 })
             };
-            cx.set_global(crate::views::whats_new::ShowMain(show_main_cb.clone()));
 
             let show_launcher = if is_mock {
                 args.mock_query.is_some()

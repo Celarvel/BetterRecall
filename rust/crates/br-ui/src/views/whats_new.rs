@@ -7,44 +7,50 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, Div, FocusHandle, FontWeight, Global, HighlightStyle, Image, ImageFormat, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, StyledText,
-    WindowBounds, WindowHandle, WindowsWindowBackground, Window, div, img, px, size,
+    AnyElement, App, AppContext as _, Bounds, Context, Div, FocusHandle, FontWeight, Global,
+    HighlightStyle, Image, ImageFormat, InteractiveElement as _, InteractiveText, IntoElement,
+    KeyDownEvent, ObjectFit, ParentElement as _, Render, ScrollHandle,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, StyledText, UnderlineStyle,
+    Window, WindowBounds, WindowHandle, WindowsWindowBackground, combine_highlights, div, img,
+    linear_color_stop, linear_gradient, px, size,
 };
 use gpui_component::{Root, TitleBar, h_flex, v_flex};
 
-use crate::args::Page;
-use crate::fluent::controls::{FluentButton, FluentHyperlinkButton, dialog_error, keyboard_target, list_step};
-use crate::fluent::icons::{SETTINGS, glyph_icon};
+use crate::fluent::controls::{FluentHyperlinkButton, dialog_error, keyboard_target, list_step};
+use crate::fluent::icons::{CHECKLIST, LIGHTBULB, REPAIR, STAR, SWITCH, WARNING, glyph_icon};
 use crate::fluent::title_bar::FluentTitleBar;
 use crate::fluent::tokens::{FillStyle, FluentTheme};
 use crate::fluent::typography::{body, caption, subtitle, title};
 use crate::i18n::{self, tr, trf, trn};
 use crate::mock::AgentApi;
-use crate::views::launcher::ShowMainCallback;
 use crate::views::onboarding::parse_version;
-use crate::views::release_notes::{NewsText, Release, releases};
+use crate::views::release_notes::{Banner, NewsText, Release, releases};
 use crate::{motion, platform, theme};
 
-pub const FULL_CHANGELOG_URL: &str = "https://celarvel.com/BetterRecall/Changelogs";
+const RELEASE_URL: &str = "https://github.com/Celarvel/BetterRecall/releases/tag/v";
 pub const SEEN_KEY: &str = "ui.whatsNewSeen";
 const TWO_PANES_FROM: f32 = 720.0;
 const LIST_W: f32 = 200.0;
 const COLUMN_MAX_W: f32 = 1000.0;
 const COLUMN_MARGIN: f32 = 24.0;
 const BANNER_RATIO: f32 = 0.186;
-const BANNER_MIN_H: f32 = 120.0;
+const SHOT_BANNER_RATIO: f32 = 0.295;
+const SHOT_W: f32 = 0.64;
+const SHOT_ASPECT: f32 = 760.0 / 1920.0;
+const SHOT_FROM: f32 = 700.0;
+const APP_ICON: &[u8] = include_bytes!("../../../../../assets/icons/app.png");
+const PUBLISHER: Banner = Banner {
+    dark: include_bytes!("../../assets/whats-new/celarvel-dark.png"),
+    light: include_bytes!("../../assets/whats-new/celarvel-light.png"),
+};
+const BANNER_SINCE: (u32, u32) = (0, 7);
+const BANNER_MIN_H: f32 = 164.0;
 const PER_GROUP: usize = 6;
 
 #[derive(Default)]
 struct OpenGlobal(Option<WindowHandle<Root>>);
 
 impl Global for OpenGlobal {}
-
-pub struct ShowMain(pub ShowMainCallback);
-
-impl Global for ShowMain {}
 
 pub fn due(seen: &str, onboarded: &str, current: &str) -> bool {
     let Some(now) = parse_version(current) else {
@@ -105,9 +111,27 @@ pub fn apply_capturable(capturable: bool, cx: &mut App) {
     });
 }
 
+struct Themed {
+    dark: Arc<Image>,
+    light: Arc<Image>,
+}
+
+impl Themed {
+    fn new(b: Banner) -> Self {
+        let png = |b: &[u8]| Arc::new(Image::from_bytes(ImageFormat::Png, b.to_vec()));
+        Self { dark: png(b.dark), light: png(b.light) }
+    }
+
+    fn get(&self, dark: bool) -> Arc<Image> {
+        if dark { self.dark.clone() } else { self.light.clone() }
+    }
+}
+
 struct WhatsNewView {
     releases: Vec<Release>,
-    banners: Vec<Option<Arc<Image>>>,
+    banners: Vec<Option<Themed>>,
+    app_icon: Arc<Image>,
+    publisher: Themed,
     selected: usize,
     no_shell: bool,
     error: Option<String>,
@@ -119,10 +143,9 @@ impl WhatsNewView {
     fn new(agent: Arc<dyn AgentApi>, cx: &mut Context<Self>) -> Self {
         let releases = releases(agent.ui_exe_dir().as_deref(), env!("CARGO_PKG_VERSION"));
         Self {
-            banners: releases
-                .iter()
-                .map(|r| r.banner.map(|png| Arc::new(Image::from_bytes(ImageFormat::Png, png.to_vec()))))
-                .collect(),
+            app_icon: Arc::new(Image::from_bytes(ImageFormat::Png, APP_ICON.to_vec())),
+            publisher: Themed::new(PUBLISHER),
+            banners: releases.iter().map(|r| r.banner.map(Themed::new)).collect(),
             releases,
             selected: 0,
             no_shell: !agent.is_live(),
@@ -142,7 +165,14 @@ impl WhatsNewView {
 
     // PRIVACY: BetterRecall fetches nothing here; the address goes to the user's browser after a click.
     fn open_full(&mut self, cx: &mut Context<Self>) {
-        self.error = crate::links::open_url(FULL_CHANGELOG_URL, self.no_shell)
+        let Some(url) = self.releases.get(self.selected).map(|r| format!("{RELEASE_URL}{}", r.version)) else {
+            return;
+        };
+        self.open_link(&url, cx);
+    }
+
+    fn open_link(&mut self, url: &str, cx: &mut Context<Self>) {
+        self.error = crate::links::open_url(url, self.no_shell)
             .err()
             .map(|e| trf("Could not open the changelog: {0}", &[&e]));
         cx.notify();
@@ -178,10 +208,8 @@ impl WhatsNewView {
                             .bg(t.accent_fill_default),
                     )
                 })
-                .child(body(r.date.map_or_else(|| r.version.clone(), i18n::month_year)))
-                .when(r.date.is_some(), |d| {
-                    d.child(caption(r.version.clone()).text_in_fill(t, t.text_secondary))
-                })
+                .child(body(r.version.clone()).text_color(t.text_primary))
+                .children(r.date.map(|d| caption(i18n::day_month_year(d)).text_color(t.text_secondary)))
                 .on_click(cx.listener(move |this, _, _, cx| this.select(i, cx)))
         });
         let list = keyboard_target(
@@ -212,65 +240,80 @@ impl WhatsNewView {
         }
     }
 
-    fn settings_button(&self) -> AnyElement {
-        FluentButton::new("whats-new-settings")
-            .subtle()
-            .accessible_name(tr("Settings"))
-            .content(
-                h_flex()
-                    .gap(px(12.0))
-                    .items_center()
-                    .child(glyph_icon(SETTINGS, 16.0))
-                    .child(body(tr("Settings"))),
-            )
-            .on_click(|_, window, cx| {
-                if let Some(show) = cx.try_global::<ShowMain>().map(|g| g.0.clone()) {
-                    show(Page::Settings, None, window, cx);
-                }
-            })
-            .into_any_element()
-    }
-
-    fn banner(&self, r: &Release, width: f32, t: &FluentTheme) -> AnyElement {
-        let image = self.banners.get(self.selected).cloned().flatten();
-        let short = r.version.split('-').next().unwrap_or(&r.version).to_string();
+    fn banner(&self, r: &Release, width: f32, dark: bool) -> AnyElement {
+        let (ink, line_color, from, to) = if dark {
+            (gpui::rgb(0xffffff), gpui::rgba(0xffffff59), gpui::rgb(0x1f4a63), gpui::rgb(0x12121f))
+        } else {
+            (gpui::rgb(0x211c24), gpui::rgba(0x211c2459), gpui::rgb(0xe8f4fb), gpui::rgb(0xa3c4da))
+        };
+        let shot = self.banners.get(self.selected).and_then(|b| b.as_ref()).filter(|_| width >= SHOT_FROM).map(|b| b.get(dark));
+        let version = r.version.clone();
         let heading = tr("What's new in {0}");
         let (before, after) = heading.split_once("{0}").unwrap_or((heading, ""));
-        let line = |text: &str| (!text.trim().is_empty()).then(|| title(text.trim().to_string()));
+        let line = |text: &str| (!text.trim().is_empty()).then(|| title(text.trim().to_string()).text_size(px(26.0)).line_height(px(34.0)).text_color(ink));
+        let ratio = if shot.is_some() { SHOT_BANNER_RATIO } else { BANNER_RATIO };
+        let height = (width * ratio).max(BANNER_MIN_H);
+        let size = if version.len() > 12 { 26.0 } else { 36.0 };
+        let shot_w = width * SHOT_W;
+        let left_w = if shot.is_some() { width - shot_w - COLUMN_MARGIN } else { width };
         div()
             .relative()
             .w_full()
-            .h(px((width * BANNER_RATIO).max(BANNER_MIN_H)))
+            .h(px(height))
             .flex_shrink_0()
             .overflow_hidden()
             .rounded_t(px(8.0))
-            .bg(t.accent_fill_default)
-            .when_some(image, |d, image| {
-                d.child(img(image).absolute().inset_0().size_full().rounded_t(px(8.0)).object_fit(ObjectFit::Cover))
+            .bg(linear_gradient(
+                100.0,
+                linear_color_stop(from, 0.0),
+                linear_color_stop(to, 0.75),
+            ))
+            .when_some(shot, |d, shot| {
+                d.child(
+                    img(shot)
+                        .absolute()
+                        .left(px(left_w))
+                        .top(px((height - shot_w * SHOT_ASPECT).round()))
+                        .w(px(shot_w))
+                        .h(px(shot_w * SHOT_ASPECT))
+                        .rounded_t(px(10.0))
+                        .object_fit(ObjectFit::Fill),
+                )
             })
             .child(
                 v_flex()
                     .absolute()
-                    .inset_0()
+                    .left_0()
+                    .top_0()
+                    .h_full()
+                    .w(px(left_w))
                     .justify_center()
                     .px(px(COLUMN_MARGIN))
-                    .text_color(t.text_on_accent_primary)
                     .children(line(before))
-                    .child(title(short).text_size(px(40.0)).line_height(px(48.0)))
-                    .children(line(after)),
+                    .child(title(version).text_size(px(size)).line_height(px(size + 8.0)).text_color(ink))
+                    .children(line(after))
+                    .child(
+                        h_flex()
+                            .mt(px(14.0))
+                            .items_center()
+                            .gap(px(12.0))
+                            .child(img(self.app_icon.clone()).size(px(32.0)))
+                            .child(div().w(px(1.0)).h(px(22.0)).bg(line_color))
+                            .child(img(self.publisher.get(dark)).w(px(104.0)).h(px(21.0))),
+                    ),
             )
             .into_any_element()
     }
 
     fn release_page(&self, r: &Release, width: f32, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
-        let link = FluentHyperlinkButton::new("whats-new-full", tr("For complete changelog"))
+        let link = FluentHyperlinkButton::new("whats-new-full", tr("View on GitHub"))
             .padding(px(2.0), px(4.0), px(2.0), px(4.0))
             .on_click(cx.listener(|this, _, _, cx| this.open_full(cx)));
         let mut page = v_flex()
             .w_full()
             .p(px(COLUMN_MARGIN))
             .gap(px(12.0))
-            .child(title(trf("Release v{0}", &[&r.version])).text_color(t.text_primary))
+            .child(title(trf("Release {0}", &[&r.version])).text_color(t.text_primary))
             .child(
                 h_flex()
                     .flex_wrap()
@@ -287,24 +330,24 @@ impl WhatsNewView {
             })
             .children(self.error.as_ref().map(|e| dialog_error(e.clone(), t)))
             .when(!r.summary.text.is_empty(), |d| {
-                d.child(subtitle(tr("Highlights")).mt(px(12.0)).text_color(t.text_primary))
-                    .child(rich(&r.summary, t))
+                d.child(section(STAR, tr("Highlights").to_string(), t).mt(px(12.0)))
+                    .child(rich(("whats-new-summary", 0), &r.summary, t, cx))
             });
-        for g in &r.groups {
+        for (group, g) in r.groups.iter().enumerate() {
             let more = g.items.len().saturating_sub(PER_GROUP);
             page = page.child(
                 v_flex()
                     .w_full()
                     .mt(px(8.0))
                     .gap(px(6.0))
-                    .child(subtitle(g.name.clone()).text_color(t.text_primary))
-                    .children(g.items.iter().take(PER_GROUP).map(|text| {
+                    .child(section(section_icon(&g.name), g.name.clone(), t))
+                    .children(g.items.iter().take(PER_GROUP).enumerate().map(|(i, text)| {
                         h_flex()
                             .w_full()
                             .items_start()
                             .gap(px(6.0))
                             .child(body("\u{2022}").text_color(t.text_primary))
-                            .child(rich(text, t).flex_1().min_w_0())
+                            .child(rich(("whats-new-text", group * PER_GROUP + i), text, t, cx).flex_1().min_w_0())
                     }))
                     .when(more > 0, |d| {
                         d.child(
@@ -320,17 +363,56 @@ impl WhatsNewView {
             .flex_shrink_0()
             .rounded_t(px(8.0))
             .bg(t.card_bg_default)
-            .child(self.banner(r, width, t))
+            .when(has_banner(&r.version), |d| d.child(self.banner(r, width, crate::theme::app_is_dark(cx))))
             .child(page)
             .into_any_element()
     }
 }
 
-fn rich(text: &NewsText, t: &FluentTheme) -> Div {
+fn has_banner(version: &str) -> bool {
+    let mut parts = version.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0)) >= BANNER_SINCE
+}
+
+fn section_icon(name: &str) -> &'static str {
+    match name.split([':', ' ']).next().unwrap_or("").to_lowercase().as_str() {
+        "new" | "features" | "added" => LIGHTBULB,
+        "changed" | "changes" | "improved" | "improvements" | "other" => SWITCH,
+        "fixed" | "fixes" => REPAIR,
+        "upgrade" | "important" | "before" | "known" => WARNING,
+        _ => CHECKLIST,
+    }
+}
+
+fn section(icon: &'static str, name: String, t: &FluentTheme) -> Div {
+    h_flex()
+        .items_center()
+        .gap(px(10.0))
+        .child(glyph_icon(icon, 18.0).text_color(t.accent_text_primary))
+        .child(subtitle(name).text_color(t.text_primary))
+}
+
+fn rich(id: (&'static str, usize), text: &NewsText, t: &FluentTheme, cx: &mut Context<WhatsNewView>) -> Div {
     let strong = HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
-    body("").text_color(t.text_primary).child(
-        StyledText::new(text.text.clone()).with_highlights(text.bold.iter().map(|r| (r.clone(), strong))),
-    )
+    let link = HighlightStyle {
+        color: Some(t.accent_text_primary),
+        underline: Some(UnderlineStyle { thickness: px(1.0), ..Default::default() }),
+        ..Default::default()
+    };
+    let highlights = combine_highlights(
+        text.bold.iter().map(|r| (r.clone(), strong)),
+        text.links.iter().map(|(r, _)| (r.clone(), link)),
+    );
+    let styled = StyledText::new(text.text.clone()).with_highlights(highlights);
+    let line = body("").text_color(t.text_primary);
+    if text.links.is_empty() {
+        return line.child(styled);
+    }
+    let (ranges, urls): (Vec<_>, Vec<_>) = text.links.iter().cloned().unzip();
+    let view = cx.weak_entity();
+    line.child(InteractiveText::new(id, styled).on_click(ranges, move |i, _, cx| {
+        let _ = view.update(cx, |this, cx| this.open_link(&urls[i], cx));
+    }))
 }
 
 fn column_width(viewport_w: f32) -> f32 {
@@ -346,7 +428,6 @@ impl Render for WhatsNewView {
         let width = column_width(viewport_w);
         let page = self.releases.get(self.selected).map(|r| self.release_page(r, width, &t, cx));
         let list = self.release_list(two_panes, &t, cx);
-        let settings = div().flex_shrink_0().p(px(8.0)).child(self.settings_button());
         let content = v_flex()
             .id("whats-new-page")
             .flex_1()
@@ -359,10 +440,10 @@ impl Render for WhatsNewView {
         let main = if two_panes {
             h_flex()
                 .items_stretch()
-                .child(v_flex().w(px(LIST_W)).flex_shrink_0().h_full().child(list).child(settings))
+                .child(v_flex().w(px(LIST_W)).flex_shrink_0().h_full().child(list))
                 .child(content)
         } else {
-            v_flex().child(list).child(content).child(settings)
+            v_flex().child(list).child(content)
         };
         v_flex()
             .id("whats-new-root")

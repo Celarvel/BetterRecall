@@ -247,7 +247,7 @@ fn install_fluent(
     crate::platform::set_dark_frame_all(is_dark);
 }
 
-fn app_is_dark(cx: &App) -> bool {
+pub(crate) fn app_is_dark(cx: &App) -> bool {
     cx.try_global::<NativeThemeInfo>().is_some_and(|t| t.is_dark)
 }
 
