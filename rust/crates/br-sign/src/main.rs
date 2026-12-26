@@ -1415,6 +1415,8 @@ fn collect_layout_files(
     Ok(())
 }
 
+const NO_EVAL_UPDATE: &str = "hand-check builds have no update.json; the evaluation key does not sign updates";
+
 fn cmd_update(args: &[String]) -> Result<(), String> {
     let mut installer_path: Option<PathBuf> = None;
     let mut version: Option<String> = None;
@@ -1489,7 +1491,7 @@ fn cmd_update(args: &[String]) -> Result<(), String> {
     let trust_p = trust_dir.ok_or("update requires --trust <trust dir>")?;
     let out = out_dir.ok_or("update requires --out <dir>")?;
     if trust_dir_is_eval(&trust_p)? {
-        return Err("hand-check builds have no update.json; the evaluation key does not sign updates".to_string());
+        return Err(NO_EVAL_UPDATE.to_string());
     }
 
     let priv_pem = read_private_pem(&key_p)?;
@@ -1640,6 +1642,9 @@ fn cmd_sign_file(args: &[String]) -> Result<(), String> {
     let listed = file_version(a.kind, &bytes)?;
     if listed != ver {
         return Err(format!("refusing to sign: the file is for version {listed}, not {ver}"));
+    }
+    if a.kind != FileKind::Integrity && trust_dir_is_eval(&a.trust)? {
+        return Err(NO_EVAL_UPDATE.to_string());
     }
     let priv_pem = read_private_pem(&key_p)?;
     let (_key_id, owner) = require_active_release_key(&priv_pem, &a.trust, Some(ver.as_str()))?;
