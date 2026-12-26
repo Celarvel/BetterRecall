@@ -10,7 +10,9 @@ One small model in place of two (443 MB). It reads a whole screen at up to 1280 
 
 ## Data and licences
 
-15,485 training images and 815 for checking: photos from Wikimedia Commons and Openverse (CC0, public domain, CC BY, CC BY-SA), Open Images (CC BY 2.0), a privately collected set, and drawings. They were pasted into screen layouts during training: browser, video player, chat, picture grid, half off the screen. The labels were checked with other models and by hand first.
+15,485 training images and 815 for checking: photos from Wikimedia Commons and Openverse (CC0, public domain, CC BY, CC BY-SA), Open Images (CC BY 2.0), a privately collected set, and drawings. They were pasted into screen layouts during training: browser, video player, chat, picture grid, half off the screen. The labels were checked with other models first, then by hand by the maintainer and an AI agent.
+
+No images of minors were used: they were filtered out of the dataset, photos and drawings alike.
 
 ## Training
 

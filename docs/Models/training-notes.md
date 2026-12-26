@@ -14,7 +14,7 @@ The models themselves: [SUMMARY.md](SUMMARY.md).
 | Every int8 is made with quantization-aware training | That failed. Every shipped int8 is made after training |
 | `BetterRecall-NSFW-Filter-1.0`, a detector made from NudeNet | Dropped for one classifier, `Celarvel-NSFW-Filter-1.0` ([NSFW](NSFW/README.md)) |
 | A second fine-tune for photos in all languages | Not done. The next OCR version adds new scripts first ([OCR 2.0](OCR/2.0.md)) |
-| "No images of minors are used" (older texts) | Reworded for the 1.1 card: files whose labels, tags, titles or categories point to children were filtered out. This relies on those records, so children may still appear in some ordinary safe photos |
+| "No images of minors were used" (cards of Filter 1.0 and Embedding 1.1) | Stands for those versions. The larger 1.1 filter set has its own wording: files whose labels, tags, titles or categories point to children were filtered out. This relies on those records, so children may still appear in some ordinary safe photos |
 
 ## State on 2026-12-04
 
