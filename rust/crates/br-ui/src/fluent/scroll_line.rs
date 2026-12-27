@@ -4,11 +4,13 @@
 //! Scroll line: the scroll indicator of every scroll area. An accent line grows from the start
 //! edge to the scroll position and ends in a round knob that can be dragged. The sizes are those
 //! of the Celarvel website. Vertical lists and pop-ups show the knob only near
-//! the mouse, or always after a touch. A touch on the line itself does nothing.
+//! the mouse, or always after a touch. A touch on the line itself does nothing. When the content
+//! gets longer or shorter, the line glides to its new place; scrolling moves it at once.
 
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Bounds, CursorStyle, DispatchPhase, Div, ElementId, Hitbox, HitboxBehavior, Interactivity,
@@ -18,6 +20,7 @@ use gpui::{
 };
 
 use crate::fluent::tokens::FluentTheme;
+use crate::motion::{cubic_bezier, is_reduced};
 
 pub const LANE: f32 = 20.0;
 const CENTRE: f32 = 9.5;
@@ -29,6 +32,7 @@ const GRAB: f32 = 28.0;
 const CLICK: f32 = 10.0;
 const HEAD_START: f32 = 24.0;
 const MIN_TRAVEL: f32 = 8.0;
+const GLIDE: Duration = Duration::from_millis(800);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Way {
@@ -124,10 +128,66 @@ fn is_touch(extra: isize) -> bool {
     extra & FROM_TOUCH_MASK == FROM_TOUCH
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Place {
+    travel: f32,
+    max: f32,
+    offset: f32,
+    knob: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Glide {
+    place: Place,
+    from: f32,
+    since: Option<Instant>,
+}
+
+impl Glide {
+    fn step(before: Option<Glide>, place: Place, now: Instant, at_once: bool) -> Glide {
+        let rest = Glide { place, from: place.knob, since: None };
+        let Some(before) = before.filter(|b| !at_once && b.place.travel == place.travel) else {
+            return rest;
+        };
+        let old = before.place;
+        let cut_short = old.offset > place.max && (place.offset - place.max).abs() < 1.0;
+        if place.offset != old.offset && !cut_short {
+            return rest;
+        }
+        if (place.max - old.max).abs() > 1.0 {
+            return Glide { place, from: before.shown(now), since: Some(now) };
+        }
+        if before.moving(now) { Glide { place, ..before } } else { rest }
+    }
+
+    fn moving(&self, now: Instant) -> bool {
+        self.since.is_some_and(|at| now.saturating_duration_since(at) < GLIDE) && self.from != self.place.knob
+    }
+
+    fn shown(&self, now: Instant) -> f32 {
+        let Some(at) = self.since.filter(|_| self.moving(now)) else {
+            return self.place.knob;
+        };
+        let part = now.saturating_duration_since(at).as_secs_f32() / GLIDE.as_secs_f32();
+        self.from + (self.place.knob - self.from) * cubic_bezier(0.42, 0.0, 0.58, 1.0)(part)
+    }
+}
+
 #[derive(Clone, Default)]
 struct Held {
     drag: Rc<Cell<Option<(Way, f32)>>>,
     over: Rc<Cell<Option<Way>>>,
+    down: Rc<Cell<Option<Glide>>>,
+    across: Rc<Cell<Option<Glide>>>,
+}
+
+impl Held {
+    fn glide(&self, way: Way) -> &Cell<Option<Glide>> {
+        match way {
+            Way::Down => &self.down,
+            Way::Across => &self.across,
+        }
+    }
 }
 
 pub trait ScrollLines {
@@ -245,6 +305,7 @@ struct LinesElement {
 struct Shown {
     lane: Lane,
     knob: f32,
+    rest: f32,
     click: Hitbox,
     grab: Hitbox,
 }
@@ -304,18 +365,36 @@ impl gpui::Element for LinesElement {
         } else {
             scroll.bounds()
         };
-        [(Way::Down, down), (Way::Across, across)]
+        for (way, on) in [(Way::Down, down), (Way::Across, across)] {
+            if !on {
+                self.held.glide(way).set(None);
+            }
+        }
+        let now = Instant::now();
+        let mut moving = false;
+        let shown = [(Way::Down, down), (Way::Across, across)]
             .into_iter()
             .filter(|(_, on)| *on)
             .filter_map(|(way, _)| {
                 let lane = Lane::new(way, view, down && across)?;
-                let knob = lane.knob_at(-way.of(scroll.offset()), way.of(max));
+                let (offset, max) = (-way.of(scroll.offset()), way.of(max));
+                let rest = lane.knob_at(offset, max);
+                let place = Place { travel: lane.travel, max, offset, knob: rest - lane.edge };
+                let at_once = self.held.drag.get().is_some() || is_reduced(cx);
+                let glide = Glide::step(self.held.glide(way).get(), place, now, at_once);
+                self.held.glide(way).set(Some(glide));
+                moving |= glide.moving(now);
+                let knob = lane.edge + glide.shown(now);
                 let whole = lane.span(lane.edge, lane.end(), CLICK);
                 let click = window.insert_hitbox(whole, HitboxBehavior::BlockMouseExceptScroll);
                 let grab = window.insert_hitbox(lane.around(knob, GRAB), HitboxBehavior::BlockMouseExceptScroll);
-                Some(Shown { lane, knob, click, grab })
+                Some(Shown { lane, knob, rest, click, grab })
             })
-            .collect()
+            .collect();
+        if moving {
+            window.request_animation_frame();
+        }
+        shown
     }
 
     fn paint(
@@ -335,7 +414,7 @@ impl gpui::Element for LinesElement {
         let ring = if page { t.solid_bg_base } else { t.solid_bg_tertiary };
         let track = t.divider_stroke_default;
         let view = window.current_view();
-        for Shown { lane, knob, click, grab } in shown.drain(..) {
+        for Shown { lane, knob, rest, click, grab } in shown.drain(..) {
             let way = lane.way;
             let held = self.held.drag.get().is_some_and(|(w, _)| w == way);
             let big = held || self.held.over.get() == Some(way);
@@ -361,7 +440,7 @@ impl gpui::Element for LinesElement {
                 let touch = note_touch();
                 let at = way.of(ev.position);
                 if knob_box.is_hovered(window) {
-                    state.drag.set(Some((way, at - knob)));
+                    state.drag.set(Some((way, at - rest)));
                 } else if !touch && click.is_hovered(window) {
                     way.set(&scroll, lane.shown_for(at, way.of(scroll.max_offset())));
                     state.drag.set(Some((way, 0.0)));
@@ -410,5 +489,46 @@ impl gpui::Element for LinesElement {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn place(max: f32, offset: f32) -> Place {
+        Place { travel: 100.0, max, offset, knob: 100.0 * offset / max }
+    }
+
+    #[test]
+    fn the_line_glides_only_when_the_content_changes_its_length() {
+        let _why = br_testwhy::why!(
+            "0.8.0 scroll line: a fold-out that opens moves the line over 0.8 s; scrolling, dragging, a list that loads more while it scrolls and a new window size move it at once"
+        );
+        let t = Instant::now();
+        let ms = |n: u64| t + Duration::from_millis(n);
+        let first = Glide::step(None, place(200.0, 100.0), t, false);
+        assert_eq!((50.0, false), (first.shown(t), first.moving(t)), "no glide when the line appears");
+
+        let longer = Glide::step(Some(first), place(400.0, 100.0), t, false);
+        assert_eq!(50.0, longer.shown(t));
+        assert!((longer.shown(ms(400)) - 37.5).abs() < 0.2, "half way after half the time");
+        assert_eq!((25.0, false), (longer.shown(ms(800)), longer.moving(ms(800))));
+
+        let half = Glide::step(Some(longer), place(400.0, 100.0), ms(400), false);
+        assert!(half.moving(ms(400)), "a frame without a change goes on with the glide");
+        let again = Glide::step(Some(half), place(200.0, 100.0), ms(400), false);
+        assert!((again.shown(ms(400)) - 37.5).abs() < 0.2, "a second change starts from what is shown");
+
+        let scrolled = Glide::step(Some(half), place(400.0, 120.0), ms(410), false);
+        assert_eq!((30.0, false), (scrolled.shown(ms(410)), scrolled.moving(ms(410))), "scrolling ends the glide");
+        let loaded = Glide::step(Some(first), place(400.0, 120.0), t, false);
+        assert!(!loaded.moving(t), "more content while scrolling");
+        assert!(!Glide::step(Some(first), place(400.0, 100.0), t, true).moving(t), "dragging or reduced motion");
+        let resized = Place { travel: 80.0, ..place(400.0, 100.0) };
+        assert!(!Glide::step(Some(first), resized, t, false).moving(t), "a new window size");
+
+        let cut = Glide::step(Some(Glide::step(None, place(400.0, 300.0), t, false)), place(200.0, 200.0), t, false);
+        assert_eq!((75.0, true), (cut.shown(t), cut.moving(t)), "shorter content that also pulls the page up");
     }
 }

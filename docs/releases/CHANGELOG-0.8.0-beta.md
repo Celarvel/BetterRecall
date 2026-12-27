@@ -9,7 +9,7 @@ Entries that a later round replaced say so. Status is "fixed" unless an entry sa
 - **privacy.requireTextRecognition** `97357a10`: Setting "Save only with text recognition", on by default (decision of the user 2026-12-23). On: without the text recognition model, screens are dropped and replays stay black while a text redaction is on, as in 0.7.1. Off: they are kept without text redaction, and a banner says so. A read that fails for a moment still drops the screen. Turning it off is guarded and asks first.
 - **Explicit-content filter** `5dce3b42` `0b7bbb90`: `privacy.nsfwThreshold` is used from 0.3 up (was 0.5). A stored lower value acts as 0.3. One range for slider, check and worker (F14).
 - **Setup** `489e7638` `5bf5476f`: When only the data is left on the PC, Setup asks whether to install the app or delete the data. Deleting needs the same tick as in an uninstall, and a PC without any sign of the app.
-- **Scroll line**: one scroll bar for all scroll areas and dropdowns (`fluent/scroll_line.rs`), same sizes as the Celarvel website: 3 px accent line, 14 px knob, 28 px grab area, 24 px head start. Lists that had none have one now, for example "Add step" in the rule editor. Home has none (decision of the user 2026-12-27). Text boxes with several lines keep the bar of the UI library, in the accent color.
+- **Scroll line**: one scroll bar for all scroll areas and dropdowns (`fluent/scroll_line.rs`), same sizes as the Celarvel website: 3 px accent line, 14 px knob, 28 px grab area, 24 px head start. Lists that had none have one now, for example "Add step" in the rule editor. Home has none (decision of the user 2026-12-27). Text boxes with several lines keep the bar of the UI library, in the accent color. When the content gets longer or shorter, the line glides to its new place in 0.8 s; scrolling, dragging and a new window size move it at once, and so does everything with reduced motion.
 
 ## Optimizations
 
@@ -588,3 +588,9 @@ Report: `docs\bugsweep\sweep-24.md`. The setup and image filter faults D1 and D2
 | F4 | low | With a passphrase, pages in Settings can go on showing an error after the history has opened. | The open page loads again. |
 | F5 | low (privacy) | Settings > Integrations goes on showing the names of saved secrets after a lock. The secrets are not shown. | Cleared on lock. |
 | F6 | low | When the worker is busy for long, the search in Settings and Help takes the model for ready and asks again and again. | A timeout counts as not ready. |
+
+## Hand check on the second test PC (2026-12-27)
+
+| ID | Severity | What was wrong | Fix |
+|---|---|---|---|
+| Local AI pictures | medium (privacy) | With Local AI, AI Ask sent redacted pictures of captures to the local server although "Local model can read images" was off. After the first answer the chat also said that earlier content had more details than you share now. | The chat uses the level that may really be sent: text only for a model without images. |
