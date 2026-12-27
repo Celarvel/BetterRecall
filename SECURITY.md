@@ -8,7 +8,7 @@ Report it privately through a GitHub security advisory: https://github.com/Celar
 
 Please do not open a public issue for a vulnerability. Include the version, Windows build, what an attacker can do, and the steps to reproduce. Do not attach real captured data.
 
-We aim to answer within 7 days and to ship a fix for confirmed high-severity problems within 30 days. We credit reporters in the release notes unless you ask us not to.
+We aim to answer within 7 days and to ship a fix for confirmed high-severity problems within 30 days. We credit reporters in the release notes unless you ask us not to. For a serious security hole we release the update first, and publish the code and the details at least 2 days later, so that users can update.
 
 ## Supported versions
 
