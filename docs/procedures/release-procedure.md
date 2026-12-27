@@ -115,11 +115,11 @@ Unsigned builds are flagged more often by heuristic engines; that is one reason 
 - Triage new GitHub issues daily for the first week (labels: `bug`, `enhancement`, `question`, `needs-info`, `needs-triage`, `release-blocker`; the issue forms apply `needs-triage`, so the label must exist in the repository; security reports go through private advisories, see `SECURITY.md`).
 - If a release is broken, publish a fixed version rather than deleting the release: installed copies only ever move forward.
 
-## 7. Emergency release (from 0.8.0)
+## 7. Emergency release (from 0.7.1)
 
 An emergency release makes installed copies update at once instead of waiting until the PC is idle. Use it only for a critical fault: a privacy leak, lost data, a security hole, or something as bad. It is a patch that holds critical fixes and nothing else. No feature goes in, and no fix for anything else.
 
-1. Take the last published version, add only the critical fixes, and raise only the last number (0.8.0 to 0.8.1).
+1. Take the last published version, add only the critical fixes, and raise only the last number (0.7.1 to 0.7.2, or 0.8.0 to 0.8.1). A mark counts only for PCs with the same major and minor number, so 0.7.x and 0.8.x each need their own release.
 2. Write `docs/releases/CHANGELOG-<version>.md`. It holds only this: one title (`# ...`), one paragraph of intro, the heading `## Critical fixes` with one bullet for each fix (`- **privacy** ...`, `- **data-loss** ...`, `- **security** ...` or `- **other-critical** ...`), and, if you want, the heading `## Checked` with one paragraph. Indent a second line of a bullet by two spaces. Other headings, lists, tables and paragraphs are refused.
 3. Start the release with the class and a reason in one plain English sentence of at most 120 characters. An emoji counts as two or more. Web addresses and invisible characters are refused. Users see the reason in the notification.
 
@@ -141,6 +141,6 @@ What an installed copy does with it:
 
 - It checks GitHub every 4 hours, so a PC that is on and online sees the mark 4 hours and 15 minutes after publishing at the latest, or 10 minutes after BetterRecall starts if the last check is older than 4 hours.
 - It installs at once, also on a metered connection and with notifications muted. It waits only while a save, export, backup, restore, delete or model download runs.
-- It shows the reason before and after. If the install fails it tries again after 1 hour, then 2, 4 and up to 24 hours, and the banner in the window says why. A Setup that ends without a result, for example after a power cut, counts as failed too. After 3 failures one notification tells the user to install the version by hand, and from then on it waits until the PC is idle, like a normal update.
+- It shows the reason before and after. If the install fails it tries again after 1 hour, then 2, 4 and up to 24 hours, and the update page says why (0.8.0 also shows it in a banner). A Setup that ends without a result, for example after a power cut, counts as failed too. After 3 failures one notification tells the user to install the version by hand, and from then on it waits until the PC is idle, like a normal update.
 - With "Install updates automatically" off, it is a normal update.
-- 0.7.x and older do not know the file. A mark that is missing, damaged or not signed with a valid key leaves a normal update.
+- It helps only from 0.7.1 on: 0.7.0 and older do not know the file and take the release as a normal update. A mark that is missing, damaged or not signed with a valid key leaves a normal update.
