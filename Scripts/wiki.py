@@ -241,7 +241,7 @@ def check_groups(shown, bad):
             bad.append(f"{p['id']}.md: has the icon {icon} of {used[p['group'], icon]}.md in the same group: choose another in page_glyph")
         used[p["group"], icon] = p["id"]
     bad += [f"page_glyph in br-ui/src/views/help.rs names {name!r}, which is no page" for name in glyphs]
-    names = {f: json.loads(read(UI, "..", "locales", f)) for f in os.listdir(os.path.join(UI, "..", "locales")) if f.endswith(".json")}
+    names = {f: json.loads(read(UI, "..", "locales", f)) for f in os.listdir(os.path.join(UI, "..", "locales")) if f.endswith(".json") and f != "en.json"}
     order = [p["group"] for p in shown]
     for group in dict.fromkeys(order):
         missing = [f.removesuffix(".json") for f in sorted(names) if group not in names[f]]
