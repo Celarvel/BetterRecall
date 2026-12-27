@@ -4,7 +4,7 @@ This page explains which programs BetterRecall consists of, how they work togeth
 
 BetterRecall takes pictures of the screen, reads the text on them and lets the user search the past. Everything stays on the PC unless the user turns on a function that sends data. It runs on Windows only and is written in Rust.
 
-The pages in this folder describe version 0.8.0, which is in development and not released. The released version is 0.6.1-beta. Versions 0.7.0 and 0.7.1 are finished but not released. A page says so when something is new in 0.7.0, 0.7.1 or 0.8.0. File paths are paths on the branch `v080`.
+The pages in this folder describe version 0.8.0, which is in development and not released. The released version is 0.7.0-beta. Version 0.7.1 is finished but not released. A page says so when something is new in 0.7.0, 0.7.1 or 0.8.0. File paths are paths on the branch `v080`.
 
 ## The programs
 
