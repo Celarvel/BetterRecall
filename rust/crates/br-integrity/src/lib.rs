@@ -26,7 +26,9 @@ use windows::Win32::System::SystemInformation::GetSystemTime;
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 use windows::core::PCWSTR;
 
+mod emergency;
 mod eval;
+pub use emergency::*;
 pub use eval::EVAL_OWNER;
 
 pub const INTEGRITY_JSON: &str = "integrity.json";

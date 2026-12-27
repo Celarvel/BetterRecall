@@ -996,6 +996,7 @@ dependencies = [
  "br-trust",
  "p256",
  "rand_core 0.6.4",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.11.1",

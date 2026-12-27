@@ -183,3 +183,52 @@ fn hybrid_trust_needs_every_half() {
     let other = key(&keys, "other", "root", false);
     assert!(!br_sign(&["pq-keygen", "--private", s(&r3.0), "--public", s(&other.1)]).status.success());
 }
+
+#[test]
+fn u4_the_emergency_mark_is_signed_only_for_the_update_beside_it() {
+    let _why = br_testwhy::why!("U4 (D-55 a, g) verified 2026-12-25 with throwaway keys: emergency.json is made, signed and verified next to its update.json with both signature forms, and refused for another update.json, a changed mark, an unknown class, an empty reason or another minor version");
+    let t = Tmp::new("urgent");
+    let keys = t.0.join("keys");
+    let roots = [key(&keys, "root1", "root", true), key(&keys, "root2", "root", true)];
+    let rel = key(&keys, "release", "release", true);
+    let (pq, classic) = (t.0.join("trust-pq"), t.0.join("trust"));
+    init(&pq, &roots, &rel.1, true);
+    init(&classic, &roots, &rel.1, false);
+    let out = t.0.join("out");
+    let setup = t.0.join("Setup.exe");
+    fs::write(&setup, b"installer").unwrap();
+    ok(&["update", "--installer", s(&setup), "--version", "0.8.2", "--out", s(&out), "--unsigned"]);
+    let (update, mark) = (out.join("update.json"), out.join("emergency.json"));
+    let make = |class: &str, reason: &str, since: &str| {
+        br_sign(&["emergency", "--update", s(&update), "--class", class, "--reason", reason, "--since", since, "--out", s(&out)])
+    };
+    for (class, reason, since) in [("speed", "Why", "0.8.1"), ("privacy", "", "0.8.1"), ("privacy", "Why", "0.7.9"), ("privacy", "Why", "0.8.3"), ("privacy", "Two\nlines", "0.8.1")] {
+        assert!(!make(class, reason, since).status.success(), "{class} {reason:?} {since}");
+        assert!(!mark.exists());
+    }
+    assert!(make("privacy", "Hidden programs were saved", "0.8.1").status.success());
+    let common = ["--kind", "emergency", "--trust", s(&pq), "--classic-trust", s(&classic), "--version", "0.8.2"];
+    let sign = [&["sign-file", s(&mark)][..], &common, &["--key", s(&rel.0)]].concat();
+    let verify = [&["verify-file", s(&mark)][..], &common].concat();
+    ok(&sign);
+    ok(&verify);
+    for (dir, sig) in [(&pq, "emergency.pq.sig.json"), (&classic, "emergency.sig.json")] {
+        let root = br_integrity::TrustRoot::from_dir(dir).unwrap();
+        assert_eq!(root.emergency_sig_asset(), sig);
+        let trust = root.verify_v1(std::time::SystemTime::now()).unwrap();
+        let read = |n: &str| fs::read(out.join(n)).unwrap();
+        let (m, _) = br_integrity::verify_emergency_manifest(&read("emergency.json"), &read(sig), &read("update.json"), &trust, "stable").unwrap();
+        assert_eq!((m.class.as_str(), m.emergency_since.as_str()), ("privacy", "0.8.1"));
+        assert!(br_integrity::verify_update_manifest(&read("emergency.json"), &read(sig), &trust, "stable").is_err());
+    }
+
+    let good = fs::read_to_string(&mark).unwrap();
+    fs::write(&mark, good.replace("Hidden", "Secret")).unwrap();
+    assert!(!br_sign(&verify).status.success(), "changed mark");
+    fs::write(&mark, &good).unwrap();
+    ok(&verify);
+    fs::write(&setup, b"another installer").unwrap();
+    ok(&["update", "--installer", s(&setup), "--version", "0.8.2", "--out", s(&out), "--unsigned"]);
+    assert!(!br_sign(&verify).status.success(), "another update.json");
+    assert!(!br_sign(&sign).status.success(), "another update.json");
+}

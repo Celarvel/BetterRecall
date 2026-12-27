@@ -12,6 +12,7 @@ path = "src/lib.rs"
 [dependencies]
 br-contracts = { path = "../br-contracts" }
 br-trust = { path = "../br-trust" }
+semver = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.11"
