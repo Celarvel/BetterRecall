@@ -19,6 +19,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
 
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::args::Page;
 use br_core::Zeroizing;
 use crate::fluent::controls::{
@@ -3037,7 +3038,7 @@ impl SettingsShellView {
                                 .id(key_id("set-strlist", key))
                                 .w_full()
                                 .max_h(px(248.0))
-                                .overflow_y_scroll()
+                                .scroll_y()
                                 .rounded(px(4.0))
                                 .border_1()
                                 .border_color(t.card_stroke_default)
@@ -6489,7 +6490,7 @@ impl SettingsShellView {
             .aria_label(tr("Find a setting"))
             .w_full()
             .max_h(px((room - f32::from(anchor.top())).clamp(96.0, 10.0 * 44.0 + 48.0)))
-            .overflow_y_scroll()
+            .scroll_y()
             .track_scroll(&self.search_scroll)
             .p(px(4.0))
             .gap(px(2.0))
@@ -6680,8 +6681,8 @@ impl SettingsShellView {
             .flex_1()
             .min_h_0()
             .w_full()
+            .scroll_y()
             .track_scroll(&self.nav_scroll)
-            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(4.0))

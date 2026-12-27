@@ -8,12 +8,13 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ObjectFit,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, px,
+    ParentElement as _, Render, Styled as _, StyledImage as _, Window, div, px,
 };
 use br_contracts::mcp_prompt::RedactionLevel;
 use gpui_component::{h_flex, v_flex};
 use serde::Deserialize;
 
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::fluent::controls::FluentButton;
 use crate::fluent::title_bar::FluentTitleBar;
 use crate::fluent::tokens::FluentTheme;
@@ -216,7 +217,7 @@ impl Render for ShotPromptView {
                             .id("shot-prompt-content")
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
+                            .scroll_y()
                             .bg(t.solid_bg_tertiary)
                             .px(px(24.0))
                             .py(px(16.0))

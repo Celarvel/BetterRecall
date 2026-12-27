@@ -19,6 +19,7 @@ use gpui::{
 };
 use gpui_component::{h_flex, v_flex};
 
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::fluent::controls::{FluentButton, FluentToggleSwitch, fluent_card, keyboard_target, keyed_focus_handle};
 use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_RIGHT, CHEVRON_UP, SETTINGS, glyph_icon};
 use crate::mock::{AgentApi, McpStandingApproval, McpTemporaryApproval};
@@ -1128,7 +1129,7 @@ impl Render for McpView {
             .id("mcp-scroll")
             .track_focus(&self.focus_handle)
             .size_full()
-            .overflow_y_scroll()
+            .scroll_y().page_line()
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" && this.tip_visible {
                     this.tip_visible = false;

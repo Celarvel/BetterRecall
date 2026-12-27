@@ -12,12 +12,13 @@ use std::time::Duration;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Window, div,
+    Styled as _, StyledImage as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
 
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::fluent::controls::{
     FluentButton, FluentCheckBox, FluentInfoBar, FluentProgressRing, FluentToggleSwitch, InfoBarSeverity,
     render_fluent_text_box,
@@ -699,7 +700,7 @@ impl Render for ChatView {
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .overflow_y_scroll()
+                .scroll_y().page_line()
                 .child(
                     v_flex()
                         .w_full()
@@ -867,7 +868,7 @@ impl Render for ChatView {
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .overflow_y_scroll()
+                .scroll_y().page_line()
                 .track_scroll(&self.msgs_scroll)
                 .child(
                     v_flex()
@@ -1194,7 +1195,7 @@ impl ChatView {
                         .id("chat-approval-list")
                         .min_h_0()
                         .max_h(px(220.0))
-                        .overflow_y_scroll()
+                        .scroll_y()
                         .child(v_flex().w_full().children(rows)),
                 )
                 .child(

@@ -17,6 +17,7 @@ use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use br_contracts::edition::Edition;
 use gpui_component::{h_flex, v_flex};
 
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::fluent::controls::{
     FluentButton, FluentInfoBar, FluentToggleSwitch, InfoBarSeverity, dialog_list, render_content_dialog_async,
 };
@@ -1396,7 +1397,7 @@ impl GateView {
                 Some(render_content_dialog_async(
                     "gate-review-dialog",
                     tr("Review rule actions"),
-                    dialog_list("gate-review-dialog", px(list_h), col, t),
+                    dialog_list("gate-review-dialog", px(list_h), col),
                     tr("Continue"),
                     tr("Cancel"),
                     false,
@@ -1422,7 +1423,7 @@ impl GateView {
                 Some(render_content_dialog_async(
                     "gate-import-dialog",
                     tr("Import rules (.toml)"),
-                    dialog_list("gate-import-dialog", px(list_h), col, t),
+                    dialog_list("gate-import-dialog", px(list_h), col),
                     tr("Replace"),
                     tr("Cancel"),
                     true,
@@ -1524,7 +1525,7 @@ impl GateView {
                         col.child(
                             v_flex()
                                 .id("gate-history-list")
-                                .overflow_y_scroll()
+                                .scroll_y()
                                 .max_h(px((list_h - 40.0).max(80.0)))
                                 .gap(px(8.0))
                                 .children(runs.into_iter().map(|run| {
@@ -1614,7 +1615,7 @@ impl GateView {
                             .id("gate-rejected-toml-scroll")
                             .w_full()
                             .max_h(px((list_h - 40.0).clamp(80.0, 320.0)))
-                            .overflow_y_scroll()
+                            .scroll_y()
                             .rounded(px(4.0))
                             .bg(t.layer_fill_default)
                             .border_1()

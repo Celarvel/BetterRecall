@@ -11,6 +11,7 @@ use gpui::{
 };
 use gpui_component::{h_flex, v_flex};
 
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::args::Page;
 use crate::fluent::controls::{FluentButton, flyout_shadows, fluent_card};
 use crate::fluent::icons::{CHEVRON_RIGHT, SETTINGS, glyph_icon};
@@ -152,7 +153,7 @@ impl Render for GateMainView {
                     .id("gate-main-scroll")
                     .track_focus(&self.focus)
                     .size_full()
-                    .overflow_y_scroll()
+                    .scroll_y().page_line()
                     .child(
                         page_column()
                             .gap(px(12.0))

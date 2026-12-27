@@ -92,6 +92,7 @@ The search window opens with a shortcut and closes after use. The main window ha
 | Capture consent view | `rust/crates/br-ui/src/views/consent.rs`, `ConsentView::new` | Consent before the first capture. |
 | Categorized Settings shell | `rust/crates/br-ui/src/views/settings.rs`, `SettingsShellView::new` | Settings in categories (6 since 0.8.0, before 5) with a search over names, pages and descriptions. |
 | Page keys & focus scroll | `rust/crates/br-ui/src/fluent/controls.rs`, `page_scroll` | New in 0.8.0. Page Up, Page Down, Home and End scroll. The focused control comes into view. |
+| Scroll line | `rust/crates/br-ui/src/fluent/scroll_line.rs`, `scroll_y`, `scroll_x`, `scroll_xy`, `scroll_lines`, `scroll_line_across` | New in 0.8.0. The scroll bar of every scroll area except Home: an accent line with a knob to drag. `page_line` marks a full page: the knob always shows and there is no track. In vertical lists the knob shows near the mouse, or after a touch. |
 | Settings nav stays open | `rust/crates/br-ui/src/views/settings.rs`, `settings_fits_open_nav` | The navigation stays open while there is enough space. |
 | Turn-on warnings | `rust/crates/br-ui/src/views/settings.rs`, `TurnOnWarning::for_change` | A dialog explains the effect of a switch before the identity check. |
 | Settings page arrive hook | `rust/crates/br-ui/src/views/settings.rs`, `SettingsShellView::set_page_arrive` | Pages can load fresh data when they open. |

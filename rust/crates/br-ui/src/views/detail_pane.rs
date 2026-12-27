@@ -9,13 +9,14 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ObjectFit,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    ParentElement as _, SharedString, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
 
 use br_contracts::mcp_prompt::RedactionLevel;
 
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::fluent::controls::{FluentButton, FluentInfoBar, FluentProgressRing, InfoBarSeverity};
 use crate::fluent::icons::{MICROPHONE, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
@@ -385,7 +386,7 @@ pub fn render_detail_pane(
     div()
         .id("detail-pane-scroll")
         .size_full()
-        .overflow_y_scroll()
+        .scroll_y().page_line()
         .child(
             v_flex()
                 .w_full()

@@ -15,6 +15,7 @@ use gpui::{
 };
 use gpui_component::{h_flex, v_flex};
 
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::motion;
 
 use super::controls::focus_visual_shadows;
@@ -402,7 +403,7 @@ impl RenderOnce for FluentNavigationView {
                         .flex_1()
                         .min_h_0()
                         .mt(px(4.0))
-                        .overflow_y_scroll()
+                        .scroll_y()
                         .child(
                             v_flex()
                                 .relative()

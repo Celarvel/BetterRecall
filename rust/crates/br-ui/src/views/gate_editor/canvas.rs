@@ -18,6 +18,7 @@ use gpui_component::{h_flex, v_flex};
 use super::graph::{self, GAP_X, GAP_Y, NODE_H, NODE_W, NodePath, NodePos, POWERFUL_KINDS, Slot, StepNode};
 use super::menu::MenuTarget;
 use super::{EditorView, GateEditor, Selection};
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::fluent::controls::{FluentButton, flyout_shadows, render_fluent_text_box, trap_tab};
 use crate::fluent::icons::{WARNING, glyph_icon};
 use crate::fluent::tokens::{FillStyle, FluentTheme, with_opacity};
@@ -973,7 +974,7 @@ impl GateEditor {
                         .flex_col()
                         .gap(px(2.0))
                         .max_h(px(list_max_h))
-                        .overflow_y_scroll()
+                        .scroll_y()
                         .track_scroll(&self.cv.palette_scroll)
                         .children(items),
                 ),

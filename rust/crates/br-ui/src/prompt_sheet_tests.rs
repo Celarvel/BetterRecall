@@ -317,3 +317,56 @@ fn a_prompt_darkens_the_whole_window_on_every_page() {
     assert!(bad.is_empty(), "{bad:#?}");
     assert!(specs.len() - none.len() >= 8, "prompts opened on too few pages, none on {none:?}");
 }
+
+fn line_len(p: &image::RgbaImage, x: f32) -> u32 {
+    let (scale, accent) = (p.width() as f32 / 620.0, light_accent(p));
+    (0..p.height()).filter(|y| close(p.get_pixel((x * scale) as u32, *y), &accent)).count() as u32
+}
+
+fn close(a: &image::Rgba<u8>, b: &image::Rgba<u8>) -> bool {
+    (0..3).all(|i| a[i].abs_diff(b[i]) < 6)
+}
+
+fn light_accent(p: &image::RgbaImage) -> image::Rgba<u8> {
+    let scale = p.width() as f32 / 620.0;
+    *p.get_pixel((610.5 * scale) as u32, (164.0 * scale) as u32)
+}
+
+#[test]
+fn the_knob_of_the_scroll_line_can_be_dragged() {
+    let _why = br_testwhy::why!(
+        "0.8.0 scroll line: dragging the knob scrolls the page, also with the mouse beside it, and ends on release"
+    );
+    let mut c = Closing(Some(Stage::new(620.0, 640.0)));
+    let s = c.0.as_mut().expect("stage");
+    s.go("bench", 20);
+    let send = |s: &mut Stage, input: gpui::PlatformInput| {
+        s.cx.update_window(s.win, |_, w, cx| w.dispatch_event(input, cx)).expect("mouse");
+        s.settle(3);
+    };
+    let button = gpui::MouseButton::Left;
+    let at = |x: f32, y: f32| gpui::point(px(x), px(y));
+    let moved = |x: f32, y: f32, down: bool| {
+        gpui::MouseMoveEvent { position: at(x, y), pressed_button: down.then_some(button), ..Default::default() }
+            .to_platform_input()
+    };
+    let before = line_len(&s.picture(), 610.5);
+    let knob = 156.0 + 31.0;
+    send(s, moved(600.0, knob, false));
+    send(
+        s,
+        gpui::MouseDownEvent { button, position: at(600.0, knob), click_count: 1, ..Default::default() }
+            .to_platform_input(),
+    );
+    send(s, moved(300.0, knob + 200.0, true));
+    let dragged = line_len(&s.picture(), 610.5);
+    assert!(dragged > before + 150, "the line went from {before} to {dragged}");
+    send(
+        s,
+        gpui::MouseUpEvent { button, position: at(300.0, knob + 200.0), click_count: 1, ..Default::default() }
+            .to_platform_input(),
+    );
+    send(s, moved(300.0, knob, false));
+    let after = line_len(&s.picture(), 610.5);
+    assert!(after.abs_diff(dragged) < 12, "the line still moved after the release: {dragged} to {after}");
+}

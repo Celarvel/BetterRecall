@@ -136,6 +136,10 @@ fn install_fluent(
         c.caret = fluent.text_primary;
         c.selection = fluent.accent_selected_text_bg;
 
+        c.scrollbar = gpui::transparent_black();
+        c.scrollbar_thumb = fluent.accent_fill_default;
+        c.scrollbar_thumb_hover = fluent.accent_fill_default;
+
         c.primary = fluent.accent_fill_default;
         c.primary_foreground = fluent.text_on_accent_primary;
         c.primary_hover = fluent.accent_fill_secondary;

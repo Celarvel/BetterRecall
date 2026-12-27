@@ -14,12 +14,13 @@ use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, Timelike, Utc}
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
-    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, anchored, deferred,
+    Render, Styled as _, Subscription, Window, anchored, deferred,
     div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
 
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::fluent::controls::{
     FluentButton, FluentCalendarDatePicker, FluentCheckBox, FluentInfoBar, FluentProgressRing,
     FluentTimePicker, InfoBarSeverity, fluent_card, render_calendar_popup,
@@ -1319,7 +1320,7 @@ impl Render for DangerZoneView {
                     .size_full()
                     .min_w_0()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .scroll_y().page_line()
                     .overflow_x_hidden()
                     .child(
                         v_flex()

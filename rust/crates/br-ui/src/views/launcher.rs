@@ -23,6 +23,7 @@ use gpui::{
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
 
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::agent::start;
 use crate::args::Page;
 use crate::fluent::controls::{
@@ -2333,13 +2334,13 @@ impl LauncherView {
                 .role(gpui::Role::ListBox)
                 .aria_label(tr("Results"))
                 .track_focus(&self.results_focus)
-                .track_scroll(&self.results_scroll)
                 .focus_visible({
                     let ring = focus_visual_shadows_inset(t);
                     move |s| s.shadow(ring.clone()).rounded(px(4.0))
                 })
                 .size_full()
-                .overflow_y_scroll()
+                .scroll_y().page_line()
+                .track_scroll(&self.results_scroll)
                 .pl(px(12.0))
                 .pr(px(4.0))
                 .pb(px(8.0))
@@ -2427,7 +2428,7 @@ impl LauncherView {
                     move |s| s.shadow(ring.clone()).rounded(px(4.0))
                 })
                 .size_full()
-                .overflow_y_scroll()
+                .scroll_y().page_line()
                 .pl(px(24.0))
                 .pt(px(4.0))
                 .pr(px(24.0))

@@ -19,6 +19,7 @@ use gpui::{
 };
 use gpui_component::{h_flex, v_flex};
 
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::args::Page;
 use crate::fluent::controls::{
     DropdownNav, FluentButton, FluentCalendarDatePicker, FluentDropdownButton, FluentInfoBar, FluentSlider,
@@ -2222,7 +2223,7 @@ impl Render for TimelineView {
             .flex_1()
             .min_h_0()
             .w_full()
-            .overflow_y_scroll()
+            .scroll_y().page_line()
             .track_scroll(&self.grid_scroll)
             .child(
                 div()

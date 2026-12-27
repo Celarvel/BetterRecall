@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    ParentElement as _, Render, Styled as _, Subscription, Window,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState};
@@ -18,6 +18,7 @@ use gpui_component::{h_flex, v_flex};
 
 use br_contracts::edition::Feature;
 
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::args::Page;
 use crate::fluent::controls::{
     FluentButton, FluentInfoBar, InfoBarSeverity, fluent_card, render_content_dialog_async,
@@ -312,7 +313,7 @@ impl Render for ConsentView {
                     .w_full()
                     .min_w_0()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .scroll_y().page_line()
                     .overflow_x_hidden()
                     .child(
                 v_flex()

@@ -21,11 +21,11 @@ use gpui::{
 };
 use gpui_component::input::{Editor, EditorState, InputEvent, InputState, Position};
 use gpui_component_base::input::{Diagnostic, DiagnosticSeverity};
-use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::text::{RangeHighlight, TableData, TextView, TextViewState, TextViewStyle};
 use gpui_component::{Root, TitleBar, h_flex, v_flex};
 use toml_edit::DocumentMut;
 
+use crate::fluent::scroll_line::{LANE, ScrollLines as _, scroll_line_across};
 use crate::fluent::controls::{
     DropdownNav, FluentButton, FluentDropdownButton, FluentSettingsCard, FluentToggleSwitch, begin_modal_frame, forget_window,
     note_return_focus, render_content_dialog, render_content_dialog3, render_fluent_text_box, restore_dialog_focus_in,
@@ -1578,7 +1578,7 @@ impl GateEditor {
                 div()
                     .id("gate-ed-rules-scroll")
                     .flex_1()
-                    .overflow_y_scroll()
+                    .scroll_y()
                     .child(list),
             )
             .child(
@@ -2143,10 +2143,10 @@ impl GateEditor {
         let items = insert_items(menu);
         let mut col = v_flex()
             .id(("gate-ed-insert-menu", menu as usize))
-            .track_scroll(&self.insert_scroll)
             .w(px(200.0))
             .max_h(px(400.0))
-            .overflow_y_scroll()
+            .scroll_y()
+            .track_scroll(&self.insert_scroll)
             .p(px(4.0))
             .rounded(px(8.0))
             .border_1()
@@ -2294,7 +2294,7 @@ impl GateEditor {
 
     fn docs_text(&self, view: TextView, t: &FluentTheme) -> TextView {
         view.style(docs_text_style(t))
-            .table_actions(table_scrollbar(t.control_strong_fill_default, [t.solid_bg_base, t.layer_fill_default]))
+            .table_actions(table_scrollbar([t.solid_bg_base, t.layer_fill_default]))
             .selectable(true)
     }
 
@@ -2309,7 +2309,7 @@ impl GateEditor {
         div()
             .id("gate-ed-docs-opened")
             .size_full()
-            .overflow_y_scroll()
+            .scroll_y().page_line()
             .track_scroll(&opened.scroll)
             .child(div().w_full().min_w_0().pb(px(12.0)).child(text))
             .into_any_element()
@@ -2324,7 +2324,7 @@ impl GateEditor {
         v_flex()
             .id("gate-ed-docs-results")
             .size_full()
-            .overflow_y_scroll()
+            .scroll_y()
             .track_scroll(&self.docs_scroll)
             .gap(px(4.0))
             .pb(px(12.0))
@@ -2441,7 +2441,7 @@ impl GateEditor {
                     div()
                         .id("gate-ed-errors")
                         .max_h(px(120.0))
-                        .overflow_y_scroll()
+                        .scroll_y()
                         .px(px(12.0))
                         .pt(px(8.0))
                         .children(
@@ -2764,7 +2764,7 @@ impl gpui::Element for PinnedTableBar {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let bounds = Bounds::new(bounds.origin, gpui::size(bounds.size.width, Scrollbar::width()));
+        let bounds = Bounds::new(bounds.origin, gpui::size(bounds.size.width, px(LANE)));
         let shift = pinned_bar_shift(bounds, self.table.bounds(), window.content_mask().bounds);
         window.with_element_offset(gpui::point(px(0.0), shift), |window| self.bar.prepaint(window, cx));
         (shift < px(0.0) && self.table.max_offset().x > px(0.0))
@@ -2801,7 +2801,6 @@ fn pinned_bar_shift(
 }
 
 pub fn table_scrollbar(
-    thumb: gpui::Hsla,
     backdrop: [gpui::Hsla; 2],
 ) -> impl Fn(&TableData, &mut Window, &mut App) -> AnyElement + Send + Sync + 'static {
     move |table, window, cx| {
@@ -2824,7 +2823,7 @@ pub fn table_scrollbar(
                     .top_0()
                     .left_0()
                     .right_0()
-                    .h(Scrollbar::width())
+                    .h(px(LANE))
                     .on_scroll_wheel(move |ev, window, cx| {
                         let delta = ev.delta.pixel_delta(window.line_height());
                         if delta.x.abs() <= delta.y.abs() {
@@ -2836,13 +2835,7 @@ pub fn table_scrollbar(
                         cx.stop_propagation();
                         window.refresh();
                     })
-                    .child(
-                        Scrollbar::horizontal(&handle)
-                            .id("gate-docs-table-scrollbar")
-                            .viewport_from_layout()
-                            .mode(ScrollbarMode::Always)
-                            .styles(move |s| s.thumb(move |b| b.bg(thumb))),
-                    ),
+                    .child(scroll_line_across("gate-docs-table-line", &handle)),
             )
             .into_any_element();
         PinnedTableBar { bar, table: handle, backdrop }.into_any_element()

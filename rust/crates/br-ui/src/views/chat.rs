@@ -17,6 +17,7 @@ use gpui::{
 use gpui_component::input::InputState;
 use gpui_component::{h_flex, v_flex};
 
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::args::Page;
 use crate::fluent::controls::{
     FluentButton, MenuFlyoutEntry, render_content_dialog, render_fluent_text_box,
@@ -841,7 +842,7 @@ impl Render for ChatPageView {
                     .min_h_0()
                     .w_full()
                     .gap(px(2.0))
-                    .overflow_y_scroll()
+                    .scroll_y()
                     .track_scroll(&self.list_scroll)
                     .children(saved_items),
             )

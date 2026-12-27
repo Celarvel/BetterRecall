@@ -8,7 +8,7 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    SharedString, Styled as _, Subscription, Window, div, px,
 };
 use br_contracts::mcp_prompt::PromptText;
 use br_core::CommandProcessor;
@@ -16,6 +16,7 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
 use serde::Deserialize;
 
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::fluent::controls::{FluentButton, dialog_error, render_fluent_text_box};
 use crate::fluent::title_bar::{FLUENT_TITLE_BAR_HEIGHT, FluentTitleBar};
 use crate::fluent::tokens::FluentTheme;
@@ -389,7 +390,7 @@ impl Render for PromptView {
                             .id("approval-content")
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
+                            .scroll_y()
                             .bg(t.solid_bg_tertiary)
                             .px(px(24.0))
                             .pb(px(24.0))

@@ -17,9 +17,9 @@ use gpui::{
     point, prelude::FluentBuilder as _, px, Role, Toggled, TransformationMatrix,
 };
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
-use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::{h_flex, v_flex};
 
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::motion;
 
 use super::icons::{
@@ -1959,7 +1959,7 @@ impl RenderOnce for DropdownList {
         v_flex()
             .id(id)
             .max_h(px(320.0))
-            .overflow_y_scroll()
+            .scroll_y()
             .track_scroll(&handle)
             .gap(px(2.0))
             .children(self.items.into_iter().enumerate().map(|(i, label)| {
@@ -2449,7 +2449,7 @@ fn dialog_scroll(id_prefix: &'static str) -> gpui::ScrollHandle {
     DIALOG_SCROLLS.with(|m| m.borrow_mut().entry(id_prefix).or_default().clone())
 }
 
-pub fn dialog_list(dialog: &'static str, max_h: Pixels, content: Div, t: &FluentTheme) -> AnyElement {
+pub fn dialog_list(dialog: &'static str, max_h: Pixels, content: Div) -> AnyElement {
     DIALOG_LISTS.with(|m| m.borrow_mut().insert(dialog));
     let scroll = dialog_scroll(dialog);
     div()
@@ -2460,20 +2460,11 @@ pub fn dialog_list(dialog: &'static str, max_h: Pixels, content: Div, t: &Fluent
                 .max_h(max_h)
                 .mr(px(-24.0))
                 .pr(px(24.0))
-                .overflow_y_scroll()
+                .scroll_y()
                 .track_scroll(&scroll)
                 .child(content),
         )
-        .child(dialog_scrollbar(dialog, &scroll, t))
         .into_any_element()
-}
-
-fn dialog_scrollbar(dialog: &'static str, scroll: &gpui::ScrollHandle, t: &FluentTheme) -> Scrollbar {
-    let thumb = t.control_strong_fill_default;
-    Scrollbar::vertical(scroll)
-        .id((dialog, 10usize))
-        .mode(ScrollbarMode::Always)
-        .styles(move |s| s.thumb(move |b| b.bg(thumb)))
 }
 
 const DIALOG_SCROLL_LINE: f32 = 48.0;
@@ -2890,7 +2881,7 @@ impl RenderOnce for PageScroll {
             state.scroll = scroll;
         }
         PageArea {
-            child: self.area.overflow_y_scroll().track_scroll(&state.scroll).into_any_element(),
+            child: self.area.scroll_y().page_line().track_scroll(&state.scroll).into_any_element(),
             state,
         }
     }
@@ -3337,7 +3328,7 @@ fn render_content_dialog_with(
             .pr(px(24.0))
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .scroll_y()
             .track_scroll(scroll)
             .child(
                 canvas(|_, _, _| BODY_SEEN.with(|s| *s.borrow_mut() = BodySeen::default()), |_, _, _, _| {})
@@ -3364,10 +3355,7 @@ fn render_content_dialog_with(
         .bg(t.solid_bg_tertiary)
         .gap(px(12.0))
         .child(subtitle(title_text).text_color(t.text_primary).when(scrolls, |d| d.flex_none()))
-        .child(body_el)
-        .when_some(scroll.as_ref(), |d, scroll| {
-            d.relative().child(dialog_scrollbar(id_prefix, scroll, t))
-        });
+        .child(body_el);
     let buttons = h_flex()
         .w_full()
         .bg(t.solid_bg_base)
@@ -4608,7 +4596,7 @@ pub fn render_time_picker_popup(
                         .id((id, 1000usize))
                         .flex_1()
                         .h_full()
-                        .overflow_y_scroll()
+                        .scroll_y()
                         .track_scroll(hour_scroll)
                         .flex()
                         .flex_col()
@@ -4620,7 +4608,7 @@ pub fn render_time_picker_popup(
                         .id((id, 1001usize))
                         .flex_1()
                         .h_full()
-                        .overflow_y_scroll()
+                        .scroll_y()
                         .track_scroll(minute_scroll)
                         .flex()
                         .flex_col()
@@ -4633,7 +4621,7 @@ pub fn render_time_picker_popup(
                                 .id((id, 1002usize))
                                 .flex_1()
                                 .h_full()
-                                .overflow_y_scroll()
+                                .scroll_y()
                                 .flex()
                                 .flex_col()
                                 .children(mer_rows),

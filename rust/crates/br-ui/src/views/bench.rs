@@ -17,6 +17,7 @@ use gpui::{
 };
 use gpui_component::{h_flex, v_flex};
 
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::fluent::controls::{
     FluentButton, FluentCheckBox, FluentInfoBar, FluentProgressBar, FluentProgressRing,
     InfoBarSeverity, fluent_card,
@@ -1796,7 +1797,7 @@ impl Render for BenchView {
                         div()
                             .id("bench-inf-scroll")
                             .w_full()
-                            .overflow_x_scroll()
+                            .scroll_x()
                             .child(v_flex().w_full().min_w(px(RAW_INF_MIN_W)).gap(px(4.0)).children(inf_rows)),
                     )
                     .child(body_strong(tr("Capture and search")).text_color(t.text_primary))
@@ -1807,7 +1808,7 @@ impl Render for BenchView {
                             div()
                                 .id("bench-enc-scroll")
                                 .w_full()
-                                .overflow_x_scroll()
+                                .scroll_x()
                                 .child(
                                     v_flex()
                                         .w_full()
@@ -1836,7 +1837,7 @@ impl Render for BenchView {
                                                 .id("bench-enc-list")
                                                 .w_full()
                                                 .max_h(px(420.0))
-                                                .overflow_y_scroll()
+                                                .scroll_y()
                                                 .child(v_flex().w_full().children(enc_rows)),
                                         ),
                                 ),

@@ -12,10 +12,11 @@ use std::sync::Arc;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Point, Render,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
 
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::fluent::controls::{
     FluentButton, FluentInfoBar, FluentProgressRing, InfoBarSeverity, MenuFlyoutEntry,
     flyout_shadows, menu_action, render_content_dialog, render_context_menu, render_menu_flyout,
@@ -1049,7 +1050,7 @@ impl Render for ReplaysView {
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .overflow_y_scroll()
+                .scroll_y().page_line()
                 .child(v_flex().w_full().pt(px(8.0)).children(rows))
                 .into_any_element()
         };

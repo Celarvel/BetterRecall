@@ -11,13 +11,13 @@ use std::sync::Arc;
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    ParentElement as _, Render, Styled as _, Subscription, Window,
     div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::InputState;
-use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::{h_flex, v_flex};
 
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::agent::start;
 use crate::args::{LaunchArgs, Page};
 use crate::fluent::controls::{
@@ -2235,13 +2235,12 @@ impl Render for MainShell {
         };
 
         let bar_avail_w = (content_width - 48.0).max(240.0);
-        let banner_thumb = t.control_strong_fill_default;
         let bench_running = self.bench_running(cx);
         let banner_stack = v_flex()
             .id("content-banners")
             .w_full()
             .min_h_0()
-            .overflow_y_scroll()
+            .scroll_y()
             .track_scroll(&self.banner_scroll)
             .when(bench_running && show_banners, |d| {
                 let bar = FluentInfoBar::new(
@@ -2986,13 +2985,7 @@ impl Render for MainShell {
                             .max_h(px(banner_stack_max_h(f32::from(window.viewport_size().height))))
                             .when(folded, |d| d.max_h(px(0.0)).overflow_hidden())
                             .tab_group()
-                            .child(banner_stack)
-                            .child(
-                                Scrollbar::vertical(&self.banner_scroll)
-                                    .id("content-banners-scrollbar")
-                                    .mode(ScrollbarMode::Always)
-                                    .styles(move |s| s.thumb(move |b| b.bg(banner_thumb))),
-                            ),
+                            .child(banner_stack),
                     )
                     .child(page_area),
             )

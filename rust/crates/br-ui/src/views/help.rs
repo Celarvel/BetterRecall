@@ -16,6 +16,7 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::text::TextView;
 use gpui_component::{h_flex, v_flex};
 
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::fluent::controls::{
     FluentButton, FluentInfoBar, FluentSettingsCard, InfoBarSeverity, fluent_card, flyout_shadows, focus_visual_shadows,
     focus_visual_shadows_inset, keyed_focus_handle, measure_text_px, page_scroll, render_fluent_text_box, scroll_dialog,
@@ -857,7 +858,7 @@ impl HelpView {
             .flex_1()
             .min_h_0()
             .w_full()
-            .overflow_y_scroll()
+            .scroll_y()
             .track_scroll(&self.tree_scroll)
             .px(px(8.0))
             .pb(px(12.0))
@@ -1118,10 +1119,7 @@ impl HelpView {
             .child(
                 TextView::markdown((page.id, id), text)
                     .style(docs_text_style(t))
-                    .table_actions(table_scrollbar(
-                        t.control_strong_fill_default,
-                        [t.solid_bg_base, t.layer_fill_default],
-                    ))
+                    .table_actions(table_scrollbar([t.solid_bg_base, t.layer_fill_default]))
                     .code_block_actions(move |block, window, cx| {
                         copy_button(block.code(), id * 100_000 + block.span.as_ref().map_or(0, |s| s.start), window, cx)
                     })

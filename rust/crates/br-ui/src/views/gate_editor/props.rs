@@ -5,7 +5,7 @@
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
@@ -15,6 +15,7 @@ use toml_edit::{InlineTable, Value};
 use super::canvas::{step_label, trigger_label};
 use super::graph::{self, POWERFUL_KINDS, TRIGGER_SOURCES};
 use super::{GateEditor, Selection};
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::fluent::controls::{FluentButton, FluentToggleSwitch, render_fluent_text_area, render_fluent_text_box};
 use crate::fluent::icons::{WARNING, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
@@ -930,7 +931,7 @@ impl GateEditor {
             .flex_none()
             .border_l_1()
             .border_color(t.divider_stroke_default)
-            .overflow_y_scroll()
+            .scroll_y()
             .child(col)
             .into_any_element()
     }

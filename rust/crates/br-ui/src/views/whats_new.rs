@@ -20,6 +20,7 @@ use gpui_component::{Root, TitleBar, h_flex, v_flex};
 use image::{Frame, imageops::FilterType};
 use smallvec::smallvec;
 
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::fluent::controls::{FluentHyperlinkButton, dialog_error, keyboard_target, list_step};
 use crate::fluent::icons::{CHECKLIST, LIGHTBULB, REPAIR, STAR, SWITCH, WARNING, glyph_icon};
 use crate::fluent::title_bar::FluentTitleBar;
@@ -289,9 +290,9 @@ impl WhatsNewView {
         }))
         .children(items);
         if two_panes {
-            list.flex_col().w_full().flex_1().min_h_0().overflow_y_scroll().into_any_element()
+            list.flex_col().w_full().flex_1().min_h_0().scroll_y().into_any_element()
         } else {
-            list.w_full().flex_shrink_0().overflow_x_scroll().into_any_element()
+            list.w_full().flex_shrink_0().scroll_x().into_any_element()
         }
     }
 
@@ -489,8 +490,8 @@ impl Render for WhatsNewView {
             .min_w_0()
             .min_h_0()
             .items_center()
+            .scroll_y().page_line()
             .track_scroll(&self.scroll)
-            .overflow_y_scroll()
             .children(page);
         let main = if two_panes {
             h_flex()

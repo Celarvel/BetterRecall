@@ -15,6 +15,7 @@ use gpui::{
 };
 use gpui_component::{h_flex, v_flex};
 
+use crate::fluent::scroll_line::{ScrollLines as _, scroll_lines};
 use crate::fluent::controls::{
     FluentButton, FluentInfoBar, InfoBarSeverity, focus_visual_shadows_inset, list_step,
 };
@@ -294,6 +295,7 @@ impl Render for AuditView {
                     .use_keyed_state("audit-list-position", cx, |_, _| UniformListScrollHandle::new())
                     .read(cx)
                     .clone();
+                let lines = scroll.0.borrow().base_handle.clone();
                 crate::motion::enter(
                     v_flex()
                         .id("audit-list")
@@ -316,6 +318,7 @@ impl Render for AuditView {
                             }
                         }))
                         .flex_1().min_h_0().w_full().child(
+                        scroll_lines("audit-list-lines", &lines,
                         uniform_list(
                             "audit-list-scroll",
                             self.entries.len(),
@@ -328,7 +331,7 @@ impl Render for AuditView {
                         .track_scroll(&scroll)
                         .flex_1()
                         .min_h_0()
-                        .w_full(),
+                        .w_full()),
                     ),
                     ("audit-list-enter", self.entries.len()),
                     crate::motion::LIST_ITEM_DY,
@@ -343,7 +346,7 @@ impl Render for AuditView {
                         .w_full()
                         .flex_shrink_0()
                         .max_h(px(120.0))
-                        .overflow_y_scroll()
+                        .scroll_y()
                         .px(px(16.0))
                         .py(px(8.0))
                         .gap(px(2.0))

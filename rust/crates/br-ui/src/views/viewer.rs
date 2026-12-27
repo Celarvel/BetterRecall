@@ -12,6 +12,7 @@ use gpui::{
 };
 use gpui_component::{h_flex, v_flex};
 
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::fluent::controls::{
     FluentButton, FluentInfoBar, FluentProgressRing, InfoBarSeverity, note_modal,
 };
@@ -406,7 +407,7 @@ pub fn render_capture_viewer(v: ViewerInput, t: &FluentTheme, cb: ViewerCallback
                 div()
                     .id("viewer-actual-scroll")
                     .size_full()
-                    .overflow_scroll()
+                    .scroll_xy().page_line()
                     .child(src.into_img_element(ObjectFit::Fill).w(px(w)).h(px(h)).flex_none()),
             ),
             _ => image_area.child(
@@ -624,7 +625,7 @@ fn render_details(
     div()
         .id("viewer-details-scroll")
         .size_full()
-        .overflow_y_scroll()
+        .scroll_y().page_line()
         .child(
             v_flex()
                 .w_full()

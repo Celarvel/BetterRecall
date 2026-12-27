@@ -9,13 +9,13 @@ use std::sync::Arc;
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    ParentElement as _, Render, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::v_flex;
 
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::fluent::controls::{
     FluentButton, FluentHyperlinkButton, FluentInfoBar, InfoBarSeverity, render_fluent_text_box,
 };
@@ -607,7 +607,7 @@ impl Render for UnlockPanelView {
             0
         };
 
-        let page = div()
+        div()
             .id("unlock-panel-root")
             .track_focus(&self.focus_handle)
             .size_full()
@@ -615,7 +615,7 @@ impl Render for UnlockPanelView {
             .flex()
             .flex_col()
             .items_center()
-            .overflow_y_scroll()
+            .scroll_y().page_line()
             .track_scroll(&self.page_scroll)
             .child(div().h(px(top)).min_h_0().flex_shrink_1())
             .child(crate::fluent::controls::window_centered(crate::motion::rise_in(
@@ -880,18 +880,7 @@ impl Render for UnlockPanelView {
                 crate::motion::SUBPAGE_ENTER_DY,
                 crate::motion::NORMAL,
                 crate::motion::PAGE_ENTER_FROM_OPACITY,
-            ), false));
-        let thumb = t.control_strong_fill_default;
-        div()
-            .relative()
-            .size_full()
-            .child(page)
-            .child(
-                Scrollbar::vertical(&self.page_scroll)
-                    .id("unlock-scrollbar")
-                    .mode(ScrollbarMode::Always)
-                    .styles(move |s| s.thumb(move |b| b.bg(thumb))),
-            )
+            ), false))
     }
 }
 

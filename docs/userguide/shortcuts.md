@@ -27,7 +27,7 @@ Select the shortcut on the page and press the new keys. A shortcut needs Ctrl, A
 
 ## Keys on the settings pages
 
-Page Up, Page Down, Home and End scroll the page. Tab moves to the next control and scrolls to it. In a text box, a dropdown or a list these keys work there instead.
+Page Up, Page Down, Home and End scroll the page. Tab moves to the next control and scrolls to it. In a text box, a dropdown or a list these keys work there instead. With the mouse, drag the circle at the end of the accent-colored line, or click the line to jump.
 
 ## The panic key
 

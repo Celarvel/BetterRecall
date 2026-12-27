@@ -5,13 +5,14 @@
 
 use gpui::{
     AnyElement, App, ClickEvent, Div, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Stateful, StatefulInteractiveElement as _, Styled as _,
+    ParentElement as _, Stateful, Styled as _,
     Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::InputState;
 use gpui_component::{h_flex, v_flex};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value};
 
+use crate::fluent::scroll_line::{ScrollArea, ScrollLines as _};
 use crate::views::notices::notice_is_hidden;
 use crate::fluent::controls::{
     FluentCheckBox, FluentProgressRing, render_content_dialog, render_content_dialog_wide,
@@ -396,14 +397,13 @@ fn render_diff_lines(diff: &str, t: &FluentTheme) -> Div {
     col
 }
 
-fn code_box(id: &'static str, content: AnyElement, max_h_px: f32, t: &FluentTheme) -> Stateful<Div> {
+fn code_box(id: &'static str, content: AnyElement, max_h_px: f32, t: &FluentTheme) -> ScrollArea {
     div()
         .id(id)
         .w_full()
         .min_h(px(120.0))
         .max_h(px(max_h_px))
-        .overflow_y_scroll()
-        .overflow_x_scroll()
+        .scroll_xy()
         .p(px(10.0))
         .rounded(px(6.0))
         .border_1()

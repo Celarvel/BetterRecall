@@ -18,6 +18,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
 
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::args::Page;
 use crate::fluent::controls::{
     DropdownNav, FluentButton, FluentCheckBox, FluentDropdownButton, FluentHyperlinkButton, FluentToggleSwitch,
@@ -1894,7 +1895,7 @@ impl Render for OnboardingView {
             .min_w_0()
             .min_h_0()
             .h_full()
-            .overflow_y_scroll()
+            .scroll_y().page_line()
             .overflow_x_hidden()
             .child(crate::motion::slide_in(
                 v_flex()

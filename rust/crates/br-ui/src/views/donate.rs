@@ -5,11 +5,12 @@
 
 use gpui::{
     AnyElement, App, ClickEvent, FocusHandle, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window,
+    IntoElement as _, ParentElement as _, Styled as _, Window,
     div, px,
 };
 use gpui_component::v_flex;
 
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::fluent::controls::{FluentCheckBox, render_content_dialog_focused};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::body;
@@ -83,7 +84,7 @@ pub fn render_donate_dialog(
             div()
                 .id("donate-text")
                 .max_h(px(360.0))
-                .overflow_y_scroll()
+                .scroll_y()
                 .child(text),
         )
         .child(

@@ -11,10 +11,11 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AppContext as _,
     Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::{h_flex, v_flex};
 
+use crate::fluent::scroll_line::ScrollLines as _;
 use crate::fluent::controls::{FluentButton, begin_modal_frame, dialog_error};
 use crate::fluent::title_bar::FluentTitleBar;
 use crate::fluent::tokens::FluentTheme;
@@ -171,7 +172,7 @@ impl Render for AskView {
             .id("program-ask-content")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .scroll_y()
             .bg(t.solid_bg_tertiary)
             .px(px(24.0))
             .pb(px(24.0))
