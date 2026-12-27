@@ -521,6 +521,8 @@ Decisions of the user D-51 to D-79. Each part had a review, and the faults it fo
 - `17b8c459` `94227720` `ed79aa9d` `c94bed94` `f8f3a402`: New texts in all languages, unused ones removed.
 
 - (D-112) 890 texts of the window, Setup and the notifications are written again in clear, neutral English and translated again into all 9 languages. The new English text is in `locales/en.json` of each part; the old one stays the key.
+- (D-112) Dropdowns in Settings are at most 300 pixels wide. In Russian and German a long choice left almost no room for the description next to it. A long choice is shortened on the closed dropdown and wraps in the open list. The Results column of the audit log is wider.
+- (D-112) In Vietnamese, "Inference & Performance" is now "AI & hiệu năng". The old name read as "reasoning".
 
 ## Not done or deferred
 

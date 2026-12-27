@@ -184,7 +184,7 @@ impl AuditView {
             .when(!narrow, |r| {
                 r.child(
                     body(e.result_count.to_string())
-                        .w(px(52.0))
+                        .w(px(72.0))
                         .flex_shrink_0()
                         .text_in_fill(t, t.text_primary),
                 )
@@ -269,7 +269,7 @@ impl Render for AuditView {
                     .child(caption(tr("Pipe")).w(px(44.0)).flex_shrink_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.text_primary))
                     .child(caption(tr("Request")).w(px(verb_w)).flex_shrink_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.text_primary))
                     .when(!narrow, |r| {
-                        r.child(caption(tr("Results")).w(px(52.0)).flex_shrink_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.text_primary))
+                        r.child(caption(tr("Results")).w(px(72.0)).flex_shrink_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.text_primary))
                             .child(caption("PID").w(px(60.0)).flex_shrink_0().text_color(t.text_primary))
                     })
                     .child(caption(tr("Client")).flex_1().min_w(px(client_min_w)).text_color(t.text_primary)),

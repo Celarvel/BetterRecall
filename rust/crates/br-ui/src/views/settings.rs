@@ -2821,6 +2821,7 @@ impl SettingsShellView {
                     .child(
                         FluentDropdownButton::new(key_id("set-combo", key), cur_label)
                             .min_w(px(160.0))
+                            .max_w(px(crate::fluent::controls::COMBO_MAX_W))
                             .fit_choices(fit_choices)
                             .disabled(!enabled)
                             .open(is_open)
@@ -2856,6 +2857,7 @@ impl SettingsShellView {
                     .child(
                         FluentDropdownButton::new(key_id("set-adapter", key), cur_label)
                             .min_w(px(260.0))
+                            .max_w(px(crate::fluent::controls::COMBO_MAX_W))
                             .fit_choices(
                                 std::iter::once(SharedString::new_static(tr("Automatic")))
                                     .chain(self.gpu_adapters.iter().map(|g| g.clone().into()))

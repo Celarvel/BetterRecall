@@ -1643,6 +1643,8 @@ pub fn dropdown_key(
 
 const COMBO_CHROME_W: f32 = 50.0;
 
+pub const COMBO_MAX_W: f32 = 300.0;
+
 pub fn combo_width_for(label_widths: impl IntoIterator<Item = f32>, min_w: f32) -> f32 {
     let widest = label_widths.into_iter().fold(0.0f32, f32::max);
     (widest + COMBO_CHROME_W).ceil().max(min_w)
@@ -1866,8 +1868,7 @@ impl RenderOnce for FluentDropdownButton {
             div()
                 .flex_1()
                 .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
+                .truncate()
                 .child(self.label),
         )
         .child(glyph_icon(CHEVRON_DOWN, 10.0).text_in_fill(&t, chevron_fg))
@@ -1898,7 +1899,7 @@ fn dropdown_popup_div(
 ) -> Div {
     div()
         .min_w(px(min_w_px))
-        .max_w(px(300.0))
+        .max_w(px(COMBO_MAX_W))
         .bg(t.solid_bg_tertiary)
         .border_1()
         .border_color(t.surface_stroke_flyout)
@@ -1976,7 +1977,8 @@ impl RenderOnce for DropdownList {
                     .relative()
                     .w_full()
                     .flex_shrink_0()
-                    .h(px(32.0))
+                    .min_h(px(32.0))
+                    .py(px(5.0))
                     .pl(px(11.0))
                     .pr(px(11.0))
                     .items_center()
@@ -2003,11 +2005,7 @@ impl RenderOnce for DropdownList {
                                 .bg(t.accent_fill_default),
                         )
                     })
-                    .child(
-                        body(label)
-                            .overflow_hidden()
-                            .whitespace_nowrap(),
-                    )
+                    .child(body(label).flex_1().min_w_0())
             }))
     }
 }

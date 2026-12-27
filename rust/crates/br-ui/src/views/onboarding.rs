@@ -1300,6 +1300,7 @@ impl OnboardingView {
                         .child(
                             FluentDropdownButton::new(("onb-dropdown", idx), cur_label.to_string())
                                 .min_w(px(160.0))
+                                .max_w(px(crate::fluent::controls::COMBO_MAX_W))
                                 .fit_choices(fit_choices)
                                 .disabled(!enabled)
                                 .open(is_open)
