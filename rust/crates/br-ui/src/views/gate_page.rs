@@ -31,7 +31,7 @@ use crate::mock::{
 };
 use crate::views::notices::{hide_notice, notice_is_hidden};
 use crate::views::presence::{
-    HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PRESENCE_QUESTION_TEXT, PresenceStart, classify_hello_presence,
+    DialogEpoch, HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PRESENCE_QUESTION_TEXT, PresenceStart, classify_hello_presence,
     decide_presence_start, render_presence_password_dialog,
 };
 use crate::views::settings::settings_page_width;
@@ -91,6 +91,7 @@ pub enum ExternalSave {
 pub type GateTurnOnFn = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub struct GateView {
+    checks: DialogEpoch,
     on_turn_on: Option<GateTurnOnFn>,
     agent: Arc<dyn AgentApi>,
     list: GateListReply,
@@ -231,6 +232,7 @@ impl GateView {
             editor_base: None,
             presence_input,
             presence_busy: false,
+            checks: DialogEpoch::default(),
             pending_presence: None,
             external_save: false,
             review_shown: Vec::new(),
@@ -272,6 +274,7 @@ impl GateView {
         }
         self.editor_loaded.clear();
         self.dialog = None;
+        self.checks.close();
         self.pending_presence = None;
         self.external_save = false;
         self.presence_busy = false;
@@ -1120,14 +1123,19 @@ impl GateView {
             return;
         }
         let agent = self.agent.clone();
+        let ticket = self.checks.ticket();
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
                 .background_spawn({
-                    let agent = agent.clone();
-                    async move { agent.confirm_presence(None) }
+                    let (agent, ticket) = (agent.clone(), ticket.clone());
+                    async move { agent.confirm_presence_until(None, ticket.cancel_token()) }
                 })
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
+                // PRIVACY: a check confirms only the change it was opened for, never one that waits by now.
+                if !ticket.is_open() {
+                    return;
+                }
                 match classify_hello_presence(res, agent.password_status().set) {
                     HelloPresenceOutcome::Confirmed => this.retry_pending_presence(window, cx),
                     HelloPresenceOutcome::FallbackToPassword => {
@@ -1153,11 +1161,18 @@ impl GateView {
             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
         cx.notify();
         let agent = self.agent.clone();
+        let ticket = self.checks.ticket();
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
-                .background_spawn(async move { agent.confirm_presence(Some(&pass)) })
+                .background_spawn({
+                    let ticket = ticket.clone();
+                    async move { agent.confirm_presence_until(Some(&pass), ticket.cancel_token()) }
+                })
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
+                if !ticket.is_open() {
+                    return;
+                }
                 this.presence_busy = false;
                 if this.pending_presence.is_none() {
                     cx.notify();
@@ -1181,6 +1196,8 @@ impl GateView {
     }
 
     fn cancel_presence(&mut self, detail: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.checks.close();
+        self.presence_busy = false;
         self.presence_input
             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
         let text = detail.unwrap_or_else(|| tr(PRESENCE_CANCEL_TEXT).to_string());

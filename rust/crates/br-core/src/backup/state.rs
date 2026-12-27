@@ -140,6 +140,7 @@ impl BackupState {
 
     pub fn failed(&mut self, now_ms: i64, text: String, automatic: bool) {
         self.try_after_ms = now_ms + HOUR_MS;
+        let automatic = automatic || self.failed.as_ref().is_some_and(|f| f.automatic);
         self.failed = Some(BackupFailed { at_ms: now_ms, text, automatic });
     }
 

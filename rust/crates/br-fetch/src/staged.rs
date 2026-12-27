@@ -304,6 +304,11 @@ fn claim_dir(models_dir: &Path, plan: &ModelPlan, lock: &ModelsDirLock) -> Resul
     Ok(dir)
 }
 
+pub fn has_staged(models_dir: &Path) -> bool {
+    let dir = staged_dir(models_dir);
+    !is_link(&dir) && read_plan(&dir).is_some()
+}
+
 pub fn stage_later(models_dir: &Path, plan: &ModelPlan, lock: &ModelsDirLock) -> Result<(), FetchError> {
     plan.validate()?;
     claim_dir(models_dir, plan, lock).map(drop)

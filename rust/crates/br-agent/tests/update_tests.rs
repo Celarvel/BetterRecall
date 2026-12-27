@@ -3472,6 +3472,36 @@ fn u1_models_wait_on_a_metered_connection_and_are_loaded_by_the_new_version() {
 }
 
 #[test]
+fn an_update_goes_on_when_the_connection_becomes_metered_while_models_load_s24_d3() {
+    use br_agent::host::metered::Connection;
+    let _why = br_testwhy::why!("sweep 24 D3: the installer was loaded completely, but when the connection became metered while the new models loaded, the whole update waited for Wi-Fi");
+    let dir = TempDir::new("s24-metered");
+    let u = U1::new(&dir);
+    let host = u.host(&dir, "0.7.1");
+    u.server.set_slow("/m/weights.bin", 1, Duration::from_secs(3));
+    let metered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let probe = metered.clone();
+    host.updater().metered().set_probe_for_test(
+        Arc::new(move || if probe.load(std::sync::atomic::Ordering::SeqCst) { Connection::Metered } else { Connection::Free }),
+        Duration::from_millis(10),
+    );
+    let out = std::thread::scope(|s| {
+        s.spawn(|| {
+            let end = std::time::Instant::now() + Duration::from_secs(20);
+            while u.loads("/m/") == 0 && std::time::Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            metered.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        host.updater().auto_step(Utc::now(), 60_000, false, true, &CancelToken::none())
+    });
+    assert_eq!(out, AutoStepOutcome::Downloaded);
+    assert!(!br_fetch::staged_plan(&u.models).expect("the rest is planned").1);
+    u.server.clear_slow();
+    host.shutdown();
+}
+
+#[test]
 fn u1_cancel_or_failure_while_models_load_keeps_the_old_model() {
     let _why = br_testwhy::why!("U1 (D-52/D-53) verified 2026-12-25, U1 review 4: Cancel, a closed window or a lost pipe while models load deleted what was loaded; it stays with Setup for the next try and goes with the update; models that can't be loaded don't stop the update; a plan for another folder is not used");
     let dir = TempDir::new("u1-cancel");

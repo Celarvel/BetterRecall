@@ -567,6 +567,23 @@ impl EncryptedStore {
         })
     }
 
+    pub(crate) fn months_aside_in_use(&self, c: &Connection) -> Vec<String> {
+        let files = self.files_set_aside();
+        let rests = if files.is_empty() { HashMap::new() } else { Self::rests(c).unwrap_or_default() };
+        let mut out: Vec<String> = Vec::new();
+        for f in files {
+            let only = rests.get(&name_of(&f.path)).map(|(.., rids)| format!(" AND rid IN ({})", in_list(rids))).unwrap_or_default();
+            let sql = format!(
+                "SELECT count(*) FROM captures WHERE has_keyframe=1 AND kf_month='{}' AND rid<={} AND ts<={}{only}",
+                f.month, f.last, f.at_ms
+            );
+            if !out.contains(&f.month) && c.query_scalar_i64(&sql, &[]).ok().flatten().unwrap_or(0) > 0 {
+                out.push(f.month);
+            }
+        }
+        out
+    }
+
     // PRIVACY: images that are back count in the month file. Counted here too, they would push the oldest captures over the size limit.
     pub(crate) fn set_aside_bytes(&self, c: &Connection) -> i64 {
         let files = self.files_set_aside();

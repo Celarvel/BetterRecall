@@ -63,6 +63,7 @@ pub struct BackupService {
     work: Mutex<Work>,
     state_gate: Mutex<()>,
     aside: Mutex<()>,
+    next_deletes: Mutex<Option<Instant>>,
     cancel: AtomicBool,
     io: Arc<TargetIo>,
     network: AtomicBool,
@@ -92,6 +93,7 @@ impl BackupService {
             work: Mutex::new(Work { running: None, last_automatic: None, restore_failed: None, wrong: (0, 0), ended_by: None }),
             state_gate: Mutex::new(()),
             aside: Mutex::new(()),
+            next_deletes: Mutex::new(None),
             cancel: AtomicBool::new(false),
             io: Arc::default(),
             network: AtomicBool::new(false),
@@ -428,7 +430,7 @@ impl BackupService {
                 Log::warn_err("backup: not made", &e.to_string());
                 let mut e = e;
                 let mut stopped = matches!(e, BackupError::Cancelled | BackupError::HistoryChanged | BackupError::Busy);
-                let first = s.failed.is_none();
+                let first = !s.failed.as_ref().is_some_and(|f| f.automatic);
                 if stopped && automatic {
                     s.stopped += 1;
                     if s.stopped >= STOPS_BEFORE_ALERT {
@@ -586,6 +588,21 @@ impl BackupService {
         if let Err(e) = restore::expire(&self.home, (self.store)().is_some()) {
             Log::warn_err("restore: the earlier history could not be deleted", &e.to_string());
         }
+        let now = Instant::now();
+        let mut next = locked(&self.next_deletes);
+        if next.is_some_and(|t| now < t) {
+            return;
+        }
+        if let Err(e) = restore::delete_in_earlier(&self.home, None) {
+            *next = Some(now + Duration::from_secs(600));
+            Log::warn_err("restore: deletes wait for the earlier history", &e.to_string());
+        }
+    }
+
+    pub fn automatic_failed(&self) -> Option<Option<String>> {
+        let store = (self.store)()?;
+        let s = BackupState::load(&store).ok()?;
+        Some(s.failed.filter(|f| f.automatic).map(|f| f.text))
     }
 
     pub fn restart_wanted(&self) -> bool {

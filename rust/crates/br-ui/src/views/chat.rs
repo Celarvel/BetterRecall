@@ -265,7 +265,7 @@ impl ChatPageView {
         if !self.agent.is_live() {
             if let Ok(detail) = self.agent.chat_detail(id) {
                 self.selected_id = Some(id.to_string());
-                self.chat_view.update(cx, |v, cx| v.load_detail(detail, cx));
+                self.chat_view.update(cx, |v, cx| v.load_detail(detail, window, cx));
                 cx.notify();
             }
             return;
@@ -284,7 +284,7 @@ impl ChatPageView {
                     Ok(detail) => {
                         if this
                             .chat_view
-                            .update(cx, |v, cx| v.load_detail_if_current(ticket, detail, cx))
+                            .update(cx, |v, cx| v.load_detail_if_current(ticket, detail, window, cx))
                         {
                             this.selected_id = Some(id);
                         }

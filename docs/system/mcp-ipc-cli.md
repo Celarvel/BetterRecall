@@ -33,7 +33,7 @@ Every read is in the audit log. For searches it stores a keyed hash, not the wor
 
 ### Who asks
 
-BetterRecall looks at the process, its start time, its signer or file hash and its parent programs. A name that a program gives itself is shown as a claim. A script can get a lasting approval only if it is one file with a full path. When the file changes, the approval is gone.
+BetterRecall looks at the process, its start time, its signer or file hash and its parent programs. A signed program is known by its signer and file name; when the original name in its signed version data differs, that name counts too. A name that a program gives itself is shown as a claim. A script can get a lasting approval only if it is one file with a full path. When the file changes, the approval is gone.
 
 ### MCP
 

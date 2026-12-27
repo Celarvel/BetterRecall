@@ -553,3 +553,37 @@ Decisions of the user D-51 to D-79. Each part had a review, and the faults it fo
 - **Sweep 24 D1 (medium): Setup announced a smaller model download than it made** (1.1 GB shown, 1.62 GB loaded, seen on a real upgrade). Cause: a model with one version on disk counted as complete, although the new choice also wanted versions that had been left out. Fix: `remaining_model_bytes` counts every file with the new choice.
 - **Sweep 24 D2 (medium): Home asked for files of the image filter (46.1 MB) although the filter worked.** Cause: the comparison with fp32 noted the missing file in `models-needed.json`, and nothing took the note back. Fix: a comparison notes nothing, and the note goes once a filter has loaded on Automatic.
 - **Tests:** the runner no longer reports an error when only `br-ui` is tested (it has no documentation tests).
+
+## Sweep 24 (2026-12-27)
+
+Report: `docs\bugsweep\sweep-24.md`. The setup and image filter faults D1 and D2 are listed further up.
+
+| ID | Severity | What was wrong | Fix |
+|---|---|---|---|
+| A1 | medium (privacy) | Pressing the panic key at the moment an unlock finishes locks BetterRecall, but the pause of the panic key is lost and recording goes on. | The lock comes first, and an unlock ends only a panic from before it. |
+| A2 | low (privacy) | The delete of the panic key is not repeated after a restart when the process ends while it runs. | The delete is written down before it starts. |
+| B1 | medium (security) | The question about a rule change made by an AI app does not name everything the rule can start. | A started rule counts with every powerful step. |
+| B2 | medium (security) | A lasting approval of a signed program is not exact enough about which program it covers. | The name from the signed version data is part of the approval when it differs from the file name. |
+| B3 | low | A rule started by a message of a capture rule can look for the capture before it is stored. | `emit` is followed like `call`. |
+| C1 | medium (data loss) | After a restore, BetterRecall can delete the oldest restored screens to free space. | The restore counts `storage.minFreeGb`. |
+| C2 | medium (privacy) | Screens deleted after a restore stay in the earlier history, which is kept for 7 days, and "Go back" shows them again. | Each delete is written down (encrypted) and repeated in the earlier history, at the latest before going back. |
+| C3 | medium (privacy) | After a restore, "Delete everything" can leave saved clips in an older replay folder. | `replay-folders.json` stays in place. |
+| C4 | medium | A restore on the same PC removes the AI key, the secrets of the integrations and the token of the local API without saying so. | These files of this PC are copied into the new folder. |
+| C5 | low | No alert about failed automatic backups after a manual one failed, and none after a restart. | The alert follows the stored failure of the automatic backup. |
+| C6 | low | A backup does not say that the images of a damaged month, which was set aside, are missing. | Months set aside are counted. |
+| D3 | low | An update that is fully loaded waits for Wi-Fi when only its models are unfinished. | Only the models wait. |
+| D4 | low | Cancelling Setup throws away models that BetterRecall had already loaded for the update. | Setup keeps the folder when it held a plan before. |
+| E1 | medium | On the Recall Gate page, an identity check that is still open after leaving the page can confirm another rule that is waiting. | A check belongs to one question and ends with it. |
+| E2 | medium (privacy) | The Developer Mode dialogs on About stay open after a lock, with the part of the password that was typed. | Lock and leaving the page close it. |
+| E3 | low | Windows Hello stays open after leaving Settings or the first-start pages. Its answer changes nothing. | The check ends with the page. |
+| E4 | low | In AI Ask, the question about bypass stays open after switching to another chat, and the switch there is off limits until it is answered. Only the first chat is changed. | Opening another chat closes the question. |
+| E5 | low | On a slow PC, an identity check can open after its page was left or BetterRecall was locked. | An answer after leaving opens nothing. |
+| E6 | low | The password dialog of a restore can open over the locked window after a file was chosen. | A choice after a lock or after leaving the page is dropped. |
+| E7 | low (privacy) | The words and filters typed in Timeline stay in memory while BetterRecall is locked, and the filters are still set after the unlock. | The lock clears both boxes and the filters. |
+| E8 | low | MCP tools shows "No approvals" next to "BetterRecall is locked". | Only the locked line is shown. |
+| F1 | low (privacy) | The question about a program that asks very often still answers while BetterRecall is locked. Allowing needs an identity check, blocking does not. | Refused while locked. |
+| F2 | low (privacy) | Settings > Backup goes on showing the backup folder and the last failure after a lock, and can stay without them after the unlock. | Cleared on lock, loaded again after it. |
+| F3 | low | While an urgent update is being installed, the Backup page shows an error and Cancel does not work. | Status and Cancel no longer count as work. |
+| F4 | low | With a passphrase, pages in Settings can go on showing an error after the history has opened. | The open page loads again. |
+| F5 | low (privacy) | Settings > Integrations goes on showing the names of saved secrets after a lock. The secrets are not shown. | Cleared on lock. |
+| F6 | low | When the worker is busy for long, the search in Settings and Help takes the model for ready and asks again and again. | A timeout counts as not ready. |

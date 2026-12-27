@@ -2840,6 +2840,7 @@ impl EncryptedStore {
     }
 
     pub fn purge(&self, scope: &PurgeScope) -> Result<usize, StoreError> {
+        crate::backup::restore::note_delete(&self.home, scope);
         let _user_delete = self.between_user_deletes();
         let gate = self.purge_gate.lock().unwrap_or_else(|e| e.into_inner());
         self.snapshot_gate.user_deletes();

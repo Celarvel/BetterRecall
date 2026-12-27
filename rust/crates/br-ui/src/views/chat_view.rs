@@ -257,11 +257,12 @@ impl ChatView {
         self.m.begin_open()
     }
 
-    pub fn load_detail_if_current(&mut self, ticket: u64, detail: ChatDetail, cx: &mut Context<Self>) -> bool {
+    pub fn load_detail_if_current(&mut self, ticket: u64, detail: ChatDetail, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.m.is_current_open(ticket) {
             return false;
         }
         self.stop();
+        self.end_bypass_ask(window, cx);
         let loaded = self.m.load_if_current(ticket, detail);
         self.steps_open.clear();
         self.m.bind_route(route(&self.agent.settings().ai));
@@ -270,8 +271,15 @@ impl ChatView {
         loaded
     }
 
-    pub fn load_detail(&mut self, detail: ChatDetail, cx: &mut Context<Self>) {
+    // PRIVACY: a question about the bypass belongs to the chat it was asked in.
+    fn end_bypass_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.bypass_ask = None;
+        self.drop_prompts(window, cx);
+    }
+
+    pub fn load_detail(&mut self, detail: ChatDetail, window: &mut Window, cx: &mut Context<Self>) {
         self.stop();
+        self.end_bypass_ask(window, cx);
         self.m.load(detail);
         self.steps_open.clear();
         self.m.bind_route(route(&self.agent.settings().ai));

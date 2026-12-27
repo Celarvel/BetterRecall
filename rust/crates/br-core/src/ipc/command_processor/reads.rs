@@ -494,6 +494,9 @@ impl CommandProcessor {
 
     // PRIVACY: the answer to "asked 5 times in a minute". Allowing covers only that program and what it asked for, for 5 minutes, after a real check of the user.
     pub(super) fn program_ask_verb(&self, s: &ClientSession, rest: &str) -> Reply {
+        if let Some(locked) = self.lock_error(PipeKind::Ui) {
+            return Reply::err(locked);
+        }
         let (id, answer) = split_verb(rest.trim());
         let bypass = self.d.settings.bypass();
         let epoch = bypass.epoch();

@@ -839,9 +839,17 @@ impl UpdateManager {
         ct: &CancelToken,
     ) -> bool {
         let cfg = self.effective_config();
+        // LOCK: a connection that became metered stops only the models. The installer is complete, and the new version loads the rest.
+        let go_on = || {
+            let metered = !new.by_user && self.metered.is_metered();
+            if metered {
+                AgentLog::info("update: the rest of the new models waits for an unmetered connection");
+            }
+            metered
+        };
         let plan = match self.ask_for_models(&cfg, installer, rel, ct) {
             Ok(p) => p,
-            Err(_) if ct.is_cancelled() => return false,
+            Err(_) if ct.is_cancelled() => return go_on(),
             Err(e) => {
                 AgentLog::warn(&format!("update: the new version's models were not asked for: {e}"));
                 None
@@ -863,7 +871,7 @@ impl UpdateManager {
             Ok(l) => l,
             Err(e) => {
                 AgentLog::warn(&format!("update: the new models are not loaded ahead: {e}"));
-                return !ct.is_cancelled();
+                return !ct.is_cancelled() || go_on();
             }
         };
         let revoked = self.installed_key_revoked();
@@ -934,7 +942,7 @@ impl UpdateManager {
         if drop_them && let Err(e) = br_fetch::discard_staged(&models_dir, &lock) {
             AgentLog::warn(&format!("update: the new models were not removed: {e}"));
         }
-        !matches!(res, Err(FetchError::Cancelled))
+        !matches!(res, Err(FetchError::Cancelled)) || go_on()
     }
 
     pub fn installed_key_revoked(&self) -> bool {

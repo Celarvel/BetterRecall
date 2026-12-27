@@ -321,3 +321,17 @@ fn a_program_blocked_in_the_question_is_listed_with_its_path_and_script() {
     let names: Vec<&str> = list.as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
     assert_eq!(vec![shown(1), shown(2)], names);
 }
+
+#[test]
+fn the_question_about_a_program_is_refused_while_locked_s24_f1() {
+    let _why = br_testwhy::why!("sweep 24 F1: the question about a program that asks very often showed its details and took a block while BetterRecall was locked");
+    let fx = Fx::new();
+    fx.approve(CLAUDE, 5);
+    let id = fx.suggested().remove(0).id;
+    assert!(fx.ui("lock").0);
+    for line in [format!("program-ask {id}"), format!("program-ask {id} block"), format!("program-ask {id} allow")] {
+        assert!(!fx.ui(&line).0, "{line}");
+    }
+    fx.f.agent.unlocked.store(true, Ordering::Release);
+    assert!(fx.ui(&format!("program-ask {id}")).0);
+}

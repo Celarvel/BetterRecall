@@ -1,6 +1,6 @@
 ---
 about: encrypted backup, automatic, restore, go back
-full: 42825847ec5c
+full: 30382d40d8c9
 ---
 One `.brarchive` file: history, images, replays in own folder, settings, Recall Gate rules. Password-encrypted. Settings > Capture & Search > Backup.
 

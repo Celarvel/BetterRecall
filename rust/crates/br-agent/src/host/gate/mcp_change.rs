@@ -10,7 +10,7 @@ use br_core::ai::rule_assist::{PLACEHOLDER_MARK, redact_for_mcp, with_marks};
 use toml_edit::{DocumentMut, Item, Table};
 
 use super::expr::Template;
-use super::model::{ActionDef, MessageFrom, RuleDef, RuleSet, StepDef, TriggerKind};
+use super::model::{ActionDef, MessageFrom, RuleDef, RuleSet, StepDef, TriggerKind, steps_are_powerful};
 use crate::host::gate_host::{item_canon, rule_text};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -54,8 +54,8 @@ fn controls<'a>(set: &'a RuleSet, steps: &'a [StepDef], seen: &mut HashSet<&'a s
                 }
             }
             ActionDef::Http { .. } | ActionDef::Emit { public: true, .. } => true,
-            ActionDef::Emit { message, .. } => started_by(set, message).any(|r| seen.insert(&r.name) && controls(set, &r.steps, seen)),
-            ActionDef::Call { rule, .. } => set.rules.iter().any(|r| r.name == *rule && seen.insert(&r.name) && controls(set, &r.steps, seen)),
+            ActionDef::Emit { message, .. } => started_by(set, message).any(|r| starts_power(set, r, seen)),
+            ActionDef::Call { rule, .. } => set.rules.iter().any(|r| r.name == *rule && starts_power(set, r, seen)),
             ActionDef::ForEach { body, .. } => controls(set, body, seen),
             ActionDef::Parallel { branches, .. } => branches.iter().any(|b| controls(set, b, seen)),
             _ => false,
@@ -64,7 +64,12 @@ fn controls<'a>(set: &'a RuleSet, steps: &'a [StepDef], seen: &mut HashSet<&'a s
     })
 }
 
-fn started_by<'a>(set: &'a RuleSet, message: &Template) -> impl Iterator<Item = &'a RuleDef> {
+// PRIVACY: the question shows only the steps of the changed rule, so a rule that it starts counts with everything powerful it does.
+fn starts_power<'a>(set: &'a RuleSet, rule: &'a RuleDef, seen: &mut HashSet<&'a str>) -> bool {
+    seen.insert(&rule.name) && (steps_are_powerful(&rule.steps) || controls(set, &rule.steps, seen))
+}
+
+pub(crate) fn started_by<'a>(set: &'a RuleSet, message: &Template) -> impl Iterator<Item = &'a RuleDef> {
     let (payloads, waits) = hears(set, message);
     set.rules.iter().filter(move |r| payloads.contains(&Name::Payload(r.name.clone())) || waits.iter().any(|(name, _)| *name == r.name))
 }
@@ -364,4 +369,21 @@ fn stays_unread(old: &RuleSet, new: &RuleSet, name: &str, kept: HashSet<usize>) 
         })
     });
     if read { Err(READ) } else { Ok(()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rule_that_starts_a_powerful_rule_counts_as_control_s24_b1() {
+        let _why = br_testwhy::why!("sweep 24 B1: an MCP client could save a rule that starts a PowerShell or program rule of the user with call or emit, and the question did not say so; a started rule counts with everything powerful it does");
+        let b = "[[rule]]\nname = \"b\"\ntrigger = { message = \"go\" }\nstep = [{ powershell = { command = \"exit 0\" } }]\n[[rule]]\nname = \"c\"\ntrigger = { manual = true }\nstep = [{ notify = { text = \"x\" } }]\n";
+        let set = |a: &str| RuleSet::parse(&format!("version = 1\n{b}{a}")).unwrap();
+        let check = |step: &str| check(&set(""), &set(&format!("[[rule]]\nname = \"a\"\ntrigger = {{ capture = true }}\nstep = [{step}]\n")), "a", None);
+        assert_eq!(Ok(true), check("{ call = \"b\" }"));
+        assert_eq!(Ok(true), check("{ emit = { message = \"go\" } }"));
+        assert_eq!(Ok(false), check("{ call = \"c\" }"));
+        assert_eq!(Ok(false), check("{ notify = { text = \"x\" } }"));
+    }
 }

@@ -489,6 +489,7 @@ pub struct AgentHost {
     gate_event_listeners: Arc<Mutex<Vec<(u64, GateEventListener)>>>,
     panic_listeners: Arc<Mutex<Vec<(u64, PanicListener)>>>,
     panic_presses: Arc<Mutex<PanicPresses>>,
+    panic_lock_no: AtomicU64,
     next_listener_id: AtomicU64,
     timer_stop: Arc<(Mutex<bool>, Condvar)>,
     timers: Mutex<Vec<JoinHandle<()>>>,
@@ -1024,6 +1025,7 @@ impl AgentHost {
             gate_event_listeners: Arc::new(Mutex::new(Vec::new())),
             panic_listeners: Arc::new(Mutex::new(Vec::new())),
             panic_presses: Arc::new(Mutex::new(PanicPresses::default())),
+            panic_lock_no: AtomicU64::new(0),
             next_listener_id: AtomicU64::new(1),
             timer_stop: Arc::new((Mutex::new(false), Condvar::new())),
             timers: Mutex::new(Vec::new()),
@@ -3566,6 +3568,11 @@ impl AgentHost {
         backup.look_at_folder();
         backup.delete_expired_restore();
         self.note_restored();
+        match backup.automatic_failed() {
+            Some(Some(text)) => super::fallbacks::set(BACKUP_FALLBACK, &text, None, 1),
+            Some(None) => super::fallbacks::clear(BACKUP_FALLBACK),
+            None => {}
+        }
         if self.created_at.elapsed() < Duration::from_secs(5 * 60) {
             return;
         }
@@ -3694,10 +3701,7 @@ impl AgentHost {
     // PRIVACY: while the agent stops, the state is set and written first, because the rest may wait for parts that are ending.
     fn hold_now(&self, name: &str) {
         match name {
-            "panic" => {
-                self.pause.set("panic", None);
-                self.gate.lock_by_user();
-            }
+            "panic" => self.set_panic(),
             "lock" => self.gate.lock_by_user(),
             _ => return,
         }
@@ -3832,9 +3836,19 @@ impl AgentHost {
     }
 
     // PRIVACY: a panic after an unlock is a first press again: it locks and deletes nothing.
-    fn end_panic(&self) {
+    fn end_panic(&self, locks: u64) {
         self.pause.clear("panic");
+        if self.panic_lock_no.load(Ordering::SeqCst) > locks {
+            self.pause.set("panic", None);
+            return;
+        }
         self.panic_presses.lock().unwrap_or_else(|e| e.into_inner()).disarm();
+    }
+
+    // PRIVACY: the lock comes before the pause, so an unlock that ends now either fails or sees this panic and leaves its pause.
+    fn set_panic(&self) {
+        self.panic_lock_no.store(self.gate.lock_numbered(), Ordering::SeqCst);
+        self.pause.set("panic", None);
     }
 
     #[doc(hidden)]
@@ -3907,7 +3921,7 @@ impl AgentHost {
         if let Some(g) = self.gate_rt() {
             g.cancel_shots();
         }
-        self.pause.set("panic", None);
+        self.set_panic();
         if let Some(c) = self.capture() {
             c.panic();
         }
@@ -3918,7 +3932,6 @@ impl AgentHost {
         }
         self.thumbs.clear_cache();
         self.clear_audio();
-        self.gate.lock_by_user();
         self.gate_lock_now();
         self.save_holds();
         if let Err(err) = self.core.settings().end_bypass(&BypassFeature::ALL, self.store().as_deref()) {
@@ -3953,17 +3966,14 @@ impl AgentHost {
         };
         let range = (from.timestamp_millis(), to.timestamp_millis());
         let owed = || self.owed_purges.lock().unwrap_or_else(|e| e.into_inner());
-        // PRIVACY: the process can end before a long delete is through, so while quitting it is owed first; deleting the same minutes again does no harm.
-        let quitting = self.quitting();
-        if quitting {
-            owed().push(range);
-            self.save_holds();
-        }
+        // PRIVACY: the process can end before a long delete is through, so it is owed first; deleting the same minutes again does no harm.
+        owed().push(range);
+        self.save_holds();
         let res = match self.store() {
             Some(st) => st.purge(&scope),
             None => Err(StoreError::NotOpen),
         };
-        if quitting && res.is_ok() {
+        if res.is_ok() {
             owed().retain(|r| *r != range);
             self.save_holds();
         }
@@ -3979,9 +3989,6 @@ impl AgentHost {
                     newest: None,
                     scope: None,
                 });
-            }
-            if !quitting {
-                owed().push(range);
             }
             if matches!(e, StoreError::ImagesLeft { .. }) {
                 self.note_owed_images(range);
@@ -8796,16 +8803,16 @@ impl AgentControl for AgentHost {
 
     fn unlock_detailed(&self, ct: &CancelToken) -> HelloVerifyResult {
         let s = self.settings();
+        let locks = self.gate.locks();
         if !br_contracts::developer::effective_require_unlock(&s) {
             self.gate.release_user_lock();
             if !self.core.keys().needs_passphrase() {
-                self.end_panic();
+                self.end_panic(locks);
             }
             self.save_holds();
             self.raise_status(true);
             return HelloVerifyResult::Verified;
         }
-        let locks = self.gate.locks();
         let lock_before = self.lock_before_prompt();
         let hwnd = self.hello_hwnd();
         let cancel_flag = Arc::new(AtomicBool::new(ct.is_cancelled()));
@@ -8824,7 +8831,7 @@ impl AgentControl for AgentHost {
                 .gate
                 .open_since(locks, s.security.unlock_timeout_min, ui_relock(&s))
             {
-                self.end_panic();
+                self.end_panic(locks);
                 self.save_holds();
             } else {
                 AgentLog::info("unlock: BetterRecall was locked meanwhile and stays locked");
@@ -9155,7 +9162,7 @@ impl AgentControl for AgentHost {
         {
             return false;
         }
-        self.end_panic();
+        self.end_panic(locks);
         self.save_holds();
         self.raise_status(true);
         true
@@ -10752,6 +10759,31 @@ mod tray_text_tests {
         AgentControl::panic(&*host);
         assert!(host.gate.is_user_locked() && host.pause.has("panic"));
         assert_eq!(0, host.owed_purges.lock().unwrap().len(), "no second delete");
+        host.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_panic_while_an_unlock_ends_keeps_its_pause_s24_a1() {
+        let _why = br_testwhy::why!("sweep 24 A1: Panic pressed just as an unlock finished locked BetterRecall, but the unlock then cleared the pause of the panic key and recording went on; an unlock ends only a panic from before it");
+        let base = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let home = base.join(format!("panic-unlock-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let core = CoreHost::create_with_hello_probe(
+            br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() },
+            false,
+        );
+        let host = AgentHost::new(
+            core,
+            AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false },
+        );
+        let before = host.gate.locks();
+        assert!(host.gate.open_since(before, 5, ui_relock(&host.settings())));
+        host.panic_lock();
+        host.end_panic(before);
+        assert!(host.gate.is_user_locked() && host.pause.has("panic"));
+        host.end_panic(host.gate.locks());
+        assert!(!host.pause.has("panic"), "a later unlock ends it");
         host.shutdown();
         let _ = std::fs::remove_dir_all(&home);
     }

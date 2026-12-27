@@ -1524,6 +1524,10 @@ fn u4_new_work_is_refused_while_an_urgent_update_installs_and_running_work_is_se
         assert!(!ok && err.as_deref() == Some(br_core::CommandProcessor::ERR_UPDATE_INSTALLING), "{line}: {err:?}");
     }
     assert!(f.call(&mut ui_s, "status").0);
+    for line in ["backup", "backup cancel"] {
+        let (_, _, err) = f.call(&mut ui_s, line);
+        assert_ne!(err.as_deref(), Some(br_core::CommandProcessor::ERR_UPDATE_INSTALLING), "sweep 24 F3: {line}");
+    }
     assert!(!f.p.is_work_running());
     f.p.hold_work(false);
     assert!(f.call(&mut ui_s, &export).0);

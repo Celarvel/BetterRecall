@@ -383,7 +383,6 @@ impl WorkerClient {
         let _lane = LaneGuard { counter };
         let reply = match conn.send_in(req, &[], ct, WorkerLane::Normal) {
             Ok(r) => r,
-            Err(WorkerError::Cancelled) => return Some(Vec::new()),
             Err(_) => return None,
         };
         let h = &reply.header;

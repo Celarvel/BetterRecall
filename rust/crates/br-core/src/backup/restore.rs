@@ -7,14 +7,14 @@ use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use br_contracts::embedding_models::INDEX_VERSION;
 use br_contracts::backup::{BackupInfo, EARLIER_HISTORY_DAYS, RecoveryCode, RestorePhase, RestoreState};
 use br_contracts::privacy_guard::{extract_guarded_values, restore_weakened_keys};
-use br_contracts::{AuditEntry, DataPaths, Settings, atomic_file};
-use chrono::Utc;
+use br_contracts::{AuditEntry, DataPaths, PurgeScope, Settings, atomic_file};
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -25,6 +25,7 @@ use super::{BackupError, GIB, known_name, small_file};
 use crate::crypto::KeyVault;
 use crate::crypto::key_vault::recovery_identity;
 use crate::crypto::key_vault::STORE_LABEL;
+use crate::dpapi_file::DpapiFile;
 use crate::gate_guard::GateGuard;
 use crate::log::Log;
 use crate::settings_guard::{SettingsGuard, hex_lower};
@@ -49,11 +50,10 @@ pub const UNREADABLE: &str = "BetterRecall could not read its notes about a rest
 const MOVE_TRIES: usize = 50;
 const MOVE_WAIT: Duration = Duration::from_millis(100);
 
-const PARTS: [&str; 10] = [
+const PARTS: [&str; 9] = [
     "keys",
     "settings.json",
     "gate",
-    "replay-folders.json",
     "cache/bench.json",
     "replays",
     "keyframes",
@@ -216,7 +216,8 @@ fn build_inner(
         return Err(BackupError::Damaged);
     }
     let total = entries.iter().try_fold(0u64, |a, e| a.checked_add(e.size)).ok_or(BackupError::Damaged)?;
-    let needed = total.saturating_add(GIB);
+    // PRIVACY: below storage.minFreeGb the app deletes old captures, so a restore leaves that much free.
+    let needed = total.saturating_add((req.present.storage.min_free_gb.max(0) as u64 + 1) * GIB);
     if win32::free_disk_bytes(req.home).is_some_and(|free| (free as u64) < needed) {
         return Err(BackupError::NoSpace { needed });
     }
@@ -550,6 +551,26 @@ fn exchange(home: &Path) -> io::Result<()> {
             move_part(&f, &h)?;
         }
     }
+    copy_own_secrets(aside, home)
+}
+
+// PRIVACY: the AI key, the secrets of the integrations and the hash of the API token belong to this PC and its Windows account. A backup never holds them, and the settings that use them stay.
+fn copy_own_secrets(aside: &Path, home: &Path) -> io::Result<()> {
+    let (from, to) = (aside.join("keys"), home.join("keys"));
+    let files = match fs::read_dir(&from) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        files => files?,
+    };
+    for f in files {
+        let f = f?;
+        let name = f.file_name().to_string_lossy().to_ascii_lowercase();
+        let own = name == "ai-key.bin" || name == "localapi-token.bin" || (name.starts_with("integration-") && name.ends_with(".bin"));
+        let target = to.join(f.file_name());
+        if own && !target.exists() {
+            fs::create_dir_all(&to)?;
+            fs::copy(f.path(), &target)?;
+        }
+    }
     Ok(())
 }
 
@@ -627,6 +648,11 @@ pub fn apply_at_start(home: &Path, prepare: Option<&dyn Fn(&KeyVault)>) -> io::R
             stay(home, s, CHANGED_SINCE)
         }
         RestorePhase::Undo | RestorePhase::Undoing => {
+            if s.phase == RestorePhase::Undo
+                && let Err(e) = delete_in_earlier(home, prepare)
+            {
+                Log::error_err("restore: a late delete did not reach the earlier history", &e.to_string());
+            }
             s.phase = RestorePhase::Undoing;
             save_state(home, &s)?;
             undo(home, &mut s)
@@ -774,23 +800,104 @@ fn tightened(earlier: Settings, present: &Settings) -> Settings {
 }
 
 // PRIVACY: written into the earlier history, and signed with its key, while the app still runs and knows its own settings. Nothing is written before the key and the history have opened.
-fn tighten_earlier(home: &Path, present: &Settings, passphrase: Option<&str>, prepare: Option<&dyn Fn(&KeyVault)>) -> Result<(), BackupError> {
+fn deletes_file(home: &Path) -> DpapiFile {
+    DpapiFile {
+        path: dir(home).join("deletes.bin"),
+        magic: *b"BRD1",
+        description: "BetterRecall deletes for the earlier history",
+        label: "deletes for the earlier history",
+    }
+}
+
+static DELETES: Mutex<()> = Mutex::new(());
+
+fn deletes(home: &Path) -> Vec<Value> {
+    deletes_file(home)
+        .read()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+// PRIVACY: what the user deletes after a restore goes in the earlier history too, or going back would show it again. The names in it are personal, so the note is encrypted.
+pub fn note_delete(home: &Path, scope: &PurgeScope) {
+    if !earlier_kept(home) {
+        return;
+    }
+    let _g = DELETES.lock().unwrap_or_else(|e| e.into_inner());
+    let ms = |t: Option<DateTime<Utc>>| t.map(|t| t.timestamp_millis());
+    let note = json!({ "kind": scope.kind, "from": ms(scope.from), "to": ms(scope.to), "app": scope.app, "site": scope.site, "id": scope.id });
+    let mut all = deletes(home);
+    if all.contains(&note) {
+        return;
+    }
+    all.push(note);
+    if let Err(e) = write_deletes(home, &all) {
+        Log::error_err("restore: a delete was not written down for the earlier history", &e);
+    }
+}
+
+fn write_deletes(home: &Path, all: &[Value]) -> Result<(), String> {
+    let file = deletes_file(home);
+    if all.is_empty() {
+        return file.clear().map(drop).map_err(|e| e.to_string());
+    }
+    file.set(Zeroizing::new(serde_json::to_vec(all).map_err(|e| e.to_string())?))
+}
+
+fn scope_of(note: &Value) -> PurgeScope {
+    let text = |k: &str| note[k].as_str().map(str::to_string);
+    let at = |k: &str| note[k].as_i64().and_then(DateTime::from_timestamp_millis);
+    PurgeScope { kind: text("kind").unwrap_or_default(), from: at("from"), to: at("to"), app: text("app"), site: text("site"), id: text("id") }
+}
+
+// PRIVACY: a delete whose images could not all go is tried again as long as the earlier history is kept; when it comes back, its own maintenance goes on with it.
+fn delete_in(home: &Path, store: &EncryptedStore, last: bool) -> Result<(), StoreError> {
+    let noted = {
+        let _g = DELETES.lock().unwrap_or_else(|e| e.into_inner());
+        deletes(home)
+    };
+    let mut done = Vec::new();
+    let mut res = Ok(());
+    for note in noted {
+        match store.purge(&scope_of(&note)) {
+            Ok(_) => done.push(note),
+            Err(StoreError::ImagesLeft { .. } | StoreError::PurgePending) if last => done.push(note),
+            Err(e) => {
+                res = Err(e);
+                break;
+            }
+        }
+    }
+    let _g = DELETES.lock().unwrap_or_else(|e| e.into_inner());
+    let left: Vec<Value> = deletes(home).into_iter().filter(|n| !done.contains(n)).collect();
+    if let Err(e) = write_deletes(home, &left) {
+        Log::warn_err("restore: the list of deletes was not saved", &e);
+    }
+    res
+}
+
+pub fn delete_in_earlier(home: &Path, prepare: Option<&dyn Fn(&KeyVault)>) -> Result<(), BackupError> {
+    let whole = || earlier_kept(home) && DataPaths::key_file(&old_dir(home)).exists();
+    let settled = matches!(read_state(home)?, Some(s) if matches!(s.phase, RestorePhase::Restored | RestorePhase::Undo) && !s.closed);
+    if !deletes_file(home).exists() || !settled || !whole() {
+        return Ok(());
+    }
+    let (_, _, store) = open_earlier(home, None, prepare)?;
+    let res = delete_in(home, &store, false);
+    store.close();
+    Ok(res?)
+}
+
+type Earlier = (SettingsStore, Arc<KeyVault>, EncryptedStore);
+
+fn open_earlier(home: &Path, passphrase: Option<&str>, prepare: Option<&dyn Fn(&KeyVault)>) -> Result<Earlier, BackupError> {
     let aside = old_dir(home);
     let settings = SettingsStore::load(&aside);
-    let earlier = settings.current();
-    let guarded_by_passphrase = |s: &Settings| s.security.key_protection == KeyVault::MODE_PASSPHRASE;
-    if guarded_by_passphrase(present) && !guarded_by_passphrase(&earlier) {
-        return Err(BackupError::Refused(PASSPHRASE_FIRST));
-    }
-    let of_vault = earlier.clone();
+    let of_vault = settings.current();
     let keys = Arc::new(KeyVault::new(&aside, move || of_vault.clone(), None, false));
     if let Some(prepare) = prepare {
         prepare(&keys);
     }
-    let broken = |e: String| {
-        Log::error_err("restore: the earlier history did not open", &e);
-        BackupError::Refused(EARLIER_BROKEN)
-    };
     if !DataPaths::key_file(&aside).exists() {
         return Err(broken("no key file".to_string()));
     }
@@ -808,8 +915,25 @@ fn tighten_earlier(home: &Path, present: &Settings, passphrase: Option<&str>, pr
         StoreError::NewerIndex { history: Some(_), .. } => BackupError::Newer,
         e => broken(e.to_string()),
     })?;
+    Ok((settings, keys, store))
+}
+
+fn broken(e: String) -> BackupError {
+    Log::error_err("restore: the earlier history did not open", &e);
+    BackupError::Refused(EARLIER_BROKEN)
+}
+
+fn tighten_earlier(home: &Path, present: &Settings, passphrase: Option<&str>, prepare: Option<&dyn Fn(&KeyVault)>) -> Result<(), BackupError> {
+    let aside = old_dir(home);
+    let guarded_by_passphrase = |s: &Settings| s.security.key_protection == KeyVault::MODE_PASSPHRASE;
+    if guarded_by_passphrase(present) && !guarded_by_passphrase(&SettingsStore::load(&aside).current()) {
+        return Err(BackupError::Refused(PASSPHRASE_FIRST));
+    }
+    let (settings, keys, store) = open_earlier(home, passphrase, prepare)?;
+    let earlier = settings.current();
     let write = || -> Result<(), BackupError> {
         store.stats().map_err(|e| broken(e.to_string()))?;
+        delete_in(home, &store, true).map_err(|e| broken(e.to_string()))?;
         if let Some(why) = settings.replace(tightened(earlier, present))? {
             return Err(BackupError::Internal(format!("earlier settings: {why}")));
         }

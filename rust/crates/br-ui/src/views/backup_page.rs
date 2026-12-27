@@ -32,7 +32,7 @@ use crate::fluent::typography::{body, body_strong, caption};
 use crate::i18n::{tr, trf};
 use crate::mock::types::format_date_time_g;
 use crate::mock::{AgentApi, BackupCall, friendly_error_text};
-use crate::views::presence::{PRESENCE_CANCEL_TEXT, PresenceCall, PresenceDone, PresencePrompt, escape_cancels};
+use crate::views::presence::{DialogEpoch, PRESENCE_CANCEL_TEXT, PresenceCall, PresenceDone, PresencePrompt, escape_cancels};
 use crate::views::settings_schema::format_decimal_size;
 
 const PASSWORD_LETTERS: &[u8; 46] = b"abcdefghjkmnpqrtuvwxyACDEFGHJKMNPQRTUVWXY34679";
@@ -110,6 +110,7 @@ impl Ask {
 }
 
 pub struct BackupView {
+    visit: DialogEpoch,
     agent: Arc<dyn AgentApi>,
     state: BackupStatus,
     loaded: bool,
@@ -174,6 +175,7 @@ impl BackupView {
         let live = agent.is_live();
         let state = if live { BackupStatus::default() } else { agent.backup(&BackupCall::Status).unwrap_or_default() };
         Self {
+            visit: DialogEpoch::default(),
             agent,
             state,
             loaded: !live,
@@ -310,7 +312,17 @@ impl BackupView {
     }
 
     // PRIVACY: a dialog left open must not go on with a password after the window was locked or the page left.
+    // PRIVACY: the agent names no folder and no failure while it is locked, so the page forgets them too.
+    pub fn on_lock(&mut self, cx: &mut Context<Self>) {
+        self.state.folder.clear();
+        self.state.failed = None;
+        self.state.last = None;
+        self.banner = None;
+        self.reload(cx);
+    }
+
     pub fn drop_prompts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.visit.close();
         if self.presence.is_waiting() {
             PresencePrompt::cancel(|v: &mut Self| &mut v.presence, Self::called, window, cx, self);
         }
@@ -480,6 +492,7 @@ impl BackupView {
         let Some(hold) = crate::platform::claim_file_dialog() else {
             return;
         };
+        let visit = self.visit.ticket();
         let picked = cx.prompt_for_paths(PathPromptOptions { files: file, directories: !file, multiple: false, prompt: None });
         cx.spawn_in(window, async move |weak, cx| {
             let picked = picked.await;
@@ -490,7 +503,11 @@ impl BackupView {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            let _ = weak.update_in(cx, |this, window, cx| this.picked(file, path, window, cx));
+            let _ = weak.update_in(cx, |this, window, cx| {
+                if visit.is_open() {
+                    this.picked(file, path, window, cx);
+                }
+            });
         })
         .detach();
     }

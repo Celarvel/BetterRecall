@@ -1341,7 +1341,7 @@ impl McpView {
             crate::motion::Reveal::track("mcp-approvals-reveal", self.approvals_open, window, cx);
         if approvals_reveal.is_visible() {
             let mut approvals_body = v_flex().w_full();
-            if self.approvals.is_empty() && self.temporary.is_empty() {
+            if !locked && self.approvals.is_empty() && self.temporary.is_empty() {
                 approvals_body = approvals_body.child(expander_item(
                     t,
                     tr("No approvals").to_string(),

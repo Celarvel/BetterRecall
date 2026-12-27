@@ -1533,7 +1533,7 @@ fn an_unreadable_restore_state_always_has_a_way_out() {
     let a = history(1, "alpha.exe", 3);
     let folder = Folder::new("unread");
     let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap().path;
-    let parts = ["keys", "settings.json", "gate", "replay-folders.json", "cache/bench.json", "replays", "keyframes", "store.db-shm", "store.db-wal", "store.db"];
+    let parts = ["keys", "settings.json", "gate", "cache/bench.json", "replays", "keyframes", "store.db-shm", "store.db-wal", "store.db"];
     for moves in 0..=2 * parts.len() {
         let b = history(2, "own.exe", 2);
         let home = b.home.path();
@@ -1926,4 +1926,92 @@ fn going_back_to_a_newer_history_names_the_update() {
     assert!(matches!(ask_undo(&home), Err(BackupError::Newer)));
     assert_eq!(RestorePhase::Restored, restore::state(&home).unwrap().phase);
     assert!(old.exists());
+}
+
+fn restored_over(tag: &str, with: impl Fn(&Path)) -> (Folder, History, PathBuf) {
+    let a = history(1, "alpha.exe", 5);
+    let folder = Folder::new(tag);
+    let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap();
+    let b = history(2, "own.exe", 7);
+    let home = b.home.path().to_path_buf();
+    with(&home);
+    stage(&home, &made.path, PASSWORD, 2).unwrap();
+    b.store.close();
+    restore::apply_at_start(&home, Some(&on_pc(2))).unwrap();
+    (folder, b, home)
+}
+
+#[test]
+fn a_delete_after_a_restore_reaches_the_earlier_history_s24_c2() {
+    let _why = br_testwhy::why!("sweep 24 C2: what was deleted after a restore stayed in the history kept aside, and going back showed it again; each delete goes there too");
+    let app = |name: &str| br_contracts::PurgeScope { kind: "app".into(), from: None, to: None, app: Some(name.into()), site: None, id: None };
+    let (_f, _b, home) = restored_over("c2-now", |_| {});
+    let s = open(&home, 2);
+    s.purge(&app("own.exe")).unwrap();
+    let note = fs::read(home.join("restore").join("deletes.bin")).unwrap();
+    assert!(!note.windows(7).any(|w| w == b"own.exe"), "names stay encrypted");
+    restore::delete_in_earlier(&home, Some(&on_pc(2))).unwrap();
+    assert_eq!(open(&home.join("restore").join("earlier"), 2).stats().unwrap().rows, 0);
+    assert!(!home.join("restore").join("deletes.bin").exists());
+    s.close();
+
+    let (_f, _b, home) = restored_over("c2-undo", |_| {});
+    let s = open(&home, 2);
+    s.purge(&app("own.exe")).unwrap();
+    s.close();
+    ask_undo(&home).unwrap();
+    restore::apply_at_start(&home, Some(&on_pc(2))).unwrap();
+    assert!(!home.join("restore").exists());
+    assert_eq!(open(&home, 2).stats().unwrap().rows, 0);
+}
+
+#[test]
+fn a_restore_keeps_what_belongs_to_this_pc_s24_c3_c4() {
+    let _why = br_testwhy::why!("sweep 24 C3 and C4: a restore moved away the list of older replay folders, so Delete everything left clips there, and the AI key, the integration secrets and the token of the local API of this PC");
+    let own = ["replay-folders.json", "keys/ai-key.bin", "keys/integration-hook.bin", "keys/localapi-token.bin"];
+    let (_f, _b, home) = restored_over("c3", |home| own.iter().for_each(|n| fs::write(home.join(n), n.as_bytes()).unwrap()));
+    for n in own {
+        assert_eq!(fs::read(home.join(n)).ok().as_deref(), Some(n.as_bytes()), "{n}");
+    }
+}
+
+#[test]
+fn a_restore_leaves_the_free_space_that_the_settings_ask_for_s24_c1() {
+    let _why = br_testwhy::why!("sweep 24 C1: a restore counted 1 GB of free space only, so afterwards the app deleted the oldest restored screens to reach storage.minFreeGb");
+    let a = history(1, "alpha.exe", 2);
+    let folder = Folder::new("c1");
+    let made = a.back_up(&folder.0, &mut |_, _, _| {}).unwrap();
+    let b = history(2, "own.exe", 1);
+    let home = b.home.path();
+    let mut present = SettingsStore::read_only(home);
+    present.storage.min_free_gb = 1_000_000;
+    let res = restore::build(
+        &Request { home, path: &made.path, password: PASSWORD, present: &present, before: restore::fingerprint(home), rules_off: &rules_off, prepare: Some(&on_pc(2)) },
+        &|| false,
+        &mut |_, _| {},
+    );
+    assert!(matches!(res, Err(BackupError::NoSpace { .. })));
+}
+
+#[test]
+fn a_backup_names_the_months_set_aside_s24_c6() {
+    let _why = br_testwhy::why!("sweep 24 C6: a backup did not say that the images of a month whose damaged file was set aside are missing");
+    let a = history(1, "alpha.exe", 3);
+    let folder = Folder::new("c6");
+    let dir = a.home.path().join("keyframes");
+    let month = (Utc::now() - Duration::days(40)).format("%Y-%m").to_string();
+    fs::write(dir.join(format!("{month}.unreadable-999999-{}.db", Utc::now().timestamp_millis())), b"x").unwrap();
+    assert_eq!(a.back_up(&folder.0, &mut |_, _, _| {}).unwrap().months_left_out, 1);
+}
+
+#[test]
+fn a_failed_manual_backup_does_not_hide_a_failed_automatic_one_s24_c5() {
+    let _why = br_testwhy::why!("sweep 24 C5: after a manual backup failed, failed automatic backups gave no alert");
+    let a = serving(1);
+    let mut s = a.state();
+    s.failed(1, "x".into(), false);
+    assert!(!s.failed.as_ref().unwrap().automatic);
+    s.failed(2, "x".into(), true);
+    s.failed(3, "x".into(), false);
+    assert!(s.failed.unwrap().automatic);
 }

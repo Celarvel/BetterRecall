@@ -222,6 +222,7 @@ impl EncryptedStore {
             .unwrap_or(0);
         snap.index_version = index_version::read(main)?.ok_or(StoreError::NewerIndex { history: None, app: self.app_index })?;
         snap.files.push(SnapshotFile { name: "store.db".to_string(), len: pin.file.metadata()?.len() });
+        snap.months_left_out = self.months_aside_in_use(main);
         pins.push(pin);
         for month in self.kf_months() {
             match self.pin(&self.kf_path(&month)) {
@@ -232,7 +233,9 @@ impl EncryptedStore {
                 }
                 Err(e) if e.is_corrupt() || e.is_not_a_db() => {
                     Log::warn_err(&format!("backup: the images of {month} cannot be read and are left out"), &e.to_string());
-                    snap.months_left_out.push(month);
+                    if !snap.months_left_out.contains(&month) {
+                        snap.months_left_out.push(month);
+                    }
                 }
                 Err(e) => return Err(e),
             }

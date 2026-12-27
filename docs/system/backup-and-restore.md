@@ -74,5 +74,8 @@ Backup has no keys in `settings.json`. Folder, interval and state are in the enc
 
 - A backup made by a newer index version cannot be restored in an older program.
 - Images of a month file that cannot be read are left out. The result shows how many months.
+- Deletes after a restore are written down in `restore\deletes.bin` (encrypted for the Windows account) and repeated in the earlier history (`restore::delete_in_earlier`), in the background when its key opens silently, else before going back. If images could not be removed yet, the maintenance goes on with them.
+- `ai-key.bin`, the integration secrets, `localapi-token.bin` and `replay-folders.json` of this PC stay through a restore.
+- A restore needs the size of the backup plus `storage.minFreeGb` plus 1 GB.
 - A second restore is refused while the earlier history of the first one is still kept.
 - A synced folder uploads the encrypted file to the cloud service. BetterRecall shows a hint.

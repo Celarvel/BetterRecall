@@ -1356,10 +1356,18 @@ impl SettingsShellView {
                 this.cancel_outside_presence(window, cx);
                 this.models_view.update(cx, |v, cx| v.cancel_presence(window, cx));
                 this.os_integrity_view.update(cx, |v, cx| v.drop_prompts(window, cx));
-                this.backup_view.update(cx, |v, cx| v.drop_prompts(window, cx));
+                this.backup_view.update(cx, |v, cx| {
+                    v.drop_prompts(window, cx);
+                    v.on_lock(cx);
+                });
             });
             self.clear_secret_inputs(window, cx);
             self.clear_unsaved_keys(window, cx);
+            self.integration_secret_names.clear();
+            self.local_api = LocalApiState::default();
+            if self.active_group == "integrations" {
+                self.reload_integration_secrets(cx);
+            }
             cx.notify();
         } else if self.active_group == "gate" {
             self.gate_view.update(cx, |v, cx| v.reload(cx));
@@ -1516,6 +1524,9 @@ impl SettingsShellView {
             self.local_api_error = None;
             self.reload_integration_secrets(cx);
             cx.notify();
+        }
+        if self.active_group == "backup" {
+            self.backup_view.update(cx, |v, cx| v.reload(cx));
         }
         if self.active_group == "models" {
             self.models_view.update(cx, |v, cx| v.reload(cx));
@@ -2348,7 +2359,10 @@ impl SettingsShellView {
                 let visit = self.visit.ticket();
                 let cancel_text = presence_texts(self.new_passphrase.is_some()).1;
                 self.run_agent_call(
-                    move |agent| agent.confirm_presence(None),
+                    {
+                        let visit = visit.clone();
+                        move |agent| agent.confirm_presence_until(None, visit.cancel_token())
+                    },
                     move |this, confirm_res, window, cx| {
                         if !visit.is_open() {
                             this.reembed_confirmed = None;
@@ -5238,7 +5252,10 @@ impl SettingsShellView {
         };
         let ticket = self.dialog_epoch.ticket();
         self.run_agent_call(
-            move |agent| agent.confirm_presence(Some(&pass)),
+            {
+                let ticket = ticket.clone();
+                move |agent| agent.confirm_presence_until(Some(&pass), ticket.cancel_token())
+            },
             move |this, res, window, cx| match res {
                 _ if !ticket.is_open() => {}
                 Ok(()) => {

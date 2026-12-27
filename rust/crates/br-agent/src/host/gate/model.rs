@@ -716,6 +716,9 @@ impl RuleSet {
                 }
                 ActionDef::Screenshot { source, .. } => *source == super::shots::ShotSource::Capture,
                 ActionDef::Call { rule, .. } => self.reads_stored_capture(rule, seen),
+                ActionDef::Emit { message, .. } => {
+                    super::mcp_change::started_by(self, message).any(|r| self.reads_stored_capture(&r.name, seen))
+                }
                 ActionDef::ForEach { body, .. } => self.steps_read_stored(body, seen),
                 ActionDef::Parallel { branches, .. } => branches.iter().any(|b| self.steps_read_stored(b, seen)),
                 _ => false,
@@ -936,7 +939,7 @@ fn refused_command(steps: &[StepDef]) -> Option<&'static str> {
     })
 }
 
-fn steps_are_powerful(steps: &[StepDef]) -> bool {
+pub(crate) fn steps_are_powerful(steps: &[StepDef]) -> bool {
     for step in steps {
         let action_powerful = match &step.action {
             ActionDef::PowerShell { .. }
@@ -3324,6 +3327,17 @@ mod tests {
         ] {
             assert!(!uses(&rule), "{rule}");
         }
+    }
+
+    #[test]
+    fn a_capture_rule_waits_when_a_rule_that_hears_its_message_reads_the_capture_s24_b3() {
+        let _why = br_testwhy::why!("sweep 24 B3: a capture rule that starts a reading rule with emit ran before the capture was stored, so the other rule found nothing; with call it already waited");
+        let waits = |emit: &str| {
+            let set = RuleSet::parse(&format!("version = 1\n[[rule]]\nname = \"r\"\ntrigger = {{ capture = true }}\nstep = [{{ emit = {{ message = \"{emit}\", payload = {{ id = \"{{{{ payload.id }}}}\" }} }} }}]\n[[rule]]\nname = \"reader\"\ntrigger = {{ message = \"seen\" }}\nstep = [{{ ipc = \"get {{{{ payload.id }}}}\" }}]\n")).unwrap();
+            set.split_capture_rules(false).0.len() == 1
+        };
+        assert!(waits("seen"));
+        assert!(!waits("other"));
     }
 
     #[test]

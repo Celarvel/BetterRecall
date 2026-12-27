@@ -995,7 +995,7 @@ impl CommandProcessor {
         match verb.as_str() {
             "purge" | "export" | "logs-export" => true,
             "replay" => matches!(sub.as_str(), "save" | "export" | "delete"),
-            "backup" => sub != "status",
+            "backup" => !matches!(sub.as_str(), "" | "status" | "cancel"),
             _ => false,
         }
     }
