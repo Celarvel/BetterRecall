@@ -4,7 +4,7 @@ The steps for a new feature, setting, command or window, from the first look at 
 
 ## 1. Look for what is already there
 
-BetterRecall has many small parts, and duplicates were a large share of what bug sweep 20 found. Before you add a module, a pipe command, a setting, a background thread or a window:
+BetterRecall has many small parts, and duplicates were a large share of what bug sweep 21 found. Before you add a module, a pipe command, a setting, a background thread or a window:
 
 1. Look up the feature in [docs/system](../system/).
 2. Search the code for the words a user would use and for the setting name.

@@ -159,7 +159,7 @@ F9 on a hard disk with a cold file cache stays the same (9.6 and 9.3 s).
 - **D-12** `423ca845`: The unused image deferral is gone.
 - **F1 to F4 of the check for new duplicates** `5aa4e1eb` `e6798a00` `02248fb1` `c8d00ffa`: Day-old temporary files are deleted at start. Only files that are in use are tried again.
 
-## Sweep 22 on 0.8.0
+## Sweep 23 on 0.8.0
 
 - **S1** `dad340ce`: A running export with captures of a purge in steps is cancelled.
 - **S2** `1762c1a7`: A damaged image file set aside during a stopped purge goes with the purged captures.
@@ -175,7 +175,7 @@ F9 on a hard disk with a cold file cache stays the same (9.6 and 9.3 s).
 - **A1 to A4** `0e8ac749`: GPU counters that stop working are opened again, and a wait for the GPU keeps its time.
 - **AG3, AG-O1** `2ebedf7c` `faf5916e` (review G-R4): A program that took over a process id is seen at once.
 - **W2, X5** `d24f0b5f`: Only an installed model makes room, and a busy model leaves when its run ends.
-- **E5 of sweep 21** `d08e08a8`: A client config changed by another program during the retries is kept.
+- **E5 of sweep 22** `d08e08a8`: A client config changed by another program during the retries is kept.
 
 ## Small open problems
 
