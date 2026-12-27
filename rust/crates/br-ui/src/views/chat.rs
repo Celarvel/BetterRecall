@@ -120,6 +120,7 @@ impl ChatPageView {
                 window,
                 cx,
             )
+            .with_bypass_switch()
         });
 
         let rename_input = cx.new(|cx| InputState::new(window, cx));
@@ -153,7 +154,10 @@ impl ChatPageView {
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        self.chat_view.update(cx, |v, cx| v.refresh_ai_status(cx));
+        self.chat_view.update(cx, |v, cx| {
+            v.refresh_ai_status(cx);
+            v.recheck_bypass(cx);
+        });
         self.reload_list(cx);
     }
 
@@ -984,7 +988,9 @@ impl Render for ChatPageView {
             })
         });
 
-        let dialog_overlay = self.render_dialog(&t, window, cx);
+        let dialog_overlay = self
+            .render_dialog(&t, window, cx)
+            .or_else(|| self.chat_view.update(cx, |v, cx| v.render_dialogs(&t, window, cx)));
         div()
             .id("chat-page-root")
             .relative()

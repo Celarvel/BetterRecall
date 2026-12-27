@@ -35,6 +35,7 @@ fn rec(id: &str, messages: i32, start: DateTime<Utc>, transcript: &str) -> ChatR
             } else {
                 None
             },
+            work: None,
         })
         .collect();
     ChatRecord {
@@ -241,6 +242,7 @@ fn citing_chat(chat_id: &str, capture_id: &str, at: DateTime<Utc>) -> ChatRecord
                 role: "user".to_string(),
                 text: "q".to_string(),
                 sources: None,
+                work: None,
             },
             ChatMessage {
                 seq: 1,
@@ -258,6 +260,7 @@ fn citing_chat(chat_id: &str, capture_id: &str, at: DateTime<Utc>) -> ChatRecord
                     replay_offset_ms: None,
                     num: None,
                 }]),
+                work: None,
             },
         ],
         endpoint: String::new(),

@@ -495,6 +495,14 @@ Decisions of the user D-51 to D-79. Each part had a review, and the faults it fo
 - (D-105) "Local AI" is translated where the AI provider is named.
 - (D-105) The history of a Recall Gate rule says "some steps failed" next to "ok" when the run went on after a failed step.
 
+## AI Ask and Timeline (2026-12-27)
+
+- (D-107) AI Ask shows the current step and a timer while it works. The steps (searches with the number of results, looks at apps, sound and screenshots) stay above the answer and can be opened; they are saved encrypted with the chat. Answers have no message box any more, only questions have one. A long question wraps in a narrow window instead of running off the edge.
+- (D-108) "Bypass permissions in this chat", a small switch below Send. Off for each new chat, saved with the chat, and only for the AI server it was turned on for. Turning it on needs Windows Hello or the password of the last 60 seconds. The panic key and "Turn off" of all bypasses end it; a restored backup never brings it back.
+- (D-109) The "Long index queue" banner has a close button. It stays closed until the queue was short once.
+- (D-110) A search box in the top row of Timeline searches the whole history. The number of captures moved to the row of filters. Esc goes back to the day.
+- (D-106) The pictures in the "What's new" window are made smaller with smoothing first; thin lines of the banner disappeared before. The window also opens while BetterRecall is locked or a benchmark runs.
+
 ## Tests and texts
 
 - `50cc8af8` `fa95d31f` `cd321d03` `f4d87e76` `10fb80b9` `9915b2b7` `d2a8f43b` `97d92812` `f80c0c18`: Tests no longer depend on the load of the PC.

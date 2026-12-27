@@ -615,6 +615,8 @@ pub trait AgentApi: Send + Sync {
             code: None,
             retry_at: None,
             usage: None,
+            step: None,
+            ms: None,
         });
         Ok(detail)
     }
@@ -636,6 +638,7 @@ pub trait AgentApi: Send + Sync {
         Err(AgentError::server("Not supported."))
     }
     fn chat_rename(&self, id: &str, title: &str) -> Result<(), AgentError>;
+    fn chat_bypass(&self, id: Option<&str>, on: bool) -> Result<String, AgentError>;
     fn chat_delete(&self, id: &str) -> Result<(), AgentError>;
     fn chat_clear(&self) -> Result<(), AgentError>;
 

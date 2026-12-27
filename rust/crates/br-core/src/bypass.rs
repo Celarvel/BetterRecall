@@ -4,8 +4,8 @@
 //! Bypass permissions in the running agent: which features run without asking now, when that ends, and when to suggest it.
 
 use std::collections::BTreeMap;
-use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use br_contracts::bypass::{BypassActive, BypassFeature, BypassTerm, BypassTerms, ProgramAsk, ProgramBypass};
 use chrono::{DateTime, Utc};
@@ -66,6 +66,7 @@ pub struct BypassTick {
 pub struct Bypass {
     st: Mutex<State>,
     clocks: Mutex<(WallClock, TickClock)>,
+    home: OnceLock<PathBuf>,
 }
 
 impl Default for Bypass {
@@ -73,11 +74,18 @@ impl Default for Bypass {
         Self {
             st: Mutex::new(State::default()),
             clocks: Mutex::new((Arc::new(Utc::now), Arc::new(win32::tick_count64))),
+            home: OnceLock::new(),
         }
     }
 }
 
 impl Bypass {
+    pub(crate) fn at(home: &Path) -> Self {
+        let b = Self::default();
+        let _ = b.home.set(home.to_path_buf());
+        b
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.st.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -213,9 +221,29 @@ impl Bypass {
     // PRIVACY: a panic or a wiped history also settles what was stored and not checked yet.
     pub fn end_all(&self) {
         self.end(&BypassFeature::ALL);
+        let now = self.time().0.timestamp_millis();
         let mut st = self.lock();
+        bypass_ends::add(&mut st.unsaved_ends, bypass_ends::CHATS, now);
+        st.ends_wait_in_file = false;
         st.loaded = true;
         st.programs.end_all();
+    }
+
+    // PRIVACY: None means that an end may be missing, so no chat may go on without asking.
+    fn chats_ended(&self, db: &EncryptedStore) -> Option<i64> {
+        let kept = bypass_ends::read(self.home.get().map_or(Path::new(""), PathBuf::as_path), db)?;
+        let ended = |e: &Ends| e.get(bypass_ends::CHATS).copied().unwrap_or(i64::MIN);
+        Some(ended(&kept).max(ended(&self.unsaved_ends())))
+    }
+
+    pub(crate) fn chat_on(&self, db: &EncryptedStore, since: i64) -> bool {
+        self.chats_ended(db).is_some_and(|end| since > end)
+    }
+
+    // PRIVACY: later than the last end, also when the clock was set back, so only a checked turn-on counts again.
+    pub(crate) fn chat_start(&self, db: &EncryptedStore, _checked: &BypassToken) -> Option<i64> {
+        let end = self.chats_ended(db)?;
+        Some(self.time().0.timestamp_millis().max(end.saturating_add(1)))
     }
 
     pub(crate) fn unsaved_ends(&self) -> Ends {

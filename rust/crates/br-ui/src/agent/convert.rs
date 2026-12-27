@@ -128,6 +128,10 @@ struct ChatRenameReq<'a> {
     title: &'a str,
 }
 
+pub fn chat_bypass_line(id: Option<&str>, on: bool) -> String {
+    format!("chat bypass {}", serde_json::json!({ "id": id, "on": on }))
+}
+
 pub fn chat_rename_line(id: &str, title: &str) -> String {
     format!(
         "chat rename {}",
@@ -529,10 +533,12 @@ pub fn to_ui_chat_detail(d: c::ChatDetail) -> ui::ChatDetail {
                 role: m.role,
                 text: m.text,
                 sources: m.sources.unwrap_or_default().into_iter().map(to_ui_chat_source).collect(),
+                work: m.work.unwrap_or_default(),
             })
             .collect(),
         approved: d.approved,
         shared: d.shared,
+        bypass: d.bypass,
     }
 }
 

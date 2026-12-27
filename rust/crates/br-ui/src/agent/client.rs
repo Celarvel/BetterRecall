@@ -1198,6 +1198,11 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         self.client.send(&line, ct).into_unit()
     }
 
+    pub fn chat_bypass(&self, id: Option<&str>, on: bool, ct: &CancelToken) -> Result<String, AgentError> {
+        let line = convert::chat_bypass_line(id, on);
+        self.client.send(&line, ct).into_typed(|d| d.get("id").and_then(serde_json::Value::as_str).map(str::to_string).ok_or(()))
+    }
+
     pub fn chat_delete(&self, id: &str, ct: &CancelToken) -> Result<(), AgentError> {
         let line = format!("chat delete {id}");
         self.client.send(&line, ct).into_unit()
@@ -1249,6 +1254,8 @@ pub fn chat_stream(
                     code: Some("protocol".to_string()),
                     retry_at: None,
                     usage: None,
+                    step: None,
+                    ms: None,
                 });
                 true
             }

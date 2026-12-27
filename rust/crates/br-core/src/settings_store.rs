@@ -131,6 +131,7 @@ impl SettingsStore {
             }
         }
 
+        let bypass = Bypass::at(path.parent().unwrap_or(Path::new("")));
         let store = Self {
             path,
             is_new,
@@ -152,7 +153,7 @@ impl SettingsStore {
             notify_cv: Condvar::new(),
             perf_ctx: Mutex::new(PerfContext::default()),
             approved: Mutex::new(BTreeSet::new()),
-            bypass: Arc::new(Bypass::default()),
+            bypass: Arc::new(bypass),
             bypass_saving: Mutex::new(()),
         };
         if write

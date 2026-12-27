@@ -3033,7 +3033,7 @@ impl Render for LauncherView {
         let is_offline = matches!(conn, AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted);
         let index_queue_text = {
             let st = self.agent.status();
-            (!is_offline && crate::mock::types::index_queue_banner_visible(&st))
+            (!is_offline && crate::mock::types::index_queue_banner_open(&st, cx))
                 .then(|| crate::mock::types::index_queue_banner_text(&st))
         };
 
@@ -3270,7 +3270,8 @@ impl Render for LauncherView {
                             tr("Long index queue"),
                             msg,
                         )
-                        .closable(false)
+                        .closable(true)
+                        .on_close(|_, _, cx| crate::mock::types::close_index_queue_banner(cx))
                         .available_width(bar_avail_w)
                         .action(
                             tr("Capture settings"),

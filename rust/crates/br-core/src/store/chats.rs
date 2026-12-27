@@ -36,6 +36,21 @@ impl EncryptedStore {
         if !has_endpoint {
             w.exec_batch("ALTER TABLE chats ADD COLUMN endpoint TEXT NOT NULL DEFAULT ''")?;
         }
+        for (table, column, kind) in [
+            ("chats", "bypass_to", "TEXT NOT NULL DEFAULT ''"),
+            ("chats", "bypass_since", "INTEGER NOT NULL DEFAULT 0"),
+            ("chat_messages", "work", "TEXT NOT NULL DEFAULT ''"),
+        ] {
+            let known = w
+                .query_scalar_i64(
+                    &format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name='{column}'"),
+                    &[],
+                )?
+                .unwrap_or(0);
+            if known == 0 {
+                w.exec_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))?;
+            }
+        }
         if w.query_scalar_string("SELECT v FROM meta WHERE k='chat_cite_sweep'", &[])?
             .is_none()
         {
@@ -98,7 +113,7 @@ impl EncryptedStore {
         let mut msgs = Vec::new();
         {
             let mut stmt = r.prepare(
-                "SELECT seq, ts, role, text, sources FROM chat_messages WHERE chat_id=$id ORDER BY seq",
+                "SELECT seq, ts, role, text, sources, work FROM chat_messages WHERE chat_id=$id ORDER BY seq",
             )?;
             stmt.bind_named("$id", Value::Text(id))?;
             while stmt.step()? {
@@ -109,6 +124,7 @@ impl EncryptedStore {
                     role: stmt.get_string(2)?,
                     text: stmt.get_string(3)?,
                     sources: Some(parse_sources(&sources_json)),
+                    work: serde_json::from_str(&stmt.get_string(5)?).ok(),
                 });
             }
         }
@@ -146,8 +162,9 @@ impl EncryptedStore {
             let empty: Vec<ChatSource> = Vec::new();
             let sources_slice = m.sources.as_deref().unwrap_or(&empty);
             let src_json = CoreJson::to_string(&sources_slice)?;
+            let work = m.work.as_ref().map(CoreJson::to_string).transpose()?.unwrap_or_default();
             w.execute(
-                "INSERT INTO chat_messages(chat_id, seq, ts, role, text, sources) VALUES($id, $s, $ts, $r, $x, $src)",
+                "INSERT INTO chat_messages(chat_id, seq, ts, role, text, sources, work) VALUES($id, $s, $ts, $r, $x, $src, $w)",
                 &[
                     ("$id", Value::Text(&chat.id)),
                     ("$s", Value::Int(m.seq)),
@@ -155,10 +172,35 @@ impl EncryptedStore {
                     ("$r", Value::Text(&m.role)),
                     ("$x", Value::Text(&m.text)),
                     ("$src", Value::Text(&src_json)),
+                    ("$w", Value::Text(&work)),
                 ],
             )?;
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    pub fn chat_bypass(&self, id: &str) -> Result<Option<(String, i64)>, StoreError> {
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        let mut stmt = r.prepare("SELECT bypass_to, bypass_since FROM chats WHERE id=$id")?;
+        stmt.bind_named("$id", Value::Text(id))?;
+        Ok(if stmt.step()? { Some((stmt.get_string(0)?, stmt.get_i64(1)?)) } else { None })
+    }
+
+    pub fn set_chat_bypass(&self, id: &str, endpoint: &str, since: i64) -> Result<bool, StoreError> {
+        let st = self.wl.lock();
+        let n = st.w()?.execute(
+            "UPDATE chats SET bypass_to=$e, bypass_since=$s WHERE id=$id",
+            &[("$e", Value::Text(endpoint)), ("$s", Value::Int64(since)), ("$id", Value::Text(id))],
+        )?;
+        Ok(n > 0)
+    }
+
+    // PRIVACY: a restored history never brings a chat back that sends captures without asking.
+    pub fn clear_chat_bypass(&self) -> Result<(), StoreError> {
+        let st = self.wl.lock();
+        st.w()?.execute("UPDATE chats SET bypass_to='', bypass_since=0 WHERE bypass_to<>''", &[])?;
         Ok(())
     }
 

@@ -787,6 +787,7 @@ impl MockAgent {
                 role: "user".to_string(),
                 text: "When is my flight to Tokyo?".to_string(),
                 sources: Vec::new(),
+                work: Default::default(),
             },
             ChatMessage {
                 seq: 2,
@@ -795,6 +796,7 @@ impl MockAgent {
                 text: "Your flight to Tokyo (JL005) departs at 11:20 AM based on your confirmation [S1]."
                     .to_string(),
                 sources: sample_sources,
+                work: Default::default(),
             },
         ];
         chats.insert(
@@ -804,6 +806,7 @@ impl MockAgent {
                 messages: sample_msgs,
                 approved: true,
                 shared: Some("text".to_string()),
+                bypass: false,
             },
         );
 
@@ -2498,6 +2501,7 @@ impl AgentApi for MockAgent {
                     messages: Vec::new(),
                     approved: true,
                     shared: None,
+                    bypass: false,
                 },
             );
             new_id
@@ -2511,6 +2515,7 @@ impl AgentApi for MockAgent {
             role: "user".to_string(),
             text: q.to_string(),
             sources: Vec::new(),
+            work: Default::default(),
         });
         detail.messages.push(ChatMessage {
             seq: seq1 + 1,
@@ -2518,6 +2523,7 @@ impl AgentApi for MockAgent {
             role: "assistant".to_string(),
             text: reply_text,
             sources: matched,
+            work: Default::default(),
         });
         detail.chat.messages = detail.messages.len();
         detail.chat.updated = now;
@@ -2539,6 +2545,18 @@ impl AgentApi for MockAgent {
         detail.chat.title = trimmed.to_string();
         detail.chat.updated = now;
         Ok(())
+    }
+
+    fn chat_bypass(&self, id: Option<&str>, on: bool) -> Result<String, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        if on {
+            need_presence(&st, br_contracts::bypass::BYPASS_KEY)?;
+        }
+        let id = id.unwrap_or("mock-new-chat").to_string();
+        if let Some(d) = st.chats.get_mut(&id) {
+            d.bypass = on;
+        }
+        Ok(id)
     }
 
     fn chat_delete(&self, id: &str) -> Result<(), AgentError> {

@@ -563,7 +563,7 @@ impl CommandProcessor {
     pub const USAGE_INTEGRATIONS: &'static str = "Usage: integrations secrets | integrations setsecret <name> <value> | integrations clearsecret <name> | integrations localapi | integrations localapi-token";
     pub const ERR_SECRET_RULE: &'static str = "Secret names use a-z, 0-9, _ and - (up to 32). Secrets are 1 to 4096 printable characters with no spaces.";
     pub const USAGE_DESCRIBE: &'static str = "Usage: describe preview <id> | describe send <token>";
-    pub const USAGE_CHAT: &'static str = "Usage: chat list | chat get <id> | chat send <json> | chat approve <json> | chat deny <token> | chat rename <json> | chat delete <id> | chat clear";
+    pub const USAGE_CHAT: &'static str = "Usage: chat list | chat get <id> | chat send <json> | chat approve <json> | chat deny <token> | chat rename <json> | chat delete <id> | chat bypass <json> | chat clear";
     pub const USAGE_MODELS: &'static str =
         "Usage: models list | models download <full|minimal|lite|<id>> | models remove <id> | models cancel";
     pub const ERR_MODELS_BUSY: &'static str = "A model download is already running.";
@@ -5750,6 +5750,7 @@ impl CommandProcessor {
                     Reply::err(Self::ERR_NOT_FOUND)
                 }
             }
+            "bypass" if !tail.is_empty() => self.chat_bypass(s, chat, tail),
             "delete" if !tail.is_empty() => {
                 let n = chat.delete(Some(tail.trim()));
                 self.audit(s, "chat delete", n, "");
@@ -5860,6 +5861,39 @@ impl CommandProcessor {
             }
             _ => Reply::err(Self::USAGE_CHAT),
         }
+    }
+
+    // PRIVACY: as for the other bypass: UI pipe only, unlocked, with an identity check of the last 60 seconds. Turning it off needs none.
+    fn chat_bypass(&self, s: &ClientSession, chat: &ChatService, json: &str) -> Reply {
+        let Ok(root) = serde_json::from_str::<Value>(json) else {
+            return Reply::err(Self::ERR_JSON);
+        };
+        let id = json_str(&root, "id").filter(|i| !i.is_empty());
+        let Some(on) = root.get("on").and_then(Value::as_bool) else {
+            return Reply::err(Self::ERR_JSON);
+        };
+        if s.kind != PipeKind::Ui {
+            return Reply::err(Self::USAGE_CHAT);
+        }
+        if !on {
+            let done = id.is_some_and(|id| chat.bypass_off(id));
+            self.audit(s, "bypass off chat", i32::from(done), "");
+            return if done { Reply::ok(serde_json::json!({ "id": id }).to_string()) } else { Reply::err(Self::ERR_NOT_FOUND) };
+        }
+        let bypass = self.d.settings.bypass();
+        let epoch = bypass.epoch();
+        if let Some(err) = self.identity_error(BYPASS_KEY) {
+            return Reply::err(&err);
+        }
+        let Some(id) = chat.bypass_on(id, &BypassToken::identity_checked()) else {
+            return Reply::err(Self::ERR_NOT_FOUND);
+        };
+        if bypass.epoch() != epoch {
+            chat.bypass_off(&id);
+            return Reply::err("The bypass was ended while it was turned on.");
+        }
+        self.audit(s, &format!("bypass on chat {UNTIL_OFF}"), 1, "");
+        Reply::ok(serde_json::json!({ "id": id }).to_string())
     }
 
     fn models_verb(&self, args: &[&str], ct: &CancelToken) -> Reply {

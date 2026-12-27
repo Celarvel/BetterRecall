@@ -1,6 +1,6 @@
 ---
 about: stop permission questions for a time
-full: 9acf5d0d1ea3
+full: daa83167faac
 ---
 `security.bypass` "Bypass permissions", Settings > Privacy & Security > Security. Default off.
 
@@ -15,3 +15,4 @@ Needs Windows Hello or unlock password. 5 hours or more: extra confirmation.
 - Unchanged: lock, blocked programs, redaction, tool switches, limits.
 - Goes on while PC locked, after automatic lock, after restart. Manual lock: programs can't read until unlock, then it goes on.
 - Panic key ends it.
+- One chat only: switch below Send in AI Ask.

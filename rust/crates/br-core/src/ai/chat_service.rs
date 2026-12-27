@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use br_contracts::bypass::BypassFeature;
 use br_contracts::{
     AiDefaults, AiShare, CaptureKind, ChatDetail, ChatEvent, ChatMessage, ChatRecord, ChatSource,
-    ChatSummary, SearchHit, SearchMode, SearchRequest, Settings, ThumbData,
+    ChatStep, ChatSummary, ChatWork, SearchHit, SearchMode, SearchRequest, Settings, ThumbData,
 };
 use br_contracts::json::utc_timestamp::{self, NoOffset};
 use chrono::{DateTime, Duration as ChronoDuration, Local, Utc};
@@ -26,6 +26,7 @@ use crate::ai::cloud_describer::DescribeRedactor;
 use crate::ai::provider_http::{AiBudget, ChatFailure, ProviderErrors, ProviderHttp};
 use crate::ai::providers::ChatProviders;
 use crate::ai::providers::sse_reader::{SseReadError, SseReader};
+use crate::bypass::BypassToken;
 use crate::cancel::{CancelSource, CancelToken};
 use crate::log::Log;
 use crate::settings_guard::hex_lower;
@@ -81,6 +82,7 @@ struct Turn {
     transcript_start: usize,
     messages: Vec<ChatMessage>,
     messages_start: usize,
+    work: ChatWork,
     text: String,
     sources: Vec<ChatSource>,
     rounds: i32,
@@ -226,6 +228,8 @@ struct ServiceState {
     approved: HashMap<String, ApprovalEntry>,
     pending: HashMap<String, Pending>,
     memory: HashMap<String, ChatRecord>,
+    named: HashSet<String>,
+    bypassed: HashMap<String, (String, i64)>,
     busy: HashMap<String, bool>,
     running: Vec<RunningEntry>,
     next_run_id: u64,
@@ -304,6 +308,8 @@ impl ChatService {
                 approved: HashMap::new(),
                 pending: HashMap::new(),
                 memory: HashMap::new(),
+                named: HashSet::new(),
+                bypassed: HashMap::new(),
                 busy: HashMap::new(),
                 running: Vec::new(),
                 next_run_id: 1,
@@ -397,7 +403,64 @@ impl ChatService {
             messages: rec.messages,
             approved,
             shared,
+            bypass: (self.d.store)().is_some_and(|st| self.chat_bypassed(&st, id, &ep)),
         })
+    }
+
+    fn is_named(&self, id: &str) -> bool {
+        self.gate.lock().unwrap_or_else(|e| e.into_inner()).named.contains(id)
+    }
+
+    // PRIVACY: holds for one chat and the server it was allowed for, and ends with every other bypass.
+    fn chat_bypassed(&self, store: &EncryptedStore, id: &str, endpoint: &str) -> bool {
+        let held = self.gate.lock().unwrap_or_else(|e| e.into_inner()).bypassed.get(id).cloned();
+        let Some((to, since)) = held.or_else(|| store.chat_bypass(id).ok().flatten()) else {
+            return false;
+        };
+        !to.is_empty() && to == endpoint && self.d.bypass.chat_on(store, since)
+    }
+
+    // PRIVACY: a chat without a question yet gets its id here, so the bypass belongs to that one chat only.
+    pub fn bypass_on(&self, id: Option<&str>, checked: &BypassToken) -> Option<String> {
+        let store = (self.d.store)()?;
+        let since = self.d.bypass.chat_start(&store, checked)?;
+        let endpoint = AiDefaults::effective_endpoint(&self.settings().ai);
+        if let Some(id) = id
+            && store.set_chat_bypass(id, &endpoint, since).ok()?
+        {
+            return Some(id.to_string());
+        }
+        let mut st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        let id = match id {
+            Some(id) if st.named.contains(id) || st.memory.contains_key(id) || st.busy.contains_key(id) => id.to_string(),
+            Some(_) => return None,
+            None => new_chat_id(),
+        };
+        st.named.insert(id.clone());
+        st.bypassed.insert(id.clone(), (endpoint, since));
+        Some(id)
+    }
+
+    pub fn bypass_off(&self, id: &str) -> bool {
+        let held = self.gate.lock().unwrap_or_else(|e| e.into_inner()).bypassed.remove(id).is_some();
+        match (self.d.store)().map(|st| st.set_chat_bypass(id, "", 0)) {
+            Some(Ok(saved)) => saved || held,
+            Some(Err(_)) => false,
+            None => held,
+        }
+    }
+
+    fn keep_bypass(&self, store: &EncryptedStore, id: &str) {
+        let mut st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((to, since)) = st.bypassed.get(id) else {
+            return;
+        };
+        match store.set_chat_bypass(id, to, *since) {
+            Ok(_) => {
+                st.bypassed.remove(id);
+            }
+            Err(e) => Log::warn_err("chat bypass not saved", &e.to_string()),
+        }
     }
 
     pub fn rename(&self, id: &str, title: &str) -> bool {
@@ -426,6 +489,8 @@ impl ChatService {
                     n += st.memory.len() as i32;
                     st.memory.clear();
                     st.approved.clear();
+                    st.bypassed.clear();
+                    st.named.clear();
                     drop_pending_locked(&mut st, None);
                 }
                 Some(cid) => {
@@ -433,6 +498,8 @@ impl ChatService {
                         n += 1;
                     }
                     st.approved.remove(cid);
+                    st.bypassed.remove(cid);
+                    st.named.remove(cid);
                     drop_pending_locked(&mut st, Some(cid));
                 }
             }
@@ -454,6 +521,8 @@ impl ChatService {
             st.approved.clear();
             st.pending.clear();
             st.memory.clear();
+            st.bypassed.clear();
+            st.named.clear();
             mark_deleted_locked(&mut st, None);
         }
         self.stop_all();
@@ -573,6 +642,7 @@ impl ChatService {
         let rec = if let Some(cid) = chat_id {
             match self.load(cid) {
                 Some(r) => Some(r),
+                None if self.is_named(cid) => None,
                 None => {
                     emit(err_event("not_found", "Chat not found."));
                     return;
@@ -639,6 +709,7 @@ impl ChatService {
             role: "user".to_string(),
             text: q.to_string(),
             sources: None,
+            work: None,
         });
 
         let turn = Turn {
@@ -653,6 +724,7 @@ impl ChatService {
             transcript_start,
             messages,
             messages_start,
+            work: ChatWork::default(),
             text: String::new(),
             sources: Vec::new(),
             rounds: 0,
@@ -973,6 +1045,8 @@ impl ChatService {
             return;
         };
         let key = (self.d.api_key)();
+        let started = Instant::now();
+        let worked = turn.work.ms;
 
         loop {
             if halt.is_cancelled()
@@ -995,6 +1069,7 @@ impl ChatService {
                     text: Some(format!("Stopped after {} model calls.", Self::MAX_ROUNDS)),
                     ..empty_event()
                 });
+                turn.work.ms = worked + ms_since(started);
                 self.finish(turn, emit, &store, halt);
                 return;
             }
@@ -1215,6 +1290,7 @@ impl ChatService {
                         ..empty_event()
                     });
                 }
+                turn.work.ms = worked + ms_since(started);
                 self.finish(turn, emit, &store, halt);
                 return;
             }
@@ -1246,8 +1322,11 @@ impl ChatService {
                     continue;
                 }
                 if call.name != Self::TOOL_NAME {
+                    let step = self.period_step(call);
+                    emit(step_event("step", &step));
                     let mut plan = self.period_tool_plan(&store, call, &ai, ct);
                     numbers.apply(&mut plan);
+                    note_step(&mut turn, step, &plan, emit);
                     plans.push(Some(plan));
                     continue;
                 }
@@ -1256,10 +1335,10 @@ impl ChatService {
                     continue;
                 }
                 let q = arg_str(&call.args, "query");
+                let step = ChatStep { kind: ChatStep::SEARCH.to_string(), text: cut_chars(&q, 512), ..ChatStep::default() };
                 emit(ChatEvent {
-                    event_type: "search".to_string(),
                     query: Some(q),
-                    ..empty_event()
+                    ..step_event("search", &step)
                 });
                 let hits = self.search_local(&store, &call.args, ai.chat_max_hits, ct);
                 let detail_fn = |id: &str| store.get(id).ok().flatten();
@@ -1277,6 +1356,7 @@ impl ChatService {
                     ct,
                 });
                 numbers.apply(&mut plan);
+                note_step(&mut turn, step, &plan, emit);
                 plans.push(Some(plan));
             }
 
@@ -1349,7 +1429,7 @@ impl ChatService {
                 .flatten()
                 .any(|p| p.hits.iter().any(|h| h.image.is_some()));
             let feature = if has_images { BypassFeature::AiImages } else { BypassFeature::Ai };
-            let bypass = self.d.bypass.on(feature);
+            let bypass = self.d.bypass.on(feature) || self.chat_bypassed(&store, &turn.chat_id, &turn.endpoint);
             if bypass && shares_data && (!approved || !unseen.is_empty()) {
                 let n = plans
                     .iter()
@@ -1395,6 +1475,7 @@ impl ChatService {
                     .find(|&a| AiShare::rank(Some(a)) == rank)
                     .unwrap_or(AiShare::METADATA)
                     .to_string();
+                turn.work.ms = worked + ms_since(started);
                 let chat_id_out = turn.chat_id.clone();
                 let expires = self.now() + ChronoDuration::seconds(Self::APPROVAL_LIFETIME_SECS);
                 {
@@ -1525,6 +1606,21 @@ impl ChatService {
             return self.d.thumbnailer.get_thumb(id, 1280, ct);
         }
         self.d.thumbnailer.get_thumb(id, w, ct)
+    }
+
+    fn period_step(&self, call: &ToolCall) -> ChatStep {
+        let from = parse_chat_date(&arg_str(&call.args, "from"), false);
+        let to = match arg_str(&call.args, "to").as_str() {
+            "" => Some(self.now()),
+            t => parse_chat_date(t, true),
+        };
+        ChatStep {
+            kind: call.name.clone(),
+            text: cut_chars(&arg_str(&call.args, "app"), 128),
+            from,
+            to: to.filter(|_| from.is_some()),
+            found: None,
+        }
     }
 
     fn period_tool_plan(
@@ -1750,6 +1846,7 @@ impl ChatService {
             role: "assistant".to_string(),
             text: answer,
             sources: Some(turn.sources.clone()),
+            work: Some(turn.work.clone()),
         });
         let rec = ChatRecord {
             id: turn.chat_id.clone(),
@@ -1771,6 +1868,9 @@ impl ChatService {
                     false
                 }
             };
+        if saved {
+            self.keep_bypass(store, &turn.chat_id);
+        }
         // PRIVACY: a purge can finish between the check above and the save, so the quoted captures are checked again.
         if any_gone() {
             turn.purged.store(true, Ordering::Release);
@@ -1807,6 +1907,7 @@ impl ChatService {
             chat_id: Some(turn.chat_id),
             share: ChatShareGate::shared_level(&turn.transcript).map(str::to_string),
             usage: Some(AiBudget::usage(store, &ai, self.now())),
+            ms: Some(turn.work.ms),
             ..empty_event()
         });
     }
@@ -2111,7 +2212,23 @@ fn empty_event() -> ChatEvent {
         code: None,
         retry_at: None,
         usage: None,
+        step: None,
+        ms: None,
     }
+}
+
+fn ms_since(t: Instant) -> i64 {
+    i64::try_from(t.elapsed().as_millis()).unwrap_or(i64::MAX)
+}
+
+fn step_event(event_type: &str, step: &ChatStep) -> ChatEvent {
+    ChatEvent { event_type: event_type.to_string(), step: Some(step.clone()), ..empty_event() }
+}
+
+fn note_step(turn: &mut Turn, mut step: ChatStep, plan: &SharePlan, emit: &mut dyn FnMut(ChatEvent)) {
+    step.found = Some(plan.hits.iter().filter(|h| !h.ref_id.is_empty()).count() as i32);
+    emit(step_event("found", &step));
+    turn.work.steps.push(step);
 }
 
 fn err_event(code: &str, text: &str) -> ChatEvent {

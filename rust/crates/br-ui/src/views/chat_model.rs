@@ -4,12 +4,14 @@
 //! Port of `src/BetterRecall.UI/Logic/ChatViewModel.cs`: one chat's messages, the streamed turn in flight, and the
 //! approval card the agent raises before captures leave the PC.
 
-use br_contracts::{AiDefaults, AiShare, ChatApprovalItem, ChatEvent, RemovedEvent};
+use std::time::{Duration, Instant};
+
+use br_contracts::{AiDefaults, AiShare, ChatApprovalItem, ChatEvent, ChatStep, ChatWork, RemovedEvent};
 use chrono::{DateTime, Utc};
 
 use crate::agent::convert::{to_ui_ai_usage, to_ui_chat_source};
 use crate::i18n::{tr, trf};
-use crate::mock::{AiSettings, Settings, AiUsage, ChatDetail, ChatMessage, format_short_time};
+use crate::mock::{AiSettings, Settings, AiUsage, ChatDetail, ChatMessage, format_date_time_g, format_short_time};
 
 #[derive(Clone)]
 pub struct ApprovalRow {
@@ -40,7 +42,10 @@ pub struct ChatModel {
     pub chat_id: Option<String>,
     pub title: String,
     pub messages: Vec<ChatMessage>,
-    pub status: String,
+    writing: bool,
+    worked: Duration,
+    since: Option<Instant>,
+    pub bypass: bool,
     pub busy: bool,
     pub approval: Vec<ApprovalRow>,
     pub approval_token: Option<String>,
@@ -87,9 +92,10 @@ impl ChatModel {
         Some(id)
     }
 
-    pub fn refetched(&mut self, id: &str, asked: &Route, shared: Option<String>) {
+    pub fn refetched(&mut self, id: &str, asked: &Route, shared: Option<String>, bypass: bool) {
         if !self.busy && self.chat_id.as_deref() == Some(id) && self.shared_with.as_ref() == Some(asked) {
             self.shared = shared;
+            self.bypass = bypass;
         }
     }
 
@@ -113,6 +119,7 @@ impl ChatModel {
             role: "user".to_string(),
             text: question.to_string(),
             sources: Vec::new(),
+            work: ChatWork::default(),
         });
         self.messages.push(ChatMessage {
             seq: self.messages.len() + 1,
@@ -120,8 +127,11 @@ impl ChatModel {
             role: "assistant".to_string(),
             text: String::new(),
             sources: Vec::new(),
+            work: ChatWork::default(),
         });
-        self.status.clear();
+        self.writing = false;
+        self.worked = Duration::ZERO;
+        self.since = Some(Instant::now());
         self.turn_open = true;
         self.busy = true;
     }
@@ -147,16 +157,27 @@ impl ChatModel {
                 }
                 self.set_shared(e.share.clone());
             }
-            "search" => {
-                if self.last_assistant().is_some() {
-                    self.status = e.query.clone().unwrap_or_default();
+            "search" | "step" => {
+                self.writing = false;
+                let step = e.step.clone().unwrap_or_else(|| ChatStep {
+                    kind: ChatStep::SEARCH.to_string(),
+                    text: e.query.clone().unwrap_or_default(),
+                    ..ChatStep::default()
+                });
+                if let Some(a) = self.last_assistant() {
+                    a.work.steps.push(step);
+                }
+            }
+            "found" => {
+                if let (Some(step), Some(last)) = (e.step.clone(), self.last_assistant().and_then(|a| a.work.steps.last_mut())) {
+                    *last = step;
                 }
             }
             "text" => {
                 let add = e.text.clone().unwrap_or_default();
                 if let Some(a) = self.last_assistant() {
                     a.text.push_str(&add);
-                    self.status.clear();
+                    self.writing = true;
                 }
             }
             "warning" => self.warning = e.text.clone(),
@@ -171,6 +192,7 @@ impl ChatModel {
                 self.approval_token = e.token.clone();
                 self.approval_share = e.share.clone();
                 self.approval_notice = e.text.clone();
+                self.pause_timer();
                 self.busy = false;
             }
             "sources" => {
@@ -184,14 +206,14 @@ impl ChatModel {
                 self.shared = e.share.clone();
                 self.turn_open = false;
                 self.busy = false;
-                self.status.clear();
+                self.end_timer(e.ms);
                 if let Some(u) = e.usage.clone() {
                     self.usage = Some(to_ui_ai_usage(u));
                 }
             }
             "error" => {
                 self.busy = false;
-                self.status.clear();
+                self.since = None;
                 self.error_text = e.text.clone();
                 self.error_code = e.code.clone();
                 self.retry_at = e.retry_at;
@@ -221,7 +243,36 @@ impl ChatModel {
     pub fn stopped(&mut self) {
         self.busy = false;
         self.turn_open = false;
-        self.status.clear();
+        self.end_timer(None);
+    }
+
+    fn pause_timer(&mut self) {
+        self.worked = self.elapsed();
+        self.since = None;
+    }
+
+    fn end_timer(&mut self, ms: Option<i64>) {
+        self.pause_timer();
+        let ms = ms.unwrap_or_else(|| i64::try_from(self.worked.as_millis()).unwrap_or(i64::MAX));
+        if let Some(a) = self.last_assistant() {
+            a.work.ms = ms;
+        }
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        self.worked + self.since.map_or(Duration::ZERO, |t| t.elapsed())
+    }
+
+    pub fn activity(&self) -> Option<String> {
+        if !self.busy {
+            return None;
+        }
+        let step = self.messages.iter().rev().find(|m| m.role == "assistant").and_then(|m| m.work.steps.last());
+        Some(match step.filter(|s| s.found.is_none()) {
+            _ if self.writing => tr("Writing the answer").to_string(),
+            Some(s) => step_running(s),
+            None => tr("Thinking").to_string(),
+        })
     }
 
     pub fn removed_ids(&self) -> Vec<String> {
@@ -250,7 +301,8 @@ impl ChatModel {
         self.clear_approval();
         self.warning = None;
         self.clear_error();
-        self.status.clear();
+        self.bypass = d.bypass;
+        self.since = None;
         self.busy = false;
         self.turn_open = false;
     }
@@ -258,6 +310,8 @@ impl ChatModel {
     pub fn answer_approval(&mut self) {
         self.open_ticket += 1;
         self.clear_approval();
+        self.writing = false;
+        self.since = Some(Instant::now());
         self.busy = true;
     }
 
@@ -288,7 +342,8 @@ impl ChatModel {
         self.clear_approval();
         self.warning = None;
         self.clear_error();
-        self.status.clear();
+        self.bypass = false;
+        self.since = None;
         self.busy = false;
         self.turn_open = false;
         self.last_question = None;
@@ -348,8 +403,45 @@ impl ChatModel {
     }
 }
 
-pub fn status_text(query: &str) -> String {
-    if query.is_empty() { String::new() } else { trf("Searching your history for \"{0}\"", &[&query]) }
+fn step_running(s: &ChatStep) -> String {
+    match s.kind.as_str() {
+        ChatStep::TIMELINE => tr("Looking at the apps you used").to_string(),
+        ChatStep::TRANSCRIPT => tr("Reading what was said").to_string(),
+        ChatStep::IMAGES => tr("Looking at screenshots").to_string(),
+        _ => trf("Searching your history for \"{0}\"", &[&s.text]),
+    }
+}
+
+pub fn step_done(s: &ChatStep) -> String {
+    let what = match s.kind.as_str() {
+        ChatStep::TIMELINE => tr("Apps you used").to_string(),
+        ChatStep::TRANSCRIPT => tr("What was said").to_string(),
+        ChatStep::IMAGES => tr("Screenshots").to_string(),
+        _ => return trf("Searched for \"{0}\"", &[&s.text]),
+    };
+    let app = Some(s.text.clone()).filter(|a| !a.is_empty());
+    let when = s.from.zip(s.to).map(|(a, b)| {
+        let same_day = a.with_timezone(&chrono::Local).date_naive() == b.with_timezone(&chrono::Local).date_naive();
+        let end = if same_day { format_short_time(b) } else { format_date_time_g(b) };
+        format!("{} \u{2013} {end}", format_date_time_g(a))
+    });
+    std::iter::once(what).chain(app).chain(when).collect::<Vec<_>>().join(" \u{b7} ")
+}
+
+pub fn step_found(s: &ChatStep) -> Option<String> {
+    s.found.map(|n| if n == 0 { tr("nothing found").to_string() } else { crate::i18n::trn(i64::from(n), "1 found", "{0} found") })
+}
+
+pub fn work_title(w: &ChatWork) -> &'static str {
+    match w.steps.as_slice() {
+        [] => tr("Answered"),
+        _ => tr("Looked through your history"),
+    }
+}
+
+pub fn work_time(d: Duration) -> String {
+    let s = d.as_secs();
+    if s < 60 { trf("{0}s", &[&s]) } else { trf("{0}m {1}s", &[&(s / 60), &(s % 60)]) }
 }
 
 #[cfg(test)]
@@ -374,10 +466,10 @@ mod tests {
         assert!(m.busy && !m.can_send());
         m.handle(&ev_with("start", serde_json::json!({"chatId": "c1"})));
         m.handle(&ev_with("search", serde_json::json!({"query": "invoice"})));
-        assert_eq!(status_text(&m.status), "Searching your history for \"invoice\"");
+        assert_eq!(m.activity().as_deref(), Some("Searching your history for \"invoice\""));
         m.handle(&ev_with("text", serde_json::json!({"text": "Acme "})));
         m.handle(&ev_with("text", serde_json::json!({"text": "invoice"})));
-        assert!(m.status.is_empty());
+        assert_eq!(m.activity().as_deref(), Some("Writing the answer"));
         m.handle(&ev("done"));
         assert_eq!(m.chat_id.as_deref(), Some("c1"));
         assert_eq!(m.messages.last().unwrap().text, "Acme invoice");
@@ -438,9 +530,9 @@ mod tests {
         assert!(!m.sends_more_than_shared_now(&s));
         assert_eq!(Some("c".to_string()), m.route_to_refetch(other.clone()));
         assert_eq!(None, m.route_to_refetch(other.clone()), "asked once");
-        m.refetched("c", &first, Some("text".into()));
+        m.refetched("c", &first, Some("text".into()), false);
         assert_eq!(None, m.shared, "an answer for the older model is dropped");
-        m.refetched("c", &other, Some("text".into()));
+        m.refetched("c", &other, Some("text".into()), false);
         assert!(m.sends_more_than_shared_now(&s));
 
         s.ai.share = "textImages".into();

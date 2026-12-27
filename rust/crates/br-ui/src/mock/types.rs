@@ -617,6 +617,23 @@ pub fn index_queue_banner_visible(st: &AgentStatus) -> bool {
     !st.locked && st.index_queue.as_ref().is_some_and(|q| q.long)
 }
 
+#[derive(Default)]
+struct QueueBannerClosed(bool);
+
+impl gpui::Global for QueueBannerClosed {}
+
+pub fn close_index_queue_banner(cx: &mut gpui::App) {
+    cx.set_global(QueueBannerClosed(true));
+    cx.refresh_windows();
+}
+
+pub fn index_queue_banner_open(st: &AgentStatus, cx: &mut gpui::App) -> bool {
+    if !st.locked && st.index_queue.as_ref().is_some_and(|q| !q.long) {
+        cx.set_global(QueueBannerClosed(false));
+    }
+    index_queue_banner_visible(st) && !cx.try_global::<QueueBannerClosed>().is_some_and(|c| c.0)
+}
+
 pub fn index_queue_banner_text(st: &AgentStatus) -> String {
     let Some(q) = st.index_queue.as_ref() else {
         return String::new();
@@ -787,6 +804,7 @@ pub struct ChatMessage {
     pub role: String,
     pub text: String,
     pub sources: Vec<ChatSource>,
+    pub work: br_contracts::ChatWork,
 }
 
 #[derive(Debug, Clone)]
@@ -795,6 +813,7 @@ pub struct ChatDetail {
     pub messages: Vec<ChatMessage>,
     pub approved: bool,
     pub shared: Option<String>,
+    pub bypass: bool,
 }
 
 #[derive(Debug, Clone)]

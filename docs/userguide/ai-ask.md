@@ -19,6 +19,16 @@ Private details that you chose to hide are hidden in the text too. Hiding is not
 
 If [Bypass permissions](bypass.md) is on for AI Ask, the card does not appear.
 
+### Without the card in one chat
+
+**Bypass permissions in this chat**, below the Send button, turns the card off for this chat only. It is off for every new chat. Turning it on needs Windows Hello or your unlock password.
+
+While it is on, the AI provider gets the captures it asks for in this chat, and you are not asked. It stays on for this chat after a restart, until you turn it off or use the panic key. If you change to another AI server, you are asked again.
+
+## While it works
+
+BetterRecall shows what it is doing and for how long. Select the line above an answer to see the steps, such as what it searched for and how much it found.
+
 ## Sources
 
 An answer names its sources with numbers. Select one to see the capture.

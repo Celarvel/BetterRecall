@@ -938,6 +938,39 @@ pub struct ChatEvent {
     pub retry_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<AiUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<ChatStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatStep {
+    pub kind: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "utc_timestamp::opt")]
+    pub from: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "utc_timestamp::opt")]
+    pub to: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found: Option<i32>,
+}
+
+impl ChatStep {
+    pub const SEARCH: &'static str = "search_history";
+    pub const TIMELINE: &'static str = "app_timeline";
+    pub const TRANSCRIPT: &'static str = "get_transcript";
+    pub const IMAGES: &'static str = "get_images";
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatWork {
+    #[serde(default)]
+    pub steps: Vec<ChatStep>,
+    #[serde(default)]
+    pub ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -962,6 +995,8 @@ pub struct ChatMessage {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sources: Option<Vec<ChatSource>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<ChatWork>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -972,6 +1007,8 @@ pub struct ChatDetail {
     pub approved: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared: Option<String>,
+    #[serde(default)]
+    pub bypass: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -4,8 +4,10 @@
 //! WinUI 3 `ChatView.xaml(.cs)` port — shared between `ChatPage` (Ask page) and
 //! `LauncherWindow`'s Ask mode.
 
+use std::collections::HashSet;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
@@ -17,19 +19,21 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{
-    FluentButton, FluentCheckBox, FluentInfoBar, InfoBarSeverity, render_fluent_text_box,
+    FluentButton, FluentCheckBox, FluentInfoBar, FluentProgressRing, FluentToggleSwitch, InfoBarSeverity,
+    render_fluent_text_box,
 };
-use crate::fluent::icons::{CHAT, HISTORY, SEND, STOP, glyph_icon};
+use crate::fluent::icons::{CHAT, CHEVRON_DOWN, CHEVRON_RIGHT, HISTORY, MICROPHONE, PHOTO, SEARCH, SEND, STOP, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption};
-use br_contracts::ChatEvent;
+use br_contracts::{ChatEvent, ChatStep, ChatWork};
 use br_core::CancelSource;
 
 use crate::mock::{
     AgentApi, AgentErrorKind, AiUsage, ChatDetail, ChatSource, format_date_time_g,
     format_int_commas, format_short_time, provider_display_name,
 };
-use crate::views::chat_model::{ChatModel, route, status_text};
+use crate::views::chat_model::{ChatModel, route, step_done, step_found, work_time, work_title};
+use crate::views::presence::{PresenceCall, PresencePrompt};
 use crate::i18n::{tr, trf};
 use crate::views::templates::decode_wire_image;
 
@@ -56,7 +60,17 @@ pub struct ChatView {
     last_hint: &'static str,
     bars_w: f32,
     msgs_scroll: ScrollHandle,
+    steps_open: HashSet<usize>,
+    bypass_switch: bool,
+    bypass_ask: Option<BypassAsk>,
+    presence: PresencePrompt,
     _subscriptions: Vec<Subscription>,
+}
+
+struct BypassAsk {
+    generation: u64,
+    on: bool,
+    id: Arc<Mutex<Option<String>>>,
 }
 
 enum StreamRequest {
@@ -88,6 +102,9 @@ impl ChatView {
             }
         });
 
+        let presence = PresencePrompt::new(window, cx);
+        let enter = presence.subscribe_enter(|v: &mut Self| &mut v.presence, agent.clone(), Self::bypass_done, window, cx);
+
         let ai = agent.ai_status();
         let ask_ok = ask_block_reason(&agent.settings().ai, &ai).is_none();
         let focus_handle = cx.focus_handle().tab_stop(true);
@@ -106,8 +123,105 @@ impl ChatView {
             last_hint: hint,
             bars_w: 0.0,
             msgs_scroll: ScrollHandle::new(),
-            _subscriptions: vec![sub],
+            steps_open: HashSet::new(),
+            bypass_switch: false,
+            bypass_ask: None,
+            presence,
+            _subscriptions: vec![sub, enter],
         }
+    }
+
+    pub fn with_bypass_switch(mut self) -> Self {
+        self.bypass_switch = true;
+        self
+    }
+
+    pub fn drop_prompts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.presence.is_waiting() {
+            PresencePrompt::cancel(|v: &mut Self| &mut v.presence, Self::bypass_done, window, cx, self);
+        }
+        self.bypass_ask = None;
+    }
+
+    pub fn render_dialogs(&self, t: &FluentTheme, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.presence.render(
+            "chat-bypass-presence-dlg",
+            "chat-bypass-presence-box",
+            |v: &mut Self| &mut v.presence,
+            self.agent.clone(),
+            Self::bypass_done,
+            t,
+            window,
+            cx,
+        )
+    }
+
+    fn set_bypass(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bypass_ask.is_some() {
+            return;
+        }
+        let id = Arc::new(Mutex::new(None));
+        self.bypass_ask = Some(BypassAsk { generation: self.m.generation, on, id: id.clone() });
+        let chat = self.m.chat_id.clone();
+        let call: PresenceCall = Arc::new(move |agent| {
+            let named = agent.chat_bypass(chat.as_deref(), on)?;
+            *id.lock().unwrap_or_else(|e| e.into_inner()) = Some(named);
+            Ok(())
+        });
+        PresencePrompt::call_with_presence(|v: &mut Self| &mut v.presence, self.agent.clone(), call, Self::bypass_done, window, cx);
+        cx.notify();
+    }
+
+    // PRIVACY: an answer that arrives after another chat was opened does not touch that chat.
+    fn bypass_done(&mut self, res: Result<(), String>, _: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        let Some(ask) = self.bypass_ask.take().filter(|a| a.generation == self.m.generation) else {
+            return;
+        };
+        if let Err(e) = res {
+            self.m.warning = Some(e);
+            return;
+        }
+        let id = ask.id.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if self.m.chat_id.is_none() || self.m.chat_id == id {
+            self.m.chat_id = id;
+            self.m.bypass = ask.on;
+        }
+    }
+
+    pub fn recheck_bypass(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.m.chat_id.clone().filter(|_| self.m.bypass) else {
+            return;
+        };
+        let (agent, generation) = (self.agent.clone(), self.m.generation);
+        cx.spawn(async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.chat_detail(&id) }).await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Ok(d) = res
+                    && this.m.generation == generation
+                {
+                    this.m.bypass = d.bypass;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn run_timer(&self, cx: &mut Context<Self>) {
+        let generation = self.m.generation;
+        cx.spawn(async move |weak, cx| {
+            loop {
+                let Ok(Some(wait)) = weak.update(cx, |this, cx| {
+                    cx.notify();
+                    (this.m.busy && this.m.generation == generation).then(|| 1000 - u64::from(this.m.elapsed().subsec_millis()))
+                }) else {
+                    return;
+                };
+                cx.background_executor().timer(Duration::from_millis(wait + 5)).await;
+            }
+        })
+        .detach();
     }
 
     pub fn focus_input(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -149,6 +263,7 @@ impl ChatView {
         }
         self.stop();
         let loaded = self.m.load_if_current(ticket, detail);
+        self.steps_open.clear();
         self.m.bind_route(route(&self.agent.settings().ai));
         self.msgs_scroll.scroll_to_bottom();
         cx.notify();
@@ -158,6 +273,7 @@ impl ChatView {
     pub fn load_detail(&mut self, detail: ChatDetail, cx: &mut Context<Self>) {
         self.stop();
         self.m.load(detail);
+        self.steps_open.clear();
         self.m.bind_route(route(&self.agent.settings().ai));
         self.msgs_scroll.scroll_to_bottom();
         cx.notify();
@@ -166,6 +282,8 @@ impl ChatView {
     pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop();
         self.m.reset();
+        self.steps_open.clear();
+        self.drop_prompts(window, cx);
         self.input
             .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
         self.refresh_ai_status(cx);
@@ -269,7 +387,7 @@ impl ChatView {
                 StreamRequest::Deny { token } => agent.chat_deny_stream(&token, &on_event, &ct_bg),
             }
         });
-        cx.notify();
+        self.run_timer(cx);
         cx.spawn_in(window, async move |weak, cx| {
             let mut saw_error = false;
             while let Ok(e) = rx.recv().await {
@@ -355,7 +473,7 @@ impl ChatView {
             let res = cx.background_spawn(async move { agent.chat_detail(&fetch_id) }).await;
             let _ = weak.update(cx, |this, cx| {
                 if let Ok(d) = res {
-                    this.m.refetched(&id, &now, d.shared);
+                    this.m.refetched(&id, &now, d.shared, d.bypass);
                     cx.notify();
                 }
             });
@@ -592,13 +710,24 @@ impl Render for ChatView {
             } else {
                 Vec::new()
             };
-            let status_line = status_text(&self.m.status);
-            let bubbles: Vec<AnyElement> = self
+            let live = self.m.activity().map(|a| (a, work_time(self.m.elapsed())));
+            let heads: Vec<Option<AnyElement>> = self
                 .m
                 .messages
                 .iter()
                 .enumerate()
                 .map(|(idx, msg)| {
+                    let live = live.as_ref().filter(|_| idx == last_idx);
+                    (msg.role != "user").then(|| self.render_work(idx, &msg.work, live, &t, window, cx)).flatten()
+                })
+                .collect();
+            let bubbles: Vec<AnyElement> = self
+                .m
+                .messages
+                .iter()
+                .enumerate()
+                .zip(heads)
+                .map(|((idx, msg), head)| {
                     if msg.role == "user" {
                         crate::motion::enter(
                             h_flex()
@@ -607,6 +736,7 @@ impl Render for ChatView {
                                 .py(px(4.0))
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .max_w(px(620.0))
                                         .px(px(12.0))
                                         .py(px(8.0))
@@ -687,16 +817,9 @@ impl Render for ChatView {
                                         .min_w_0()
                                         .max_w(px(720.0))
                                         .px(px(12.0))
-                                        .py(px(10.0))
                                         .gap(px(6.0))
-                                        .rounded_tl(px(12.0))
-                                        .rounded_tr(px(12.0))
-                                        .rounded_br(px(12.0))
-                                        .rounded_bl(px(2.0))
-                                        .bg(t.card_bg_default)
-                                        .border_1()
-                                        .border_color(t.card_stroke_default)
-                                        .child(crate::views::ai_text::ai_text_with_sources(
+                                        .children(head)
+                                        .when(!msg.text.is_empty(), |col| col.child(crate::views::ai_text::ai_text_with_sources(
                                             ("chat-answer", idx),
                                             &msg.text,
                                             &source_nums,
@@ -709,14 +832,7 @@ impl Render for ChatView {
                                                 }
                                             },
                                             &t,
-                                        ))
-                                        .when(idx == last_idx && !status_line.is_empty(), |col| {
-                                            col.child(
-                                                body(status_line.clone())
-                                                    .italic()
-                                                    .text_color(t.text_secondary),
-                                            )
-                                        })
+                                        )))
                                         .when(!source_chips.is_empty(), |col| {
                                             col.child(
                                                 h_flex()
@@ -857,20 +973,123 @@ impl Render for ChatView {
                         .gap(px(4.0))
                         .flex_shrink_0()
                         .child(input_row)
-                        .when(!usage_text.is_empty(), |col| {
-                            col.child(
-                                caption(SharedString::from(usage_text))
-                                    .text_color(t.text_secondary)
-                                    .ml(px(4.0))
-                                    .mt(px(2.0)),
-                            )
-                        }),
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .flex_wrap()
+                                .justify_between()
+                                .gap_x(px(12.0))
+                                .child(caption(SharedString::from(usage_text)).text_color(t.text_secondary).ml(px(4.0)))
+                                .when(self.bypass_switch, |row| {
+                                    let on = self.m.bypass;
+                                    row.child(
+                                        h_flex()
+                                            .gap(px(8.0))
+                                            .child(
+                                                caption(tr("Bypass permissions in this chat"))
+                                                    .text_color(if on { t.system_caution } else { t.text_secondary }),
+                                            )
+                                            .child(
+                                                FluentToggleSwitch::new("chat-bypass", on)
+                                                    .accessible_name(tr("Bypass permissions in this chat"))
+                                                    .on_off_content("", "")
+                                                    .disabled(self.bypass_ask.is_some())
+                                                    .on_toggle({
+                                                        let view = cx.entity().downgrade();
+                                                        move |on, window, cx| {
+                                                            let _ = view.update(cx, |this, cx| this.set_bypass(on, window, cx));
+                                                        }
+                                                    }),
+                                            ),
+                                    )
+                                }),
+                        ),
                 )
             })
     }
 }
 
 impl ChatView {
+    fn render_work(
+        &self,
+        idx: usize,
+        work: &ChatWork,
+        live: Option<&(String, String)>,
+        t: &FluentTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if live.is_none() && work.steps.is_empty() && work.ms <= 0 {
+            return None;
+        }
+        let (title, time) = match live {
+            Some((now, time)) => (now.clone(), Some(time.clone())),
+            None => (
+                work_title(work).to_string(),
+                (work.ms > 0).then(|| work_time(Duration::from_millis(work.ms.unsigned_abs()))),
+            ),
+        };
+        let open = self.steps_open.contains(&idx);
+        let line = h_flex()
+            .min_w_0()
+            .gap(px(8.0))
+            .when(live.is_some(), |row| row.child(FluentProgressRing::new(("chat-working", idx)).size(14.0)))
+            .child(div().min_w_0().truncate().child(body(title.clone()).text_color(t.text_secondary)))
+            .children(time.map(|s| caption(s).flex_shrink_0().text_color(t.text_tertiary)));
+        let head = if work.steps.is_empty() {
+            line.py(px(4.0)).into_any_element()
+        } else {
+            let arrow = if open { CHEVRON_DOWN } else { CHEVRON_RIGHT };
+            h_flex()
+                .min_w_0()
+                .ml(px(-8.0))
+                .child(
+                    FluentButton::new(("chat-steps", idx))
+                        .subtle()
+                        .accessible_name(title)
+                        .padding(px(4.0), px(8.0), px(4.0), px(8.0))
+                        .content(line.child(glyph_icon(arrow, 10.0).text_color(t.text_tertiary)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.steps_open.remove(&idx) {
+                                this.steps_open.insert(idx);
+                            }
+                            cx.notify();
+                        })),
+                )
+                .into_any_element()
+        };
+        let reveal = crate::motion::Reveal::track(("chat-steps-reveal", idx), open, window, cx);
+        let steps = reveal.is_visible().then(|| {
+            let rows = work.steps.iter().map(|s| {
+                let icon = match s.kind.as_str() {
+                    ChatStep::TIMELINE => HISTORY,
+                    ChatStep::TRANSCRIPT => MICROPHONE,
+                    ChatStep::IMAGES => PHOTO,
+                    _ => SEARCH,
+                };
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .gap(px(8.0))
+                    .child(div().pt(px(2.0)).child(glyph_icon(icon, 12.0).text_color(t.text_tertiary)))
+                    .child(div().min_w_0().child(caption(step_done(s)).text_color(t.text_secondary)))
+                    .children(step_found(s).map(|f| caption(f).flex_shrink_0().text_color(t.text_tertiary)))
+            });
+            reveal.wrap(
+                v_flex()
+                    .w_full()
+                    .ml(px(6.0))
+                    .pl(px(12.0))
+                    .py(px(2.0))
+                    .gap(px(6.0))
+                    .border_l_1()
+                    .border_color(t.divider_stroke_default)
+                    .children(rows),
+            )
+        });
+        Some(v_flex().w_full().min_w_0().child(head).children(steps).into_any_element())
+    }
+
     fn render_approval(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.m.has_approval() {
             return None;
@@ -1155,7 +1374,7 @@ mod layout_tests {
             replay_offset_ms: None,
             num: Some(i),
         };
-        ChatMessage { seq: 0, ts: chrono::Utc::now(), role: role.into(), text: text.into(), sources: (1..=sources).map(source).collect() }
+        ChatMessage { seq: 0, ts: chrono::Utc::now(), role: role.into(), text: text.into(), sources: (1..=sources).map(source).collect(), work: ChatWork::default() }
     }
 
     fn row(i: usize) -> ApprovalRow {

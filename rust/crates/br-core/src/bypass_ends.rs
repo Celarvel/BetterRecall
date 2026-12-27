@@ -17,6 +17,9 @@ use crate::store::EncryptedStore;
 
 pub const BYPASS_ENDED_META: &str = "bypass_ended";
 
+// PRIVACY: bypass of single AI Ask chats; what ends every bypass is noted under this name too.
+pub(crate) const CHATS: &str = "chats";
+
 pub(crate) type Ends = BTreeMap<String, i64>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

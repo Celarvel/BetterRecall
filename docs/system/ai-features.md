@@ -17,6 +17,10 @@ Three functions exist. Describe explains one screenshot. AI Ask answers question
 3. Later answers in the same chat ask again only for captures that the user has not seen, or when more of a capture would be sent.
 4. The answer names its sources as numbers that open the capture.
 
+While a question is answered, the page shows the current step and the time. The steps (searches with the number of results, looks at apps, sound and screenshots) are saved encrypted with the answer. The answer has no message box, only the question has one.
+
+**Bypass permissions in one chat** (new in 0.8.0). A switch below the Send button skips the card in this chat only. It is off for each new chat, and turning it on needs an identity check of the last 60 seconds. It is saved with the chat (`chats.bypass_to`, `chats.bypass_since`) and holds only for the AI server it was turned on for. The panic key and "Turn off" of all bypasses end it, and a restored backup never brings it back. The audit log notes when it is turned on or off.
+
 A lock, a panic or turning AI off stops all chats. Chats are stored encrypted. A chat that quotes a deleted capture is deleted too.
 
 **Local AI.** The address must be on this PC. The app looks for Ollama, LM Studio and llama.cpp and asks which models can read images. Some local servers pass requests on to a cloud model. Since 0.8.0 only a model that is proven to run on the PC keeps the no-network guarantee.

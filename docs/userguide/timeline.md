@@ -9,7 +9,11 @@ related: search, ai-features, delete, capture, replays
 ---
 Timeline shows the captures of one day. Pick a day, then an hour. A gap where capture was paused is marked.
 
-The box at the top filters by title, app or website. It does not look at the text inside the captures. For that, use [Search](search.md).
+## Search from here
+
+The wide box at the top searches your whole history, not only this day, in the same way as [Search](search.md). The best matches come first. Press Esc or empty the box to go back to the day.
+
+The smaller box below it filters what is shown by title, app or website. It does not look at the text inside the captures.
 
 ## Look at a capture
 

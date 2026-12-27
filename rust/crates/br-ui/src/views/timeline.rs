@@ -57,6 +57,8 @@ pub type FullWindowCb = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 pub type UnlockRequestCb = Rc<dyn Fn(&mut Window, &mut App)>;
 
 const PAGE_ITEMS: usize = 5000;
+const SEARCH_ITEMS: usize = 100;
+const TYPING_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
 const MAX_DAY_ITEMS: usize = 50_000;
 const MAX_THUMB_FETCHES: usize = 12;
 const TILE_H: f32 = 180.0;
@@ -188,6 +190,9 @@ pub struct TimelineView {
     filter_bounds: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<FilterBox, gpui::Bounds<gpui::Pixels>>>>,
     cal_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     filter_input: Option<(gpui::Entity<InputState>, gpui::Subscription)>,
+    search: String,
+    search_hint: &'static str,
+    search_input: Option<(gpui::Entity<InputState>, gpui::Subscription)>,
     last_lang: &'static str,
     scroll_velocity: ScrollVelocity,
     grid_cols: usize,
@@ -252,6 +257,9 @@ impl TimelineView {
             filter_bounds: Default::default(),
             cal_bounds: Default::default(),
             filter_input: None,
+            search: String::new(),
+            search_hint: "",
+            search_input: None,
             last_lang: crate::i18n::current(),
             scroll_velocity: ScrollVelocity::default(),
             grid_cols: 3,
@@ -416,6 +424,7 @@ impl TimelineView {
     // PRIVACY: drop cached timeline items, detail, and thumbnails on lock so locked history cannot remain visible.
     pub fn on_lock(&mut self, cx: &mut Context<Self>) {
         self.drop_data(cx);
+        self.search.clear();
         self.locked = true;
     }
 
@@ -494,6 +503,7 @@ impl TimelineView {
             return;
         }
         self.day = day;
+        self.search.clear();
         self.last_today = today;
         self.cal_year = day.year();
         self.cal_month = day.month();
@@ -587,6 +597,10 @@ impl TimelineView {
         self.load_more_failed = false;
         self.truncated = false;
 
+        if !self.search.is_empty() {
+            self.load_search(cx);
+            return;
+        }
         let (from, to) = local_day_utc_bounds(self.day);
         self.loaded_bounds = Some((from, to));
         let agent = self.agent.clone();
@@ -634,6 +648,95 @@ impl TimelineView {
             }
         })
         .detach();
+    }
+
+    fn load_search(&mut self, cx: &mut Context<Self>) {
+        self.loaded_bounds = None;
+        let seq = self.day_seq;
+        let agent = self.agent.clone();
+        let query = crate::mock::SearchQuery {
+            q: self.search.clone(),
+            limit: SEARCH_ITEMS,
+            from: None,
+            to: None,
+            app: None,
+            site: None,
+            kinds: None,
+            mode: crate::mock::SearchMode::Hybrid,
+        };
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    agent.search(&query).map(|r| {
+                        let now = agent.now();
+                        let page: Vec<CaptureItem> =
+                            r.results.iter().map(|h| CaptureItem::from_hit(h, &query.q, now)).collect();
+                        let keys: Vec<ItemKey> = page.iter().map(ItemKey::of).collect();
+                        (page, keys)
+                    })
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if seq == this.day_seq {
+                    let _ = this.take_page(res, Vec::new(), true, Utc::now(), cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn set_search(&mut self, text: String, cx: &mut Context<Self>) {
+        if text == self.search {
+            return;
+        }
+        self.search = text;
+        self.selected_hour = None;
+        self.selected_id = None;
+        self.detail.clear();
+        clear_timeline_popups(&mut self.cal_open, &mut self.filter_open, &mut self.card_menu);
+        self.grid_scroll.set_offset(point(px(0.0), px(0.0)));
+        self.scroll_velocity.reset();
+        self.clear_items();
+        self.pauses.clear();
+        self.busy = !self.locked;
+        self.day_seq = self.day_seq.wrapping_add(1);
+        let seq = self.day_seq;
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(TYPING_PAUSE).await;
+            let _ = weak.update(cx, |this, cx| {
+                if seq == this.day_seq {
+                    this.load_day(cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn search_box(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Entity<InputState> {
+        let hint = crate::views::edition::search_hint(&self.agent.settings());
+        if self.search_input.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
+            let sub = cx.subscribe_in(&input, window, |this, state, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    let text = state.read(cx).value().trim().to_string();
+                    this.set_search(text, cx);
+                }
+            });
+            self.search_input = Some((input, sub));
+            self.search_hint = hint;
+        }
+        let input = self.search_input.as_ref().expect("search box").0.clone();
+        if self.search_hint != hint {
+            self.search_hint = hint;
+            input.update(cx, |st, cx| st.set_placeholder(hint, window, cx));
+        }
+        if self.search.is_empty() && !input.read(cx).value().trim().is_empty() {
+            input.update(cx, |st, cx| st.set_value("", window, cx));
+        }
+        input
     }
 
     fn take_page(
@@ -1077,6 +1180,7 @@ impl TimelineView {
                 )
         };
         let active = self.filter.is_active();
+        let text_secondary = FluentTheme::of(cx).text_secondary;
         h_flex()
             .w_full()
             .pr(px(24.0))
@@ -1090,7 +1194,9 @@ impl TimelineView {
             .when_some(input, |d, input| {
                 d.child(
                     div()
-                        .w(px(240.0))
+                        .flex_basis(px(200.0))
+                        .flex_grow_1()
+                        .max_w(px(240.0))
                         .child(render_fluent_text_box("timeline-filter-text", &input, false, false, Some(200.0), window, cx)),
                 )
             })
@@ -1103,6 +1209,15 @@ impl TimelineView {
                         })),
                 )
             })
+            .child(
+                body(self.message_text())
+                    .text_color(text_secondary)
+                    .flex_1()
+                    .min_w(px(110.0))
+                    .overflow_hidden()
+                    .line_clamp(3)
+                    .text_ellipsis(),
+            )
             .into_any_element()
     }
 
@@ -1150,6 +1265,12 @@ impl TimelineView {
         let count = self.visible.len();
         if count == 0 && self.busy {
             return String::new();
+        }
+        if !self.search.is_empty() {
+            return match count {
+                0 => tr("No results found").to_string(),
+                n => crate::i18n::trn(n as i64, "1 result", "{0} results"),
+            };
         }
         if count == 0 {
             let (day_start, day_end) = local_day_utc_bounds(self.day);
@@ -1497,6 +1618,12 @@ impl TimelineView {
             return;
         }
 
+        if key == "escape" && !self.search.is_empty() {
+            self.set_search(String::new(), cx);
+            cx.stop_propagation();
+            return;
+        }
+
         if ctrl && key.eq_ignore_ascii_case("c") {
             if let Some(idx) = self.selected_index()
                 && let Some(item) = self.shown(idx).cloned()
@@ -1786,7 +1913,7 @@ impl Render for TimelineView {
                 self.agent.connection_state(),
                 AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted
             );
-            (!offline && crate::mock::types::index_queue_banner_visible(&st))
+            (!offline && crate::mock::types::index_queue_banner_open(&st, cx))
                 .then(|| crate::mock::types::index_queue_banner_text(&st))
         };
 
@@ -1905,25 +2032,26 @@ impl Render for TimelineView {
             )
             .child(
                 div()
-                    .w(px(20.0))
-                    .h(px(20.0))
+                    .relative()
+                    .w(px(8.0))
+                    .h(px(16.0))
                     .flex_shrink_0()
                     .when(self.busy || self.loading_more, |d| {
                         d.child(
-                            crate::fluent::controls::FluentProgressRing::new("timeline-busy")
-                                .size(20.0),
+                            div()
+                                .absolute()
+                                .left(px(-4.0))
+                                .child(crate::fluent::controls::FluentProgressRing::new("timeline-busy").size(16.0)),
                         )
                     }),
             )
-            .child(
-                body(self.message_text())
-                    .text_color(t.text_secondary)
+            .child({
+                let input = self.search_box(window, cx);
+                div()
                     .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .line_clamp(3)
-                    .text_ellipsis(),
-            );
+                    .min_w(px(120.0))
+                    .child(render_fluent_text_box("timeline-search", &input, false, false, Some(120.0), window, cx))
+            });
 
         let max_count = self.hour_counts.iter().copied().max().unwrap_or(1).max(1);
         let selected_hour = self.selected_hour;
@@ -2118,7 +2246,7 @@ impl Render for TimelineView {
             )
             .child(toolbar)
             .child(self.render_filter_row(window, cx))
-            .child(scrubber)
+            .when(self.search.is_empty(), |d| d.child(scrubber))
             .when_some(self.pause_marker(), |d, msg| {
                 d.child(
                     div().pr(px(24.0)).child(
@@ -2161,7 +2289,8 @@ impl Render for TimelineView {
                             tr("Long index queue"),
                             msg,
                         )
-                        .closable(false)
+                        .closable(true)
+                        .on_close(|_, _, cx| crate::mock::types::close_index_queue_banner(cx))
                         .available_width((left_w - 24.0).max(200.0))
                         .action(tr("Capture settings"), move |_, window, cx| {
                             on_capture(Page::Settings, Some("capture".to_string()), window, cx)

@@ -25,3 +25,5 @@ The lock, blocked programs, redaction, the switches of the tools and the limits 
 It also goes on while the PC is locked, while BetterRecall has locked itself, and after a restart. When you lock BetterRecall yourself, programs can't read until you unlock it, and then it goes on.
 
 The panic key ends it.
+
+To stop the questions in one chat only, use the switch below the Send button in [AI Ask](ai-ask.md).

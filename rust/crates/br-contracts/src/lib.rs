@@ -79,7 +79,7 @@ pub use models::{
     AMD_EP_DOWNLOADED, AMD_EP_DOWNLOADING, AMD_EP_FAILED, AMD_EP_READY, AMD_EP_UNAVAILABLE,
     AMD_EP_UNSUPPORTED, ActiveFallback, WorkerFallbacks, AgentStatus, AiStatus, AmdEpStatus, AiUsage, AudioState, AuditEntry, BenchDevice, BenchReport, BenchResult,
     CaptureBench, CaptureDetail, CaptureDrops, CaptureInfo, INDEX_QUEUE_CLEAR_SECS, INDEX_QUEUE_LONG_COUNT, INDEX_QUEUE_LONG_SECS, IndexQueueStatus, index_queue_long, CaptureKind, CaptureMeta, CaptureRecheck, ChatApprovalItem, ChatDetail, ChatEvent,
-    ChatMessage, ChatRecord, ChatSource, ChatSummary, CoreHostOptions, DescribePreview,
+    ChatMessage, ChatRecord, ChatSource, ChatStep, ChatSummary, ChatWork, CoreHostOptions, DescribePreview,
     DescribeResult, EmbeddingInfo, EmbeddingSwitchEstimate, EncoderBench, ExportRequest, ExportResult, FacetCount,
     FacetsReply, GpuInfo, HardwareInfo, HistoryEntry, ItemsReply, ModelComponent, ModelsList,
     AgentDownload, ModelsProgress, MonitorInfo, NeededModel, NewAudioCapture, NewReplayFrame, NewScreenCapture,

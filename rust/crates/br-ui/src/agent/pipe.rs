@@ -1572,6 +1572,11 @@ impl AgentApi for PipeAgent {
         WireAgentApi::new(&*self.main_client).chat_rename(id, title, &ct)
     }
 
+    fn chat_bypass(&self, id: Option<&str>, on: bool) -> Result<String, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).chat_bypass(id, on, &ct)
+    }
+
     fn chat_delete(&self, id: &str) -> Result<(), AgentError> {
         let ct = self.ct();
         WireAgentApi::new(&*self.main_client).chat_delete(id, &ct)
@@ -2215,6 +2220,7 @@ fn run_chat_stream_helper(
             messages: Vec::new(),
             approved: false,
             shared: None,
+            bypass: false,
         });
     }
 
@@ -2233,6 +2239,7 @@ fn run_chat_stream_helper(
             role: "user".to_string(),
             text: ut.to_string(),
             sources: Vec::new(),
+            work: Default::default(),
         });
     }
     messages.push(ui::ChatMessage {
@@ -2241,6 +2248,7 @@ fn run_chat_stream_helper(
         role: "assistant".to_string(),
         text: assistant_text,
         sources,
+        work: Default::default(),
     });
     Ok(ui::ChatDetail {
         chat: ui::ChatSummary {
@@ -2253,5 +2261,6 @@ fn run_chat_stream_helper(
         messages,
         approved: true,
         shared: None,
+        bypass: false,
     })
 }

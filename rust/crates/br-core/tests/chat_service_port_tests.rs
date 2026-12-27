@@ -1255,7 +1255,7 @@ fn chat_verb_gates_gemini_e2e_lock_endpoint_ai_off_and_panic() {
         .iter()
         .filter_map(|(_, d, _)| d.as_ref().and_then(|v| v["type"].as_str()))
         .collect();
-    assert_eq!(vec!["start", "search", "approval"], ev_types);
+    assert_eq!(vec!["start", "search", "found", "approval"], ev_types);
     let chat_id = evs
         .iter()
         .find_map(|(_, d, _)| {
@@ -1927,4 +1927,63 @@ fn searches_on_one_topic_ask_once_s21_r3() {
     assert_eq!(1, cards(AiShare::METADATA, false));
     assert_eq!(2, cards(AiShare::TEXT_IMAGES, true));
     assert_eq!(2, cards(AiShare::TEXT, true));
+}
+
+#[test]
+fn bypass_of_one_chat_asks_for_presence_and_stays_with_that_chat_and_server() {
+    let _why = br_testwhy::why!("D-108: Bypass Permission of a chat shares without a question only in that chat and only to the server it was turned on for; turning it on needs an identity check, the choice is kept with the chat, and Turn off and the panic key end it");
+    let srv = FakeHttpServer::start();
+    let srv2 = FakeHttpServer::start();
+    let f = PortFixture::with_opts(PortFixtureOpts::default());
+    let mut ui = PortFixture::ui();
+    let cap = f.store.add_screen_capture(&screen(Utc::now() - ChronoDuration::minutes(5), "chrome.exe", "Invoice 42", false)).unwrap();
+    f.store.set_embedding(&cap, &vec_seeded(42), &vec_info()).unwrap();
+    f.embedder.map.lock().unwrap().insert("invoice".into(), vec_seeded(42));
+    let ai = |url: String| json!({"ai": {"enabled": true, "provider": "gemini", "endpoint": url, "model": "gemini-2.5-flash", "chatHistory": true}});
+    f.set_settings(ai(srv.base_url()));
+    assert!(f.call(&mut ui, "ai setkey AIzaSy-chat-bypass").0);
+    let call = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"search_history\",\"args\":{\"query\":\"invoice\"}}}]},\"finishReason\":\"STOP\"}]}\n\n";
+    let answer = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Found it\"}]},\"finishReason\":\"STOP\"}]}\n\n";
+    let send = |ui: &mut br_core::ClientSession, to: &FakeHttpServer, id: Option<&str>, shares: bool| -> Vec<String> {
+        to.push_response(200, "text/event-stream", Vec::new(), call);
+        if shares {
+            to.push_response(200, "text/event-stream", Vec::new(), answer);
+        }
+        let line = format!("chat send {}", json!({"chat": id, "text": "find invoice"}));
+        f.call_stream(ui, &line, &CancelToken::none()).iter().map(|(_, d, e)| d.as_ref().and_then(|v| v["type"].as_str()).map_or_else(|| format!("{e:?}"), String::from)).collect()
+    };
+    let asked = |t: &[String]| t.iter().any(|x| x == "approval");
+
+    let (ok, _, err) = f.call(&mut ui, r#"chat bypass {"on":true}"#);
+    assert!(!ok, "without a check: {err:?}");
+    assert!(f.call(&mut ui, "confirm-presence").0);
+    let (ok, data, err) = f.call(&mut ui, r#"chat bypass {"on":true}"#);
+    assert!(ok, "{err:?}");
+    let id = data.unwrap()["id"].as_str().unwrap().to_string();
+
+    let types = send(&mut ui, &srv, Some(&id), true);
+    assert!(!asked(&types) && types.last().is_some_and(|t| t == "done"), "{types:?}");
+    let types = send(&mut ui, &srv, None, false);
+    assert!(asked(&types), "another chat still asks: {types:?}");
+    let (_, chat, _) = f.call(&mut ui, &format!("chat get {id}"));
+    assert_eq!(json!(true), chat.as_ref().unwrap()["bypass"], "{chat:?}");
+    assert!(!f.store.chat_bypass(&id).unwrap().unwrap().0.is_empty(), "kept with the chat");
+
+    f.set_settings(ai(srv2.base_url()));
+    assert!(f.call(&mut ui, "ai setkey AIzaSy-chat-bypass").0);
+    let types = send(&mut ui, &srv2, Some(&id), false);
+    assert!(asked(&types), "another server asks: {types:?}");
+    f.set_settings(ai(srv.base_url()));
+    assert!(f.call(&mut ui, "ai setkey AIzaSy-chat-bypass").0);
+
+    assert!(f.call(&mut ui, &format!("chat bypass {}", json!({"id": id, "on": false}))).0);
+    let types = send(&mut ui, &srv, Some(&id), false);
+    assert!(asked(&types), "turned off: {types:?}");
+
+    assert!(f.call(&mut ui, "confirm-presence").0);
+    assert!(f.call(&mut ui, &format!("chat bypass {}", json!({"id": id, "on": true}))).0);
+    let _ = f.p.handle(&mut PortFixture::ui(), "panic", &CancelToken::none());
+    f.agent.unlocked.store(true, std::sync::atomic::Ordering::Release);
+    let types = send(&mut ui, &srv, Some(&id), false);
+    assert!(asked(&types), "the panic key ends it: {types:?}");
 }
