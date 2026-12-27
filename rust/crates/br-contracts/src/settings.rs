@@ -251,6 +251,10 @@ impl AiDefaults {
         if Self::sends_images(a) { rank } else { rank.min(AiShare::rank(Some(AiShare::TEXT))) }
     }
 
+    pub fn share_sent(a: &AiSettings) -> &str {
+        if a.share == AiShare::TEXT_IMAGES && !Self::sends_images(a) { AiShare::TEXT } else { &a.share }
+    }
+
     pub fn ask_on(a: &AiSettings) -> bool {
         a.enabled && a.ask_enabled
     }

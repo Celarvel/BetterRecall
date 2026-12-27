@@ -628,6 +628,36 @@ fn chat_service_images_redactor_and_stored_redacted_text() {
 }
 
 #[test]
+fn a_local_model_without_images_gets_text_only() {
+    let _why = br_testwhy::why!("0.7.1 hand check x-local-images: with Local AI and ai.localVision off, AI Ask still sent the pictures and then said that more had been shared than now; the level that may be sent decides what the chat sends");
+    let run = |vision: bool| {
+        let h = ChatHarness::new(Some(Arc::new(FixedRedactor::ok())));
+        {
+            let mut s = h.settings.lock().unwrap();
+            s.ai.share = AiShare::TEXT_IMAGES.to_string();
+            s.ai.provider = AiDefaults::LOCAL.to_string();
+            s.ai.endpoint = "http://127.0.0.1:11434".to_string();
+            s.ai.model = "m".to_string();
+            s.ai.local_vision = vision;
+        }
+        let t = *h.now.lock().unwrap() - ChronoDuration::minutes(5);
+        let id = h.store.add_screen_capture(&screen(t, "chrome.exe", "Bank", true)).unwrap();
+        h.store.set_embedding(&id, &vec_seeded(3), &vec_info()).unwrap();
+        h.embedder.map.lock().unwrap().insert("Bank".to_string(), vec_seeded(3));
+        h.provider.push(ScriptProvider::search("Bank", 1));
+        h.provider.push(ScriptProvider::answer("Reviewed", "end"));
+        let evs = h.send(None, "check bank");
+        let app = evs.iter().find(|e| e.event_type == "approval").unwrap();
+        let shown = app.items.as_ref().unwrap().iter().filter(|i| i.image.is_some()).count();
+        h.approve(app.token.as_deref().unwrap(), &[]);
+        let out = h.provider.tool_outputs.lock().unwrap().last().unwrap().clone();
+        (shown, out.images.len())
+    };
+    assert_eq!((0, 0), run(false));
+    assert_eq!((1, 1), run(true));
+}
+
+#[test]
 fn chat_service_budget_retries_auth_offline_low_quota_order_and_rollback() {
     let _why = br_testwhy::why!("documented: chat emits low-quota warning before text, caps retries at MAX_RETRIES, never retries auth, and rolls back failed turns (agents.md 3.4)");
     let h = ChatHarness::new(None);

@@ -460,3 +460,9 @@ Report: `docs\bugsweep\sweep-24.md` on `main`. The setup and image filter faults
 | E7 | low (privacy) | The words and filters typed in Timeline stay in memory while BetterRecall is locked, and the filters are still set after the unlock. | The lock clears both boxes and the filters. |
 | F4 | low | With a passphrase, pages in Settings can go on showing an error after the history has opened. | The open page loads again. |
 | F5 | low (privacy) | Settings > Integrations goes on showing the names of saved secrets after a lock. The secrets are not shown. | Cleared on lock. |
+
+## Hand check on the second test PC (2026-12-27)
+
+| ID | Severity | What was wrong | Fix |
+|---|---|---|---|
+| Local AI pictures | medium (privacy) | With Local AI, AI Ask sent redacted pictures of captures to the local server although "Local model can read images" was off. After the first answer the chat also said that earlier content had more details than you share now. | The chat uses the level that may really be sent: text only for a model without images. |
