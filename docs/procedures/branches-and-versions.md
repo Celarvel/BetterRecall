@@ -6,18 +6,18 @@ How the branches of BetterRecall are used, what may still change in a finished v
 
 | Branch | What is on it |
 |---|---|
-| `main` | The default branch: the docs, the release workflows and the code that new contributors start from. On 2026-12-26 its version is 0.7.0-beta, a little behind `v070`. |
+| `main` | The default branch: the docs, the release workflows and the code that new contributors start from. On 2026-12-27 its version is 0.7.0-beta, the released code. |
 | `v070`, `v071`, `v080` | One branch for each version that is not released yet. Each one contains the one before it. |
 | topic branches | Short-lived, made from the version branch they belong to, and merged back into it. |
 
-A version is released by a tag on its release commit, such as `v0.6.1-beta`. The version branches of released versions were deleted after 0.6.0-beta; the tags stay.
+A version is released by a tag on its release commit, such as `v0.7.0-beta`. The version branches of released versions were deleted after 0.6.0-beta; the tags stay.
 
 State on 2026-12-26:
 
 | Version | State |
 |---|---|
-| 0.6.1-beta | Newest release (2026-12-20) |
-| 0.7.0, 0.7.1 | Finished, frozen since 2026-12-25, in hand checks, not released |
+| 0.7.0-beta | Newest release (2026-12-27) |
+| 0.7.1 | Finished, frozen since 2026-12-25, in hand checks, not released |
 | 0.8.0 | In development on `v080`, unreleased until at least 2027-01-08 |
 
 Only the maintainer pushes to these branches, tags, and publishes.

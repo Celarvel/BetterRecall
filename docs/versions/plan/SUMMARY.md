@@ -10,7 +10,7 @@ What was planned, why it was decided so, and what is planned next. Plans are wor
 | [v1.0.0-plan](v1.0.0-plan.md) | Next. What must hold before 1.0.0 |
 | [v0.8.0-plan](v0.8.0-plan.md) | In work. Features, fixes, open points and hand checks of 0.8.0 |
 | [v0.7.1-plan](v0.7.1-plan.md) | Finished, not released. Fixes and optimizations after sweeps 20 to 22 |
-| [v0.7.0-plan](v0.7.0-plan.md) | Finished, not released. New Setup, Home page, Recall Gate triggers and integrations, hand checks |
+| [v0.7.0-plan](v0.7.0-plan.md) | Released. New Setup, Home page, Recall Gate triggers and integrations, hand checks |
 | [v0.6.1-plan](v0.6.1-plan.md) | Released. Fixes after 0.6.0 and the Recall Gate editor |
 | [v0.6.0-plan](v0.6.0-plan.md) | Released. Recall Gate, bug sweeps 17 and 18 |
 | [v0.5.3-plan](v0.5.3-plan.md) | Released. Sweep 17, processor use of the agent |

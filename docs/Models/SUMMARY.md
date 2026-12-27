@@ -19,7 +19,7 @@ Every AI model that BetterRecall uses, its versions, and where each one is descr
 
 There is no OCR Lite 2.0 and none is planned.
 
-0.7.0 and 0.7.1 are finished but not released either. The newest release, 0.6.1-beta, uses Embedding 1.1, Filter 1.0, OCR 1.0, OCR Lite 1.0 and NER 1.0.
+0.7.1 is finished but not released either. The newest release, 0.7.0-beta, uses Embedding 1.1, Filter 1.0, OCR 1.0, OCR Lite 1.0 and NER 1.0.
 
 ## Models by others
 

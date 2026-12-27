@@ -1,6 +1,6 @@
 # CI release pipeline (GitHub Actions)
 
-How a release is built on GitHub Actions while the release key stays with the maintainer. Written 2026-12-21, merged into `main` on 2026-12-24. So far it ran only as a dry run with throwaway test keys (report: [ci-dry-run-report.md](../versions/plan/research/ci-dry-run-report.md)); no release has been made with it. SignPath is not connected yet. What the maintainer has to set up is in section 8.
+How a release is built on GitHub Actions while the release key stays with the maintainer. Written 2026-12-21, merged into `main` on 2026-12-24. First real run: 0.7.0-beta on 2026-12-27, without SignPath. Before that it ran only as a dry run with throwaway test keys (report: [ci-dry-run-report.md](../versions/plan/research/ci-dry-run-report.md)); no release has been made with it. SignPath is not connected yet. What the maintainer has to set up is in section 8.
 
 Words used here: "PC" is the maintainer's release PC, "run A" is the workflow `release-build`, "run B" is `release-pack`, the "vault" is the maintainer's folder of encrypted release keys. Parts marked 0.8.0 are on the branch `v080` only.
 
