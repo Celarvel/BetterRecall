@@ -24,6 +24,8 @@ pub(crate) const CATALOGS: [&str; 9] = [
     include_str!("../locales/ru.json"),
 ];
 
+const ENGLISH_WORDING: &str = include_str!("../locales/en.json");
+
 static CURRENT: AtomicUsize = AtomicUsize::new(0);
 static LOADED: [OnceLock<HashMap<String, String>>; 9] = [const { OnceLock::new() }; 9];
 
@@ -40,11 +42,13 @@ pub fn index_of(code: &str) -> usize {
 }
 
 pub fn t(en: &str) -> &str {
-    let Some(slot) = current().checked_sub(1) else {
-        return en;
+    static WORDING: OnceLock<HashMap<String, String>> = OnceLock::new();
+    let (texts, json) = match current().checked_sub(1) {
+        Some(slot) => (&LOADED[slot], CATALOGS[slot]),
+        None => (&WORDING, ENGLISH_WORDING),
     };
-    LOADED[slot]
-        .get_or_init(|| serde_json::from_str(CATALOGS[slot]).unwrap_or_default())
+    texts
+        .get_or_init(|| serde_json::from_str(json).unwrap_or_default())
         .get(en)
         .map_or(en, String::as_str)
 }

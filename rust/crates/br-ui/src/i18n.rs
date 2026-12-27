@@ -28,6 +28,8 @@ const CATALOGS: &[(&str, &str)] = &[
     ("ru", include_str!("../locales/ru.json")),
 ];
 
+const ENGLISH_WORDING: &str = include_str!("../locales/en.json");
+
 type Catalog = HashMap<&'static str, &'static str>;
 
 // LOCK: Relaxed atomic reads/swaps suffice because catalog initialization synchronizes via OnceLock.
@@ -60,7 +62,8 @@ pub fn parse_catalog(json: &str) -> Result<Catalog, String> {
 
 fn catalog(index: usize) -> Option<&'static Catalog> {
     if index == 0 {
-        return None;
+        static WORDING: OnceLock<Catalog> = OnceLock::new();
+        return Some(WORDING.get_or_init(|| parse_catalog(ENGLISH_WORDING).unwrap_or_default()));
     }
     let slots = LOADED.get_or_init(|| CATALOGS.iter().map(|_| OnceLock::new()).collect());
     let (_, json) = CATALOGS.get(index - 1)?;

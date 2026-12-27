@@ -2088,7 +2088,7 @@ mod follow_up_tests {
         let msg = super::follow_up_failed_text(2, Some(&dl), Some(&ri));
         assert!(msg.starts_with("Applied 2 settings."), "{msg}");
         assert!(msg.contains("Download failed: BetterRecall is not running"), "{msg}");
-        assert!(msg.contains("Re-indexing did not start: BetterRecall is currently locked."), "{msg}");
+        assert!(msg.contains("Could not start re-indexing: BetterRecall is locked right now."), "{msg}");
         let only = super::follow_up_failed_text(1, None, Some(&ri));
         assert!(!only.contains("Download failed"), "{only}");
     }
@@ -2203,8 +2203,8 @@ mod reason_tests {
         let _why = br_testwhy::why!("L80-35: in Lite the reason for the keyframe interval said 'an image takes 10125.5 ms'; Lite has no image search and the value is the time to read the text on a screen");
         let args = ["10000", "10125.5", "0.1", "50"].map(str::to_string);
         let text = |image_search| super::format_reason(super::reason_for("R_interval_slow_inference", &args, image_search), &args);
-        assert!(text(true).contains("an image takes"), "{}", text(true));
-        assert!(text(false).contains("reading the text on a screen takes 10125.5 ms") && !text(false).contains("image"), "{}", text(false));
+        assert!(text(true).contains("10125.5 ms per image"), "{}", text(true));
+        assert!(text(false).contains("10125.5 ms to read the text on a screen") && !text(false).contains("image"), "{}", text(false));
     }
 
     #[test]

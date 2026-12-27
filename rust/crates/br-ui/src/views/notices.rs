@@ -268,7 +268,7 @@ mod tests {
         let ran = AgentExits { gate_program_ran: true, ..none };
         for s in [&base, &gate] {
             let st = guarantee_status(s, ran);
-            assert!(!st.on && st.lines.len() == 1 && st.lines[0].0.contains("started a program") && !captures_stay_here(s, ran), "r5 M1: also with Recall Gate off");
+            assert!(!st.on && st.lines.len() == 1 && st.lines[0].0.contains("a program or script that a Recall Gate rule started") && !captures_stay_here(s, ran), "r5 M1: also with Recall Gate off");
         }
         assert!(guarantee_status(&gate, none).on);
         let mut all = mcp.clone();

@@ -751,7 +751,7 @@ mod tests {
         ]);
         assert_eq!(
             lines,
-            "\u{2022} 4 CPU cores. 6 or more are recommended.\r\n\u{2022} 8 GB of memory. 12 GB or more are recommended."
+            "\u{2022} 4 CPU cores. We recommend 6 or more.\r\n\u{2022} 8 GB of memory. We recommend 12 GB or more."
         );
     }
 

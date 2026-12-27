@@ -617,8 +617,8 @@ mod tests {
     fn describe_question_claims_no_more_redaction_than_is_on() {
         let _why = br_testwhy::why!("M1 (0.8.0): with all redaction switches off Describe said 'Redaction was applied to this copy.'; it says that redaction is off, and with some switches off that only those kinds are hidden");
         assert!(redaction_note(true, RedactionLevel::Off).contains("sent as it is"));
-        assert!(redaction_note(true, RedactionLevel::Part).starts_with("Only the kinds"));
-        assert!(redaction_note(false, RedactionLevel::Part).starts_with("Not checked"));
+        assert!(redaction_note(true, RedactionLevel::Part).contains("only the kinds"));
+        assert!(redaction_note(false, RedactionLevel::Part).contains("not checked"));
     }
 
     #[test]

@@ -5457,7 +5457,7 @@ fn delete_everything_never_tells_the_user_to_delete_a_folder_with_his_own_files(
     let out = delete_everything(&env).expect("uninstall");
     assert_eq!(out, deleted_except_folders(vec![frames.clone()]));
     let detail = format_finish_outcome(Action::Uninstall, &out).detail;
-    assert!(detail.contains("may also hold your own files") && detail.contains(&frames.display().to_string()), "{detail}");
+    assert!(detail.contains("may also contain your own files") && detail.contains(&frames.display().to_string()), "{detail}");
     assert!(!detail.contains("delete it yourself") && !detail.contains("Videos"), "{detail}");
     assert!(videos.join("holiday.mp4").is_file() && frames.join("mine.txt").is_file());
 }

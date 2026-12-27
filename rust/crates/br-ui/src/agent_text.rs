@@ -316,7 +316,7 @@ mod tests {
         assert_eq!(args("No internet connection.", "No internet connection. Really."), None);
         assert_eq!(args("Release is missing {0}.", "Release is missing update.sig.json."), Some(vec!["update.sig.json"]));
         for raw in ["Service 'a' (b) runs: c {0}", "Windows Firewall Public profile is off", "Built-in Guest account is enabled"] {
-            assert_eq!(agent_text(raw), raw);
+            assert_eq!(agent_text(raw), crate::i18n::tr(raw));
         }
     }
 }

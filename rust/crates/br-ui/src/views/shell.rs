@@ -4258,7 +4258,7 @@ mod warning_banner_tests {
         assert_eq!(drop_b[0].title, "New screens are not being saved");
         assert_eq!(InfoBarSeverity::Error, drop_b[0].severity);
         assert!(!drop_b[0].closable);
-        assert!(drop_b[0].message.contains("dropped to protect your privacy"));
+        assert!(drop_b[0].message.contains("To protect your privacy, new screens are not kept"));
     }
 
     #[test]
@@ -4485,7 +4485,7 @@ mod warning_banner_tests {
         let b = banners(&["audio-dropping".to_string()]);
         assert_eq!(b.len(), 1);
         assert_eq!(b[0].title, "Most of your audio is being dropped");
-        assert!(b[0].message.contains("transcribes too slowly"));
+        assert!(b[0].message.contains("can't keep up with the speech"));
         assert!(!b[0].message.starts_with("Warning code:"));
         assert!(b[0].closable);
     }
@@ -4506,7 +4506,7 @@ mod warning_banner_tests {
         let b = banners(&codes);
         assert_eq!(b.len(), 5);
         assert_eq!(b[0].title, "Screen capture gets no images");
-        assert!(b[0].message.contains("Windows keeps refusing the screen"));
+        assert!(b[0].message.contains("Windows keeps saying no when BetterRecall asks for the screen"));
         assert_eq!(b[1].title, "Screen capture cannot start on this laptop");
         assert_eq!(b[2].title, "Screen capture gets no images");
         assert!(b[2].message.contains("The screen layout changed"));

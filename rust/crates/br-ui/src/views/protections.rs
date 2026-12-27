@@ -310,7 +310,7 @@ mod tests {
             let mut s = Settings::default();
             s.inference.edition = edition.to_string();
             let note = missing_redaction_note(&s, ProtectionContext { ocr_ready: false, ..ready() }).unwrap();
-            assert!(note.contains("new screens are dropped"), "{note}");
+            assert!(note.contains("new screens are not saved"), "{note}");
             assert_eq!(replays, note.contains("replays"), "{note}");
         }
     }

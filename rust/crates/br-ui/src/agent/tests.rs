@@ -609,7 +609,7 @@ fn an_export_to_a_full_drive_says_so() {
         crate::mock::friendly_server_error(Some(br_core::ipc::CommandProcessor::export_io_error(&e)))
     };
     for code in [112, 39] {
-        assert_eq!("The drive you are exporting to is full. Nothing was exported.", shown(code), "{code}");
+        assert_eq!("The drive you are exporting to is full, so nothing was exported.", shown(code), "{code}");
     }
     assert!(!shown(5).contains("full"), "access denied is another cause");
 }

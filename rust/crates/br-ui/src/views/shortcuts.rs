@@ -490,7 +490,7 @@ mod hint_tests {
     #[test]
     fn unusable_key_gets_its_own_hint_h15() {
         let _why = br_testwhy::why!("s21 H15: Ctrl+Enter answered Add Ctrl, Alt or Win although Ctrl was held; a held modifier now says that the key can't be used");
-        assert!(no_combo_hint(&gpui::Modifiers { control: true, ..Default::default() }).contains("can't be used"));
+        assert!(no_combo_hint(&gpui::Modifiers { control: true, ..Default::default() }).contains("doesn't work here"));
         assert_eq!(no_combo_hint(&gpui::Modifiers { shift: true, ..Default::default() }), "Add Ctrl, Alt or Win.");
     }
 }

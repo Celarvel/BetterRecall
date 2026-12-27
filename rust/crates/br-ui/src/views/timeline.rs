@@ -2755,7 +2755,7 @@ mod tests {
     fn day_summary_separates_load_more_error_from_cap_and_loading() {
         let _why = br_testwhy::why!("34a9d96: page 2+ load failure misreported the 50,000 day cap; day_summary_text must separate load errors from the 50,000 cap and loading state");
         let failed = day_summary_text(5_000, false, None, false, true, false);
-        assert!(failed.contains("Could not load more of this day. Try again."), "{failed}");
+        assert!(failed.contains("The rest of this day did not load. Try again."), "{failed}");
         assert!(!failed.contains("50,000"), "{failed}");
 
         let capped = day_summary_text(50_000, false, None, true, false, false);

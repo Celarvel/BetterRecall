@@ -9,7 +9,8 @@ use std::sync::OnceLock;
 use br_contracts::languages::{LANGUAGES, supported_code};
 use windows::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
 
-const CATALOGS: [&str; 9] = [
+const CATALOGS: [&str; 10] = [
+    include_str!("../../locales/en.json"),
     include_str!("../../locales/ja.json"),
     include_str!("../../locales/ko.json"),
     include_str!("../../locales/de.json"),
@@ -45,9 +46,8 @@ impl Lang {
     }
 
     fn catalog(self) -> Option<&'static Catalog> {
-        static LOADED: [OnceLock<Catalog>; 9] = [const { OnceLock::new() }; 9];
-        let slot = self.0.checked_sub(1)?;
-        Some(LOADED.get(slot)?.get_or_init(|| load(slot)))
+        static LOADED: [OnceLock<Catalog>; 10] = [const { OnceLock::new() }; 10];
+        Some(LOADED.get(self.0)?.get_or_init(|| load(self.0)))
     }
 
     pub fn say(self, text: &str) -> String {
@@ -138,7 +138,7 @@ fn load(slot: usize) -> Catalog {
         })
         .collect();
     templates.sort_by(|a, b| b.literal.cmp(&a.literal).then(a.key.cmp(b.key)));
-    let gap = if matches!(LANGUAGES[slot + 1].0, "ja" | "zh-CN") { "" } else { " " };
+    let gap = if matches!(LANGUAGES[slot].0, "ja" | "zh-CN") { "" } else { " " };
     Catalog { texts, templates, gap }
 }
 

@@ -562,7 +562,7 @@ mod tests {
         assert!(!switch_needs_reembed("betterrecall", "text"));
         assert!(!switch_needs_reembed("auto", "betterrecall"));
         assert_eq!(
-            "Switching to SigLIP 2 re-indexes 12,345 captures (about 1 h 30 min). Search finds only re-indexed captures until it finishes.",
+            "Switching to SigLIP 2 indexes 12,345 captures again (about 1 h 30 min). Until that is finished, search finds only the captures that are done.",
             reembed_confirm_text("siglip2", Some(12_345), Some(5_400))
         );
         assert!(!reembed_confirm_text("siglip2", Some(3), None).contains("about"));

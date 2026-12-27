@@ -18,6 +18,8 @@
 # br-ui (static tables are translated where shown), format!() strings as {0},{1}..., and the
 # br-contracts labels br-ui shows (edition feature labels, MCP tool titles, MCP approval prompt). Non-UI literals
 # that slip in are harmless: translators copy them unchanged.
+#
+# locales/en.json (0.8.0) holds the English text that is shown where it differs from its key.
 import json
 import os
 import re
@@ -273,6 +275,12 @@ def check():
         for k in (missing[:5] + wrong[:5]):
             print("   ", repr(k)[:100])
         bad += len(missing) + len(extra) + len(wrong)
+    d = load("en")
+    wrong = [k for k, v in d.items() if k not in set(ks) or ph(k) != ph(v) or k.count("\n") != v.count("\n")]
+    print(f"en: {len(d)} new wordings, {len(wrong)} unknown or with placeholder/line-break problems")
+    for k in wrong[:5]:
+        print("   ", repr(k)[:100])
+    bad += len(wrong)
     return bad == 0
 
 

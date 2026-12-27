@@ -1280,7 +1280,7 @@ mod tests {
         assert_eq!(InfoBarSeverity::Warning, bar(ai(true, "my-alias"), "my-alias").unwrap().0, "H2: the server listed it as remote");
         let (sev, text) = bar(ai(true, "gpt-oss:120b-cloud"), "").unwrap();
         assert_eq!(sev, InfoBarSeverity::Warning);
-        assert!(text.contains("Leaves this PC"), "{text}");
+        assert!(text.contains("This leaves your PC"), "{text}");
         let (sev, text) = bar(ai(true, "qwen3:8b"), "my-alias").unwrap();
         assert_eq!(sev, InfoBarSeverity::Informational);
         assert!(!text.contains("stay on this PC"), "{text}");

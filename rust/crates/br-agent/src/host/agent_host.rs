@@ -10394,9 +10394,9 @@ mod tray_text_tests {
         let text = caller_prompt_text(Lang::of("en"), &long, extra);
         assert!(text.encode_utf16().count() <= 255);
         assert!(text.starts_with("C:\\aaa") && text.contains("tool.py was refused."));
-        assert!(text.ends_with("so prefer Allow once."));
+        assert!(text.ends_with("Allow once is the better choice."));
         assert_eq!(
-            "C:\\x.exe was refused. Open BetterRecall to allow it or not.",
+            "C:\\x.exe was refused. Open BetterRecall to decide if you want to allow it.",
             caller_prompt_text(Lang::of("en"), "C:\\x.exe", "")
         );
     }

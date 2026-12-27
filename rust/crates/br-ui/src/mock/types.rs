@@ -1770,10 +1770,10 @@ mod tests {
         let full = MockAgent::new(MockOptions { index_queue: true, ..Default::default() }).status();
         assert!(index_queue_banner_visible(&full));
         let text = index_queue_banner_text(&full);
-        assert!(text.starts_with("About 1,840 captures are waiting to be indexed"));
+        assert!(text.starts_with("About 1,840 captures are waiting in line to be indexed"));
         assert!(text.contains("(about 20 min)"));
-        assert!(text.contains("GPU left to blender.exe."));
-        assert!(text.ends_with("3 screens were not saved because text could not be checked in time."));
+        assert!(text.contains("BetterRecall leaves the GPU to blender.exe."));
+        assert!(text.ends_with("3 screens were not saved because their text could not be checked in time."));
 
         let mut st = full.clone();
         st.gpu_yield = None;
@@ -1782,7 +1782,7 @@ mod tests {
             q.jobs_per_min = None;
         }
         assert_eq!(
-            "About 1,840 captures are waiting to be indexed, so new captures take longer to show up in Timeline and Search. To catch up faster, lower the performance setting, capture less often, or raise the screen change threshold.",
+            "About 1,840 captures are waiting in line to be indexed, so new ones take longer to show up in Timeline and Search. To catch up faster, lower the performance setting, capture less often, or raise the screen change threshold.",
             index_queue_banner_text(&st)
         );
 
@@ -1791,7 +1791,7 @@ mod tests {
             let extra = g.programs[0].clone();
             g.programs.push(extra);
         }
-        assert!(index_queue_banner_text(&two).contains("GPU left to blender.exe and 1 more."));
+        assert!(index_queue_banner_text(&two).contains("BetterRecall leaves the GPU to blender.exe and 1 more."));
 
         let mut short = full.clone();
         if let Some(q) = short.index_queue.as_mut() {

@@ -2197,7 +2197,7 @@ mod edition_tests {
     fn switch_to_lite_says_that_saved_replays_stay_l80_33() {
         let _why = br_testwhy::why!("L80-33: the question before Lite did not say that saved replays stay on disk while Lite has no Replays page; the dialog names them where the full edition can be chosen again");
         let replay = crate::mock::Settings::default().replay;
-        let says = |to, build| switch_lines(to, build, &replay).iter().any(|l| l.starts_with("Saved replays stay on this PC."));
+        let says = |to, build| switch_lines(to, build, &replay).iter().any(|l| l.starts_with("Your saved replays stay on this PC."));
         assert!(says(Edition::Lite, 26100));
         assert!(!says(Edition::Full, 26100));
         assert!(!says(Edition::Lite, 19045));
@@ -2216,7 +2216,7 @@ mod edition_tests {
         assert!(!switch_lines(Edition::Lite, 26100, &replay).join("\n").contains("replay starts"));
         replay.audio = false;
         replay.seconds = 90;
-        assert!(text(&replay).contains("the last 90 seconds of your screen are kept"), "{}", text(&replay));
+        assert!(text(&replay).contains("keeps the last 90 seconds of your screen in memory"), "{}", text(&replay));
         replay.enabled = false;
         assert!(!text(&replay).contains("replay starts"));
     }

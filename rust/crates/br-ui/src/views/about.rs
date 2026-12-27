@@ -1073,7 +1073,7 @@ mod tests {
         let out = run_enable_developer_mode(&agent, &flag, || agent.confirm_presence(None));
         assert_eq!(
             out,
-            DevModeFlowOutcome::UacDeclined(UAC_DECLINED_TEXT.to_string())
+            DevModeFlowOutcome::UacDeclined(tr(UAC_DECLINED_TEXT).to_string())
         );
         assert!(!agent.settings().developer.mode);
         assert!(!flag.is_present());
@@ -1085,7 +1085,7 @@ mod tests {
         let out2 = run_enable_developer_mode(&agent2, &flag2, || agent2.confirm_presence(None));
         assert_eq!(
             out2,
-            DevModeFlowOutcome::UacDeclined(UAC_DECLINED_TEXT.to_string())
+            DevModeFlowOutcome::UacDeclined(tr(UAC_DECLINED_TEXT).to_string())
         );
         assert!(!agent2.settings().developer.mode);
         assert!(!flag2.is_present());

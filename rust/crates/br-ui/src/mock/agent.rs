@@ -2651,7 +2651,7 @@ impl AgentApi for MockAgent {
         let mut st = self.state.lock().unwrap();
         if st.settings.security.unlock_method.eq_ignore_ascii_case("password") {
             return Err(AgentError::server(
-                "The password is in use. Switch the unlock method to Windows Hello before removing it.",
+                crate::mock::friendly_server_error(Some(crate::mock::AgentErrors::PASSWORD_IN_USE)),
             ));
         }
         if current.is_empty() || current == WRONG_PASSPHRASE {
