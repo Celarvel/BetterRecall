@@ -465,4 +465,5 @@ Report: `docs\bugsweep\sweep-24.md` on `main`. The setup and image filter faults
 
 | ID | Severity | What was wrong | Fix |
 |---|---|---|---|
+| x-editor-relock | high (privacy) | After the Recall Gate editor was closed, the history no longer relocked when BetterRecall was minimized or closed, until the app was restarted. The closed editor still counted as a window in front. 0.7.0 has this fault too. | Closing the editor clears that mark. |
 | Local AI pictures | medium (privacy) | With Local AI, AI Ask sent redacted pictures of captures to the local server although "Local model can read images" was off. After the first answer the chat also said that earlier content had more details than you share now. | The chat uses the level that may really be sent: text only for a model without images. |
