@@ -3,18 +3,22 @@
 
 //! "What's new in BetterRecall": a window of its own with the notes of this release and up to 10 before (0.8.0).
 
+use std::cell::RefCell;
+use std::io::Cursor;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Div, FocusHandle, FontWeight, Global,
-    HighlightStyle, Image, ImageFormat, InteractiveElement as _, InteractiveText, IntoElement,
-    KeyDownEvent, ObjectFit, ParentElement as _, Render, ScrollHandle,
+    HighlightStyle, InteractiveElement as _, InteractiveText, IntoElement,
+    KeyDownEvent, ObjectFit, ParentElement as _, Render, RenderImage, ScrollHandle,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, StyledText, UnderlineStyle,
     Window, WindowBounds, WindowHandle, WindowsWindowBackground, combine_highlights, div, img,
     linear_color_stop, linear_gradient, px, size,
 };
 use gpui_component::{Root, TitleBar, h_flex, v_flex};
+use image::{Frame, imageops::FilterType};
+use smallvec::smallvec;
 
 use crate::fluent::controls::{FluentHyperlinkButton, focus_visual_shadows_inset};
 use crate::fluent::icons::{CHECKLIST, LIGHTBULB, REPAIR, STAR, SWITCH, WARNING, glyph_icon};
@@ -25,6 +29,7 @@ use crate::i18n::{self, tr, trf, trn};
 use crate::mock::AgentApi;
 use crate::views::onboarding::parse_version;
 use crate::views::release_notes::{Banner, NewsText, Release, releases};
+use crate::views::templates::{AtlasImage, SharedImage};
 use crate::{motion, platform, theme};
 
 const RELEASE_URL: &str = "https://github.com/Celarvel/BetterRecall/releases/tag/v";
@@ -110,26 +115,76 @@ pub fn apply_capturable(capturable: bool, cx: &mut App) {
     });
 }
 
+struct Smooth {
+    png: &'static [u8],
+    full_width: u32,
+    sizes: RefCell<Vec<(u32, SharedImage)>>,
+}
+
+impl Smooth {
+    fn new(png: &'static [u8]) -> Self {
+        let full_width = image::ImageReader::new(Cursor::new(png))
+            .with_guessed_format()
+            .ok()
+            .and_then(|r| r.into_dimensions().ok())
+            .map_or(0, |(w, _)| w);
+        Self { png, full_width, sizes: RefCell::default() }
+    }
+
+    fn at(&self, shown: f32) -> Option<Arc<RenderImage>> {
+        let width = smooth_width(self.full_width, shown);
+        let mut sizes = self.sizes.borrow_mut();
+        if let Some((_, image)) = sizes.iter().find(|(w, _)| *w == width) {
+            return Some(image.render_image());
+        }
+        let mut full = image::load_from_memory(self.png).ok()?.into_rgba8();
+        for px in full.pixels_mut() {
+            let [r, g, b, a] = px.0;
+            let mul = |c: u8| ((u32::from(c) * u32::from(a) + 127) / 255) as u8;
+            px.0 = [mul(b), mul(g), mul(r), a];
+        }
+        let height = (full.height() * width / full.width().max(1)).max(1);
+        let mut small = image::imageops::resize(&full, width, height, FilterType::Triangle);
+        for px in small.pixels_mut() {
+            let a = u32::from(px.0[3]);
+            for c in &mut px.0[..3] {
+                *c = (u32::from(*c) * 255 + a / 2).checked_div(a).unwrap_or(0).min(255) as u8;
+            }
+        }
+        let image = AtlasImage::new(Arc::new(RenderImage::new(smallvec![Frame::new(small)])));
+        let shared = image.render_image();
+        sizes.push((width, image));
+        Some(shared)
+    }
+}
+
+fn smooth_width(full: u32, shown: f32) -> u32 {
+    let mut width = full;
+    while width > 4 && (width * 3 / 4) as f32 >= shown {
+        width = width * 3 / 4;
+    }
+    width
+}
+
 struct Themed {
-    dark: Arc<Image>,
-    light: Arc<Image>,
+    dark: Smooth,
+    light: Smooth,
 }
 
 impl Themed {
     fn new(b: Banner) -> Self {
-        let png = |b: &[u8]| Arc::new(Image::from_bytes(ImageFormat::Png, b.to_vec()));
-        Self { dark: png(b.dark), light: png(b.light) }
+        Self { dark: Smooth::new(b.dark), light: Smooth::new(b.light) }
     }
 
-    fn get(&self, dark: bool) -> Arc<Image> {
-        if dark { self.dark.clone() } else { self.light.clone() }
+    fn at(&self, dark: bool, shown: f32) -> Option<Arc<RenderImage>> {
+        if dark { self.dark.at(shown) } else { self.light.at(shown) }
     }
 }
 
 struct WhatsNewView {
     releases: Vec<Release>,
     banners: Vec<Option<Themed>>,
-    app_icon: Arc<Image>,
+    app_icon: Smooth,
     publisher: Themed,
     selected: usize,
     no_shell: bool,
@@ -142,7 +197,7 @@ impl WhatsNewView {
     fn new(agent: Arc<dyn AgentApi>, cx: &mut Context<Self>) -> Self {
         let releases = releases(agent.ui_exe_dir().as_deref(), env!("CARGO_PKG_VERSION"));
         Self {
-            app_icon: Arc::new(Image::from_bytes(ImageFormat::Png, APP_ICON.to_vec())),
+            app_icon: Smooth::new(APP_ICON),
             publisher: Themed::new(PUBLISHER),
             banners: releases.iter().map(|r| r.banner.map(Themed::new)).collect(),
             releases,
@@ -238,13 +293,13 @@ impl WhatsNewView {
         }
     }
 
-    fn banner(&self, r: &Release, width: f32, dark: bool) -> AnyElement {
+    fn banner(&self, r: &Release, width: f32, scale: f32, dark: bool) -> AnyElement {
         let (ink, line_color, from, to) = if dark {
             (gpui::rgb(0xffffff), gpui::rgba(0xffffff59), gpui::rgb(0x1f4a63), gpui::rgb(0x12121f))
         } else {
             (gpui::rgb(0x211c24), gpui::rgba(0x211c2459), gpui::rgb(0xe8f4fb), gpui::rgb(0xa3c4da))
         };
-        let shot = self.banners.get(self.selected).and_then(|b| b.as_ref()).filter(|_| width >= SHOT_FROM).map(|b| b.get(dark));
+        let shot = self.banners.get(self.selected).and_then(|b| b.as_ref()).filter(|_| width >= SHOT_FROM).and_then(|b| b.at(dark, width * SHOT_W * scale));
         let version = r.version.clone();
         let heading = tr("What's new in {0}");
         let (before, after) = heading.split_once("{0}").unwrap_or((heading, ""));
@@ -295,15 +350,15 @@ impl WhatsNewView {
                             .mt(px(14.0))
                             .items_center()
                             .gap(px(12.0))
-                            .child(img(self.app_icon.clone()).size(px(32.0)))
+                            .children(self.app_icon.at(32.0 * scale).map(|i| img(i).size(px(32.0))))
                             .child(div().w(px(1.0)).h(px(22.0)).bg(line_color))
-                            .child(img(self.publisher.get(dark)).w(px(104.0)).h(px(21.0))),
+                            .children(self.publisher.at(dark, 104.0 * scale).map(|i| img(i).w(px(104.0)).h(px(21.0)))),
                     ),
             )
             .into_any_element()
     }
 
-    fn release_page(&self, r: &Release, width: f32, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+    fn release_page(&self, r: &Release, width: f32, scale: f32, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         let link = FluentHyperlinkButton::new("whats-new-full", tr("View on GitHub"))
             .padding(px(2.0), px(4.0), px(2.0), px(4.0))
             .on_click(cx.listener(|this, _, _, cx| this.open_full(cx)));
@@ -361,7 +416,7 @@ impl WhatsNewView {
             .flex_shrink_0()
             .rounded_t(px(8.0))
             .bg(t.card_bg_default)
-            .when(has_banner(&r.version), |d| d.child(self.banner(r, width, crate::theme::app_is_dark(cx))))
+            .when(has_banner(&r.version), |d| d.child(self.banner(r, width, scale, crate::theme::app_is_dark(cx))))
             .child(page)
             .into_any_element()
     }
@@ -453,7 +508,7 @@ impl Render for WhatsNewView {
         let viewport_w = f32::from(window.viewport_size().width);
         let two_panes = viewport_w >= TWO_PANES_FROM;
         let width = column_width(viewport_w);
-        let page = self.releases.get(self.selected).map(|r| self.release_page(r, width, &t, cx));
+        let page = self.releases.get(self.selected).map(|r| self.release_page(r, width, window.scale_factor(), &t, cx));
         let list = self.release_list(two_panes, &t, cx);
         let content = v_flex()
             .id("whats-new-page")

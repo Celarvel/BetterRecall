@@ -370,6 +370,13 @@ Found by a check of features that contradict each other. Older versions have all
 ### What's new window (2026-12-27)
 
 - (D-106) "What's new" on Home and in Settings > About opens a window with the last 11 releases and their most important changes, instead of the full release notes. It opens once after an update (`ui.whatsNewSeen`). Taken over from 0.8.0. The release notes start with a short list; the full text is folded below it. The page of a release starts with a banner (from 0.7.0 on, in a dark and a light version) and Highlights, and every section has an icon. "View on GitHub" opens the release on GitHub. Links in the texts work. The list shows the version first and the full date below it.
+- The pictures in the window are made smaller with smoothing first. Before, thin lines of the banner, such as the edge of a box, disappeared in a small window.
+- The window also opens while BetterRecall is locked or a benchmark runs. Before, it waited for both without a word, so it seemed to be missing after an update.
+
+### Hand check, round 3 (2026-12-27)
+
+- **D-3** (security): Changing the unlock method between Windows Hello and password needs Windows Hello or the password now, and an edit of `security.unlockMethod` in `settings.json` is undone. Taken over from 0.7.1 (`a1291763`, `4d29cbfa`); the other four settings of D-3 stay in 0.7.1.
+- (low) Settings > Models names BetterRecall Embedding 1.1 before it is installed too. It said 1.0.
 
 ## Tests and harness
 
