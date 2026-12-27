@@ -21,6 +21,10 @@ A test program that crashes is listed as CRASHED and always fails the run.
 A pass (one cargo run) that takes longer than BR_TEST_PASS_MINUTES (default 90) is stopped with
 everything it started, the tests that were still running are listed as HUNG, and the run fails.
 
+The tests are built once. Then BR_TEST_PROGRAMS test programs (default: a quarter of the threads, 2 to 6) run at
+the same time; the crates in ONE_AT_A_TIME share one place, and
+the programs in SPLIT, whose tests wait for each other inside one process, run in several processes. --in-turn runs one program after another, as cargo does.
+
 The test in SLOW_TEST only sleeps for most of its minute, so it runs beside the main pass. A run of the
 whole workspace also checks the scripts in SCRIPT_CHECKS with --self-test.
 
@@ -36,12 +40,15 @@ was stopped at its time limit or cargo itself failed.
 import argparse
 import concurrent.futures
 import datetime
+import itertools
+import json
 import os
 import re
 import subprocess
 import sys
 import threading
-from dataclasses import dataclass, field
+import time
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -66,6 +73,8 @@ STARTED_RE = re.compile(r"^test (\S+) .*\.\.\. ?(\S*)")
 BAD_EXIT_RE = re.compile(r"^  process didn't exit successfully: .*\((exit code: [^)]*)\)$")
 
 SLOW_TEST = ("br-conformance", "agent_presence_guard", "weakening_setting_needs_fresh_presence_and_confirm_presence_lifts_it")
+ONE_AT_A_TIME = ("br-conformance",)
+SPLIT = {"-p br-agent --test gate_runtime_tests": 4}
 SCRIPT_CHECKS = ("models/model_catalog.py", "release_layout.py", "native_deps.py", "dev_build.py", "build_installer.py",
                  "build_env.py", "run_tests.py", "ci_release.py", "ci_sign.py")
 
@@ -111,6 +120,7 @@ def main() -> int:
     ap.add_argument("--self-test", action="store_true", help="check the output parser and exit")
     ap.add_argument("--slot", choices=shared_env.SLOTS, default="dev", help="build folder, for builds at the same time")
     ap.add_argument("--debug-info", action="store_true", help="build with debug info")
+    ap.add_argument("--in-turn", action="store_true", help="one test program after another, started by cargo")
     ap.add_argument("rest", nargs=argparse.REMAINDER, help="after --: arguments passed to cargo test")
     args = ap.parse_args()
     if args.self_test:
@@ -124,7 +134,18 @@ def main() -> int:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     env = build_env(args.slot, args.debug_info)
     Path(env["BR_TEST_TMP"]).mkdir(parents=True, exist_ok=True)
+    for old in LOG_DIR.glob("part-*.log"):
+        if time.time() - old.stat().st_mtime > pass_minutes() * 60:
+            drop(old)
     log_path = LOG_DIR / f"tests-{datetime.datetime.now():%Y%m%d-%H%M%S}.log"
+
+    plan = None
+    if not args.in_turn and not args.release and all(x.startswith("--skip") or not x.startswith("-") for x in rest):
+        with open(log_path, "w", encoding="utf-8", errors="replace") as log:
+            plan = build_programs(args, env, log)
+        if plan is None:
+            print(f"cargo could not build the tests; see the log\nlog: {log_path}")
+            return 2
 
     slow_crate, slow_binary, slow_name = SLOW_TEST
     slow = not filtered and (not args.package or slow_crate in args.package)
@@ -141,12 +162,15 @@ def main() -> int:
     crashed: list[str] = []
     hung: list[str] = []
     code = 0
-    with open(log_path, "w", encoding="utf-8", errors="replace") as log, \
+    with open(log_path, "a", encoding="utf-8", errors="replace") as log, \
             concurrent.futures.ThreadPoolExecutor(2) as pool:
         slow_path = log_path.with_suffix(".slow.log")
         slow_cmd = base_cmd(args) + ["--test", slow_binary, "--", *rest, slow_name, "--exact"]
         beside = [pool.submit(run_beside, slow_cmd, env, slow_path, "slow")] if slow else []
-        in_turn = pool.submit(run_in_turn, passes, env, log)
+        if plan is None:
+            in_turn = pool.submit(run_in_turn, passes, env, log)
+        else:
+            in_turn = pool.submit(run_plan, plan, main_rest, timing, env, log)
         try:
             # Short waits: on Windows Ctrl+C does not interrupt a blocking read or wait.
             while concurrent.futures.wait([in_turn, *beside], timeout=0.3).not_done:
@@ -178,8 +202,11 @@ def main() -> int:
         if failing and not hung and not args.no_retry and len(failing) <= 40:
             still: list[str] = []
             for i, name in enumerate(failing):
-                cmd = base_cmd(args) + ["--", name, "--exact", "--test-threads=1"]
-                r = run_pass(cmd, env, log, f"retry {name}")
+                alone = [name, "--exact", "--test-threads=1"]
+                if plan is None:
+                    r = run_pass(base_cmd(args) + ["--", *alone], env, log, f"retry {name}")
+                else:
+                    r = run_programs(plan, alone, env, log, f"retry {name}", 1)
                 if r.hung:
                     hung = r.hung
                     still += failing[i:]
@@ -276,6 +303,209 @@ def run_in_turn(passes: list, env: dict, log) -> list[Pass]:
         if done[-1].hung:
             break
     return done
+
+
+@dataclass
+class Program:
+    package: str
+    folder: Path
+    title: str
+    rerun: str
+    exe: str
+    env: dict
+    only: list[str] | None = None
+    part: str = ""
+
+
+@dataclass
+class Plan:
+    programs: list[Program]
+    doc_cmd: list[str] | None
+
+
+def build_programs(args, env: dict, log) -> Plan | None:
+    """Builds the tests and lists the test programs with the environment that cargo gives them."""
+    cmd = base_cmd(args) + ["--no-run", "--message-format=json-render-diagnostics"]
+    log.write("== build: " + " ".join(cmd) + "\n")
+    log.flush()
+    flags = CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0
+    began = time.monotonic()
+    with open(log.name, "ab") as out:
+        proc = subprocess.Popen(cmd, cwd=RUST, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=out, creationflags=flags)
+        RUNNING.append(proc)
+        text = proc.communicate()[0].decode("utf-8", errors="replace")
+    if proc.returncode != 0:
+        return None
+    print(f"built in {time.monotonic() - began:.0f} s", flush=True)
+    meta = json.loads(subprocess.run(["cargo", "metadata", "--no-deps", "--format-version=1"], cwd=RUST, env=env,
+                                     capture_output=True, stdin=subprocess.DEVNULL, creationflags=flags).stdout)
+    packages = {p["id"]: p for p in meta["packages"]}
+    target = Path(env["CARGO_TARGET_DIR"])
+    libs: list[str] = []
+    programs, has_docs = [], False
+    for line in text.splitlines():
+        if not line.startswith("{"):
+            continue
+        m = json.loads(line)
+        if m.get("reason") == "build-script-executed":
+            for path in m.get("linked_paths", []):
+                path = path.split("=", 1)[-1]
+                if Path(path).is_relative_to(target) and path not in libs:
+                    libs.append(path)
+        if m.get("reason") != "compiler-artifact" or m["package_id"] not in packages:
+            continue
+        pkg, t = packages[m["package_id"]], m["target"]
+        has_docs |= bool(t.get("doctest")) and "lib" in t["kind"]
+        if not m.get("executable") or not m["profile"]["test"]:
+            continue
+        folder = Path(pkg["manifest_path"]).parent
+        src = Path(t["src_path"])
+        shown = src.relative_to(folder) if src.is_relative_to(folder) else src
+        kind = t["kind"][0]
+        rerun = f"-p {pkg['name']} " + ("--lib" if kind in ("lib", "rlib") else f"--{kind} {t['name']}")
+        own = {"CARGO_MANIFEST_DIR": str(folder), "CARGO_PKG_NAME": pkg["name"], "CARGO_PKG_VERSION": pkg["version"]}
+        title = f"{'' if kind == 'test' else 'unittests '}{shown} ({m['executable']})"
+        programs.append(Program(pkg["name"], folder, title, rerun, m["executable"], own))
+    sysroot = subprocess.run(["rustc", "--print", "sysroot"], cwd=RUST, env=env, capture_output=True, text=True,
+                             stdin=subprocess.DEVNULL, creationflags=flags).stdout.strip()
+    path = os.pathsep.join([*libs, str(target / "debug" / "deps"), str(target / "debug"), str(Path(sysroot) / "bin"), env.get("PATH", "")])
+    for p in programs:
+        p.env["PATH"] = path
+    return Plan(programs, base_cmd(args) + ["--doc"] if has_docs else None)
+
+
+def programs_at_once() -> int:
+    v = os.environ.get("BR_TEST_PROGRAMS", "").strip()
+    return int(v) if v.isdigit() and int(v) > 0 else min(6, max(2, (os.cpu_count() or 4) // 4))
+
+
+def run_plan(plan: Plan, rest: list[str], timing: list[str], env: dict, log) -> list[Pass]:
+    done = [run_programs(plan, rest, env, log, "main", programs_at_once(), docs=True)]
+    if timing and not done[0].hung:
+        done.append(run_programs(plan, timing + ["--test-threads=1"], env, log, "timing", 1))
+    return done
+
+
+def run_programs(plan: Plan, rest: list[str], env: dict, log, label: str, at_once: int, docs: bool = False) -> Pass:
+    log.write(f"== {label}: {len(plan.programs)} programs, {at_once} at once, " + " ".join(rest) + "\n")
+    log.flush()
+    ends = time.monotonic() + pass_minutes() * 60
+    lock, total = threading.Lock(), Pass()
+    programs = [part for p in plan.programs for part in (split(p, rest, env) if at_once > 1 and p.rerun in SPLIT else [p])]
+
+    def run(p: Program) -> None:
+        keep(*run_program(p, rest, env, max(1.0, ends - time.monotonic())))
+
+    def doc() -> None:
+        part = Path(log.name).with_suffix(".doc.log")
+        r = run_beside(plan.doc_cmd + (["--", *rest] if rest else []), env, part, "doc")
+        text = part.read_text(encoding="utf-8", errors="replace")
+        drop(part)
+        keep(text, r)
+
+    def keep(text: str, r: Pass) -> None:
+        with lock:
+            log.write(text)
+            log.flush()
+            for name in ("passed", "failed", "ignored", "no_layout"):
+                setattr(total, name, getattr(total, name) + getattr(r, name))
+            total.failing += [n for n in r.failing if n not in total.failing]
+            total.crashed += r.crashed
+            total.hung += r.hung
+            total.code = total.code or r.code
+
+    # The programs that took longest last time start first, so none is left over at the end.
+    times = read_times()
+    ordered = sorted(programs, key=lambda p: -times.get(p.rerun + p.part, 5.0))
+    with concurrent.futures.ThreadPoolExecutor(at_once) as pool:
+        jobs = []
+        shared = [p for p in ordered if p.package in ONE_AT_A_TIME]
+        if shared:
+            jobs.append(pool.submit(lambda: [run(p) for p in shared]))
+        if docs and plan.doc_cmd:
+            jobs.append(pool.submit(doc))
+        jobs += [pool.submit(run, p) for p in ordered if p.package not in ONE_AT_A_TIME]
+        for j in jobs:
+            j.result()
+    if label == "main":
+        write_times(times)
+    return total
+
+
+def split(p: Program, rest: list[str], env: dict) -> list[Program]:
+    """The same program several times, each with its share of the tests. All tests if the list cannot be read."""
+    flags = CREATE_NO_WINDOW if os.name == "nt" else 0
+    r = subprocess.run([p.exe, *rest, "--list", "--format=terse"], cwd=p.folder, env={**env, **p.env}, capture_output=True,
+                       text=True, stdin=subprocess.DEVNULL, creationflags=flags)
+    names = [line[:-6] for line in r.stdout.splitlines() if line.endswith(": test")]
+    n = min(SPLIT[p.rerun], len(names))
+    if r.returncode != 0 or n < 2:
+        return [p]
+    return [replace(p, only=names[i::n], part=f" {i + 1}/{n}") for i in range(n)]
+
+
+PART = itertools.count(1)
+
+
+def drop(path: Path) -> None:
+    """A leftover child of a test can hold the file; the next run removes it."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+TIMES: dict[str, float] = {}
+TIMES_FILE = LOG_DIR / "program-times.json"
+
+
+def read_times() -> dict[str, float]:
+    try:
+        return {str(k): float(v) for k, v in json.loads(TIMES_FILE.read_text(encoding="utf-8")).items()}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def write_times(old: dict[str, float]) -> None:
+    try:
+        TIMES_FILE.write_text(json.dumps({**old, **TIMES}, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def run_program(p: Program, rest: list[str], env: dict, limit: float) -> tuple[str, Pass]:
+    if STOPPED.is_set():
+        return "", Pass(code=1)
+    flags = CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0
+    part = LOG_DIR / f"part-{os.getpid()}-{next(PART)}.log"
+    began = time.monotonic()
+    with open(part, "wb") as out:
+        args = rest if p.only is None else [*p.only, "--exact"]
+        proc = subprocess.Popen([p.exe, *args], cwd=p.folder, env={**env, **p.env}, stdin=subprocess.DEVNULL,
+                                stdout=out, stderr=subprocess.STDOUT, creationflags=flags)
+        RUNNING.append(proc)
+        if STOPPED.is_set():
+            stop_running()
+        try:
+            code, timed_out = proc.wait(timeout=limit), False
+        except subprocess.TimeoutExpired:
+            kill_tree(proc)
+            code, timed_out = 1, True
+    TIMES[p.rerun + p.part] = round(time.monotonic() - began, 1)
+    text = f"     Running {p.title}{p.part}\n" + part.read_text(encoding="utf-8", errors="replace")
+    drop(part)
+    if code != 0 and not timed_out:
+        text += f"\nerror: test failed, to rerun pass `{p.rerun}`\n"
+        if code != 101:
+            text += f"\nCaused by:\n  process didn't exit successfully: `{p.exe}` (exit code: 0x{code & 0xffffffff:x})\n"
+    r = parse_output(text)
+    r.code = code
+    if timed_out:
+        r.hung = still_running(text)
+    elif r.silent:
+        r.crashed += r.silent
+        r.code = code or 1
+    return text, r
 
 
 def run_beside(cmd: list[str], env: dict, path: Path, label: str) -> Pass:
