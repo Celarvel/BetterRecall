@@ -2,7 +2,7 @@
 
 How a BetterRecall release is built, checked and published. Only the maintainer signs, tags and publishes; everybody else can use sections 1 to 3 to check a build.
 
-Parts marked "0.7.1" or "0.8.0" need scripts that are on the branches `v071` and `v080` and not on `main` yet. On 2026-12-26 the newest release is 0.6.1-beta; 0.7.0 and 0.7.1 are finished and in hand checks, 0.8.0 is in development.
+Parts marked "0.7.1" or "0.8.0" need scripts that are on the branches `v071` and `v080` and not on `main` yet. On 2026-12-27 the newest release is 0.7.0-beta; 0.7.1 is finished and in hand checks, 0.8.0 is in development.
 
 Related pages: [release-signing.md](release-signing.md) (Windows signature), [ci-release-pipeline.md](ci-release-pipeline.md) (the build on GitHub), [key-trust.md](../system/key-trust.md) (release keys), [hand-checks.md](hand-checks.md) (the hand test in detail).
 
@@ -46,7 +46,7 @@ Output in `artifacts/release/`: `BetterRecall-Setup-<version>.exe`, its notices 
 
 An unsigned build without `--dev` has its own folder from 0.7.1 on, `artifacts/release-unsigned/`, so it never replaces the signed Setup. `build_installer.py` refuses an unsigned build into a folder that holds `update*.json`, and it refuses `--payload-version` for a signed build. In 0.7.0 and older, an unsigned build still writes to `artifacts/release/`: build the signed release last.
 
-Which path: hand-test rounds use a build made on the PC. Releases use CI ([ci-release-pipeline.md](ci-release-pipeline.md); no release has been made with it yet): sign on the PC -> SignPath on CI -> sign on the PC, all from one `python Scripts/ci_sign.py release` run (asks the passphrase once, starts and waits for both CI runs, signs both files); approve the `release-signing` review on GitHub when it asks. The files land in `artifacts/release-ci/<version>/` and go through sections 3 to 6 like a PC build. Keep the `symbols/` folder in there for crash reports (`Scripts/symbolize_crash.py`); it is not a release asset. The PC build stays the fallback for a release if CI is down.
+Which path: hand-test rounds use a build made on the PC. Releases use CI ([ci-release-pipeline.md](ci-release-pipeline.md); first used for 0.7.0-beta): sign on the PC -> SignPath on CI -> sign on the PC, all from one `python Scripts/ci_sign.py release` run (asks the passphrase once, starts and waits for both CI runs, signs both files); approve the `release-signing` review on GitHub when it asks. The files land in `artifacts/release-ci/<version>/` and go through sections 3 to 6 like a PC build. Keep the `symbols/` folder in there for crash reports (`Scripts/symbolize_crash.py`); it is not a release asset. The PC build stays the fallback for a release if CI is down.
 
 ## 3. Test
 
