@@ -246,7 +246,7 @@ pub fn open(agent: Arc<dyn AgentApi>, rule: Option<String>, cx: &mut App) {
         if ok {
             return;
         }
-        cx.set_global(EditorGlobal(None));
+        forget_slot(cx);
     }
     let capturable = !agent.settings().security.exclude_own_windows;
     let (init_w, init_h) = platform::clamp_initial_size_on_cursor_monitor(1280.0, 820.0, 560.0, 400.0);
@@ -272,9 +272,9 @@ pub fn open(agent: Arc<dyn AgentApi>, rule: Option<String>, cx: &mut App) {
         motion::apply_to_window(window, cx);
         theme::follow_app_theme(window, cx);
         let editor = cx.new(|cx| GateEditor::new(agent.clone(), rule.clone(), window, cx));
-        let close_ref = editor.clone();
+        let close_ref = editor.downgrade();
         window.on_window_should_close(cx, move |window, cx| {
-            close_ref.update(cx, |e, cx| e.request_close(window, cx))
+            close_ref.update(cx, |e, cx| e.request_close(window, cx)).unwrap_or(true)
         });
         editor.update(cx, |_, cx| {
             cx.observe_window_bounds(window, |this, window, cx| {
@@ -305,7 +305,7 @@ pub fn close_now(cx: &mut App) {
     else {
         return;
     };
-    cx.set_global(EditorGlobal(None));
+    forget_slot(cx);
     let kept = handle
         .update(cx, |_, window, cx| {
             let kept = editor.update(cx, |e, cx| e.unsaved(window, cx));
@@ -322,7 +322,7 @@ pub fn close_now(cx: &mut App) {
 pub fn drop_edits(cx: &mut App) {
     crate::views::gate_page::drop_kept_text(cx);
     if let Some(handle) = cx.try_global::<EditorGlobal>().and_then(|g| g.0.as_ref()).map(|s| s.handle) {
-        cx.set_global(EditorGlobal(None));
+        forget_slot(cx);
         let _ = handle.update(cx, |_, window, _| window.remove_window());
     }
     if cx.has_global::<KeptGlobal>() {
@@ -384,10 +384,12 @@ pub fn apply_capturable(capturable: bool, cx: &mut App) {
     });
 }
 
+// PRIVACY: a closed editor must not count as a window in front, or the history never relocks in the background.
 fn forget_slot(cx: &mut App) {
     if cx.has_global::<EditorGlobal>() {
         cx.set_global(EditorGlobal(None));
     }
+    crate::presence::window_active(crate::presence::Slot::Editor, false, cx);
 }
 
 fn keep_layout(entry: Option<RuleGraph>, now: Option<&RuleGraph>) -> Option<RuleGraph> {

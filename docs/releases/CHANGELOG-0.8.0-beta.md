@@ -597,6 +597,7 @@ Report: `docs\bugsweep\sweep-24.md`. The setup and image filter faults D1 and D2
 
 | ID | Severity | What was wrong | Fix |
 |---|---|---|---|
+| x-editor-relock | high (privacy) | After the Recall Gate editor was closed, the history no longer relocked when BetterRecall was minimized or closed, until the app was restarted. The closed editor still counted as a window in front. 0.7.0 has this fault too. | Closing the editor clears that mark. |
 | Local AI pictures | medium (privacy) | With Local AI, AI Ask sent redacted pictures of captures to the local server although "Local model can read images" was off. After the first answer the chat also said that earlier content had more details than you share now. | The chat uses the level that may really be sent: text only for a model without images. |
 | p-80 | low (privacy) | Once in two tries, a replay that began while an excluded window was open got a search result at 0:00 with the picture of the page from before it. The video itself was black. How the change was missed is not known. | A screen that becomes hidden by an exclusion now always counts as changed, so no older picture is used for the start of the replay. |
 | p-29 | low (privacy) | A key, token or secret that was typed but not saved was still in its box (as dots) after the window was closed while BetterRecall stayed unlocked, or when it was typed before the unlock. | Closing the window empties these boxes in every case. |
