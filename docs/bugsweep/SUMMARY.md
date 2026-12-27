@@ -28,7 +28,7 @@ A bug sweep is a planned search for faults through the whole code or a part of i
 | [21](sweep-21.md) | Bug sweep 21 ran on 2026-12-22 in two parts against unreleased BetterRecall 0.7.0-beta (branch `v070` at `d7fcd03b`) and the release pipeline (`ci/pipeline` at `4f7b13a7`): Part 1 was a read-only full-codebase bug sweep by eight Opus 5.6 sweepers and four verifiers; Part 2 ("21b") was a read-only pa |
 | [22](sweep-22.md) | Bug sweep 22 ran on 2026-12-23 against the whole codebase (checked across unreleased branches `v080`, `v071`, and `v070`) by nine read-only agents covering areas A through I (capture/replay/audio, agent host/updater, store/search/keys, Recall Gate, pipes/MCP/AI/CLI, worker/fetch, UI part 1, UI part  |
 | [23](sweep-23.md) | Bug sweep 23 ran on 2026-12-23 against the unreleased 0.8.0 development branch (`v080` at `54dd7ee1`, comparing `git diff v071..v080` after the 0.8.0 optimizations, deduplication merges, and the sweep 22 merges from `v071`), using six read-only agents covering Store (plus merge audit), Worker, Agent |
-| [24](sweep-24.md) | Limited sweep on 2026-12-27 of the commits to 0.8.0 since sweep 23 and their links to other parts (`v080` at `06745926`), by four Claude and two Gemini reviewers. 29 findings: 11 medium, 18 low; 27 are open. |
+| [24](sweep-24.md) | Limited sweep on 2026-12-27 of the commits to 0.8.0 since sweep 23 and their links to other parts (`v080` at `06745926`), by four Claude and two Gemini reviewers. 29 findings: 11 medium, 18 low; all fixed. |
 
 ## Old numbers
 
