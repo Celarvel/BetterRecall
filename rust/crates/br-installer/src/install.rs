@@ -857,7 +857,9 @@ fn stage_models(
     };
     record_hook(TestHookEvent::StageModels);
     progress.step(Step::StagingModels);
-    let mut guard = StagedGuard { models_dir, home: ctx.home.clone(), lock, keep: false };
+    // LOCK: models that BetterRecall loaded for its own update stay when this Setup ends early.
+    let keep = br_fetch::has_staged(&models_dir);
+    let mut guard = StagedGuard { models_dir, home: ctx.home.clone(), lock, keep };
     let opts = InstallOptions::for_catalog(cat);
     let bridge = StageProgress {
         progress,

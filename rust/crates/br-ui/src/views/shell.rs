@@ -699,7 +699,10 @@ impl MainShell {
             Page::Audit => self.audit_view.update(cx, |v, cx| v.reload(cx)),
             Page::Mcp => self.mcp_view.update(cx, |v, cx| v.refresh(cx)),
             Page::Gate => self.gate_main.update(cx, |v, cx| v.reload_after_unlock(cx)),
-            Page::Settings => self.refresh_mcp_settings_if_shown(cx),
+            Page::Settings => {
+                self.refresh_mcp_settings_if_shown(cx);
+                self.settings_view.update(cx, |v, cx| v.reload_after_unlock(cx));
+            }
             _ => {}
         }
     }
@@ -945,9 +948,6 @@ impl MainShell {
             self.unlock_view.update(cx, |v, cx| v.wipe_inputs(window, cx));
             self.close_recovery(window, cx);
             self.reload_active_data_page(window, cx);
-            if self.active_page == Page::Settings {
-                self.settings_view.update(cx, |v, cx| v.reload_after_unlock(cx));
-            }
             self.run_bench_after_unlock(cx);
             self.run_intro_after_unlock(window, cx);
             self.maybe_show_deferred_donate(window, cx);
@@ -1025,7 +1025,7 @@ impl MainShell {
         self.replays_view.update(cx, |r, cx| r.on_lock(window, cx));
         self.timeline_view.update(cx, |v, cx| {
             v.close_viewer(window, cx);
-            v.on_lock(cx);
+            v.on_lock(window, cx);
         });
         self.timeline_full_window = false;
         self.chat_view.update(cx, |c, cx| c.on_lock(window, cx));

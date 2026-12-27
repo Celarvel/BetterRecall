@@ -203,11 +203,16 @@ impl ReadGate {
     }
 
     pub fn lock_by_user(&self) {
+        self.lock_numbered();
+    }
+
+    pub fn lock_numbered(&self) -> u64 {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.until = None;
         st.ui_open = false;
         st.user_locked = true;
         st.locks += 1;
+        st.locks
     }
 
     pub fn release_user_lock(&self) {

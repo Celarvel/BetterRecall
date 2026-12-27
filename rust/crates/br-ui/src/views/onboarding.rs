@@ -984,12 +984,20 @@ impl OnboardingView {
                 self.finish_busy = true;
                 cx.notify();
                 let agent = self.agent.clone();
+                let ticket = self.presence_epoch.ticket();
                 cx.spawn_in(window, async move |weak, cx| {
                     let res = cx
-                        .background_spawn(async move { agent.confirm_presence(None) })
+                        .background_spawn({
+                            let ticket = ticket.clone();
+                            async move { agent.confirm_presence_until(None, ticket.cancel_token()) }
+                        })
                         .await;
                     let _ = weak.update_in(cx, |this, window, cx| {
                         this.finish_busy = false;
+                        if !ticket.is_open() {
+                            cx.notify();
+                            return;
+                        }
                         match classify_hello_presence(res, this.agent.password_status().set) {
                             HelloPresenceOutcome::Confirmed => this.save_draft(cx),
                             HelloPresenceOutcome::FallbackToPassword => {
@@ -1050,7 +1058,10 @@ impl OnboardingView {
         let agent = self.agent.clone();
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
-                .background_spawn(async move { agent.confirm_presence(Some(&pw)) })
+                .background_spawn({
+                    let ticket = ticket.clone();
+                    async move { agent.confirm_presence_until(Some(&pw), ticket.cancel_token()) }
+                })
                 .await;
             let _ = weak.update_in(cx, |this, _window, cx| {
                 this.finish_busy = false;

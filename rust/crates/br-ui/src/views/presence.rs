@@ -6,9 +6,10 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
+use br_core::{CancelSource, CancelToken};
 use gpui::{
     AnyElement, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement,
     KeyDownEvent, ParentElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
@@ -32,28 +33,43 @@ pub const PRESENCE_CANCEL_TEXT: &str =
 pub const PRESENCE_QUESTION_TEXT: &str = "Lowering privacy protection needs your unlock password.";
 
 // PRIVACY: A closed dialog cancels its action; every call that follows a presence check tests its ticket first.
-#[derive(Debug, Clone, Default)]
-pub struct DialogEpoch(Arc<AtomicU64>);
+#[derive(Clone, Default)]
+pub struct DialogEpoch(Arc<AtomicU64>, Arc<Mutex<CancelSource>>);
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DialogTicket {
     epoch: DialogEpoch,
     at: u64,
+    cancel: CancelToken,
 }
 
 impl DialogEpoch {
     pub fn ticket(&self) -> DialogTicket {
-        DialogTicket { epoch: self.clone(), at: self.0.load(Ordering::SeqCst) }
+        let source = self.1.lock().unwrap_or_else(|e| e.into_inner());
+        DialogTicket {
+            epoch: self.clone(),
+            at: self.0.load(Ordering::SeqCst),
+            cancel: source.token(),
+        }
     }
 
     pub fn close(&self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        let ended = {
+            let mut source = self.1.lock().unwrap_or_else(|e| e.into_inner());
+            self.0.fetch_add(1, Ordering::SeqCst);
+            std::mem::take(&mut *source)
+        };
+        ended.cancel();
     }
 }
 
 impl DialogTicket {
     pub fn is_open(&self) -> bool {
         self.epoch.0.load(Ordering::SeqCst) == self.at
+    }
+
+    pub fn cancel_token(&self) -> &CancelToken {
+        &self.cancel
     }
 }
 
@@ -213,6 +229,7 @@ pub struct PresencePrompt {
     epoch: DialogEpoch,
     hello: bool,
     busy: bool,
+    asking: usize,
     pending: Vec<Pending>,
     switches: LiveSwitches,
 }
@@ -237,6 +254,7 @@ impl PresencePrompt {
             dialog: None,
             epoch: DialogEpoch::default(),
             hello: false,
+            asking: 0,
             busy: false,
             pending: Vec::new(),
             switches: LiveSwitches::default(),
@@ -260,7 +278,7 @@ impl PresencePrompt {
     }
 
     pub fn is_waiting(&self) -> bool {
-        self.hello || self.is_open()
+        self.hello || self.is_open() || self.asking > 0
     }
 
     pub fn subscribe_enter<V: 'static>(
@@ -353,6 +371,13 @@ impl PresencePrompt {
         cx: &mut Context<V>,
     ) {
         cx.spawn_in(window, async move |weak, cx| {
+            let Ok(ticket) = weak.update(cx, |this, _| {
+                let p = get(this);
+                p.asking += 1;
+                p.epoch.ticket()
+            }) else {
+                return;
+            };
             let res = cx
                 .background_spawn({
                     let agent = agent.clone();
@@ -360,18 +385,26 @@ impl PresencePrompt {
                     async move { call(agent.as_ref()) }
                 })
                 .await;
-            let _ = weak.update_in(cx, |this, window, cx| match res {
-                // PRIVACY: Hold privacy-weakening writes pending until presence is confirmed via Hello or password.
-                Err(e) if AgentErrors::is_presence_required(&e.message) => {
-                    let p = get(this);
-                    p.pending.push(pending);
-                    if !p.hello && p.dialog.is_none() {
-                        Self::confirm(get, agent, done, this, window, cx);
+            let _ = weak.update_in(cx, |this, window, cx| {
+                get(this).asking -= 1;
+                match res {
+                    // PRIVACY: the page was left or BetterRecall was locked before the agent answered, so nothing opens any more.
+                    Err(e) if AgentErrors::is_presence_required(&e.message) && !ticket.is_open() => {
+                        done(this, Err(tr(PRESENCE_CANCEL_TEXT).to_string()), window, cx);
+                        Self::switch_ended(get, agent, pending.switch, done, this, window, cx);
                     }
-                }
-                res => {
-                    done(this, res.map_err(|e| e.message), window, cx);
-                    Self::switch_ended(get, agent, pending.switch, done, this, window, cx);
+                    // PRIVACY: Hold privacy-weakening writes pending until presence is confirmed via Hello or password.
+                    Err(e) if AgentErrors::is_presence_required(&e.message) => {
+                        let p = get(this);
+                        p.pending.push(pending);
+                        if !p.hello && p.dialog.is_none() {
+                            Self::confirm(get, agent, done, this, window, cx);
+                        }
+                    }
+                    res => {
+                        done(this, res.map_err(|e| e.message), window, cx);
+                        Self::switch_ended(get, agent, pending.switch, done, this, window, cx);
+                    }
                 }
             });
         })
@@ -398,7 +431,8 @@ impl PresencePrompt {
             let res = cx
                 .background_spawn({
                     let agent = agent.clone();
-                    async move { agent.confirm_presence(None) }
+                    let ticket = ticket.clone();
+                    async move { agent.confirm_presence_until(None, ticket.cancel_token()) }
                 })
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
@@ -477,7 +511,8 @@ impl PresencePrompt {
             let res = cx
                 .background_spawn({
                     let agent = agent.clone();
-                    async move { agent.confirm_presence(Some(&pass)) }
+                    let ticket = ticket.clone();
+                    async move { agent.confirm_presence_until(Some(&pass), ticket.cancel_token()) }
                 })
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
@@ -510,6 +545,9 @@ impl PresencePrompt {
         let p = get(view);
         p.input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
         p.epoch.close();
+        if !p.hello && p.dialog.is_none() && p.pending.is_empty() && p.asking > 0 {
+            return;
+        }
         p.dialog = None;
         p.hello = false;
         p.busy = false;
@@ -576,8 +614,11 @@ mod tests {
         let epoch = DialogEpoch::default();
         let first = epoch.ticket();
         assert!(first.is_open() && first.clone().is_open());
+        assert!(!first.cancel_token().is_cancelled());
         epoch.close();
         let second = epoch.ticket();
+        assert!(first.cancel_token().is_cancelled(), "UI-5: the check of a closed dialog is stopped");
+        assert!(!second.cancel_token().is_cancelled());
         assert!(!first.is_open());
         assert!(second.is_open());
     }

@@ -441,3 +441,22 @@ User decision D-52, added after the freeze.
 - **Sweep 24 D1 (medium): Setup announced a smaller model download than it made** (1.1 GB shown, 1.62 GB loaded, seen on a real upgrade). Cause: a model with one version on disk counted as complete, although the new choice also wanted versions that had been left out. Fix: `remaining_model_bytes` counts every file with the new choice.
 - **Sweep 24 D2 (medium): Home asked for files of the image filter (46.1 MB) although the filter worked.** Cause: the comparison with fp32 noted the missing file in `models-needed.json`, and nothing took the note back. Fix: a comparison notes nothing, and the note goes once a filter has loaded on Automatic.
 - **Tests:** the runner no longer reports an error when only `br-ui` is tested (it has no documentation tests).
+
+## Sweep 24 (2026-12-27)
+
+Report: `docs\bugsweep\sweep-24.md` on `main`. The setup and image filter faults D1 and D2 are listed further up.
+
+| ID | Severity | What was wrong | Fix |
+|---|---|---|---|
+| A1 | medium (privacy) | Pressing the panic key at the moment an unlock finishes locks BetterRecall, but the pause of the panic key is lost and recording goes on. | The lock comes first, and an unlock ends only a panic from before it. |
+| A2 | low (privacy) | The delete of the panic key is not repeated after a restart when the process ends while it runs. | The delete is written down before it starts. |
+| B2 | medium (security) | A lasting approval of a signed program is not exact enough about which program it covers. | The name from the signed version data is part of the approval when it differs from the file name. |
+| D3 | low | An update that is fully loaded waits for Wi-Fi when only its models are unfinished. | Only the models wait. |
+| D4 | low | Cancelling Setup throws away models that BetterRecall had already loaded for the update. | Setup keeps the folder when it held a plan before. |
+| E1 | medium | On the Recall Gate page, an identity check that is still open after leaving the page can confirm another rule that is waiting. | A check belongs to one question and ends with it. |
+| E2 | medium (privacy) | The Developer Mode dialogs on About stay open after a lock, with the part of the password that was typed. | Lock and leaving the page close it. |
+| E3 | low | Windows Hello stays open after leaving Settings or the first-start pages. Its answer changes nothing. | The check ends with the page. |
+| E5 | low | On a slow PC, an identity check can open after its page was left or BetterRecall was locked. | An answer after leaving opens nothing. |
+| E7 | low (privacy) | The words and filters typed in Timeline stay in memory while BetterRecall is locked, and the filters are still set after the unlock. | The lock clears both boxes and the filters. |
+| F4 | low | With a passphrase, pages in Settings can go on showing an error after the history has opened. | The open page loads again. |
+| F5 | low (privacy) | Settings > Integrations goes on showing the names of saved secrets after a lock. The secrets are not shown. | Cleared on lock. |

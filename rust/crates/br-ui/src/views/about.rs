@@ -232,6 +232,7 @@ impl AboutView {
     }
 
     pub fn drop_prompts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_dev_dialog(window, cx);
         self.update_view.update(cx, |v, cx| v.drop_prompts(window, cx));
     }
 
@@ -399,8 +400,9 @@ impl AboutView {
                                 let agent = this.agent.clone();
                                 cx.spawn_in(window, async move |weak, cx| {
                                     let confirm_res = cx
-                                        .background_spawn(async move {
-                                            agent.confirm_presence(None)
+                                        .background_spawn({
+                                            let ticket = ticket.clone();
+                                            async move { agent.confirm_presence_until(None, ticket.cancel_token()) }
                                         })
                                         .await;
                                     let _ = weak.update_in(cx, |this, window, cx| {
@@ -975,7 +977,10 @@ impl Render for AboutView {
                     let agent = this.agent.clone();
                     cx.spawn_in(window, async move |weak, cx| {
                         let res = cx
-                            .background_spawn(async move { agent.confirm_presence(Some(&pass)) })
+                            .background_spawn({
+                                let ticket = ticket.clone();
+                                async move { agent.confirm_presence_until(Some(&pass), ticket.cancel_token()) }
+                            })
                             .await;
                         let _ = weak.update_in(cx, |this, window, cx| {
                             this.dev_dialog_busy = false;

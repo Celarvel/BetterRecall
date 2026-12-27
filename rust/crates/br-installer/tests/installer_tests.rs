@@ -5548,3 +5548,32 @@ fn u1_model_plan_flags_need_each_other_and_a_silent_run() {
         assert!(matches!(parse_args(&bad), Err(InstallError::Usage(_))), "{bad:?}");
     }
 }
+
+#[test]
+fn cancelling_setup_keeps_models_that_the_app_already_loaded_s24_d4() {
+    let _why = br_testwhy::why!("sweep 24 D4: Setup took over the folder with the new models that BetterRecall had loaded for its update and emptied it on Cancel, so the update came without them");
+    struct CancelAtModels(AtomicBool);
+    impl Progress for CancelAtModels {
+        fn step(&self, step: Step) {
+            if step == Step::StagingModels {
+                self.0.store(true, AtomicOrdering::SeqCst);
+            }
+        }
+        fn bytes(&self, _done: u64, _total: u64) {}
+        fn cancelled(&self) -> bool {
+            self.0.load(AtomicOrdering::SeqCst)
+        }
+    }
+    let env = TestEnv::new("s24-cancel-keeps");
+    let models = u1_old_install(&env);
+    let v2 = env.build_installer("v2", b"MZ-STUB-V2", "0.4.0", &[(InstallLayout::AGENT_EXE, b"agent-v2")]);
+    let (cat, _) = tiny_catalog_data();
+    let cat = cat.with_base_url_for_test(format!("http://127.0.0.1:{}/", closed_loopback_port()));
+    let opts = InstallOpts { model_mode: ModelMode::Minimal, catalog: Some(cat), ..Default::default() };
+    install(&env.ctx, &v2, &opts).expect("offline upgrade");
+    assert!(br_fetch::staged_plan(&models).is_some());
+    let v3 = env.build_installer("v3", b"MZ-STUB-V3", "0.5.0", &[(InstallLayout::AGENT_EXE, b"agent-v3")]);
+    let res = install_with_progress(&env.ctx, &v3, &opts, available_disk_space, &CancelAtModels(AtomicBool::new(false)));
+    assert!(matches!(res, Err(InstallError::Cancelled)), "{res:?}");
+    assert!(br_fetch::staged_plan(&models).is_some(), "the models of the app went");
+}

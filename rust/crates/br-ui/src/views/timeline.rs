@@ -733,8 +733,13 @@ impl TimelineView {
     }
 
     // PRIVACY: drop cached timeline items, detail, and thumbnails on lock so locked history cannot remain visible.
-    pub fn on_lock(&mut self, cx: &mut Context<Self>) {
+    pub fn on_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_data(cx);
+        self.filter = TimelineFilter::default();
+        self.filter_open = None;
+        if let Some(input) = &self.filter_input {
+            input.0.update(cx, |i, cx| i.set_value("", window, cx));
+        }
         self.locked = true;
     }
 

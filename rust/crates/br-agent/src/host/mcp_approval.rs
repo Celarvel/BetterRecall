@@ -311,6 +311,7 @@ fn describe(path: &Path, command_line: Option<&str>) -> McpClientInfo {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     // PRIVACY: Scope script-host approvals to one specific script and never grant persistent approval keys to relay copies.
+    let file = original_name(path).filter(|n| is_script_host(n)).unwrap_or(file);
     if is_script_host(&file) {
         let script = command_line
             .map(split_command_line)
@@ -620,6 +621,21 @@ pub(crate) fn signer_of(path: &Path) -> Option<String> {
     }
 }
 
+fn original_name(path: &Path) -> Option<String> {
+    let name = WindowsProvider.original_filename(path).ok().flatten()?.trim().to_lowercase();
+    let name = name.strip_suffix(".mui").unwrap_or(&name).replace('|', "");
+    (!name.is_empty()).then_some(name)
+}
+
+// PRIVACY: a signed program that was renamed gets a key of its own, so it does not use the approval of the program whose name it took.
+fn signed_key(signer: &str, file: &str, original: Option<&str>) -> String {
+    let file = file.to_lowercase();
+    match original.filter(|o| *o != file) {
+        Some(o) => format!("signer:{signer}|{file}|{o}"),
+        None => format!("signer:{signer}|{file}"),
+    }
+}
+
 fn describe_signed(path: &Path) -> McpClientInfo {
     let file = path
         .file_name()
@@ -632,16 +648,13 @@ fn describe_signed(path: &Path) -> McpClientInfo {
     let shown = path.display().to_string();
     match WindowsProvider.is_microsoft_signed(path) {
         Ok(SigState::MicrosoftSigned) => McpClientInfo {
-            key: Some(format!(
-                "signer:Microsoft Corporation|{}",
-                file.to_lowercase()
-            )),
+            key: Some(signed_key("Microsoft Corporation", &file, original_name(path).as_deref())),
             display: format!("{name} ({shown}, signed by Microsoft Corporation)"),
             claim: None,
             check: McpClientCheck::Signed,
         },
         Ok(SigState::OtherSigned(signer)) => McpClientInfo {
-            key: Some(format!("signer:{signer}|{}", file.to_lowercase())),
+            key: Some(signed_key(&signer, &file, original_name(path).as_deref())),
             display: format!("{name} ({shown}, signed by {signer})"),
             claim: None,
             check: McpClientCheck::Signed,
@@ -1139,5 +1152,19 @@ mod script_key_tests {
         assert!(!script_names_one_program(
             "cmd:\"c:\\users\\u\\appdata\\local\\betterrecall\\app\\bin\\betterrecall-mcp.exe\""
         ));
+    }
+}
+
+#[cfg(test)]
+mod signed_key_tests {
+    use super::signed_key;
+
+    #[test]
+    fn a_renamed_signed_program_has_a_key_of_its_own() {
+        let _why = br_testwhy::why!("sweep 24 B2: a lasting approval was bound to the signer and the file name only, so another program of that signer could use it under the same file name; the name from the signed version data counts too");
+        let plain = signed_key("X", "Code.exe", Some("code.exe"));
+        assert_eq!("signer:X|code.exe", plain, "approvals that exist stay");
+        assert_eq!(plain, signed_key("X", "code.exe", None));
+        assert_ne!(plain, signed_key("X", "code.exe", Some("other.exe")));
     }
 }
