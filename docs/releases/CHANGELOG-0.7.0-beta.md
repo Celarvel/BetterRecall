@@ -414,4 +414,4 @@ Found by a check of features that contradict each other. Older versions have all
 - Optiplex, `135bc95d`: update with 398 captures and settings kept, 30 minutes without a new banner or log error, hotkeys, tray, notification click, typing with a Korean input method in the app and in a program started by Recall Gate, private Chrome window and password boxes hidden, replay with Intel encoder and system sound, screen black after a start (13.9 s). A page opened during the first read after a start was readable for about 4 s in 2 of 3 runs, see the known issues. Not tested: Vietnamese Telex, microphone, Windows Hello.
 - Not tested by hand: the checks in `docs\v0.7.0-plan.md` section 25.
 - Setup upgrade mode, Full/Lite switch and downgrade refusal: not hand-tested yet. The new Setup pages: hand test round 2.
-- Not checked: (filled in after the hand test).
+- Not checked: see "Not checked by hand" in the release notes. The installer built on GitHub was installed fresh, upgraded from 0.6.1 and uninstalled on a second PC, without errors.
