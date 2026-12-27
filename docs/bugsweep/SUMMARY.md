@@ -2,7 +2,6 @@
 
 A bug sweep is a planned search for faults through the whole code or a part of it. Each report lists every finding with its cause, fix and commit. How a sweep is done: [bug-sweep.md](../procedures/bug-sweep.md).
 
-**Numbers.** Two sweeps have the number 19: 19a on 2026-12-19 (0.6.0) and 19b on 2026-12-21 (the changes of 0.7.0). Both are on one page. So sweep 22, which looked only at the optimizations and merged duplicates of 0.8.0, was the 23rd sweep. It keeps its number, because commits and plans use it. The next sweep is number 24, so that number and count match again; there is no page 23.
 
 | Sweep | What it was |
 |---|---|
@@ -24,7 +23,20 @@ A bug sweep is a planned search for faults through the whole code or a part of i
 | [16](sweep-16.md) | Bug sweep 16 ran on 2026-12-09 against BetterRecall 0.5.0-beta (branch `v046`, after Part A and Part B AMD Experimental landed) as a full-codebase trace by six Gemini 4 Neon Medium agents across slices A through F (agent capture/replay, agent host/models/reindex, core/chat/store, worker/contracts, U |
 | [17](sweep-17.md) | Bug sweep 17 ran on 2026-12-12 against BetterRecall 0.5.3-beta (branch `v053`, from `v052`) as a read-only code sweep in six slices (agent capture/audio, agent host/worker/scheduling, worker, core, UI, and contracts/installer/MCP/OS Integrity) that checked past fixes for regressions and searched for |
 | [18](sweep-18.md) | Bug sweep 18 ran on 2026-12-19 against BetterRecall 0.6.0-beta (branch `v060`, after Recall Gate landed) as a read-only full-codebase sweep in slices covering every crate, checking past fixes for regressions and searching for new bugs, with each finding verified against the code before fixing. |
-| [19](sweep-19.md) | Two separate sweeps carried the number 19 in project history: a UI and edge-case sweep on 2026-12-19 against BetterRecall 0.6.0-beta (branch `v060` at `ce0d0ead`, triaged by a code judge and tested in Windows Sandbox and on a slow test PC (i5-7500)), and a limited read-only code sweep on 2026-12-21  |
-| [20](sweep-20.md) | Bug sweep 20 ran on 2026-12-22 in two parts against unreleased BetterRecall 0.7.0-beta (branch `v070` at `d7fcd03b`) and the release pipeline (`ci/pipeline` at `4f7b13a7`): Part 1 was a read-only full-codebase bug sweep by eight Opus 5.6 sweepers and four verifiers; Part 2 ("20b") was a read-only pa |
-| [21](sweep-21.md) | Bug sweep 21 ran on 2026-12-23 against the whole codebase (checked across unreleased branches `v080`, `v071`, and `v070`) by nine read-only agents covering areas A through I (capture/replay/audio, agent host/updater, store/search/keys, Recall Gate, pipes/MCP/AI/CLI, worker/fetch, UI part 1, UI part  |
-| [22](sweep-22.md) | Bug sweep 22 ran on 2026-12-23 against the unreleased 0.8.0 development branch (`v080` at `54dd7ee1`, comparing `git diff v071..v080` after the 0.8.0 optimizations, deduplication merges, and the sweep 21 merges from `v071`), using six read-only agents covering Store (plus merge audit), Worker, Agent |
+| [19](sweep-19.md) | A UI and edge-case sweep on 2026-12-19 against BetterRecall 0.6.0-beta (branch `v060` at `ce0d0ead`). A code judge triaged it, and it was tested in Windows Sandbox and on a slow test PC (i5-7500). |
+| [20](sweep-20.md) | A limited read-only code sweep on 2026-12-21 against BetterRecall 0.7.0-beta before its release (branch `v070` at `7d3f616`, covering the 124 files and +26.9k lines changed since 0.6.1-beta). Four Claude sweepers read the Recall Gate runtime (`A`), core IPC/MCP (`B`), UI (`C`), and installer/notifications/capture (`D`). |
+| [21](sweep-22.md) | Bug sweep 21 ran on 2026-12-22 in two parts against unreleased BetterRecall 0.7.0-beta (branch `v070` at `d7fcd03b`) and the release pipeline (`ci/pipeline` at `4f7b13a7`): Part 1 was a read-only full-codebase bug sweep by eight Opus 5.6 sweepers and four verifiers; Part 2 ("21b") was a read-only pa |
+| [22](sweep-23.md) | Bug sweep 22 ran on 2026-12-23 against the whole codebase (checked across unreleased branches `v080`, `v071`, and `v070`) by nine read-only agents covering areas A through I (capture/replay/audio, agent host/updater, store/search/keys, Recall Gate, pipes/MCP/AI/CLI, worker/fetch, UI part 1, UI part  |
+| [23](sweep-23.md) | Bug sweep 23 ran on 2026-12-23 against the unreleased 0.8.0 development branch (`v080` at `54dd7ee1`, comparing `git diff v071..v080` after the 0.8.0 optimizations, deduplication merges, and the sweep 22 merges from `v071`), using six read-only agents covering Store (plus merge audit), Worker, Agent |
+
+## Old numbers
+
+On 2026-12-27 the sweeps after 18 were numbered again, because two sweeps had the number 19. Code, tests, commits and finding IDs such as `s20 E15` keep the old numbers.
+
+| Sweep | Date | Old number |
+|---|---|---|
+| 19 | 2026-12-19, 0.6.0-beta | 19 (IDs `S19-A` to `S19-C`, `S19-T`) |
+| 20 | 2026-12-21, 0.7.0-beta | 19 (IDs `A1` to `D5`) |
+| 21 | 2026-12-22, 0.7.0-beta | 20 |
+| 22 | 2026-12-23, all versions | 21 |
+| 23 | 2026-12-23, 0.8.0 | 22 |

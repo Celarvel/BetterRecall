@@ -4,13 +4,13 @@ A bug sweep is a planned search for faults in a part of the program or in all of
 
 ## 1. Set the scope
 
-- Choose what is swept: everything since a release (sweep 19), the whole program (sweeps 20 and 21), or only the changes of one version (sweep 22).
+- Choose what is swept: everything since a release (sweep 20), the whole program (sweeps 21 and 22), or only the changes of one version (sweep 23).
 - Work on one fixed commit and write it down. Fixes made during the sweep don't change what is read.
 - List what is already known: open items in the plans and findings of earlier sweeps. They are not reported again.
 
 ## 2. Divide the work
 
-One finder per area, each with a clear border. The areas of sweep 21:
+One finder per area, each with a clear border. The areas of sweep 22:
 
 - capture, exclusions, masks, replay
 - agent: start, lock, power, tray, updates, notifications

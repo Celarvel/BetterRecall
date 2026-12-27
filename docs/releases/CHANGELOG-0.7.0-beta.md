@@ -1,6 +1,6 @@
 # BetterRecall 0.7.0-beta: changelog (fixes and problems)
 
-Covers `v070` after 0.6.1-beta (tag `v0.6.1-beta`, `a458659`). 0.6.2 was merged into this release (plan sections 10-17). Sources: `docs\v0.7.0-plan.md`, the commit log, the Optiplex visual checks of the 0.7.0 dev build (rounds 1-3, low-end i5-7500, HD 630, LTSC) and sweep 19 (limited, 4 read-only sweepers on `7d3f616`: A gate runtime, B core IPC/MCP, C UI, D installer/notify/capture/seams; 24 findings, 1 high, 8 medium; confirmed by reading, D3 plausible; no tester run).
+Covers `v070` after 0.6.1-beta (tag `v0.6.1-beta`, `a458659`). 0.6.2 was merged into this release (plan sections 10-17). Sources: `docs\v0.7.0-plan.md`, the commit log, the Optiplex visual checks of the 0.7.0 dev build (rounds 1-3, low-end i5-7500, HD 630, LTSC) and sweep 20 (limited, 4 read-only sweepers on `7d3f616`: A gate runtime, B core IPC/MCP, C UI, D installer/notify/capture/seams; 24 findings, 1 high, 8 medium; confirmed by reading, D3 plausible; no tester run).
 
 Status is "fixed" unless an entry says otherwise. Plan section numbers are shown as s1..s23; `s20`, `s21` and `s22` inside commit subjects mean the sweep.
 
@@ -26,47 +26,47 @@ Status is "fixed" unless an entry says otherwise. Plan section numbers are shown
 
 ## Upgrade and settings guard
 
-- **Sweep 19 B1 (high): upgrade from 0.6.x turned Recall Gate and internet HTTP off at the first unlock, with a "privacy restored" notice.** Cause: the 0.7.0 migrations set `gate.enabled` / `integrations.http` on, but the 0.6.1 settings guard lacked both keys, so their baseline defaults counted as weakened and were restored. Fix: `check_and_reconcile` trusts the file value for keys absent from the guard (`restore_weakened_keys_trusting`): `gate.enabled` only if a rules file exists, `integrations.http` only if `gate.allowHosts` is non-empty. `ac4e868`
+- **Sweep 20 B1 (high): upgrade from 0.6.x turned Recall Gate and internet HTTP off at the first unlock, with a "privacy restored" notice.** Cause: the 0.7.0 migrations set `gate.enabled` / `integrations.http` on, but the 0.6.1 settings guard lacked both keys, so their baseline defaults counted as weakened and were restored. Fix: `check_and_reconcile` trusts the file value for keys absent from the guard (`restore_weakened_keys_trusting`): `gate.enabled` only if a rules file exists, `integrations.http` only if `gate.allowHosts` is non-empty. `ac4e868`
 - **UI settings save could drop pinned outside callers.** The br-ui settings shape lacked `ai.localApi`, `gate.outsideClients`, `gate.outsideBlocked`. Found before release. `2327ede`
 - Pinning an outside caller goes through the settings-guard and privacy-log path. `fc10c78`
 - `notifications.muted` is guarded for the `privacy`, `developerMode` and `recallGate` ids. `c1ed298`
 
 ## Recall Gate runtime
 
-- **Sweep 19 A1: outside data saved in `state.x` passed the path/host guard after an engine restart.** Cause: taint marks lived in RAM only. Fix: saved vars carry a `{__br_gate_vars:1, vars, tainted}` envelope (old plain maps still load); an untainted `set` clears the mark. `af943ab`
-- **Sweep 19 A2: a pipe step whose server never replied blocked an action worker forever (2 workers); a stuck screenshot was kept past lock.** Cause: blocking file write/read with no timeout. Fix: overlapped pipe I/O bounded by the step deadline; cancel, shutdown, lock and the shot epoch stop it. `af943ab`
-- **Sweep 19 A3 + A7: outside and MCP runs started disabled rules, and a held copy fired later with an old payload; saving rules dropped all queued triggers (held runs never ran, a `call` parent hung to its timeout).** Fix: non-UI runs of a disabled rule are refused (`rule disabled`) and its queue dropped; queues are kept by rule name for enabled rules (`manual:outside` dropped when `outside` is off); dropped `call` children fail the parent at once. `af943ab`
-- **Sweep 19 A4: a screenshot could reach an internet host after HTTP was turned off or the host removed during the 60 s confirm.** Cause: config snapshot taken before the confirm. Fix: `deliver_shot` re-applies the live integration switches and `gate.allowHosts` before and after the confirm; removing a host cancels in-flight remote requests. `af943ab`
-- **Sweep 19 A5 + A6 + A8: a cancelled outside run with a reply step left the caller waiting 90 s and subscribers got no end event; one reply slot leaked per outside run without a reply step; the reply's base64 copy was not zeroized.** Fix: cancel goes through `ReplyBox::cancel` and sends a finished/failed public event (`{"runId","cancelled":true}`); slot only when the rule has a reply step; reply built without a `json!` copy, base64 zeroized. `af943ab`
-- **Sweep 19 D2: webhook and Home Assistant failure banners stayed after Recall Gate stopped or the rule was deleted.** Fix: alerts cleared on gate off/stop and for integrations no longer used after load/save; the Home Assistant link alert clears when the link stops. `af943ab`
-- **Post-sweep 19: `program = cmd.exe` (or another shell) with outside data in its arguments or stdin got through when `gate.protectSystem` was off.** Fix: `is_shell_program` plus tainted args/stdin refuses the step, always. `ac862a2`
+- **Sweep 20 A1: outside data saved in `state.x` passed the path/host guard after an engine restart.** Cause: taint marks lived in RAM only. Fix: saved vars carry a `{__br_gate_vars:1, vars, tainted}` envelope (old plain maps still load); an untainted `set` clears the mark. `af943ab`
+- **Sweep 20 A2: a pipe step whose server never replied blocked an action worker forever (2 workers); a stuck screenshot was kept past lock.** Cause: blocking file write/read with no timeout. Fix: overlapped pipe I/O bounded by the step deadline; cancel, shutdown, lock and the shot epoch stop it. `af943ab`
+- **Sweep 20 A3 + A7: outside and MCP runs started disabled rules, and a held copy fired later with an old payload; saving rules dropped all queued triggers (held runs never ran, a `call` parent hung to its timeout).** Fix: non-UI runs of a disabled rule are refused (`rule disabled`) and its queue dropped; queues are kept by rule name for enabled rules (`manual:outside` dropped when `outside` is off); dropped `call` children fail the parent at once. `af943ab`
+- **Sweep 20 A4: a screenshot could reach an internet host after HTTP was turned off or the host removed during the 60 s confirm.** Cause: config snapshot taken before the confirm. Fix: `deliver_shot` re-applies the live integration switches and `gate.allowHosts` before and after the confirm; removing a host cancels in-flight remote requests. `af943ab`
+- **Sweep 20 A5 + A6 + A8: a cancelled outside run with a reply step left the caller waiting 90 s and subscribers got no end event; one reply slot leaked per outside run without a reply step; the reply's base64 copy was not zeroized.** Fix: cancel goes through `ReplyBox::cancel` and sends a finished/failed public event (`{"runId","cancelled":true}`); slot only when the rule has a reply step; reply built without a `json!` copy, base64 zeroized. `af943ab`
+- **Sweep 20 D2: webhook and Home Assistant failure banners stayed after Recall Gate stopped or the rule was deleted.** Fix: alerts cleared on gate off/stop and for integrations no longer used after load/save; the Home Assistant link alert clears when the link stops. `af943ab`
+- **Post-sweep 20: `program = cmd.exe` (or another shell) with outside data in its arguments or stdin got through when `gate.protectSystem` was off.** Fix: `is_shell_program` plus tainted args/stdin refuses the step, always. `ac862a2`
 - s19 review: gate signal mask and queue cleared when Recall Gate stops or turns off, the store closes, on panic or purge; behind-queue drops no longer also send `duplicate`; reasons `secret` and `static` removed (no producer); `capture.entity` maps NER labels like entity events; NSFW flagged/blocked only for fresh frames, from the agent scheduler with 5 s quieting. `223c912`
 - s20 review: turning webhooks or Home Assistant off fails waiting steps and drops queued results at once; webhook secret required; each call logged (kind, host, status class); `integrations.homeAssistantUrl` validated in core. `b1d8df7`
 - s17 review: caller identity bound to connect-time PID creation time and image; Python and Node script parsing follows real argv order; public results are classes only; pinned callers get status/list/history while locked; caller prompts capped and throttled. `fc10c78`
 
 ## Core IPC, MCP and localhost API
 
-- **Sweep 19 B2 + B4: localhost `GET /gate/subscribe` always returned 501 (audited as ok); an open subscribe kept running after its caller was blocked or unpinned.** Fix: HTTP gets an SSE stream (ack first, disconnect watch, ends on gate/outside off, block/unpin, API off, new token); pipe and HTTP subscribe check `gate.outsideBlocked` and the pin. `ac4e868`
-- **Sweep 19 B5 + B3: any web page could lock the localhost API for every caller; `/status` and refusals were not audited.** Cause: lockout checked before the token, Origin/Host refusals counted. Fix: lockout counts bad tokens only, after the token check; Origin/Host refusals not counted and audited with throttling; `/status` and search/gate refusals audited; the API stays its own switch (not `ipc.enabled`), lock rules match the public pipe. `ac4e868`
-- **Sweep 19 B6: MCP `gate_set` with a 60 KB comment-only rule allocated about 3.6 GB in `gate_diff` before the approval prompt.** Cause: full (n+1)x(m+1) LCS table. Fix: common prefix/suffix trimmed, flat table, caps `GATE_DIFF_MAX_LINES` 4000 per side and `GATE_DIFF_MAX_CELLS` 1M. `ac4e868`
-- **Post-sweep 19: a diff over the cap showed only "Too many changes to show." and the user approved blind.** Fix: `gate_diff` returns None over the cap; MCP `gate_set` / `gate_delete` refuse with `ERR_GATE_DIFF`, AI Rule Assist review refuses too. `ac862a2`
-- **Sweep 19 B7: panic kept outside-caller Allow-once grants and pending prompts.** Fix: `GateCallers::clear` on the `panic` verb, the agent panic hook and pipe lock. `ac4e868`
-- **Sweep 19 B8: inline-code callers (`python -c`, `powershell -Command`, cmd) could never be pinned and no reason was shown.** Stays Allow once only (no script file to hash, fails safe); the toast and the UI banner now say the caller runs code typed on its command line. `ac4e868`
+- **Sweep 20 B2 + B4: localhost `GET /gate/subscribe` always returned 501 (audited as ok); an open subscribe kept running after its caller was blocked or unpinned.** Fix: HTTP gets an SSE stream (ack first, disconnect watch, ends on gate/outside off, block/unpin, API off, new token); pipe and HTTP subscribe check `gate.outsideBlocked` and the pin. `ac4e868`
+- **Sweep 20 B5 + B3: any web page could lock the localhost API for every caller; `/status` and refusals were not audited.** Cause: lockout checked before the token, Origin/Host refusals counted. Fix: lockout counts bad tokens only, after the token check; Origin/Host refusals not counted and audited with throttling; `/status` and search/gate refusals audited; the API stays its own switch (not `ipc.enabled`), lock rules match the public pipe. `ac4e868`
+- **Sweep 20 B6: MCP `gate_set` with a 60 KB comment-only rule allocated about 3.6 GB in `gate_diff` before the approval prompt.** Cause: full (n+1)x(m+1) LCS table. Fix: common prefix/suffix trimmed, flat table, caps `GATE_DIFF_MAX_LINES` 4000 per side and `GATE_DIFF_MAX_CELLS` 1M. `ac4e868`
+- **Post-sweep 20: a diff over the cap showed only "Too many changes to show." and the user approved blind.** Fix: `gate_diff` returns None over the cap; MCP `gate_set` / `gate_delete` refuse with `ERR_GATE_DIFF`, AI Rule Assist review refuses too. `ac862a2`
+- **Sweep 20 B7: panic kept outside-caller Allow-once grants and pending prompts.** Fix: `GateCallers::clear` on the `panic` verb, the agent panic hook and pipe lock. `ac4e868`
+- **Sweep 20 B8: inline-code callers (`python -c`, `powershell -Command`, cmd) could never be pinned and no reason was shown.** Stays Allow once only (no script file to hash, fails safe); the toast and the UI banner now say the caller runs code typed on its command line. `ac4e868`
 - MCP `gate_run` / `gate_emit` payload schema had no `type`. `7d3f616`
 
 ## Capture and notifications
 
-- **Sweep 19 D1: rule monitor screenshots skipped the exclude check for untitled windows (excluded overlay pixels left in); any visible BetterRecall window failed the shot.** Fix: all visible windows checked; own, deny-listed and private-browser windows blacked out; display affinity still refuses. `71bd264`
-- **Sweep 19 D3 (plausible race): the worker fallback list could be overwritten by an older reply, and an update was lost when a reply was oversized.** Fix: worker attaches fallbacks in `send_reply` under the write lock and marks them sent only after a successful, not oversized write; agent applies only newer generations per connection. `71bd264`
-- **Sweep 19 D4: the capture fallback balloon came back after every pause of 30 min or more.** Cause: `check_fallbacks` cleared `capture-wgc` while paused. Fix: left as is while paused (cleared when capture is off); the 30 min re-notify counts from the clear. `71bd264`
-- **Sweep 19 D5: Quiet during full screen also held notifications during Do not disturb / Focus, and the summary said "full screen".** Fix: only busy, full-screen D3D and presentation states hold; summary says "full screen or presentation mode". `71bd264`
+- **Sweep 20 D1: rule monitor screenshots skipped the exclude check for untitled windows (excluded overlay pixels left in); any visible BetterRecall window failed the shot.** Fix: all visible windows checked; own, deny-listed and private-browser windows blacked out; display affinity still refuses. `71bd264`
+- **Sweep 20 D3 (plausible race): the worker fallback list could be overwritten by an older reply, and an update was lost when a reply was oversized.** Fix: worker attaches fallbacks in `send_reply` under the write lock and marks them sent only after a successful, not oversized write; agent applies only newer generations per connection. `71bd264`
+- **Sweep 20 D4: the capture fallback balloon came back after every pause of 30 min or more.** Cause: `check_fallbacks` cleared `capture-wgc` while paused. Fix: left as is while paused (cleared when capture is off); the 30 min re-notify counts from the clear. `71bd264`
+- **Sweep 20 D5: Quiet during full screen also held notifications during Do not disturb / Focus, and the summary said "full screen".** Fix: only busy, full-screen D3D and presentation states hold; summary says "full screen or presentation mode". `71bd264`
 - s23 review: panic shortcut feedback never held during full screen; `show_balloon` returns false when the tray can't show it and the held summary keeps its count; `fullscreen_now` probes the foreground window once. `c1ed298`
 
 ## UI
 
-- **Sweep 19 C1: the rule save Review showed screenshot, reply, outside and MCP lines without saying what they do (untranslated).** Fix: translated texts for each 0.7.0 kind. `ad79b66`
-- **Sweep 19 C2: new screenshot/pipe/write steps had empty placeholders that blocked the mode switch; a new webhook step lacked its required secret; a cleared box kept an empty key.** Fix: valid defaults (`monitor = 1`, `{{ payload }}`, `secret = "webhook-secret"` + "Required." hint); clearing removes the key. `ad79b66`
-- **Sweep 19 C3: Enter (including held auto-repeat) could confirm destructive dialogs.** Fix: in danger dialogs Enter = Close, never primary; key repeats ignored in dialogs, buttons, hyperlink buttons and settings cards. `ad79b66`
+- **Sweep 20 C1: the rule save Review showed screenshot, reply, outside and MCP lines without saying what they do (untranslated).** Fix: translated texts for each 0.7.0 kind. `ad79b66`
+- **Sweep 20 C2: new screenshot/pipe/write steps had empty placeholders that blocked the mode switch; a new webhook step lacked its required secret; a cleared box kept an empty key.** Fix: valid defaults (`monitor = 1`, `{{ payload }}`, `secret = "webhook-secret"` + "Required." hint); clearing removes the key. `ad79b66`
+- **Sweep 20 C3: Enter (including held auto-repeat) could confirm destructive dialogs.** Fix: in danger dialogs Enter = Close, never primary; key repeats ignored in dialogs, buttons, hyperlink buttons and settings cards. `ad79b66`
 - s3 review: Settings MCP tools panel refreshes on every arrival, after unlock and on settings reload; search hits for related-only pages use the parent's label and category. `8ad39ba`
 - Home: features list gained AI Ask, AI Rule Assist and "Let other programs run rules"; Home switches follow Settings `enabled_when`. `9001d69`
 - Home MCP chevron opens the MCP page. `ce4e013`
@@ -85,7 +85,7 @@ Status is "fixed" unless an entry says otherwise. Plan section numbers are shown
 - **Round 3:** the rule editor opened at 1280x820 unclamped; now clamped to the cursor monitor's work area. `bc1027f`
 - **Round 3 (minor):** AI settings no-network banner follows the chosen provider (hidden for Local); focus ring on the default button at open; plural rule count ("1 rule"); Recall Gate page reloads 1.5 s after a change and on window activation, so the list no longer stays stale after Accept or an editor save. `c464606`
 
-## Sweep 20 (full code base, `d7fcd03`)
+## Sweep 21 (full code base, `d7fcd03`)
 
 171 findings, 2nd check by other agents. Data loss, privacy, security, crash and new Gate bugs fixed here; small, rare or old ones in `docs\v0.7.1-plan.md`; optimizations and duplicates in `docs\v0.8.0-plan.md`. Release pipeline fixes (C1-C7 C18 D39) are on `ci/pipeline`. Each group had an independent review with repairs. No live check yet unless the hand-test list says so.
 
@@ -183,7 +183,7 @@ Status is "fixed" unless an entry says otherwise. Plan section numbers are shown
 - **G6 review** `9fb378fb`: a pause stays saved after Delete everything.
 - **H7** Gate page: a late password answer after Cancel no longer opens the dialog again. A new API token is not shown after a lock.
 
-### Found by the sandbox check of the sweep 20 build
+### Found by the sandbox check of the sweep 21 build
 
 - **H7** `318cb9d8`: Escape did nothing in the password dialogs of setup consent, MCP, Home and the Gate caller prompt. The shared dialog (`presence.rs::escape_cancels`) now runs the same cancel as the button; on the consent page Escape during the check stops the setup.
 - `318cb9d8`: The AI Ask info bars use their measured width, so the text about the local AI server wraps instead of being cut.
@@ -209,9 +209,9 @@ Status is "fixed" unless an entry says otherwise. Plan section numbers are shown
 - **Setup: install in another folder.** Setup looked only in the default folder, so an install elsewhere got a second copy. The registered folder is used when it holds BetterRecall and nothing else (`ctx.rs::use_registered_dir`).
 - Setup's last page drew its tick dark on the blue circle; it is white now.
 
-## Sweep 21 (full code base, 2026-12-23)
+## Sweep 22 (full code base, 2026-12-23)
 
-Read-only pass over the whole app in 9 areas (A to I); every finding checked by a second agent, every fix reviewed by a third. High and medium findings are fixed here, low ones in 0.7.1 (`docs\v0.7.1-plan.md` section 3). Table by severity: `docs\v0.7.0-plan.md` section 24. `R1 (sweep 22)` comes from the pass after it.
+Read-only pass over the whole app in 9 areas (A to I); every finding checked by a second agent, every fix reviewed by a third. High and medium findings are fixed here, low ones in 0.7.1 (`docs\v0.7.1-plan.md` section 3). Table by severity: `docs\v0.7.0-plan.md` section 24. `R1 (sweep 23)` comes from the pass after it.
 
 ### Capture, replay and sound
 
@@ -236,7 +236,7 @@ Read-only pass over the whole app in 9 areas (A to I); every finding checked by 
 - **C2** (medium) `9da60a5b`: Filtered searches missed words that appear in more than 4,000 captures. Fix: filters are part of the text query and equal ranks are newest first.
 - **C3** (medium, privacy) `4a0e91f5`: Sound that runs into the deleted time stayed. Fix: deleting a time window takes sound that runs into it.
 - **C4** (medium) `bbfe9dfd` `6dce8700` `8736a055`: A damaged month file stopped capture. Fix: a damaged month file no longer stops capture; a damaged file set aside goes with the last capture of its month; a purge is not reported as done while a damaged file it covers is still there.
-- **R1 (sweep 22)** (medium, privacy) `87e4871f`: Deleting captures of a damaged month left their images on disk. Fix: a purge on a damaged image file takes the file with it.
+- **R1 (sweep 23)** (medium, privacy) `87e4871f`: Deleting captures of a damaged month left their images on disk. Fix: a purge on a damaged image file takes the file with it.
 - **C-R1** (high, data loss) `42be33c4` `4ba42305`: Making room deleted captures without freeing space. Fix: one storage check no longer deletes a month whose images cannot be deleted; making room never deletes captures whose images cannot be deleted.
 
 ### Recall Gate
@@ -289,9 +289,9 @@ Read-only pass over the whole app in 9 areas (A to I); every finding checked by 
 - `a2a03d6e`: A stray wake-up no longer ends a scheduler wait.
 - `ec8e333a`: A stray wake-up no longer ends the worker start wait.
 
-## After sweep 21 (`bda8cd46`..`a528c62d`)
+## After sweep 22 (`bda8cd46`..`a528c62d`)
 
-Sources: sweep 22, sandbox test of Lite (F1 to F18), first pass on the Optiplex (B1 to B18, i5-7500, HD 630, Windows LTSC without video decoders), decisions of the user (D-4).
+Sources: sweep 23, sandbox test of Lite (F1 to F18), first pass on the Optiplex (B1 to B18, i5-7500, HD 630, Windows LTSC without video decoders), decisions of the user (D-4).
 
 ### Privacy and Recall Gate
 
@@ -392,7 +392,7 @@ Found by a check of features that contradict each other. Older versions have all
 - s17: interpreter prompt wording and per-script pinning exist; the separate notification switch for caller prompts is not in the notifications catalog (caller notices go under Recall Gate).
 - s20: showing BetterRecall state to Home Assistant as entities (optional in the plan) is not built.
 - s23: the catalog has no separate switches for MCP approvals or update available.
-- Low findings of sweep 21, the rule text in a temp file after a crash and a rule save during Delete everything: fixed in 0.7.1 (`docs\v0.7.1-plan.md` section 3).
+- Low findings of sweep 22, the rule text in a temp file after a crash and a rule save during Delete everything: fixed in 0.7.1 (`docs\v0.7.1-plan.md` section 3).
 - Left for 0.7.1: B2, B7 to B10, B13, B15, F1, F9 to F18.
 - B16 (the worker in Lite uses more than its own limit of 1 GB): open.
 - **B19** (low to medium): with a backlog on a slow PC, the query of a search by meaning times out behind other work. The search window says "try again in a few seconds" but does not repeat the search. Fix planned for 0.7.1.
@@ -401,7 +401,7 @@ Found by a check of features that contradict each other. Older versions have all
 
 ## Checked
 
-- Sweep 19 findings confirmed by reading the code; no tester run.
+- Sweep 20 findings confirmed by reading the code; no tester run.
 - Final code commit: `873e1430`. It adds the two filter changes above to `b340d745`, which added the promise texts, the no-network guarantee (H1, H3, M7, H4) and hand-check builds to `135bc95d`, which added the memory protection alerts and the block of foreign extensions (F1, F2) to `bf665617`, which added card numbers that lost a digit and the cover of unread screens (O-LOST, O-COVER, O-LATE, also after a start) to `8a275fa1`, which added long lines, the black bar and long dashes (O-WIDE, O-BAR, O-DASH) to `f5307419`, which added the new passphrase that is asked twice and the pages that load after a passphrase unlock to `f52ac161`, which added the recovery code on the locked screen and the refused code of an earlier key to `8e9ea5cc`, which added the key passphrase without Windows Hello to `a528c62d`, which added B21 and B22 to `4ff3baf4`. After it only docs changed.
 - Full run at `873e1430`: 2760 passed, 0 failed, 23 ignored; clippy clean; conformance 44 passed, 0 failed.
 - Before, at `b340d745`: 2758 passed, 0 failed, 23 ignored; clippy clean; conformance 44 passed, 0 failed.

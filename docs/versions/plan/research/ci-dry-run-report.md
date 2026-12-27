@@ -40,7 +40,7 @@ Measured from run 50829892238's log: the release build's critical path is br-ui 
 
 Caching in place:
 - `checks`: Swatinem/rust-cache (dependencies) + sccache (content-hashed, also the workspace and vendored gpui-ce crates).
-- `build`: sccache only, and since the sweep 20 fixes only for test builds (section 5). It hashes every compiler input (sources, flags, env the build scripts read), so a changed file can never reuse a stale object; a whole-target-dir cache was rejected because cargo decides freshness by file times, which a fresh checkout resets, and a wrong guess would ship stale code in a signed build. Binary crates (br-ui, br-agent, ...) and linking are never cached by sccache, so a run that changes br-ui still pays its ~6.5 min.
+- `build`: sccache only, and since the sweep 21 fixes only for test builds (section 5). It hashes every compiler input (sources, flags, env the build scripts read), so a changed file can never reuse a stale object; a whole-target-dir cache was rejected because cargo decides freshness by file times, which a fresh checkout resets, and a wrong guess would ship stale code in a signed build. Binary crates (br-ui, br-agent, ...) and linking are never cached by sccache, so a run that changes br-ui still pays its ~6.5 min.
 - Downloads (GenAI zip, NuGet packages; both SHA-checked) cached.
 
 Result, per job:

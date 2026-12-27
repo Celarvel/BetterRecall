@@ -31,7 +31,7 @@ Only the maintainer pushes to these branches, tags, and publishes.
 
 ## Which version gets a change
 
-This rule was made for the findings of bug sweep 20 and has been used since:
+This rule was made for the findings of bug sweep 21 and has been used since:
 
 | Change | Goes into |
 |---|---|
