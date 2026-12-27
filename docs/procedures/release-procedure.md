@@ -115,7 +115,7 @@ Unsigned builds are flagged more often by heuristic engines; that is one reason 
 - Triage new GitHub issues daily for the first week (labels: `bug`, `enhancement`, `question`, `needs-info`, `needs-triage`, `release-blocker`; the issue forms apply `needs-triage`, so the label must exist in the repository; security reports go through private advisories, see `SECURITY.md`).
 - If a release is broken, publish a fixed version rather than deleting the release: installed copies only ever move forward.
 
-## 7. Emergency release (from 0.8.0)
+## 7. Emergency release (from 0.7.1)
 
 An emergency release makes installed copies update at once instead of waiting until the PC is idle. Use it only for a critical fault: a privacy leak, lost data, a security hole, or something as bad. It is a patch that holds critical fixes and nothing else. No feature goes in, and no fix for anything else.
 
@@ -151,7 +151,12 @@ Before a mark is carried on, the scripts download it with its `update.json` and 
 A public fix shows attackers the hole before users have the update. So the code stays on the maintainer's PC until most copies have updated.
 
 1. **Keep it local.** Fix it on a local branch that is never pushed. No push to GitHub at all: no branch, no tag, no pull request, no draft, no fork, and no CI run, because CI builds only what is on GitHub. No issue, no commit text and no message on the website about it. AI agents get this rule in their task, and don't push anything from that worktree.
-2. **Build and sign on the PC.** Run the steps of the CI pipeline locally (simulated CI): the same scripts, checks and tests in the same order, from a clean checkout of the local branch. The release key signs as usual. The installer still needs its SignPath signature once SignPath is in use.
+2. **Build and sign on the PC** with `Scripts/ci_local.py` (simulated CI), after the fix is committed on the local branch:
+
+   - `python Scripts/ci_local.py build` copies the commit into a folder without any link to GitHub and runs the steps of `release-build.yml` there: texts, user guide, clippy, all tests, release layout and conformance tests. It refuses a commit that is already on GitHub, and a changelog with more than critical fixes. If a step fails for a reason outside the code, `build --run <folder>` goes on from that step. A new run needs about 25 GB; choose the drive with `--work`.
+   - Send `signpath\layout.zip` from the run folder to SignPath. Then run `python Scripts/ci_local.py sign --run <folder> --signed-layout <zip>`. The script shows the texts that will be public, asks for a yes and for the passphrase, signs and packs. It stops with the installer, which goes to SignPath too, and goes on when the same command gets `--signed-installer <file>`. A file from SignPath that differs in more than its signature is refused.
+   - Without SignPath use `sign --run <folder> --no-authenticode`, and say so in the release text.
+   - The files to publish are in the `release` folder of the run. The mark `emergency.json` is always part of them, with the class `security`.
 3. **Say nothing in the public texts.** The class is `security`. The reason, the changelog and the release text say only that a critical security problem is fixed, for example "Fixes a critical security problem". No part of the program, no way in, no name of a file or function. Users see the reason in the notification, and `emergency.json` is public.
 4. **Test it as in section 3,** with the hole itself tried before and after the fix. Upload to VirusTotal only when the release is published: files sent there can be read by others.
 5. **Publish** the installer and the signed files, without debug files. The tag points to the last public commit, and the release text says that the source code follows.
@@ -162,7 +167,6 @@ The wait gives users time to update. It does not hide the hole: somebody can com
 
 **Still open, before the first quiet release:**
 
-- There is no single script yet that runs the CI steps on the PC. `ci_sign.py release` starts a build on GitHub, so it can't be used for this route.
 - SignPath's program for open source checks that a build comes from the public repository. Ask SignPath how a security fix can be signed before its code is public. Without an answer, this route has no Authenticode signature.
 
 ### What an installed copy does with the mark

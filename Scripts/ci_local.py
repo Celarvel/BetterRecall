@@ -29,6 +29,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -417,6 +418,13 @@ def _self_test() -> None:
             line = next((x for x in workflow.splitlines() if all(w in x for w in words if w != "--")), None)
             assert line, f"release-build.yml has no step like {name}: {words}"
         assert {"clippy", "tests", "conformance"} <= set(names)
+        jobs = workflow[workflow.index("\n  checks:"):workflow.index("\n  seal:")]
+        ours = [" ".join(s[1]) for s in steps(r)]
+        for line in jobs.splitlines():
+            line = line.split("run:")[-1].strip()
+            if line.startswith(("python ", "cargo ")):
+                words = [w for w in re.sub(r'"[^"]*\$[^"]*"', "", line.replace("python -X utf8", "python")).split() if w not in ("python", "|")]
+                assert any(all(w in o.split() for w in words) for o in ours), f"ci_local has no step for: {line}"
         assert "not complete" in refused(cmd_sign, argparse.Namespace(run=td)), "a release with an open step is never signed"
         assert "in a terminal" in _without_tty(lambda: refused(confirm_public_texts, r, {"reason": "x"}))
         assert "not confirmed" in refused(confirm_public_texts, r, {"reason": "x"}, lambda _: "yes")
