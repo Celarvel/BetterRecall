@@ -139,6 +139,7 @@ AI agents and contributors do none of these.
 
 ## 9. Open questions
 
+- A security fix has to be signed before its code is public (quiet route in [release-procedure.md](release-procedure.md), section 7). Ask SignPath how that works with their check of the build's origin. A script that runs the CI steps on the PC is also missing.
 - SignPath origin verification of run B: its input is run A's artifact plus a signature commit. Ask SignPath to confirm this counts as one verified build, or whether they want the installer signed in the same run as the build (then the release key signature would have to arrive while run A waits, which GitHub cannot do without polling).
 - Runner disk: a clean release build plus a debug test build may not fit on one runner; the jobs are split for that reason. Measurements are in the dry-run report.
 - The installed `BetterRecall-Setup.exe` stays unsigned ([release-signing.md](release-signing.md), 1.0 follow-up), also with SignPath.
