@@ -497,6 +497,7 @@ Decisions of the user D-51 to D-79. Each part had a review, and the faults it fo
 
 ## Donation note (2026-12-27)
 
+- Emoji, such as the smiley and the heart in the donation note, are shown in colour everywhere in the app. They were drawn in the text colour.
 - (Optiplex round 3b) After an update the donation note sometimes appeared while BetterRecall was still locked, because the settings arrived before the lock state. It waits for the lock state now.
 
 ## Recall Gate (2026-12-27)

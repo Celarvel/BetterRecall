@@ -176,7 +176,7 @@ pub fn font_fallbacks() -> FontFallbacks {
         "zh-CN" => &["Microsoft YaHei UI", "Yu Gothic UI", "Malgun Gothic"],
         _ => &["Segoe UI", "Yu Gothic UI", "Microsoft YaHei UI", "Malgun Gothic"],
     };
-    let rest = ["Nirmala UI", "Leelawadee UI", "Segoe UI Historic", "Segoe UI Symbol", "Segoe UI Emoji"];
+    let rest = ["Nirmala UI", "Leelawadee UI", "Segoe UI Historic", "Segoe UI Emoji", "Segoe UI Symbol"];
     FontFallbacks::from_fonts(cjk.iter().chain(rest.iter()).map(|s| s.to_string()).collect())
 }
 
@@ -514,6 +514,14 @@ mod tests {
         assert_eq!(supported_code("nl-NL"), "en");
         assert_eq!(supported_code(""), "en");
         assert_eq!(resolve("vi"), "vi");
+    }
+
+    #[test]
+    fn emoji_font_comes_before_the_one_colour_symbol_font() {
+        let _why = br_testwhy::why!("0.8.0 donation note: emoji were drawn in the text colour because Segoe UI Symbol came before Segoe UI Emoji; the emoji font comes first now");
+        let fonts = font_fallbacks();
+        let at = |name: &str| fonts.fallback_list().iter().position(|f| f == name).unwrap();
+        assert!(at("Segoe UI Emoji") < at("Segoe UI Symbol"));
     }
 
     #[test]
