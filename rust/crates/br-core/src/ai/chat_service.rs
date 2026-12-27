@@ -1074,7 +1074,9 @@ impl ChatService {
                 return;
             }
 
-            let ai = self.settings().ai;
+            // PRIVACY: everything below reads the level that may really be sent, so a local model without images gets text only.
+            let mut ai = self.settings().ai;
+            ai.share = AiDefaults::share_sent(&ai).to_string();
             let usage = AiBudget::usage(&store, &ai, self.now());
             if let Some(stop) = AiBudget::check(&usage) {
                 fail_turn(&mut turn, emit, &stop);
