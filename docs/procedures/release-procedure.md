@@ -119,6 +119,15 @@ Unsigned builds are flagged more often by heuristic engines; that is one reason 
 
 An emergency release makes installed copies update at once instead of waiting until the PC is idle. Use it only for a critical fault: a privacy leak, lost data, a security hole, or something as bad. It is a patch that holds critical fixes and nothing else. No feature goes in, and no fix for anything else.
 
+**First choose the route:**
+
+| The fault | Route |
+|---|---|
+| Critical, but no security hole: a privacy leak inside the program, lost data, or something as bad | **Open.** Push the fix, build on CI and describe it as for any release. Steps 1 to 4 below. |
+| A security hole: malware or another person can get in, even while BetterRecall is locked | **Quiet.** Nothing about it goes to GitHub before the update is out, and for at least 2 days after. See "Security holes: the quiet route" below. |
+
+If you are not sure, take the quiet route. A push can't be taken back.
+
 1. Take the last published version, add only the critical fixes, and raise only the last number (0.7.1 to 0.7.2, or 0.8.0 to 0.8.1). A mark counts only for PCs with the same major and minor number, so 0.7.x and 0.8.x each need their own release.
 2. Write `docs/releases/CHANGELOG-<version>.md`. It holds only this: one title (`# ...`), one paragraph of intro, the heading `## Critical fixes` with one bullet for each fix (`- **privacy** ...`, `- **data-loss** ...`, `- **security** ...` or `- **other-critical** ...`), and, if you want, the heading `## Checked` with one paragraph. Indent a second line of a bullet by two spaces. Other headings, lists, tables and paragraphs are refused.
 3. Start the release with the class and a reason in one plain English sentence of at most 120 characters. An emoji counts as two or more. Web addresses and invisible characters are refused. Users see the reason in the notification.
@@ -137,7 +146,30 @@ Later releases with the same major and minor number carry the mark on by themsel
 
 Before a mark is carried on, the scripts download it with its `update.json` and check both signatures against the pinned trust files (`ci/trust-pins.json`). A published mark that is not signed with the release key, or belongs to another `update.json`, stops the release: somebody changed that GitHub release, so look at it first. `ci_sign.py` also shows the class and the reason and asks you to type the version since which the mark counts. Without a terminal it stops. The scripts read the list of releases from GitHub; set `GH_TOKEN` if GitHub says that the limit for requests is used up.
 
-What an installed copy does with it:
+### Security holes: the quiet route
+
+A public fix shows attackers the hole before users have the update. So the code stays on the maintainer's PC until most copies have updated.
+
+1. **Keep it local.** Fix it on a local branch that is never pushed. No push to GitHub at all: no branch, no tag, no pull request, no draft, no fork, and no CI run, because CI builds only what is on GitHub. No issue, no commit text and no message on the website about it. AI agents get this rule in their task, and don't push anything from that worktree.
+2. **Build and sign on the PC** with `Scripts/ci_local.py` (simulated CI), after the fix is committed on the local branch:
+
+   - `python Scripts/ci_local.py build` copies the commit into a folder without any link to GitHub and runs the steps of `release-build.yml` there: texts, clippy, all tests, release layout and conformance tests. It refuses a commit that is already on GitHub, and a changelog with more than critical fixes. If a step fails for a reason outside the code, `build --run <folder>` goes on from that step. A new run needs about 25 GB; choose the drive with `--work`.
+   - Send `signpath\layout.zip` from the run folder to SignPath. Then run `python Scripts/ci_local.py sign --run <folder> --signed-layout <zip>`. The script shows the texts that will be public, asks for a yes and for the passphrase, signs and packs. It stops with the installer, which goes to SignPath too, and goes on when the same command gets `--signed-installer <file>`. A file from SignPath that differs in more than its signature is refused.
+   - Without SignPath use `sign --run <folder> --no-authenticode`, and say so in the release text.
+   - The files to publish are in the `release` folder of the run. The mark `emergency.json` is always part of them, with the class `security`.
+3. **Say nothing in the public texts.** The class is `security`. The reason, the changelog and the release text say only that a critical security problem is fixed, for example "Fixes a critical security problem". No part of the program, no way in, no name of a file or function. Users see the reason in the notification, and `emergency.json` is public.
+4. **Test it as in section 3,** with the hole itself tried before and after the fix. Upload to VirusTotal only when the release is published: files sent there can be read by others.
+5. **Publish** the installer and the signed files, without debug files. The tag points to the last public commit, and the release text says that the source code follows.
+6. **Wait at least 2 days** after publishing. Wait longer if many copies have not updated yet.
+7. **Then publish everything together:** push the code and the tag of the real commit, the full changelog, and a security advisory with what went wrong, which versions have it, what an attacker could do, and who reported it.
+
+The wait gives users time to update. It does not hide the hole: somebody can compare the old and the new installer.
+
+**Still open, before the first quiet release:**
+
+- SignPath's program for open source checks that a build comes from the public repository. Ask SignPath how a security fix can be signed before its code is public. Without an answer, this route has no Authenticode signature.
+
+### What an installed copy does with the mark
 
 - It checks GitHub every 4 hours, so a PC that is on and online sees the mark 4 hours and 15 minutes after publishing at the latest, or 10 minutes after BetterRecall starts if the last check is older than 4 hours.
 - It installs at once, also on a metered connection and with notifications muted. It waits only while a save, export, backup, restore, delete or model download runs.
