@@ -386,7 +386,7 @@ impl ChatService {
             approved_locked(&st, id, rank, &ep)
         };
         let shared = kept_transcript(&rec, &s.ai)
-            .and_then(|t| ChatShareGate::shared_level(&t))
+            .and_then(|t| ChatShareGate::shared_level(&ChatShareGate::sent_transcript(&t, AiDefaults::sends_images(&s.ai))))
             .map(str::to_string);
         Some(ChatDetail {
             chat: summary_of(&rec),
@@ -615,7 +615,8 @@ impl ChatService {
         emit(ChatEvent {
             event_type: "start".to_string(),
             chat_id: Some(id.clone()),
-            share: ChatShareGate::shared_level(&transcript).map(str::to_string),
+            share: ChatShareGate::shared_level(&ChatShareGate::sent_transcript(&transcript, AiDefaults::sends_images(&ai)))
+                .map(str::to_string),
             ..empty_event()
         });
         if fresh {
@@ -1025,7 +1026,7 @@ impl ChatService {
                 model: turn.model.clone(),
                 api_key: key.clone(),
                 system,
-                transcript: turn.transcript.clone(),
+                transcript: ChatShareGate::sent_transcript(&turn.transcript, AiDefaults::sends_images(&ai)),
                 tool: Self::tool_spec(),
                 extra_tools: self.extra_tool_specs(&ai),
                 max_tokens: Self::MAX_ANSWER_TOKENS,
@@ -1802,7 +1803,8 @@ impl ChatService {
         emit(ChatEvent {
             event_type: "done".to_string(),
             chat_id: Some(turn.chat_id),
-            share: ChatShareGate::shared_level(&turn.transcript).map(str::to_string),
+            share: ChatShareGate::shared_level(&ChatShareGate::sent_transcript(&turn.transcript, AiDefaults::sends_images(&ai)))
+                .map(str::to_string),
             usage: Some(AiBudget::usage(store, &ai, self.now())),
             ..empty_event()
         });

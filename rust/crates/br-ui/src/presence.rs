@@ -197,6 +197,11 @@ pub fn input(cx: &mut App) {
 }
 
 #[cfg(test)]
+pub(crate) fn any_active(cx: &App) -> bool {
+    cx.global::<Presence>().active.iter().any(|a| *a)
+}
+
+#[cfg(test)]
 mod tests {
     use super::{BackgroundStep, SLOTS, Slot, background_step, with_slot};
 
