@@ -305,16 +305,12 @@ pub(crate) fn remaining_model_bytes(
                 .map(|(_, st)| *st)
                 .unwrap_or(ComponentState::Missing);
             match state {
-                ComponentState::Complete => 0,
                 ComponentState::Missing => planned.filter(&[c]).first().map_or(0, |f| f.bytes),
-                ComponentState::Partial => remaining_bytes_for_component(models_dir, c),
+                ComponentState::Complete => br_fetch::remaining_bytes_with(models_dir, c, planned, false),
+                ComponentState::Partial => br_fetch::remaining_bytes_with(models_dir, c, planned, true),
             }
         })
         .fold(0u64, u64::saturating_add)
-}
-
-fn remaining_bytes_for_component(models_dir: &Path, comp: &br_fetch::Component) -> u64 {
-    br_fetch::remaining_bytes(models_dir, comp, true)
 }
 
 pub fn installed_full_only_components<'a>(
@@ -2715,6 +2711,39 @@ impl Drop for OwnedMutex {
 mod tests {
     use super::*;
     use crate::payload::{SETUP_JSON, SetupManifest, append_payload};
+
+    #[test]
+    fn the_shown_model_size_counts_versions_that_were_left_out_before() {
+        let _why = br_testwhy::why!("sweep 24 D1: Setup said 1.1 GB and downloaded 1.62 GB, because a model with one version on disk counted as complete although the new choice also wants the versions left out earlier; the size is counted per file with the new choice");
+        let base = std::env::var_os("BR_TEST_TMP").map_or_else(std::env::temp_dir, PathBuf::from);
+        let models = &base.join(format!("br-model-size-{}", std::process::id()));
+        let _ = fs::remove_dir_all(models);
+        let file = |path: &str, size: u64, sha: &str| br_fetch::CatalogFile {
+            path: path.into(),
+            size,
+            sha256: sha.into(),
+            backend: None,
+        };
+        let comp = br_fetch::Component {
+            id: "embed".into(),
+            sets: vec!["full".into()],
+            bytes: 111,
+            files: vec![
+                file("manifest.json", 1, "62c66a7a5dd70c3146618063c344e531e6d4b59e379808443ce962b3abd63c5a"),
+                file("text.fp16.onnx", 10, ""),
+                file("text.int8.onnx", 100, ""),
+            ],
+        };
+        let cat = Catalog { repo: String::new(), revision: String::new(), base_url: String::new(), components: vec![comp] };
+        fs::create_dir_all(models.join("embed")).unwrap();
+        fs::write(models.join("embed/manifest.json"), "m").unwrap();
+        fs::write(models.join("embed/text.fp16.onnx"), [0u8; 10]).unwrap();
+        let mut kept = br_fetch::Selection::default();
+        kept.exclude("embed", Some(&["text.int8.onnx".to_string()]));
+        assert_eq!(0, remaining_model_bytes(models, &cat, ModelSet::Full, &kept));
+        assert_eq!(100, remaining_model_bytes(models, &cat, ModelSet::Full, &br_fetch::Selection::default()));
+        fs::remove_dir_all(models).unwrap();
+    }
 
     #[test]
     fn setup_plans_the_filter_model_only_where_the_level_uses_it() {

@@ -198,6 +198,14 @@ impl NsfwGate {
         if c.device.kind != DeviceKind::Cpu {
             return None;
         }
+        let file = manifest.file_for_precision(
+            &manifest.filter.as_ref()?.file,
+            Some("fp32"),
+            c.backend.is_onnx_backend(),
+        );
+        if manifest.is_absent(&file) || (!manifest.files.is_empty() && !manifest.has_file(&file)) {
+            return None;
+        }
         let mut f = Self::try_load_one(c, manifest, "fp32").ok()?;
         let s = f.score(bench_img).ok()?;
         Some((s.nsfw, s.border))

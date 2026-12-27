@@ -401,6 +401,8 @@ def run_programs(plan: Plan, rest: list[str], env: dict, log, label: str, at_onc
         r = run_beside(plan.doc_cmd + (["--", *rest] if rest else []), env, part, "doc")
         text = part.read_text(encoding="utf-8", errors="replace")
         drop(part)
+        if "no library targets found" in text:
+            return
         keep(text, r)
 
     def keep(text: str, r: Pass) -> None:

@@ -546,3 +546,10 @@ Decisions of the user D-51 to D-79. Each part had a review, and the faults it fo
 - Optiplex, `c49f5f25`: update from 0.7.1 with 586 captures and all settings kept, F1, F3, F6, black cover after a start, 150 % and 200 % scaling, no network, sleep, hibernate, clock and time zone changes, nearly full drive. No high or medium fault.
 - Windows Sandbox, `c49f5f25`, Lite: real update 0.7.1 to 0.8.0, silent, in the Setup window and with the window closed before: the window came back each time. Lite to Full with "Install models later" downloaded nothing. Panic key, then unlock with the password: 10 of 10.
 - Not tested by hand: the checks in `docs\v0.8.0-plan.md` section 5.
+
+## After the release of 0.7.0 (2026-12-27)
+
+- **What's new window: "Full changelog"** opens the page of the release on celarvel.com (`/BetterRecall/Changelogs/<version>`) instead of the release on GitHub, for every release in the list. The dates come from the exact time of each release and follow the time zone of the PC; they were fixed days before.
+- **Sweep 24 D1 (medium): Setup announced a smaller model download than it made** (1.1 GB shown, 1.62 GB loaded, seen on a real upgrade). Cause: a model with one version on disk counted as complete, although the new choice also wanted versions that had been left out. Fix: `remaining_model_bytes` counts every file with the new choice.
+- **Sweep 24 D2 (medium): Home asked for files of the image filter (46.1 MB) although the filter worked.** Cause: the comparison with fp32 noted the missing file in `models-needed.json`, and nothing took the note back. Fix: a comparison notes nothing, and the note goes once a filter has loaded on Automatic.
+- **Tests:** the runner no longer reports an error when only `br-ui` is tested (it has no documentation tests).

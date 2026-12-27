@@ -404,6 +404,31 @@ mod tests {
     }
 
     #[test]
+    fn a_filter_file_that_was_only_tried_is_not_asked_for() {
+        let _why = br_testwhy::why!("sweep 24 D2: Home asked for 46.1 MB of filter files although the filter worked, because the comparison with fp32 noted the missing file as needed and nothing took the note back");
+        let base = std::env::var_os("BR_TEST_TMP").map_or_else(std::env::temp_dir, PathBuf::from);
+        let home = base.join(format!("br-filter-need-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("cache")).unwrap();
+        crate::models::needs::init_thread(home.clone());
+        let mut m = test_manifest();
+        m.dir = home.join("nsfw-filter");
+        m.files = vec![crate::models::manifest::ManifestFile { file: "other.int8.onnx".into(), size: 1, ..Default::default() }];
+        let needed = || br_contracts::ModelFileList::load(&br_contracts::DataPaths::models_needed(&home)).components.contains_key("nsfw-filter");
+        let b = FixedScoreBackend::new(0.1, 0.1);
+        let mut device = b.devices()[0].clone();
+        device.kind = crate::inference::DeviceKind::Cpu;
+        let cpu = crate::models::nsfw_gate::NsfwCandidate { device: device.clone(), backend: b.clone(), cache_dir: None };
+        assert!(crate::models::nsfw_gate::NsfwGate::fp32_cpu_reference(Some(&cpu), &m, &small_img()).is_none());
+        assert!(!needed(), "a comparison needs no file");
+        assert!(NsfwFilter::new(b, device, m.clone(), "fp16", None).is_err());
+        assert!(needed(), "a file the user chose is asked for");
+        crate::models::needs::not_needed(&m);
+        assert!(!needed(), "the filter works, so nothing is asked for");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
     fn blocks_on_nsfw_only() {
         let _why = br_testwhy::why!("documented: NSFW filter blocks when frame nsfw score meets fp32/fp16 0.7 threshold regardless of border score (agents.md 3.3)");
         let b = FixedScoreBackend::new(0.75, 0.2);

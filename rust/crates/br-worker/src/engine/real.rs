@@ -2974,6 +2974,9 @@ impl RealState {
             }
         }
         self.record_used(&m, &[&loaded.gate.filter.file]);
+        if self.s.nsfw_precision == "auto" {
+            crate::models::needs::not_needed(&m);
+        }
         self.nsfw = Some(loaded.gate);
         Ok(())
     }

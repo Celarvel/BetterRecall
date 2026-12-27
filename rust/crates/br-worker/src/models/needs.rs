@@ -71,6 +71,18 @@ fn record_need(component: &str, files: &[&str]) {
     }
 }
 
+pub fn not_needed(m: &ModelManifest) {
+    let Some(home) = home() else { return };
+    let path = DataPaths::models_needed(&home);
+    let component = component(m);
+    if !ModelFileList::load(&path).components.contains_key(&component) {
+        return;
+    }
+    if let Err(e) = ModelFileList::update(&path, |l| l.components.remove(&component).is_some()) {
+        Log::warn(&format!("models-needed.json: {e}"));
+    }
+}
+
 pub fn used_files(m: &ModelManifest) -> Option<Vec<String>> {
     let home = home()?;
     ModelFileList::load(&DataPaths::models_used(&home))
