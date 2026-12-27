@@ -960,6 +960,10 @@ impl GateEditor {
         });
     }
 
+    fn has_edits(&self, cx: &App) -> bool {
+        self.is_dirty() || self.props.typed(cx)
+    }
+
     pub(crate) fn is_dirty(&self) -> bool {
         self.text != self.saved_text || self.props.has_invalid()
     }
@@ -2454,7 +2458,7 @@ impl GateEditor {
                     .py(px(10.0))
                     .gap(px(8.0))
                     .child(
-                        caption(if self.is_dirty() {
+                        caption(if self.has_edits(cx) {
                             tr("Unsaved changes")
                         } else {
                             tr("No unsaved changes")
@@ -2465,8 +2469,9 @@ impl GateEditor {
                     .child(
                         FluentButton::new("gate-ed-discard")
                             .label(tr("Discard"))
-                            .disabled(!self.is_dirty() || self.saving)
-                            .on_click(cx.listener(|this, _, _window, cx| {
+                            .disabled(!self.has_edits(cx) || self.saving)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.commit_props(window, cx);
                                 if this.is_dirty() {
                                     this.discard_prompt = true;
                                     cx.notify();
@@ -2477,7 +2482,7 @@ impl GateEditor {
                         FluentButton::new("gate-ed-save")
                             .label(if self.saving { tr("Saving…") } else { tr("Save") })
                             .accent()
-                            .disabled(!self.is_dirty() || self.saving || self.parse_error.is_some())
+                            .disabled(!self.has_edits(cx) || self.saving || self.parse_error.is_some())
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                     ),
             )

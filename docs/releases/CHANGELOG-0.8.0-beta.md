@@ -502,6 +502,7 @@ Decisions of the user D-51 to D-79. Each part had a review, and the faults it fo
 
 ## Recall Gate (2026-12-27)
 
+- (Optiplex round 3b) Save and Discard in the Recall Gate Editor are on as soon as you type in a field. Before, they stayed grey until the field was left, so the first click on Save did nothing.
 - (D-111) The list of what a powerful rule may do is always shown before the rule is saved or turned on with changes. Within 60 seconds of an unlock or a confirmation only Windows Hello is skipped; before, the list was skipped too.
 
 ## AI Ask and Timeline (2026-12-27)

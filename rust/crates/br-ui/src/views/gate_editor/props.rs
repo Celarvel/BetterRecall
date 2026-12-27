@@ -86,6 +86,10 @@ impl PropsState {
         self.dirty
     }
 
+    pub fn typed(&self, cx: &App) -> bool {
+        self.fields.iter().any(|f| f.input.value(cx) != f.held)
+    }
+
     pub fn has_invalid(&self) -> bool {
         self.fields.iter().any(|f| f.error.is_some())
     }
@@ -515,8 +519,10 @@ impl GateEditor {
                     st
                 });
                 let sub = cx.subscribe_in(&input, window, move |this, _, ev: &InputEvent, window, cx| {
-                    if matches!(ev, InputEvent::Blur) {
-                        this.commit_field(i, window, cx);
+                    match ev {
+                        InputEvent::Blur => this.commit_field(i, window, cx),
+                        InputEvent::Change => cx.notify(),
+                        _ => {}
                     }
                 });
                 (FieldInput::Area(input), sub)
@@ -527,8 +533,10 @@ impl GateEditor {
                     st
                 });
                 let sub = cx.subscribe_in(&input, window, move |this, _, ev: &InputEvent, window, cx| {
-                    if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
-                        this.commit_field(i, window, cx);
+                    match ev {
+                        InputEvent::Blur | InputEvent::PressEnter { .. } => this.commit_field(i, window, cx),
+                        InputEvent::Change => cx.notify(),
+                        _ => {}
                     }
                 });
                 (FieldInput::Line(input), sub)
@@ -948,6 +956,43 @@ mod tests {
         };
         assert_eq!(Some("Get-Process\nGet-Date"), v.as_str());
         assert!(matches!(field_edit("[1]", "[1", FieldKind::Raw), Some(Err(_))));
+    }
+
+    #[test]
+    fn typing_in_a_field_turns_save_on_before_the_field_is_left() {
+        let _why = br_testwhy::why!("Optiplex r3-hello-editor (2026-12-27): Save stayed grey while a rule name was typed, so the first click on it did nothing; text that is not taken over yet counts as a change");
+        let text = gpui_ce_windows::headless::text_system().expect("text system");
+        let mut cx = gpui::HeadlessAppContext::with_platform(text, std::sync::Arc::new(()), gpui_ce_windows::headless::renderer);
+        cx.allow_parking();
+        cx.update(gpui_component::init);
+        let win = cx
+            .open_window(gpui::size(px(1200.0), px(800.0)), |window, cx| {
+                let agent = std::sync::Arc::new(crate::mock::MockAgent::new(crate::mock::MockOptions::default()));
+                cx.new(|cx| GateEditor::new(agent, None, window, cx))
+            })
+            .expect("window");
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if win.update(&mut cx, |e, _, _| e.loaded).unwrap() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        win.update(&mut cx, |e, window, cx| {
+            e.select_rule(Some(0), window, cx);
+            e.select(Some(Selection::Trigger), window, cx);
+            e.sync_props(window, cx);
+            assert!(!e.has_edits(cx));
+            let i = e.props.fields.iter().position(|f| f.key == FieldKey::Rule("name")).expect("name");
+            let held = e.props.fields[i].held.clone();
+            let FieldInput::Line(input) = &e.props.fields[i].input else { panic!("one line") };
+            let input = input.clone();
+            input.update(cx, |st, cx| st.set_value("another name", window, cx));
+            assert!(e.has_edits(cx), "typed text counts before the field is left");
+            input.update(cx, |st, cx| st.set_value(held, window, cx));
+            assert!(!e.has_edits(cx), "the old text again is no change");
+        })
+        .unwrap();
     }
 
     #[test]
