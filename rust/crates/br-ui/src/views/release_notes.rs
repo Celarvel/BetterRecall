@@ -2,7 +2,8 @@
 // Copyright (c) Celarvel
 
 //! Release notes for the "What's new" window: the last releases are built in, the installed one is
-//! read from `RELEASE-NOTES.md` (bundled by `Scripts/release_layout.py`) when it is there.
+//! read from `RELEASE-NOTES.md` (bundled by `Scripts/release_layout.py`) when it is there. The emoji of a
+//! heading are for the release page; the window draws its own icons.
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -172,7 +173,7 @@ fn release(version: &str, date: Option<NaiveDate>, md: &str) -> Release {
     let mut texts: Vec<Vec<NewsText>> = Vec::new();
     for line in md.lines().map(str::trim_end).take_while(|l| *l != FULL_TEXT) {
         if let Some(name) = line.strip_prefix("## ") {
-            let name = inline_text(name.trim());
+            let name = inline_text(name.trim_start_matches(|c: char| !c.is_alphanumeric()).trim_end());
             news = !name.split(' ').next().is_some_and(|w| NOT_NEWS_FIRST_WORDS.contains(&w.to_lowercase().as_str()));
             if name == HIGHLIGHTS {
                 continue;
@@ -220,6 +221,17 @@ fn inline_text(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn emoji_of_the_release_page_headings_stay_out_of_the_window() {
+        let _why = br_testwhy::why!("0.7.1: the release page and the window share one short text, with emoji on its headings; in the window they would hide the section icons and turn Highlights into a list of its own");
+        let r = release("1.0.0", None, "## \u{2B50} Highlights\n\nSum.\n\n## \u{1F39A}\u{FE0F} Changed\n\n- One\n\n## \u{26A0}\u{FE0F} Needs testing\n\n- Two\n");
+        assert_eq!("Sum.", r.summary.text);
+        assert_eq!(vec!["Changed"], r.groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>());
+        for r in releases(None, env!("CARGO_PKG_VERSION")) {
+            assert!(r.groups.iter().all(|g| g.name != HIGHLIGHTS && g.name.starts_with(char::is_alphanumeric)), "{}", r.version);
+        }
+    }
 
     #[test]
     fn notes_found_in_install_root_and_capped() {
