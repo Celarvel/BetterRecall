@@ -82,6 +82,8 @@ pub fn clear(id: &str) {
     });
 }
 
+pub const SHELL_SURFACE_ID: &str = "shell-surface-stuck";
+
 pub const LOCAL_AI_ID: &str = "local-ai";
 static LOCAL_AI_FAILURES: AtomicU32 = AtomicU32::new(0);
 
@@ -188,8 +190,12 @@ pub fn balloon_text(f: &ActiveFallback) -> (&'static str, String) {
         "whisper-off" => "The speech model keeps failing to load, so audio is not turned into text.".to_string(),
         "integration-webhook" => "A Recall Gate webhook keeps failing, so its events are not delivered.".to_string(),
         "integration-home-assistant" => "Calls to Home Assistant keep failing, so Recall Gate rules cannot control it.".to_string(),
+        SHELL_SURFACE_ID => "Alt+Tab, Task View or a taskbar preview stays open, so the replay is black and no screens are saved.".to_string(),
         "local-ai" => "Your local AI server keeps failing, so AI Ask and AI Rule Assist cannot get answers.".to_string(),
         "integration-home-assistant-link" => "BetterRecall cannot connect to Home Assistant, so Home Assistant triggers do not fire.".to_string(),
+        "isolation-process-dacl" => "BetterRecall could not lock down its process memory, so other programs running as you on this PC may be able to read captured screens from memory.".to_string(),
+        "isolation-wer" => "BetterRecall could not opt out of Windows crash reporting, so a crash report could include captured screen data.".to_string(),
+        "isolation-replay-lock" => "BetterRecall could not keep recent replay video in RAM only, so recent replay video could be written to disk (the page file).".to_string(),
         c if c.starts_with("device-") => {
             let what = match &c["device-".len()..] {
                 "embedder" => "Search",
@@ -204,4 +210,34 @@ pub fn balloon_text(f: &ActiveFallback) -> (&'static str, String) {
         _ => "Part of BetterRecall keeps failing and runs on a fallback.".to_string(),
     };
     ("BetterRecall is running on a fallback", format!("{body} Open BetterRecall for details."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use br_contracts::ActiveFallback;
+
+    fn fb(component: &str) -> ActiveFallback {
+        ActiveFallback {
+            id: component.to_string(),
+            component: component.to_string(),
+            fallback: String::new(),
+            device: None,
+            failures: 1,
+            since_unix_ms: 0,
+        }
+    }
+
+    #[test]
+    fn isolation_failures_have_their_own_balloon_text() {
+        let _why = br_testwhy::why!(
+            "F1: a failed memory-isolation step (process-dacl, wer-exclusion, replay-lock) must warn the user with its own message, not fall through to the generic fallback balloon"
+        );
+        let (_, generic) = balloon_text(&fb("something-unmatched"));
+        for c in ["isolation-process-dacl", "isolation-wer", "isolation-replay-lock"] {
+            let (title, body) = balloon_text(&fb(c));
+            assert_eq!(title, "BetterRecall is running on a fallback");
+            assert_ne!(body, generic, "{c} must have its own balloon message");
+        }
+    }
 }

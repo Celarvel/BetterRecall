@@ -408,6 +408,91 @@ fn writes_parseable_fragmented_mp4_with_video_and_audio() {
 }
 
 #[test]
+fn quiet_parts_of_a_replay_hold_silent_sound() {
+    let _why = br_testwhy::why!("hand check 0.7.0, 2026-12-26: sound that started 105 s into a replay left the first 105 s without audio samples and players broke the picture there; the writer fills quiet parts with silent samples");
+    let seq = av1_seq_header_obu();
+    let vring = PacketRing::new(1 << 20, Duration::ZERO, false).unwrap();
+    for i in 0..100i64 {
+        let key = i % 10 == 0;
+        vring.write(&make_av1_frame(&seq, key, i as u8), 1000 * SEC + i * SEC / 10, key, 0);
+    }
+    let aring = PacketRing::new(1 << 20, Duration::ZERO, false).unwrap();
+    for from in [3 * SEC, 6 * SEC] {
+        for i in 0..47i64 {
+            aring.write(&[0x21, 0x10, i as u8], 1000 * SEC + from + i * 1024 * SEC / 48_000, true, 0);
+        }
+    }
+    let vs = vring.snapshot(0);
+    let aus = aring.snapshot(0);
+    let tracks = vec![
+        MuxTrack {
+            kind: TrackKind::Video,
+            codec: "av01".to_string(),
+            video_codec: Some(VideoCodec::Av1),
+            width: 1280,
+            height: 720,
+            sample_rate: 0,
+            channels: 0,
+            config: Av1::build_av1c(&seq).unwrap(),
+            default_duration_100ns: SEC / 10,
+            samples: &vs,
+            formats: None,
+            fps: 0,
+        },
+        MuxTrack {
+            kind: TrackKind::Audio,
+            codec: "mp4a".to_string(),
+            video_codec: None,
+            width: 0,
+            height: 0,
+            sample_rate: 48_000,
+            channels: 2,
+            config: vec![0x11, 0x90],
+            default_duration_100ns: 1024 * SEC / 48_000,
+            samples: &aus,
+            formats: None,
+            fps: 0,
+        },
+    ];
+    let mut data = Vec::new();
+    Fmp4Writer::write(&mut data, &tracks).unwrap();
+    let u32_at = |at: usize| u32::from_be_bytes(data[at..at + 4].try_into().unwrap());
+    let (mut next, mut real, mut silent, mut at) = (0u64, 0, 0, 0usize);
+    while at < data.len() {
+        let moof = at;
+        let size = u32_at(at) as usize;
+        at += size;
+        if &data[moof + 4..moof + 8] != b"moof" {
+            continue;
+        }
+        let find = |ty: &[u8; 4]| moof + data[moof..moof + size].windows(4).position(|w| w == ty).unwrap() + 4;
+        if u32_at(find(b"tfhd") + 4) != 2 {
+            continue;
+        }
+        let tfdt = find(b"tfdt") + 4;
+        assert_eq!(next, u64::from_be_bytes(data[tfdt..tfdt + 8].try_into().unwrap()), "no hole between fragments");
+        let trun = find(b"trun") + 4;
+        let mut sample = moof + u32_at(trun + 4) as usize;
+        for k in 0..u32_at(trun) as usize {
+            let (duration, length) = (u32_at(trun + 8 + 12 * k), u32_at(trun + 12 + 12 * k) as usize);
+            assert!((512..=1536).contains(&duration), "one sample lasts {duration}");
+            if length == 3 {
+                assert_eq!([0x21, 0x10], data[sample..sample + 2]);
+                real += 1;
+            } else {
+                assert_eq!([0x21, 0x00, 0x49, 0x90, 0x02, 0x19, 0x00, 0x23, 0x80], data[sample..sample + length]);
+                silent += 1;
+            }
+            sample += length;
+            next += u64::from(duration);
+        }
+    }
+    assert_eq!(94, real);
+    assert!(silent > 300, "{silent}");
+    assert!(next.abs_diff(10 * 48_000) <= 1024, "the sound lasts as long as the picture: {next}");
+}
+
+#[test]
 fn annex_b_to_length_prefixed_and_avcc() {
     let _why = br_testwhy::why!("documented: H.264 Annex-B start-code NALUs convert to 4-byte length-prefixed MP4 samples and avcC record for MF replay muxing (agents.md 3.2)");
     let sps: &[u8] = &[0x67, 0x64, 0x00, 0x28, 0xAC, 0xD9];

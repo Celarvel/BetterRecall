@@ -78,7 +78,7 @@ fn in_settings(page: Page) -> bool {
 fn is_data_page(page: Page) -> bool {
     matches!(
         page,
-        Page::Timeline | Page::Chat | Page::Replays | Page::Bench | Page::Danger | Page::Audit
+        Page::Timeline | Page::Chat | Page::Replays | Page::Bench | Page::Danger | Page::Audit | Page::Gate
     )
 }
 
@@ -146,6 +146,7 @@ pub struct MainShell {
     gate_main: Entity<crate::views::gate_main::GateMainView>,
     onboarding_view: Entity<OnboardingView>,
     whats_new_checked: bool,
+    release_window_due: bool,
     donate_open: bool,
     dev_machine_flag: Arc<dyn crate::platform::dev_mode::DevModeMachineFlag>,
     donate_hide: bool,
@@ -416,6 +417,7 @@ impl MainShell {
             |this, _, ev: &OnboardingEvent, window, cx| match ev {
                 OnboardingEvent::Done(page, param) => {
                     this.show_intro_wizard = false;
+                    this.whats_new_checked = true;
                     this.navigate(*page, param.clone(), window, cx);
                     window.focus(&this.focus_handle, cx);
                     this.maybe_show_donate(true, window, cx);
@@ -431,6 +433,7 @@ impl MainShell {
                 }
                 OnboardingEvent::NeedsUnlock => {
                     this.show_intro_wizard = false;
+                    this.whats_new_checked = true;
                     this.finish_after_unlock = true;
                     this.show_unlock_overlay(window, cx);
                 }
@@ -606,6 +609,7 @@ impl MainShell {
             gate_main,
             onboarding_view,
             whats_new_checked: false,
+            release_window_due: false,
             donate_open: false,
             dev_machine_flag,
             donate_hide: false,
@@ -1095,9 +1099,9 @@ impl MainShell {
         cx.notify();
     }
 
-    fn open_whats_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.navigate(Page::Settings, Some("about".to_string()), window, cx);
-        self.about_view.update(cx, |v, cx| v.show_whats_new(cx));
+    fn open_whats_new(&mut self, cx: &mut Context<Self>) {
+        self.release_window_due = false;
+        crate::views::whats_new::open(self.agent.clone(), cx);
     }
 
     fn run_home_call(&mut self, call: HomeAgentCall, window: &mut Window, cx: &mut Context<Self>) {
@@ -1146,7 +1150,7 @@ impl MainShell {
     }
 
     pub fn maybe_show_whats_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.whats_new_checked || self.show_intro_wizard {
+        if self.whats_new_checked || self.show_intro_wizard || self.active_page == Page::Consent {
             return;
         }
         let s = self.agent.settings();
@@ -1154,6 +1158,8 @@ impl MainShell {
             return;
         }
         self.whats_new_checked = true;
+        self.release_window_due =
+            crate::views::whats_new::due(&s.ui.whats_new_seen, &s.ui.onboarded, env!("CARGO_PKG_VERSION"));
         if let Some(mode) =
             crate::views::onboarding::start_mode(&s.ui.onboarded, env!("CARGO_PKG_VERSION"))
         {
@@ -1161,6 +1167,35 @@ impl MainShell {
         } else {
             self.maybe_show_donate(false, window, cx);
         }
+    }
+
+    fn maybe_open_release_window(&mut self, window: &Window, cx: &mut Context<Self>) {
+        use crate::fluent::controls::modal_shown;
+        if !self.release_window_due
+            || self.donate_open
+            || !window.is_window_active()
+            || modal_shown(window)
+        {
+            return;
+        }
+        let locked = self.agent.status().locked;
+        if self.show_intro_wizard
+            || self.is_show_unlock(locked)
+            || self.recovery_open
+            || self.reset_confirm_open
+            || self.border_dialog.is_some()
+        {
+            return;
+        }
+        self.release_window_due = false;
+        let agent = self.agent.clone();
+        cx.background_spawn(async move {
+            if let Err(e) = agent.set_string_setting(crate::views::whats_new::SEEN_KEY, env!("CARGO_PKG_VERSION").to_string()) {
+                br_core::Log::warn(&format!("what's new window: not noted as shown | {}", e.message));
+            }
+        })
+        .detach();
+        crate::views::whats_new::open(self.agent.clone(), cx);
     }
 
     fn is_show_unlock(&self, locked: bool) -> bool {
@@ -1730,6 +1765,9 @@ impl Render for MainShell {
         if had_modal {
             window.rerender_retained_views();
         }
+        if self.release_window_due {
+            cx.defer_in(window, |this, window, cx| this.maybe_open_release_window(window, cx));
+        }
         if !window.is_window_hovered() {
             crate::platform::schedule_hover_check(window, cx);
         }
@@ -1934,9 +1972,9 @@ impl Render for MainShell {
                                 this.open_donate(false, window, cx);
                             });
                         }),
-                        on_whats_new: Rc::new(move |window, cx| {
+                        on_whats_new: Rc::new(move |_, cx| {
                             let _ = entity_news.update(cx, |this, cx| {
-                                this.open_whats_new(window, cx);
+                                this.open_whats_new(cx);
                             });
                         }),
                     };
@@ -3135,6 +3173,7 @@ pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningB
                 "whisper-off" => tr("The speech model keeps failing to load, so audio is not turned into text. BetterRecall keeps trying.").to_string(),
                 "integration-webhook" => tr("A Recall Gate webhook keeps failing, so its events are not delivered. This goes away by itself when a webhook is delivered again.").to_string(),
                 "integration-home-assistant" => tr("Calls to Home Assistant keep failing, so Recall Gate rules cannot control it. This goes away by itself when a call works again.").to_string(),
+                "shell-surface-stuck" => tr("Alt+Tab, Task View or a taskbar preview has been open for over 30 seconds. It can show an excluded or private window, so the replay is black and no screens are saved. This goes away by itself when it closes. If you don't see one, restart Windows Explorer in Task Manager.").to_string(),
                 "local-ai" => tr("Your local AI server keeps failing, so AI Ask and AI Rule Assist cannot get answers. Check that the server is running and the model is loaded. This goes away by itself when a request works again.").to_string(),
                 "integration-home-assistant-link" => tr("BetterRecall cannot connect to Home Assistant, so Home Assistant triggers do not fire. It keeps trying, and this goes away by itself once it connects.").to_string(),
                 c if c.starts_with("device-") => {
@@ -3151,6 +3190,9 @@ pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningB
                         &[&what],
                     )
                 }
+                "isolation-process-dacl" => tr("BetterRecall could not lock down its process memory, so other programs running as you on this PC may be able to read captured screens from memory. The log has details.").to_string(),
+                "isolation-wer" => tr("BetterRecall could not opt out of Windows crash reporting, so a Windows crash report could include captured screen data. The log has details.").to_string(),
+                "isolation-replay-lock" => tr("BetterRecall could not keep recent replay video in memory only, so recent replay video could be written to the page file on disk. The log has details.").to_string(),
                 _ => tr("Part of BetterRecall keeps failing and runs on a fallback. The log has details.").to_string(),
             };
             WarningBanner {
@@ -3217,6 +3259,12 @@ pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
                 tr("New screens are not being saved").to_string(),
                 tr("Text recognition is not installed, so BetterRecall cannot hide passwords, card numbers and other private text. Until you download it in Settings > Inference & Performance > Models, new screens are dropped and replays stay black.").to_string(),
                 true,
+                false,
+            ),
+            "ocr-off" => (
+                tr("Private text is saved readable").to_string(),
+                tr("Text recognition is off, so BetterRecall cannot find card numbers and other private text on screen. They stay readable in what it saves. Only password boxes in the active window can still be hidden. Turn it on in Settings > Capture & Search > Text recognition.").to_string(),
+                false,
                 false,
             ),
             "ocr-failing" => (
@@ -3525,6 +3573,28 @@ mod warning_banner_tests {
     }
 
     #[test]
+    fn text_recognition_off_has_its_own_banner_m7() {
+        let _why = br_testwhy::why!("M7: with text recognition switched off no page said that card numbers are saved readable; the banner says it, can be closed because off is a choice, and offers no retry");
+        let b = banners(&["ocr-off".to_string()]);
+        assert_eq!(1, b.len());
+        assert_eq!("Private text is saved readable", b[0].title);
+        assert!(b[0].message.contains("card numbers") && b[0].message.contains("password boxes"));
+        assert!(b[0].severity == InfoBarSeverity::Warning && b[0].closable && !b[0].can_reset);
+        assert!(!is_text_recognition_warning("ocr-off"));
+    }
+
+    #[test]
+    fn a_closed_text_recognition_off_banner_stays_closed_through_a_long_pause_m7() {
+        let _why = br_testwhy::why!("M7 review: a closed banner is forgotten 60 seconds after its code disappears; the agent reports ocr-off through a pause, so the closed banner does not come back");
+        let t0 = std::time::Instant::now();
+        let mut closed = vec![("ocr-off".to_string(), t0)];
+        for minute in 1..=5 {
+            update_closed_warnings(&mut closed, &["ocr-off".to_string()], t0 + CLOSED_WARNING_GRACE * minute + std::time::Duration::from_secs(1));
+            assert_eq!(1, closed.len(), "after {minute} min");
+        }
+    }
+
+    #[test]
     fn replay_text_banners_have_reasoned_severity() {
         let _why = br_testwhy::why!("documented: replay-text-behind/starting are closable informational banners while replay-text-unchecked is an Error text-recognition warning (agents.md 3.12)");
         let codes: Vec<String> = ["replay-text-behind", "replay-text-starting", "replay-text-unchecked"]
@@ -3598,6 +3668,13 @@ mod warning_banner_tests {
             assert!(!older[0].message.contains(switch), "{code}");
             assert!(older[0].message.contains("Power saving"), "{code}");
         }
+    }
+
+    #[test]
+    fn recall_gate_shows_the_unlock_page_while_locked_r2_1() {
+        let _why = br_testwhy::why!("hand check r2 1: Recall Gate said 0 rules and No rules yet while BetterRecall was locked; it shows the unlock page like Timeline");
+        assert!(is_data_page(Page::Gate));
+        assert!(!is_data_page(Page::Settings));
     }
 
     #[test]

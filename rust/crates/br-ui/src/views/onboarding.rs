@@ -272,7 +272,7 @@ pub const PAGES: &[OnboardingPage] = &[
             card(
                 "MCP server for AI tools",
                 "Lets Claude, Cursor and other AI tools search your history. Add clients on the MCP page.",
-                "Each tool has its own switch.",
+                "Each tool has its own switch. An assistant that uses a cloud model sends what it reads to its provider, so this ends the no-network guarantee.",
                 Ctl::Toggle("mcp.enabled"),
             ),
             card(
@@ -489,6 +489,9 @@ pub fn finish_settings(current: &Settings, touched: &[Write]) -> Settings {
     let mut next = current.clone();
     for w in touched {
         apply_write(&mut next, *w);
+    }
+    if current.ui.onboarded.is_empty() {
+        next.ui.whats_new_seen = env!("CARGO_PKG_VERSION").to_string();
     }
     next.ui.onboarded = env!("CARGO_PKG_VERSION").to_string();
     next
@@ -831,7 +834,11 @@ impl OnboardingView {
     fn done(&mut self, to: Page, param: Option<String>, cx: &mut Context<Self>) {
         let agent = self.agent.clone();
         self.touched.clear();
+        let first_guide = self.settings.ui.onboarded.is_empty();
         cx.background_spawn(async move {
+            if first_guide {
+                let _ = agent.set_string_setting(crate::views::whats_new::SEEN_KEY, env!("CARGO_PKG_VERSION").to_string());
+            }
             let _ = agent.set_string_setting("ui.onboarded", env!("CARGO_PKG_VERSION").to_string());
         })
         .detach();
@@ -2172,6 +2179,7 @@ mod tests {
         assert_eq!("password", next.security.unlock_method);
         assert!(next.privacy.nsfw_filter);
         assert_eq!(env!("CARGO_PKG_VERSION"), next.ui.onboarded);
+        assert_eq!(env!("CARGO_PKG_VERSION"), next.ui.whats_new_seen, "a first install has the news of its own version");
         assert!(needs_presence(&current, &next));
         let lower = finish_settings(&current, &[Write::Bool("capture.enabled", false)]);
         assert!(!needs_presence(&current, &lower));

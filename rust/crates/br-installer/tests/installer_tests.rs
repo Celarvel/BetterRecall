@@ -404,6 +404,20 @@ fn n2_refused_upgrade_restarts_the_running_agent() {
 }
 
 #[test]
+fn a_release_puts_back_the_plain_name_of_a_hand_check_build_in_settings_apps() {
+    let _why = br_testwhy::why!("D-21: Windows Settings > Apps names a hand-check build as one; a release installed over it uses the same entry and puts back plain BetterRecall");
+    let env = TestEnv::new("eval-name");
+    fs::create_dir_all(&env.ctx.install_dir).expect("create install_dir");
+    let key = env.ctx.reg_key(UNINSTALL_SUBKEY);
+    let hand_check = br_installer::registry::display_name(true);
+    assert_eq!(hand_check, "BetterRecall (Claude - Evaluation Build Only)");
+    br_installer::registry::write_reg_sz(&key, "DisplayName", &hand_check).unwrap();
+
+    register(&env.ctx, "0.3.0-dev").expect("register");
+    assert_eq!(read_reg_sz(&key, "DisplayName").unwrap().as_deref(), Some(DISPLAY_NAME));
+}
+
+#[test]
 fn registry_register_and_unregister_preserves_other_run_value() {
     let _why = br_testwhy::why!("documented: HKCU Uninstall/Run/InstallPath values including Celarvel Publisher and HelpLink (33f4990); unregister keeps foreign Run entries (agents.md 2.4)");
     let env = TestEnv::new("registry");
@@ -4373,6 +4387,31 @@ fn dead_junction(link: &Path, target: &Path) {
 }
 
 const CLIP: &str = "20261212T101112345Z.mp4";
+
+#[test]
+fn delete_everything_names_the_folder_with_exported_videos() {
+    let _why = br_testwhy::why!("r2-p25-01: after a replay was played or exported as a video, the last page of Uninstall did not say that the readable video is still in the chosen folder; the folder is noted at the export and named, and Setup still counts as successful");
+    use br_installer::wizard::model::format_finish_outcome;
+    let env = TestEnv::new("p25-01-exports");
+    let home = env.ctx.home.clone();
+    let videos = env.root.join("Videos of a user with a long folder name");
+    let emptied = env.root.join("Emptied");
+    write_file(&home.join("store.db"));
+    write_file(&videos.join("My clip.mp4"));
+    fs::create_dir_all(&emptied).unwrap();
+    for dir in [&videos, &videos, &emptied] {
+        br_contracts::export_folders::remember(&home, dir).unwrap();
+    }
+    install_plain(&env);
+    let out = delete_everything(&env).expect("uninstall");
+    let Outcome::Uninstalled { data_left, .. } = &out else { panic!("{out:?}") };
+    assert!(data_left.is_empty(), "an exported video is not data that could not be deleted");
+    let detail = format_finish_outcome(Action::Uninstall, &out).detail;
+    assert!(detail.contains(&videos.display().to_string()), "{detail}");
+    assert!(!detail.contains(&emptied.display().to_string()), "{detail}");
+    assert!(videos.join("My clip.mp4").exists());
+    assert!(!home.join("export-folders.json").exists());
+}
 
 #[test]
 fn delete_everything_goes_on_after_an_open_clip_and_names_it() {

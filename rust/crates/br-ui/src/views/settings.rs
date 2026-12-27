@@ -267,6 +267,7 @@ pub const LOCAL_API_ENABLE_TEXT: &str = "Scripts and tools on this PC will be ab
 
 pub const GATE_ENABLE_TEXT: &str = "Recall Gate runs your rules on their own: it can run PowerShell scripts and programs, write files, call web addresses and, if you allow it, send redacted screenshots out.\n\n\
      - BetterRecall's no-network guarantee ends as soon as a rule can reach the internet (an allowed host, an integration, a webhook, screenshots sent out).\n\
+     - A PowerShell script or program that a rule runs can use the internet too. BetterRecall cannot see that, so Settings > About can still show the guarantee as on.\n\
      - BetterRecall can no longer guarantee your security once rules run programs or scripts, or other programs can trigger rules. Protection is on by default but cannot catch everything.\n\
      - Only add rules you understand. Turn Recall Gate off to stop all rules at once.";
 
@@ -6619,6 +6620,8 @@ fn remove_password(
     {
         return Err(err);
     }
+    // PRIVACY: the switch of the unlock method asks for presence; the password that was just typed is the check.
+    agent.confirm_presence(Some(current))?;
     agent.set_string_setting("security.unlockMethod", "hello".to_string())?;
     match agent.password_clear(current) {
         Ok(()) => Ok(Some(agent.settings())),

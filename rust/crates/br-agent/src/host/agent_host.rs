@@ -529,9 +529,47 @@ impl AgentHost {
                 super::fallbacks::clear("capture-wgc");
             }
         }
+        if surface_alert_wanted(enabled, &self.pause, self.guard().is_some_and(|g| g.surface_stuck())) {
+            super::fallbacks::set(
+                super::fallbacks::SHELL_SURFACE_ID,
+                "Alt+Tab, Task View or a taskbar preview stays open, all screens are masked",
+                None,
+                1,
+            );
+        } else {
+            super::fallbacks::clear(super::fallbacks::SHELL_SURFACE_ID);
+        }
+        // PRIVACY: tell the user when a memory-isolation step that protects captured screens did not
+        // take effect, and clear the alert when the step recovers or memory isolation is turned off.
+        let mem_iso = self.settings().security.memory_isolation;
+        let skipped = MemoryIsolation::skipped();
+        let dacl_failed = skipped.iter().any(|e| e.starts_with("process-dacl"));
+        let wer_failed = skipped.iter().any(|e| e.starts_with("wer-exclusion"));
+        let ring_failed = self
+            .capture()
+            .and_then(|c| c.engine())
+            .is_some_and(|e| e.any_ring_lock_failed());
+        for (id, label, active) in
+            isolation_alert_states(mem_iso, dacl_failed, wer_failed, ring_failed)
+        {
+            if active {
+                super::fallbacks::set(id, label, None, 1);
+            } else {
+                super::fallbacks::clear(id);
+            }
+        }
         let fb_gen = super::fallbacks::generation();
         if self.fallback_gen_seen.swap(fb_gen, Ordering::AcqRel) != fb_gen {
             self.raise_status(true);
+        }
+        let tray_ready = self
+            .window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|w| w.can_notify());
+        if !tray_ready {
+            return;
         }
         let due = super::fallbacks::due_notifications(Instant::now());
         if due.is_empty() {
@@ -1511,6 +1549,12 @@ impl AgentHost {
             window.set_on_foreground_changed(Arc::new(move || {
                 if let Some(g) = g_weak.upgrade() {
                     g.on_foreground_event();
+                }
+            }));
+            let g_weak = Arc::downgrade(&guard);
+            window.set_on_window_shown(Arc::new(move |hwnd| {
+                if let Some(g) = g_weak.upgrade() {
+                    g.on_window_shown(hwnd);
                 }
             }));
         }
@@ -4578,6 +4622,8 @@ impl AgentHost {
             if self.keyframes().is_some_and(|k| k.entities_missing()) {
                 list.push("ner-unavailable".to_string());
             }
+        } else if ocr_off_warning(&s) {
+            list.push("ocr-off".to_string());
         }
         if self.core.keys().tpm_key_at_risk() {
             list.push("tpm-key-at-risk".to_string());
@@ -4832,7 +4878,7 @@ impl AgentHost {
     }
 
     fn sync_auto_updater(self: &Arc<Self>) {
-        let want = self.settings().update.auto && self.updater.has_trust_root();
+        let want = self.settings().update.auto && self.updater.can_install();
         let mut slot = self
             .auto_update_thread
             .lock()
@@ -7332,6 +7378,15 @@ pub fn ocr_missing_warning(not_installed: bool, s: &Settings) -> bool {
     not_installed && ocr_failure_drops_keyframes(s)
 }
 
+// PRIVACY: with text recognition switched off, screens are saved with readable private text, so the user must see it while a text redaction is on. No warning when every text redaction is off, because that is the user's choice. A pause does not end it, or a closed warning would come back after every pause.
+pub fn ocr_off_warning(s: &Settings) -> bool {
+    s.capture.consented
+        && s.capture.enabled
+        && !s.ocr.enabled
+        && (s.keyframes.enabled || s.replay.enabled)
+        && ocr_failure_drops_keyframes(s)
+}
+
 pub fn ocr_failure_warning_code(s: &Settings) -> &'static str {
     if ocr_failure_drops_keyframes(s) {
         "ocr-failing-dropping"
@@ -7341,6 +7396,11 @@ pub fn ocr_failure_warning_code(s: &Settings) -> &'static str {
 }
 
 pub const OCR_DROP_BALLOON_REPEAT: Duration = Duration::from_secs(6 * 3600);
+
+// PRIVACY: Task View itself covers the whole screen and so sets the full-screen pause; the replay still runs and is black, so only the other pauses keep the alert away.
+pub fn surface_alert_wanted(enabled: bool, pause: &PauseController, stuck: bool) -> bool {
+    enabled && stuck && !pause.continuous_paused(true)
+}
 
 pub fn is_balloon_quiet_state(state: UserNotificationState) -> bool {
     matches!(
@@ -7433,6 +7493,47 @@ pub fn capture_stall_balloon_step(
     }
 }
 
+// PRIVACY: decide which memory-isolation failures to alert on. Pure so the set/clear logic is tested.
+// Each tuple is (fallback id, short log label, active). Active only while memory isolation is on and
+// that step actually failed, so the banner clears when the step recovers or the setting is turned off.
+pub fn isolation_alert_states(
+    memory_isolation: bool,
+    dacl_failed: bool,
+    wer_failed: bool,
+    ring_lock_failed: bool,
+) -> [(&'static str, &'static str, bool); 3] {
+    [
+        ("isolation-process-dacl", "process memory is not locked down", memory_isolation && dacl_failed),
+        ("isolation-wer", "crash reports are not opted out", memory_isolation && wer_failed),
+        ("isolation-replay-lock", "replay video can be paged to disk", memory_isolation && ring_lock_failed),
+    ]
+}
+
+#[cfg(test)]
+mod isolation_alert_tests {
+    use super::*;
+
+    fn active(states: &[(&'static str, &'static str, bool); 3], id: &str) -> bool {
+        states.iter().find(|(i, _, _)| *i == id).unwrap().2
+    }
+
+    #[test]
+    fn isolation_alert_sets_and_clears() {
+        let _why = br_testwhy::why!(
+            "F1 review HIGH: the memory-isolation alert only set and never cleared, and the banner is closable:false, so it stayed until the agent restarted; it must clear when the step recovers, when replay is off (no ring), and when memory isolation is turned off"
+        );
+        assert!(active(&isolation_alert_states(true, true, false, false), "isolation-process-dacl"));
+        assert!(active(&isolation_alert_states(true, false, true, false), "isolation-wer"));
+        assert!(active(&isolation_alert_states(true, false, false, true), "isolation-replay-lock"));
+        for s in isolation_alert_states(true, false, false, false) {
+            assert!(!s.2, "{} must clear once the step recovers", s.0);
+        }
+        for s in isolation_alert_states(false, true, true, true) {
+            assert!(!s.2, "{} must clear when memory isolation is off", s.0);
+        }
+    }
+}
+
 #[cfg(test)]
 mod ocr_alert_tests {
     use super::*;
@@ -7448,6 +7549,30 @@ mod ocr_alert_tests {
         s.privacy.redact_names = false;
         s.privacy.redact_addresses = false;
         s
+    }
+
+    #[test]
+    fn text_recognition_off_warns_only_while_private_text_is_saved_m7() {
+        let _why = br_testwhy::why!("M7: with text recognition switched off, card numbers were saved readable and no page said so; a warning shows while capture is allowed and on and a text redaction is on, and not when the user turned every text redaction off");
+        let mut s = settings_no_redact();
+        s.privacy.redact_cards = true;
+        s.capture.consented = true;
+        assert!(!ocr_off_warning(&s), "text recognition is on");
+        s.ocr.enabled = false;
+        assert!(ocr_off_warning(&s));
+        s.capture.enabled = false;
+        assert!(!ocr_off_warning(&s), "capture is off");
+        s.capture.enabled = true;
+        s.capture.consented = false;
+        assert!(!ocr_off_warning(&s), "no consent yet");
+        s.capture.consented = true;
+        s.keyframes.enabled = false;
+        s.replay.enabled = false;
+        assert!(!ocr_off_warning(&s), "no picture is saved");
+        s.replay.enabled = true;
+        assert!(ocr_off_warning(&s));
+        s.privacy.redact_cards = false;
+        assert!(!ocr_off_warning(&s), "redaction is off on purpose");
     }
 
     #[test]
@@ -7512,6 +7637,21 @@ mod ocr_alert_tests {
         assert!(d6.show);
         assert!(d6.next_was_failing);
         assert_eq!(d6.next_last_shown, Some(t6));
+    }
+
+    #[test]
+    fn task_view_does_not_silence_its_own_alert() {
+        let _why = br_testwhy::why!("hand check r2 replay-box: Task View open for 57 s with an excluded window gave no alert, because the full-screen Task View counts as a full-screen program and its pause switched the alert off; only other pauses may do that");
+        use crate::scheduling::fullscreen::is_fullscreen;
+        assert!(is_fullscreen("XamlExplorerHostIslandWindow", 0x9000_0000, true), "why the pause is set");
+        let p = PauseController::new();
+        assert!(surface_alert_wanted(true, &p, true));
+        assert!(!surface_alert_wanted(true, &p, false));
+        assert!(!surface_alert_wanted(false, &p, true));
+        p.set("fullscreen", None);
+        assert!(surface_alert_wanted(true, &p, true), "Task View is open");
+        p.set("user", None);
+        assert!(!surface_alert_wanted(true, &p, true), "paused by the user");
     }
 
     #[test]

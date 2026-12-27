@@ -8,6 +8,7 @@ pub mod cpu_threads;
 pub mod developer;
 pub mod edition;
 pub mod embedding_models;
+pub mod export_folders;
 pub mod framing;
 pub mod gate_names;
 pub mod gpu_yield;
@@ -80,7 +81,7 @@ pub use performance::{
     PerfBudget, PerfContext, PerfMode, ThreadsRule, WhisperRule, WorkerPriority,
 };
 pub use privacy_guard::{
-    GUARDED_PRIVACY_KEYS, KEY_PROTECTION, apply_guarded_key, extract_guarded_values,
+    GUARDED_PRIVACY_KEYS, KEY_PROTECTION, UNLOCK_METHOD, apply_guarded_key, extract_guarded_values,
     key_protection_weaker, restore_weakened_keys, restore_weakened_keys_trusting, weakened_keys,
 };
 pub use settings::{

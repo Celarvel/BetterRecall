@@ -3,7 +3,7 @@
 
 //! Offline release signing tool (`br-sign`, not shipped).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -11,8 +11,8 @@ use std::time::SystemTime;
 
 use br_installer::{SETUP_EXE, SETUP_JSON, SetupManifest, append_payload};
 use br_integrity::{
-    INTEGRITY_JSON, INTEGRITY_SIG_JSON, Purpose, UPDATE_JSON, UPDATE_PQ_SIG_JSON, UPDATE_SIG_JSON,
-    UpdateManifest, build_manifest, check_dir, is_trust_file_name, load_trust_dir,
+    EVAL_OWNER, INTEGRITY_JSON, INTEGRITY_SIG_JSON, Purpose, UPDATE_JSON, UPDATE_PQ_SIG_JSON, UPDATE_SIG_JSON,
+    TrustRoot, UpdateManifest, build_manifest, check_dir, is_trust_file_name, load_trust_dir,
 };
 use br_trust::{
     KeyEntry, KeyStatus, RELEASE_THRESHOLD_V1, ReleasePolicy, RevokeReason, Role, RootSet, SigFile,
@@ -71,6 +71,7 @@ fn usage() -> &'static str {
      br-sign sign-file <integrity.json|update.json> --kind integrity|update --key <private.pem> --trust <trust dir> --version <v> [--classic-trust <dir>] [--out <dir>]\n  \
      br-sign verify-file <integrity.json|update.json> --kind integrity|update --trust <trust dir> [--classic-trust <dir>]\n  \
      br-sign trust init [--pq] --root <pub.pem>... --threshold <n> --release <pub.pem> --owner \"<name (@handle)>\" [--channels dev|dev,stable] --expires <RFC3339> --out <dir>\n  \
+     br-sign trust init --eval [--pq] --root <pub.pem> --threshold 1 --release <pub.pem> --expires <RFC3339> --out <dir>   (hand-check builds)\n  \
      br-sign trust next --prev <trust-N.json> [--add-release <pub.pem> --owner \"...\" [--channels dev|dev,stable]] [--retire <keyid>] [--revoke <keyid> --reason compromised|lost-possibly-stolen] [--replace-root <old keyid> <new pub.pem>] [--expires <RFC3339>] --out <dir>\n  \
      br-sign trust sign --key <priv.pem> <trust-N.json>\n  \
      br-sign trust verify <dir>
@@ -301,6 +302,41 @@ fn cmd_trust(args: &[String]) -> Result<(), String> {
     }
 }
 
+const EVAL_TRUST_FILE: &str = r".betterrecall-eval\trust\trust-1.json";
+
+fn eval_key_ids() -> Result<BTreeSet<String>, String> {
+    let Some(profile) = std::env::var_os("USERPROFILE") else {
+        return Ok(BTreeSet::new());
+    };
+    let path = Path::new(&profile).join(EVAL_TRUST_FILE);
+    match fs::read(&path) {
+        Ok(bytes) => TrustFile::from_bytes(&bytes)
+            .map(|t| t.keys.into_keys().collect())
+            .map_err(|e| format!("reading the evaluation trust file '{}': {e}", path.display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+        Err(e) => Err(format!("reading the evaluation trust file '{}': {e}", path.display())),
+    }
+}
+
+fn refuse_eval_keys(trust: &TrustFile) -> Result<(), String> {
+    let eval_ids = eval_key_ids()?;
+    for (id, entry) in &trust.keys {
+        if entry.owner.as_deref().is_some_and(|o| o.to_lowercase().contains("evaluation build")) {
+            return Err(format!("the owner name \"{EVAL_OWNER}\" is reserved for hand-check builds"));
+        }
+        if eval_ids.contains(id) {
+            return Err(format!("key {id} is the evaluation key; it cannot be in a release trust chain"));
+        }
+    }
+    Ok(())
+}
+
+fn trust_dir_is_eval(dir: &Path) -> Result<bool, String> {
+    TrustRoot::from_dir(dir)
+        .map(|r| r.is_eval())
+        .map_err(|e| format!("reading '{}': {e}", dir.display()))
+}
+
 fn cmd_trust_init(args: &[String]) -> Result<(), String> {
     let mut root_paths: Vec<PathBuf> = Vec::new();
     let mut threshold: Option<u32> = None;
@@ -310,11 +346,13 @@ fn cmd_trust_init(args: &[String]) -> Result<(), String> {
     let mut expires: Option<String> = None;
     let mut out_dir: Option<PathBuf> = None;
     let mut pq = false;
+    let mut eval = false;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--pq" => pq = true,
+            "--eval" => eval = true,
             "--root" if i + 1 < args.len() => {
                 i += 1;
                 root_paths.push(PathBuf::from(&args[i]));
@@ -356,6 +394,12 @@ fn cmd_trust_init(args: &[String]) -> Result<(), String> {
     }
     let threshold = threshold.ok_or("trust init requires --threshold <n>")?;
     let rel_p = release_path.ok_or("trust init requires --release <pub.pem>")?;
+    if eval {
+        if owner.is_some() {
+            return Err("--eval sets the owner name itself; drop --owner".to_string());
+        }
+        owner = Some(EVAL_OWNER.to_string());
+    }
     let owner = owner.ok_or("trust init requires --owner \"<name (@handle)>\"")?;
     let expires = expires.ok_or("trust init requires --expires <RFC3339>")?;
     let out = out_dir.ok_or("trust init requires --out <dir>")?;
@@ -410,6 +454,9 @@ fn cmd_trust_init(args: &[String]) -> Result<(), String> {
         },
         keys,
     };
+    if !eval {
+        refuse_eval_keys(&trust)?;
+    }
 
     let trust_bytes = trust
         .to_canonical_bytes()
@@ -552,6 +599,9 @@ fn cmd_trust_next(args: &[String]) -> Result<(), String> {
         .map_err(|e| format!("reading '{}': {e}", prev_p.display()))?;
     let prev = TrustFile::from_bytes(&prev_bytes)
         .map_err(|e| format!("parsing '{}': {e}", prev_p.display()))?;
+    if prev.keys.values().any(|k| k.owner.as_deref() == Some(EVAL_OWNER)) {
+        return Err("the evaluation chain stays at version 1; a new evaluation key gets a new root".to_string());
+    }
 
     let mut next = prev.clone();
     next.version = prev
@@ -638,6 +688,7 @@ fn cmd_trust_next(args: &[String]) -> Result<(), String> {
         entry.reason = Some(reason);
     }
 
+    refuse_eval_keys(&next)?;
     let next_bytes = next
         .to_canonical_bytes()
         .map_err(|e| format!("invalid trust-{}.json: {e}", next.version))?;
@@ -1364,6 +1415,8 @@ fn collect_layout_files(
     Ok(())
 }
 
+const NO_EVAL_UPDATE: &str = "hand-check builds have no update.json; the evaluation key does not sign updates";
+
 fn cmd_update(args: &[String]) -> Result<(), String> {
     let mut installer_path: Option<PathBuf> = None;
     let mut version: Option<String> = None;
@@ -1437,6 +1490,9 @@ fn cmd_update(args: &[String]) -> Result<(), String> {
     let key_p = key_path.ok_or("update requires --key <private.pem>")?;
     let trust_p = trust_dir.ok_or("update requires --trust <trust dir>")?;
     let out = out_dir.ok_or("update requires --out <dir>")?;
+    if trust_dir_is_eval(&trust_p)? {
+        return Err(NO_EVAL_UPDATE.to_string());
+    }
 
     let priv_pem = read_private_pem(&key_p)?;
     let (_key_id, owner) = require_active_release_key(&priv_pem, &trust_p, Some(ver.as_str()))?;
@@ -1586,6 +1642,9 @@ fn cmd_sign_file(args: &[String]) -> Result<(), String> {
     let listed = file_version(a.kind, &bytes)?;
     if listed != ver {
         return Err(format!("refusing to sign: the file is for version {listed}, not {ver}"));
+    }
+    if a.kind != FileKind::Integrity && trust_dir_is_eval(&a.trust)? {
+        return Err(NO_EVAL_UPDATE.to_string());
     }
     let priv_pem = read_private_pem(&key_p)?;
     let (_key_id, owner) = require_active_release_key(&priv_pem, &a.trust, Some(ver.as_str()))?;

@@ -1695,3 +1695,35 @@ fn a_model_download_survives_more_drops_than_retries_while_it_moves_on() {
     assert_eq!(fs::read(dir.path().join("m").join("model.bin")).unwrap(), payload);
     assert_eq!(server.requests().iter().filter(|r| r.path == "/m/model.bin").count(), 5);
 }
+
+#[test]
+fn every_web_client_trusts_the_certificates_windows_trusts() {
+    let _why = br_testwhy::why!(
+        "D-88: AI Ask said \"Provider unreachable\" for Gemini, OpenAI, Claude and others, because the TLS setup only knew a built-in root list; every TlsConfig uses RootCerts::PlatformVerifier"
+    );
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("crates");
+    let mut open = vec![crates.to_path_buf()];
+    let mut seen = 0;
+    while let Some(dir) = open.pop() {
+        for entry in std::fs::read_dir(&dir).expect("read dir").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|n| n != "target" && n != "tests") {
+                    open.push(path);
+                }
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let text = std::fs::read_to_string(&path).expect("read source");
+                for part in text.split("TlsConfig::builder()").skip(1) {
+                    seen += 1;
+                    let setup = part.split(".build()").next().unwrap_or_default();
+                    assert!(
+                        setup.contains("RootCerts::PlatformVerifier"),
+                        "{} sets up TLS without the Windows certificates",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
+    assert!(seen >= 3, "found only {seen} TLS setups");
+}

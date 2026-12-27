@@ -393,6 +393,65 @@ fn key_check_refuses_a_key_not_allowed_on_the_version_channel() {
 }
 
 #[test]
+fn the_evaluation_key_and_name_stay_out_of_a_release_chain() {
+    let _why = br_testwhy::why!("D-21: the evaluation key signs hand-check builds only; its key and owner name are refused in a release chain, its chain has no second trust file, and it signs no update.json");
+    let tmp = TempDir::new("eval");
+    let d = &tmp.path;
+    let p = |n: &str| d.join(n).to_str().unwrap().to_string();
+    let check = |args: &[&str], refusal: Option<&str>| {
+        let out = Command::new(env!("CARGO_BIN_EXE_br-sign")).args(args).env("USERPROFILE", d).output().expect("spawn br-sign");
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.success(), refusal.is_none(), "{args:?}: {err}");
+        assert!(refusal.is_none_or(|r| err.contains(r)), "{args:?}: {err}");
+    };
+    let key = |name: &str, role: &str| {
+        let (private, public, id) = keygen(d, name, Some(role));
+        (private.to_str().unwrap().to_string(), public.to_str().unwrap().to_string(), id)
+    };
+    let (root, rel, other) = (key("root", "root"), key("rel", "release"), key("other", "release"));
+    let (eval_root, eval) = (key("eroot", "root"), key("eval", "release"));
+    let init = |root: &str, release: &str, who: &[&str], out: &str, refusal: Option<&str>| {
+        let args = [
+            "trust", "init", "--root", root, "--threshold", "1", "--release", release, "--expires", "2099-01-01T00:00:00Z", "--out", out,
+        ];
+        check(&[&args, who].concat(), refusal);
+    };
+
+    let eval_dir = p(r".betterrecall-eval\trust");
+    init(&eval_root.1, &eval.1, &["--eval", "--owner", "x"], &eval_dir, Some("drop --owner"));
+    init(&eval_root.1, &eval.1, &["--eval"], &eval_dir, None);
+    let eval_1 = p(r".betterrecall-eval\trust\trust-1.json");
+    check(&["trust", "sign", "--key", &eval_root.0, &eval_1], None);
+    let trust = TrustFile::from_bytes(&fs::read(&eval_1).unwrap()).unwrap();
+    assert_eq!(trust.keys[&eval.2].owner.as_deref(), Some(br_integrity::EVAL_OWNER));
+    check(&["trust", "next", "--prev", &eval_1, "--out", &eval_dir], Some("stays at version 1"));
+    fs::write(d.join("setup.exe"), b"setup").unwrap();
+    let (setup, out) = (p("setup.exe"), p("out"));
+    let update = ["update", "--installer", &setup, "--version", "1.0.0", "--key", &eval.0, "--trust", &eval_dir, "--out", &out];
+    check(&update, Some("does not sign updates"));
+    assert!(!d.join("out").exists());
+    let manifest = br_integrity::UpdateManifest::from_installer(&d.join("setup.exe"), "1.0.0").unwrap();
+    fs::write(d.join("update.json"), manifest.to_bytes().unwrap()).unwrap();
+    let file = p("update.json");
+    let sign_file = ["sign-file", &file, "--kind", "update", "--key", &eval.0, "--trust", &eval_dir, "--version", "1.0.0"];
+    check(&sign_file, Some("does not sign updates"));
+
+    let chain = p("chain");
+    let alice = ["--owner", "Alice (@alice)"];
+    init(&root.1, &rel.1, &["--owner", "claude - EVALUATION build only"], &chain, Some("reserved"));
+    init(&root.1, &eval.1, &alice, &chain, Some("is the evaluation key"));
+    init(&eval_root.1, &rel.1, &alice, &chain, Some("is the evaluation key"));
+    init(&root.1, &rel.1, &alice, &chain, None);
+    let prev = p(r"chain\trust-1.json");
+    let add = |release: &str, owner: &str, refusal: Option<&str>| {
+        check(&["trust", "next", "--prev", &prev, "--add-release", release, "--owner", owner, "--out", &chain], refusal);
+    };
+    add(&eval.1, "Bob (@bob)", Some("is the evaluation key"));
+    add(&other.1, br_integrity::EVAL_OWNER, Some("reserved"));
+    add(&other.1, "Bob (@bob)", None);
+}
+
+#[test]
 fn verify_file_refuses_the_signature_of_a_revoked_or_retired_key() {
     let _why = br_testwhy::why!("CI review 2026-12-22: release-pack's only gate accepted an integrity.json signed with a revoked or retired release key; verify-file takes active keys only");
     let tmp = TempDir::new("verifyrevoked");

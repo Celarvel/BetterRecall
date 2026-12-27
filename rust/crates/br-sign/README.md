@@ -16,6 +16,7 @@ Offline release signing tool for BetterRecall (R8/R9/R10, not shipped). ECDSA P-
   ```
 - Trust chain (root keys only, on the offline machine):
   ```
+  br-sign trust init --eval [--pq] --root <r.pem> --threshold 1 --release <rel.pem> --expires <RFC3339> --out <dir>   (evaluation chain, see Scripts\handcheck_keys.py)
   br-sign trust init [--pq] --root <r1.pem> --root <r2.pem> --root <r3.pem> --threshold 2 --release <rel.pem> --owner "Jane Doe (@jdoe)" [--channels dev|dev,stable] --expires <RFC3339> --out <dir>
   br-sign trust next --prev <trust-N.json> [--add-release <pub.pem> --owner "..." [--channels ...]] [--retire <keyid>] [--revoke <keyid> --reason compromised|lost-possibly-stolen] [--replace-root <old keyid> <new pub.pem>] [--expires <RFC3339>] --out <dir>
   br-sign trust sign --key <root-private.pem> <trust-N.json>      (once per root key; adds to trust-N.sig.json)

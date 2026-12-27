@@ -12,7 +12,7 @@ use std::time::Duration;
 use windows::Win32::Foundation::{CloseHandle, E_NOINTERFACE, HANDLE, S_OK, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
-    AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
     AUDIOCLIENT_ACTIVATION_PARAMS, AUDIOCLIENT_ACTIVATION_PARAMS_0,
     AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK, AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS,
     ActivateAudioInterfaceAsync, IActivateAudioInterfaceCompletionHandler, IAudioCaptureClient,
@@ -24,16 +24,17 @@ use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::System::Threading::{
-    CreateEventW, GetCurrentThread, SetEvent, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW, GetCurrentThread, SetEvent, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
     WaitForSingleObject,
 };
 use windows::Win32::System::Variant::VT_BLOB;
-use windows::core::{GUID, HRESULT, IUnknown, Interface, PCWSTR};
+use windows::core::{GUID, HRESULT, IUnknown, Interface, PCWSTR, w};
 
 use crate::capture::output_capture::OutputCapture;
 use crate::native::{current_process_id, qpc, to_wide_z};
-use crate::util::{AgentLog, HighResTimer};
+use crate::util::AgentLog;
 
+const PACKET_WAIT_MS: u32 = 40;
 pub const WAVE_FORMAT_PCM: u16 = 1;
 pub const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
 
@@ -281,7 +282,8 @@ fn run_wasapi(shared: Arc<WasapiShared>) {
     // SAFETY: COM is initialized as MTA on this dedicated WASAPI capture thread.
     let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
 
-    let start_res = (|| -> Result<(IAudioClient, IAudioCaptureClient, PcmFormat), String> {
+    let start_res = (|| -> Result<(IAudioClient, IAudioCaptureClient, PcmFormat, PacketEvent), String> {
+        let ready = PacketEvent::new()?;
         let client = if shared.source == "loopback" {
             activate_process_loopback()?
         } else {
@@ -289,7 +291,8 @@ fn run_wasapi(shared: Arc<WasapiShared>) {
         };
         let fmt = shared.requested;
         let mut flags =
-            AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+            AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY
+                | AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
         if shared.source == "loopback" {
             flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
         }
@@ -306,6 +309,10 @@ fn run_wasapi(shared: Arc<WasapiShared>) {
         }
         .map_err(|e| format!("IAudioClient.Initialize failed ({e})"))?;
 
+        // SAFETY: `client` was initialized with EVENTCALLBACK, and `ready` is dropped only after the client is stopped and released.
+        unsafe { client.SetEventHandle(ready.0) }
+            .map_err(|e| format!("SetEventHandle failed ({e})"))?;
+
         let pcm_fmt = PcmFormat {
             sample_rate: fmt.nSamplesPerSec as i32,
             channels: fmt.nChannels as i32,
@@ -317,10 +324,10 @@ fn run_wasapi(shared: Arc<WasapiShared>) {
             .map_err(|e| format!("GetService failed ({e})"))?;
         // SAFETY: `client` is initialized and ready to start streaming.
         unsafe { client.Start() }.map_err(|e| format!("Start failed ({e})"))?;
-        Ok((client, capture, pcm_fmt))
+        Ok((client, capture, pcm_fmt, ready))
     })();
 
-    let (client, capture, pcm_fmt) = match start_res {
+    let (client, capture, pcm_fmt, ready) = match start_res {
         Ok(v) => {
             *shared.format.lock().unwrap_or_else(|e| e.into_inner()) = v.2;
             signal_ready(&shared, None);
@@ -344,10 +351,13 @@ fn run_wasapi(shared: Arc<WasapiShared>) {
         ));
     }
 
+    let mut mm_task = 0u32;
+    // SAFETY: the task name is a static wide string and `mm_task` is a valid out-pointer; reverted on this thread before it ends.
+    let mm = unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut mm_task) }.ok();
+
     let block = pcm_fmt.block_align();
-    let timer = HighResTimer::new();
     while !shared.stop.load(Ordering::Acquire) {
-        timer.sleep(400_000);
+        ready.wait(PACKET_WAIT_MS);
         while !shared.stop.load(Ordering::Acquire) {
             // SAFETY: `capture` is a live IAudioCaptureClient owned by this MTA thread.
             let pending = match unsafe { capture.GetNextPacketSize() } {
@@ -418,9 +428,14 @@ fn run_wasapi(shared: Arc<WasapiShared>) {
     let _ = unsafe { client.Stop() };
     drop(capture);
     drop(client);
+    drop(ready);
     if com_ok {
         // SAFETY: paired with CoInitializeEx on this thread after `capture` and `client` are dropped.
         unsafe { CoUninitialize() };
+    }
+    if let Some(mm) = mm {
+        // SAFETY: `mm` came from AvSetMmThreadCharacteristicsW on this same thread and is reverted once.
+        let _ = unsafe { AvRevertMmThreadCharacteristics(mm) };
     }
 }
 
@@ -450,6 +465,29 @@ fn activate_default_mic() -> Result<IAudioClient, String> {
     // SAFETY: `device` is a valid IMMDevice activating IAudioClient on this MTA thread.
     unsafe { device.Activate::<IAudioClient>(CLSCTX_ALL, None) }
         .map_err(|e| format!("IMMDevice.Activate: {e}"))
+}
+
+struct PacketEvent(HANDLE);
+
+impl PacketEvent {
+    fn new() -> Result<Self, String> {
+        // SAFETY: CreateEventW with default security and an unnamed auto-reset event has no pointer preconditions.
+        unsafe { CreateEventW(None, false, false, None) }
+            .map(Self)
+            .map_err(|e| format!("CreateEventW: {e}"))
+    }
+
+    fn wait(&self, ms: u32) {
+        // SAFETY: the event handle is owned by `self` and open.
+        let _ = unsafe { WaitForSingleObject(self.0, ms) };
+    }
+}
+
+impl Drop for PacketEvent {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` is owned by this value and closed exactly once.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
 }
 
 fn activate_process_loopback() -> Result<IAudioClient, String> {

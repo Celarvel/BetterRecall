@@ -21,10 +21,10 @@ use br_fetch::{
 use crate::util::AgentLog;
 
 const COMPONENT_META: [(&str, &str, &str); 10] = [
-    ("embeddinggemma-2", "BetterRecall Embedding 1.0", "Search"),
+    ("embeddinggemma-2", "BetterRecall Embedding 1.1", "Search"),
     (
         "embeddinggemma-2-lite",
-        "BetterRecall Embedding 1.0 Lite",
+        "BetterRecall Embedding 1.1 Lite",
         "Text search (BetterRecall Lite)",
     ),
     ("nsfw-filter", "Celarvel NSFW Filter 1.0", "Explicit-image filter"),
@@ -1063,7 +1063,7 @@ mod tests {
         let list = list_models(&base, &embedding_catalog(new), false, &none);
         let c = &list.components[0];
         assert_eq!("partial", c.state);
-        assert_eq!("BetterRecall Embedding 1.0", c.title);
+        assert_eq!("BetterRecall Embedding 1.1", c.title);
         assert!(c.update_pending);
 
         let list = list_models(&base, &embedding_catalog(old), false, &none);
@@ -1076,7 +1076,7 @@ mod tests {
         let list = list_models(&base, &embedding_catalog(new), false, &none);
         let c = &list.components[0];
         assert_eq!("partial", c.state);
-        assert_eq!("BetterRecall Embedding 1.0", c.title);
+        assert_eq!("BetterRecall Embedding 1.1", c.title);
         assert!(!c.update_pending);
         let _ = std::fs::remove_dir_all(&base);
     }

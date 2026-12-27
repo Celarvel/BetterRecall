@@ -1070,6 +1070,7 @@ impl GateRuntime {
         }
         let mut now: std::collections::BTreeMap<String, (String, i64)> = crate::host::fallbacks::snapshot()
             .into_iter()
+            .filter(|f| f.id != crate::host::fallbacks::SHELL_SURFACE_ID)
             .map(|f| (f.component, (f.fallback, f.since_unix_ms)))
             .collect();
         if capture_paused {

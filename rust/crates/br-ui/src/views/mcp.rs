@@ -846,6 +846,7 @@ const TOOL_GROUPS: [(&str, &str, &str); 5] = [
 pub(crate) fn tool_caption(d: &br_contracts::mcp_tools::McpToolDef) -> String {
     use br_contracts::mcp_tools::McpApproval;
     let rule = match d.approval {
+        McpApproval::None if d.name == "gate_get" => tr("shows the whole rule, also passwords and tokens in it"),
         McpApproval::None => return d.name.to_string(),
         McpApproval::Ask => tr("asks until you choose Always"),
         McpApproval::AskImages => tr("asks every time, or allow for 15 minutes"),
@@ -1539,6 +1540,13 @@ mod tests {
         assert_eq!("save_replay: asks until you choose Always", cap("save_replay"));
         assert_eq!("get_images: asks every time, or allow for 15 minutes", cap("get_images"));
         assert_eq!("change_settings: asks every time", cap("change_settings"));
+    }
+
+    #[test]
+    fn reading_a_rule_says_that_its_secrets_are_shown_h4() {
+        let _why = br_testwhy::why!("H4: gate_get gives an AI client the whole rule with the tokens in it, and the tool row showed only its name; the row says it");
+        let def = br_contracts::mcp_tools::mcp_tool("gate_get").unwrap();
+        assert_eq!("gate_get: shows the whole rule, also passwords and tokens in it", tool_caption(def));
     }
 
     #[test]

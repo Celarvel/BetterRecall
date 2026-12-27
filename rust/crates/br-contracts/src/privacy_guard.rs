@@ -13,6 +13,7 @@ use crate::mcp_tools::{MCP_TOOLS, mcp_tool};
 use crate::settings::{AiDefaults, AiShare, Settings};
 
 pub const KEY_PROTECTION: &str = "security.keyProtection";
+pub const UNLOCK_METHOD: &str = "security.unlockMethod";
 
 pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
     "security.excludeOwnWindows",
@@ -23,6 +24,7 @@ pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
     "security.foregroundRelockMin",
     "security.backgroundRelockMin",
     KEY_PROTECTION,
+    UNLOCK_METHOD,
     "privacy.denyProcesses",
     "privacy.denyPathPrefixes",
     "privacy.denyTitlePatterns",
@@ -178,6 +180,10 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
     }
     if key_protection_weaker(&old.security.key_protection, &new.security.key_protection) {
         out.push(KEY_PROTECTION);
+    }
+    // PRIVACY: either method lets another person in who knows only that secret, so a switch asks in both directions.
+    if old.security.unlock_method != new.security.unlock_method {
+        out.push(UNLOCK_METHOD);
     }
 
     if any_removed(&old.privacy.deny_processes, &new.privacy.deny_processes) {
@@ -375,6 +381,7 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
         out.push("developer.mode");
     }
 
+
     if any_added(
         &guarded_muted(&old.notifications.muted),
         &guarded_muted(&new.notifications.muted),
@@ -395,6 +402,7 @@ pub fn extract_guarded_values(s: &Settings) -> BTreeMap<String, Value> {
     map.insert("security.foregroundRelockMin".to_string(), json!(s.security.foreground_relock_min));
     map.insert("security.backgroundRelockMin".to_string(), json!(s.security.background_relock_min));
     map.insert(KEY_PROTECTION.to_string(), json!(s.security.key_protection));
+    map.insert(UNLOCK_METHOD.to_string(), json!(s.security.unlock_method));
 
     map.insert("privacy.denyProcesses".to_string(), json!(s.privacy.deny_processes));
     map.insert("privacy.denyPathPrefixes".to_string(), json!(s.privacy.deny_path_prefixes));
@@ -530,6 +538,10 @@ pub fn apply_guarded_key(target: &mut Settings, key: &str, value: &Value) -> boo
         KEY_PROTECTION => {
             let Some(v) = value.as_str() else { return false };
             target.security.key_protection = v.to_string();
+        }
+        UNLOCK_METHOD => {
+            let Some(v) = value.as_str() else { return false };
+            target.security.unlock_method = v.to_string();
         }
         "privacy.denyProcesses" => {
             let Some(v) = parse_string_vec(value) else { return false };
@@ -957,6 +969,32 @@ mod tests {
             assert_eq!(restore_weakened_keys(&extract_guarded_values(&a), &mut file), vec![key], "restore {key}");
             assert_eq!(extract_guarded_values(&file), extract_guarded_values(&a), "{key}");
         }
+    }
+
+    #[test]
+    fn the_unlock_method_is_guarded_in_both_directions_d3() {
+        let _why = br_testwhy::why!("D-3, round 3 hand check of 0.7.0: the unlock method could be changed without Windows Hello or the password, and an edit of settings.json stayed; a switch asks in both directions");
+        let cases: Vec<Case> = vec![
+            ("security.unlockMethod", |x| x.security.unlock_method = "hello".into(), |x| x.security.unlock_method = "password".into()),
+        ];
+        for (key, strong, weak) in cases {
+            let mut a = s();
+            let mut b = s();
+            strong(&mut a);
+            weak(&mut b);
+            assert_eq!(weakened_keys(&a, &b), vec![key], "weakening {key}");
+            let back = if key == UNLOCK_METHOD { vec![key] } else { vec![] };
+            assert_eq!(weakened_keys(&b, &a), back, "other direction {key}");
+            let mut file = b.clone();
+            assert_eq!(restore_weakened_keys(&extract_guarded_values(&a), &mut file), vec![key], "restore {key}");
+            assert_eq!(extract_guarded_values(&file), extract_guarded_values(&a), "{key}");
+        }
+        let mut free = s();
+        free.capture.interval_ms += 1000;
+        free.replay.seconds += 15;
+        free.ai.chat_history = !free.ai.chat_history;
+        free.retention.days += 1;
+        assert!(weakened_keys(&s(), &free).is_empty() && weakened_keys(&free, &s()).is_empty());
     }
 
     #[test]

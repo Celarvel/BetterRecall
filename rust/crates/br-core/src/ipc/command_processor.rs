@@ -1847,6 +1847,23 @@ impl CommandProcessor {
         s: &Settings,
         weakened: &[&'static str],
     ) {
+        if weakened.contains(&br_contracts::UNLOCK_METHOD) {
+            self.audit(session, "settings unlock method", 1, "");
+            if let Some(ref home) = self.d.home
+                && let Err(e) = crate::privacy_log::append(
+                    home,
+                    self.now(),
+                    "unlock_method_changed",
+                    &[br_contracts::UNLOCK_METHOD],
+                )
+            {
+                Log::warn_err("privacy.log append failed", &e.to_string());
+            }
+            self.d.agent.notify_privacy("BetterRecall privacy changed", "The unlock method was changed.");
+            self.confirm_guarded(s, &[br_contracts::UNLOCK_METHOD]);
+        }
+        let weakened: Vec<&'static str> =
+            weakened.iter().copied().filter(|&k| k != br_contracts::UNLOCK_METHOD).collect();
         if !weakened.is_empty() {
             let keys_str = weakened.join(", ");
             self.audit(
@@ -1863,7 +1880,7 @@ impl CommandProcessor {
             }
             if let Some(ref home) = self.d.home
                 && let Err(e) =
-                    crate::privacy_log::append(home, self.now(), "settings_weakened", weakened)
+                    crate::privacy_log::append(home, self.now(), "settings_weakened", &weakened)
             {
                 Log::warn_err("privacy.log append failed", &e.to_string());
             }
@@ -1871,7 +1888,7 @@ impl CommandProcessor {
                 "BetterRecall privacy changed",
                 &format!("Privacy protection was lowered: {keys_str}"),
             );
-            self.confirm_guarded(s, weakened);
+            self.confirm_guarded(s, &weakened);
         }
         // LOCK: the vault gate can be held across TPM calls, so the re-wrap runs off the pipe thread.
         if current.security.key_protection != s.security.key_protection {
@@ -4748,8 +4765,10 @@ impl CommandProcessor {
                     return Reply::err(Self::ERR_AUDIO_MODELS);
                 }
                 let weakened = br_contracts::weakened_keys(&current, &merged);
-                if !weakened.is_empty() && !self.fresh_presence() {
-                    return Reply::err(&Self::err_presence_required(&weakened));
+                let mut ask = weakened.clone();
+                ask.retain(|&k| !(k == br_contracts::UNLOCK_METHOD && self.no_unlock_path()));
+                if !ask.is_empty() && !self.fresh_presence() {
+                    return Reply::err(&Self::err_presence_required(&ask));
                 }
                 let old_dev_active = br_contracts::developer::active(&current);
                 if let Some(err) = self.d.settings.try_update(&root) {

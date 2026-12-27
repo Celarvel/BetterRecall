@@ -659,6 +659,7 @@ fn password_method_and_unlock_flow() {
         f.err(&mut ui_s, "settings set {\"security\":{\"unlockMethod\":\"password\"}}")
     );
     assert!(f.call(&mut ui_s, "password set {\"new\":\"secret123\"}").0);
+    assert!(f.call(&mut ui_s, "confirm-presence").0);
     assert!(f.call(&mut ui_s, "settings set {\"security\":{\"unlockMethod\":\"password\"}}").0);
     assert!(f.call(&mut ui_s, "lock").0);
 
@@ -1234,6 +1235,7 @@ fn password_clear_with_hello_still_needs_method_switch() {
     let f = CmdFixture::new();
     let mut ui_s = CmdFixture::ui_sess();
     assert!(f.call(&mut ui_s, "password set {\"new\":\"secret123\"}").0);
+    assert!(f.call(&mut ui_s, "confirm-presence").0);
     assert!(
         f.call(
             &mut ui_s,
@@ -1355,6 +1357,7 @@ fn developer_mode_unlocks_an_empty_password_field() {
     let f = CmdFixture::new();
     let mut ui_s = CmdFixture::ui_sess();
     assert!(f.call(&mut ui_s, "password set {\"new\":\"secret123\"}").0);
+    assert!(f.call(&mut ui_s, "confirm-presence").0);
     assert!(f.call(&mut ui_s, "settings set {\"security\":{\"unlockMethod\":\"password\"}}").0);
     assert!(f.call(&mut ui_s, "lock").0);
     assert_eq!(

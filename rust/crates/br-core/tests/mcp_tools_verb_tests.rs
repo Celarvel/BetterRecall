@@ -698,3 +698,18 @@ fn lock_after_the_approval_stops_the_images() {
     assert!(!ok, "no images after the lock: {data:?}");
     assert_eq!(Some(CommandProcessor::ERR_TOOL_LOCKED.to_string()), err);
 }
+
+#[test]
+fn reading_a_rule_over_mcp_is_in_the_audit_log_h4() {
+    let _why = br_testwhy::why!("H4: an AI client read a whole Recall Gate rule and the audit log had no row for it; each read is listed with the client and the rule name");
+    let f = PortFixture::new();
+    f.set_settings(json!({"gate": {"enabled": true}, "mcp": {"tools": {"gate_get": true}}}));
+    let mut mcp = PortFixture::mcp();
+    f.call(&mut mcp, r#"tool gate_get {"rule":"Door light"}"#);
+    let calls = std::mem::take(&mut *f.agent.gate_calls.lock().unwrap());
+    assert!(matches!(&calls[..], [br_core::GateCall::GetRule { rule }] if rule == "Door light"), "{calls:?}");
+    let audit = f.store.read_audit(50).unwrap();
+    let rows: Vec<_> = audit.iter().filter(|a| a.verb.starts_with("mcp gate_get \"Door light\" (")).collect();
+    assert_eq!(1, rows.len(), "{audit:?}");
+    assert_eq!(0, rows[0].result_count, "the fixture has no rules");
+}

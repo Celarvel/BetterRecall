@@ -311,6 +311,7 @@ fn main() {
                         platform::apply_display_affinity(hwnd, cap);
                     }
                     crate::views::gate_editor::apply_capturable(cap, cx);
+                    crate::views::whats_new::apply_capturable(cap, cx);
                     if !is_mock {
                         let settings = agent_s.settings();
                         br_core::Log::set_level(br_core::Log::parse_level(Some(
@@ -454,6 +455,9 @@ fn main() {
             if args.mock_gate_editor {
                 crate::views::gate_editor::open(agent.clone(), None, cx);
             }
+            if args.mock_whats_new {
+                crate::views::whats_new::open(agent.clone(), cx);
+            }
 
             if args.mock_capture_flip
                 && let Some(handle) = main_window
@@ -589,9 +593,9 @@ fn main() {
                             PipeUiEvent::StatusChanged => {
                                 if let Some(handle) = launcher_window {
                                     let v_opt = lv_slot.borrow().clone();
-                                    let _ = cx.update_window(handle.into(), |_, _w, cx| {
+                                    let _ = cx.update_window(handle.into(), |_, w, cx| {
                                         if let Some(v) = v_opt {
-                                            v.update(cx, |v, cx| v.on_status_changed(cx));
+                                            v.update(cx, |v, cx| v.on_status_changed(w, cx));
                                         }
                                     });
                                 }
@@ -709,6 +713,7 @@ fn main() {
                                     crate::i18n::apply_language_setting(&theme_ui.language, cx);
                                     crate::motion::apply_setting(&theme_ui.motion, cx);
                                     crate::views::gate_editor::apply_capturable(cap, cx);
+                                    crate::views::whats_new::apply_capturable(cap, cx);
                                 });
                                 if let Some(handle) = launcher_window {
                                     let v_opt = lv_slot.borrow().clone();

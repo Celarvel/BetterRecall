@@ -52,6 +52,7 @@ A pause or a lock clears sound that was not transcribed yet.
 | System loopback hub | `rust/crates/br-agent/src/audio/audio_services.rs`, `LoopbackHub::subscribe` | One recording of the PC sound serves replay and transcripts. It closes 10 seconds after a pause or lock. |
 | Per-app audio session meter | `rust/crates/br-agent/src/audio/session_meter.rs`, `SessionMeter::start` | Finds out which app makes sound. Excluded apps are neither transcribed nor recorded, also in the background. |
 | Replay AAC encoder | `rust/crates/br-agent/src/audio/aac_encoder.rs`, `AacEncoder::push` | Encodes the replay sound as AAC and skips long silence. |
+| Silence in the replay file | `rust/crates/br-agent/src/replay/fmp4_writer.rs`, `fill_silence` | Fills quiet parts with silent sound, so that players do not jump over them. |
 | Speech segmenter & resampler | `rust/crates/br-agent/src/audio/speech_segmenter.rs`, `SpeechSegmenter::push` | Splits speech after 2 seconds of silence or after `audio.maxSegmentS` seconds. |
 | Guard-split speech transcriber | `rust/crates/br-agent/src/audio/audio_services.rs`, `Transcriber::run` | Leaves out the time of excluded and private windows, lets the worker transcribe, redacts the text and stores it. Silent parts are not sent to the model. |
 | Filter for repeated speech text | `rust/crates/br-agent/src/audio/audio_services.rs`, `Transcriber::collapse_loops` | Removes text that the speech model repeats without reason. |

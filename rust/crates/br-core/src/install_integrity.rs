@@ -14,7 +14,7 @@ pub use br_integrity::{
     CheckOutcome, EnforceAction, INTEGRITY_EXIT_CODE, INTEGRITY_IO_EXIT_CODE, IntegrityError,
     ProgramKind, Purpose, SignedBy, TrustRoot, VerifiedTrust, check_install, embedded_trust_root,
     enforce_decision, enforce_or_exit, exit_code_for, failure_message, failure_message_for,
-    is_release_build, log_failure_dev_mode, show_failure_dialog, startup_dev_mode_bypassed,
+    is_eval_build, is_release_build, log_failure_dev_mode, show_failure_dialog, startup_dev_mode_bypassed,
     startup_key_revoked, startup_signed_by,
 };
 

@@ -16,6 +16,14 @@ use crate::progress::Step;
 
 pub const WINDOW_TITLE: &str = "BetterRecall Setup";
 
+pub fn window_title() -> String {
+    if br_integrity::is_eval_build() {
+        format!("{WINDOW_TITLE} ({})", br_integrity::EVAL_OWNER)
+    } else {
+        WINDOW_TITLE.to_string()
+    }
+}
+
 pub const LANGUAGE_LABEL: &str = "Language";
 pub const LANGUAGE_NOTE: &str = "Setup and BetterRecall use this language. You can change it later in Settings.";
 pub const BTN_DARK_THEME: &str = "Dark theme";
@@ -229,6 +237,8 @@ pub fn finish_uninstalled_data_kept(home: &Path) -> String {
     )
 }
 
+const EXPORTS_KEPT: &str = "Replay videos you exported were kept. They are not encrypted. Look in these folders and delete the ones you no longer need:";
+
 const LEFT_FOLDERS_SHOWN: usize = 20;
 const LEFT_NAMES_SHOWN: usize = 5;
 
@@ -247,6 +257,12 @@ pub fn finish_uninstalled_data_left(left: &DataLeft) -> String {
         parts.push(t("BetterRecall's encryption key could not be deleted from this PC's security chip (TPM).").to_string());
     }
     parts.join("\r\n")
+}
+
+pub fn finish_uninstalled_exports(folders: &[PathBuf]) -> String {
+    let mut lines = vec![t(EXPORTS_KEPT).to_string()];
+    lines.extend(folders.iter().map(|f| f.display().to_string()));
+    lines.join("\r\n")
 }
 
 fn files_left(left: &[PathBuf]) -> String {

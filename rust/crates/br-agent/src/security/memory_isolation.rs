@@ -20,8 +20,8 @@ use windows::Win32::System::Memory::{
     GetProcessWorkingSetSizeEx, SETPROCESSWORKINGSETSIZEEX_FLAGS, SetProcessWorkingSetSizeEx,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, ProcessDynamicCodePolicy, ProcessImageLoadPolicy,
-    ProcessStrictHandleCheckPolicy, SetProcessMitigationPolicy,
+    GetCurrentProcess, ProcessDynamicCodePolicy, ProcessExtensionPointDisablePolicy,
+    ProcessImageLoadPolicy, ProcessStrictHandleCheckPolicy, SetProcessMitigationPolicy,
 };
 use windows::core::PCWSTR;
 
@@ -83,6 +83,18 @@ impl MemoryIsolation {
             unsafe {
                 SetProcessMitigationPolicy(
                     ProcessImageLoadPolicy,
+                    (&raw const flags).cast::<c_void>(),
+                    std::mem::size_of::<u32>(),
+                )
+            }
+            .is_ok()
+        });
+        step("extension-points", || {
+            let flags: u32 = 0x1;
+            // SAFETY: flags is a valid 4-byte PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY value matching the byte size passed.
+            unsafe {
+                SetProcessMitigationPolicy(
+                    ProcessExtensionPointDisablePolicy,
                     (&raw const flags).cast::<c_void>(),
                     std::mem::size_of::<u32>(),
                 )
@@ -235,6 +247,12 @@ fn step(name: &str, action: impl FnOnce() -> bool) {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(format!("{name} (error {err})"));
-        AgentLog::warn(&format!("isolation {name} failed ({err})"));
+        let msg = format!("isolation {name} failed ({err})");
+        // PRIVACY: the two steps that drive a user alert log at error so the detail is visible at the default log level; the other mitigations are defence in depth and stay at warn.
+        if name == "process-dacl" || name == "wer-exclusion" {
+            AgentLog::error(&msg);
+        } else {
+            AgentLog::warn(&msg);
+        }
     }
 }
