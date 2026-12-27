@@ -1347,16 +1347,12 @@ impl MainShell {
             return;
         }
         let locked = self.agent.status().locked;
-        let gate = DonateGate {
-            onboarding: self.show_intro_wizard,
-            locked,
-            unlock_shown: self.is_show_unlock(locked),
-            recovery_open: self.recovery_open,
-            reset_confirm_open: self.reset_confirm_open,
-            border_dialog_open: self.border_dialog.is_some(),
-            bench_running: self.bench_running(cx),
-        };
-        if !donate_prompt_allowed(gate) {
+        if self.show_intro_wizard
+            || self.is_show_unlock(locked)
+            || self.recovery_open
+            || self.reset_confirm_open
+            || self.border_dialog.is_some()
+        {
             return;
         }
         self.release_window_due = false;
