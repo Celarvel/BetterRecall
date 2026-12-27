@@ -1,13 +1,13 @@
 ---
 about: automation rules, permissions, limits
-full: 21a2432343cc
+full: 29a88dec16db
 ---
 Rule = trigger + steps. Triggers: capture, screen text, app opens, file, time, battery and others. Steps: message, pause, program, file, web address and others.
 
 `gate.enabled` "Recall Gate": default off. Turning on needs Windows Hello or password. Off: nothing runs, rules kept. Settings > Privacy & Security > Recall Gate.
 
 ## Make a rule
-Recall Gate page > "Open editor". Visual view (page gate-visual) or code (page gate-code). Powerful steps (programs, files, web requests) or running while locked: Windows Hello or password at save. AI Rule Assist drafts; you save.
+Recall Gate page > "Open editor". Visual view (page gate-visual) or code (page gate-code). Powerful steps (programs, files, web requests) or running while locked: list of what the rule may do, then Windows Hello or password (list only if confirmed in the last minute), when saved on or turned on. AI Rule Assist drafts; you save.
 
 ## Rules are not instant
 Screen text and speech triggers fire after reading: seconds, minutes when behind. Marked "Delayed".

@@ -57,6 +57,8 @@ impl GateSource {
     }
 }
 
+pub const ERR_GATE_PRESENCE: &str = "Confirm presence first.";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GateCall {
     List,

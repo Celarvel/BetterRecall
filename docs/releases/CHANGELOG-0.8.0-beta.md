@@ -495,6 +495,10 @@ Decisions of the user D-51 to D-79. Each part had a review, and the faults it fo
 - (D-105) "Local AI" is translated where the AI provider is named.
 - (D-105) The history of a Recall Gate rule says "some steps failed" next to "ok" when the run went on after a failed step.
 
+## Recall Gate (2026-12-27)
+
+- (D-111) The list of what a powerful rule may do is always shown before the rule is saved or turned on with changes. Within 60 seconds of an unlock or a confirmation only Windows Hello is skipped; before, the list was skipped too.
+
 ## AI Ask and Timeline (2026-12-27)
 
 - (D-107) AI Ask shows the current step and a timer while it works. The steps (searches with the number of results, looks at apps, sound and screenshots) stay above the answer and can be opened; they are saved encrypted with the chat. Answers have no message box any more, only questions have one. A long question wraps in a narrow window instead of running off the edge.

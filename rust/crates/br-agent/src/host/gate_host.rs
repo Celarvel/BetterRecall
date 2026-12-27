@@ -45,7 +45,7 @@ const IPC_VERBS: [&str; 12] = [
     "ping", "version", "status", "search", "latest", "get", "pauses",
     "pause", "resume", "lock", "replay", "gpu",
 ];
-const ERR_PRESENCE: &str = "Confirm presence first.";
+const ERR_PRESENCE: &str = br_core::ERR_GATE_PRESENCE;
 const ERR_LOCKED: &str = "Store is locked.";
 const ERR_NOT_OPEN: &str = "Store is not open.";
 const ERR_NOT_RUNNING: &str = "Recall Gate is not running.";

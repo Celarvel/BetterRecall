@@ -61,7 +61,7 @@ use crate::settings_guard::hex_lower;
 use crate::settings_store::SettingsStore;
 use crate::store::{CaptureExporter, EncryptedStore, StoreError};
 use crate::traits::{
-    AgentControl, AgentError, EmbedError, GateCall, GateSource, QueryEmbedder, Thumbnailer,
+    AgentControl, AgentError, EmbedError, ERR_GATE_PRESENCE, GateCall, GateSource, QueryEmbedder, Thumbnailer,
 };
 use crate::text_redaction::RedactionOptions;
 use crate::win32;
@@ -458,6 +458,7 @@ pub struct CommandProcessor {
     connect_audit: AuditThrottle,
     last_unlock: EpochStamp,
     last_presence: EpochStamp,
+    gate_reviewed: Mutex<Option<String>>,
     last_identity: EpochStamp,
     last_no_hello_purge: EpochStamp,
     proven_local: Mutex<HashSet<String>>,
@@ -911,6 +912,7 @@ impl CommandProcessor {
             connect_audit: AuditThrottle::new(Duration::from_secs(60), 30, 512),
             last_unlock: Mutex::new((None, 0)),
             last_presence: Mutex::new((None, 0)),
+            gate_reviewed: Mutex::new(None),
             last_identity: Mutex::new((None, 0)),
             last_no_hello_purge: Mutex::new((None, 0)),
             proven_local: Mutex::new(HashSet::new()),
@@ -6421,7 +6423,33 @@ impl CommandProcessor {
             _ => return Reply::err("Usage: gate list|get|export|set|import|run|dry-run|enable|disable|run-locked|hold-locked|history|rejected|accept-rejected|discard-rejected|edit-begin|edit-apply|edit-cancel"),
         };
 
-        map_gate_reply(self.d.agent.gate(call))
+        map_gate_reply(self.reviewed_gate(call))
+    }
+
+    // PRIVACY: a check of the last 60 seconds replaces Windows Hello only; what a rule may do is always listed once before exactly that change is saved.
+    fn reviewed_gate(&self, call: GateCall) -> Result<String, AgentError> {
+        let mut plain = call.clone();
+        match &mut plain {
+            GateCall::Set { presence_ok, .. } | GateCall::Import { presence_ok, .. } | GateCall::Enable { presence_ok, .. } => {
+                *presence_ok = false;
+            }
+            _ => return self.d.agent.gate(call),
+        }
+        let first = self.d.agent.gate(plain.clone());
+        let Err(AgentError::InvalidOperation(asked)) = &first else {
+            return first;
+        };
+        if !asked.starts_with(ERR_GATE_PRESENCE) {
+            return first;
+        }
+        let key = crate::rules_hash(&format!("{plain:?}\n{asked}"));
+        let shown = self.gate_reviewed.lock().unwrap_or_else(|e| e.into_inner()).replace(key.clone());
+        if plain == call || (asked.contains('\n') && shown.as_ref() != Some(&key)) {
+            return first;
+        }
+        let saved = self.d.agent.gate(call);
+        *self.gate_reviewed.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        saved
     }
 }
 

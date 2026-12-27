@@ -325,6 +325,7 @@ pub struct FakeAgent {
     pub prompt_password: Mutex<Option<String>>,
     pub offered: Mutex<Vec<Vec<br_core::ipc::mcp_gate::McpApprovalAnswer>>>,
     pub gate_calls: Mutex<Vec<br_core::GateCall>>,
+    pub gate_asks: Mutex<Option<String>>,
     pub mcp_details: Mutex<Vec<String>>,
     pub pass_waits: Mutex<Vec<i32>>,
     pub prompt_retry: Mutex<Option<String>>,
@@ -415,6 +416,7 @@ impl FakeAgent {
             prompt_password: Mutex::new(None),
             offered: Mutex::new(Vec::new()),
             gate_calls: Mutex::new(Vec::new()),
+            gate_asks: Mutex::new(None),
             mcp_details: Mutex::new(Vec::new()),
             pass_waits: Mutex::new(Vec::new()),
             prompt_retry: Mutex::new(None),
@@ -480,6 +482,11 @@ impl FakeAgent {
 impl AgentControl for FakeAgent {
     fn gate(&self, call: br_core::GateCall) -> Result<String, AgentError> {
         self.gate_calls.lock().unwrap().push(call.clone());
+        if let Some(asks) = self.gate_asks.lock().unwrap().as_ref()
+            && let br_core::GateCall::Set { presence_ok, .. } | br_core::GateCall::Enable { presence_ok, .. } = &call
+        {
+            return if *presence_ok { Ok("{}".into()) } else { Err(AgentError::InvalidOperation(format!("{}\n{asks}", br_core::ERR_GATE_PRESENCE))) };
+        }
         let mut saved = self.gate_rule.lock().unwrap();
         let Some(old) = saved.clone() else {
             return Err(AgentError::NotSupported);

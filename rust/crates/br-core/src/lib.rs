@@ -77,5 +77,5 @@ pub use store::{
     StoreError, VectorCandidate, VectorFilter, VectorIndex,
 };
 pub use traits::{
-    AgentControl, AgentError, EmbedError, GateCall, GateSource, QueryEmbedder, Thumbnailer,
+    AgentControl, AgentError, EmbedError, ERR_GATE_PRESENCE, GateCall, GateSource, QueryEmbedder, Thumbnailer,
 };

@@ -17,7 +17,7 @@ A rule has a trigger and steps. Triggers are for example a capture, text on the 
 
 Open the Recall Gate page and select "Open editor". The visual view shows a rule as a flow of steps. The code view shows the same rule as text. Each has its own guide: [Visual editor](gate-visual.md) and [Rules file](gate-code.md).
 
-When you save a rule with powerful steps, such as programs, files, web requests or running while locked, BetterRecall asks for Windows Hello or your password.
+When you save a rule with powerful steps, such as programs, files, web requests or running while locked, BetterRecall lists what the rule may do and asks for Windows Hello or your password. If you confirmed in the last minute, you see only the list. A rule that is off is saved without a question; you are asked when you turn it on.
 
 With AI Rule Assist you can describe a rule in your own words. You check the result and save it yourself.
 

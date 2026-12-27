@@ -12,7 +12,7 @@ A rule has a trigger, conditions and steps. Triggers are for example a new captu
 
 **Rules file.** `gate\rules.toml` in the data folder. The agent keeps a signed copy in the database. If another program changes the file, the last good version comes back and the changed file is moved to `gate\rejected`.
 
-**Saving.** A file must be valid, must pass the protection scan and must not have been changed elsewhere. If a rule gets a new powerful action, the user reviews a list of what it may do and confirms with Windows Hello or the password.
+**Saving.** A file must be valid, must pass the protection scan and must not have been changed elsewhere. If a rule gets a new powerful action, the user reviews a list of what it may do and confirms with Windows Hello or the password. An identity check of the last 60 seconds replaces the second part only: since 0.8.0 the list is always shown once for exactly that change (`CommandProcessor::reviewed_gate`).
 
 **Engine.** One thread schedules, a few run the steps. Limits:
 

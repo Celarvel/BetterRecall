@@ -110,6 +110,8 @@ pub struct GateView {
     presence_busy: bool,
     pending_presence: Option<PendingGateAction>,
     external_save: bool,
+    review_shown: Vec<(String, String)>,
+    try_without_hello: bool,
     settling: usize,
     _presence_sub: Subscription,
     _activation_sub: Subscription,
@@ -231,6 +233,8 @@ impl GateView {
             presence_busy: false,
             pending_presence: None,
             external_save: false,
+            review_shown: Vec::new(),
+            try_without_hello: false,
             settling: 0,
             _presence_sub: presence_sub,
             _activation_sub: activation_sub,
@@ -1094,8 +1098,19 @@ impl GateView {
             self.start_presence(window, cx);
             return;
         }
+        self.review_shown = lines.clone();
         self.dialog = Some(GateDialog::Review { lines });
         cx.notify();
+    }
+
+    fn after_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.pending_presence {
+            Some(PendingGateAction::SetToml { .. } | PendingGateAction::ImportToml { .. } | PendingGateAction::EnableRule { .. }) => {
+                self.try_without_hello = true;
+                self.retry_pending_presence(window, cx);
+            }
+            _ => self.start_presence(window, cx),
+        }
     }
 
     fn start_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1215,6 +1230,24 @@ impl GateView {
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
                 this.busy = false;
+                let first = std::mem::take(&mut this.try_without_hello);
+                if let Err(e) = &res
+                    && AgentErrors::is_presence_required(&e.message)
+                {
+                    // PRIVACY: changes that were not in the list that was shown are shown before anything is saved.
+                    let lines = review_lines(&e.message);
+                    if first && lines == this.review_shown {
+                        this.pending_presence = Some(action);
+                        this.start_presence(window, cx);
+                        cx.notify();
+                        return;
+                    }
+                    if !lines.is_empty() {
+                        this.pending_presence = Some(action);
+                        this.review_then_presence(&e.message, window, cx);
+                        return;
+                    }
+                }
                 if this.external_save && matches!(action, PendingGateAction::SetToml { .. }) {
                     this.external_save = false;
                     this.dialog = None;
@@ -1257,15 +1290,6 @@ impl GateView {
                         if let PendingGateAction::ImportToml { toml, .. } = action {
                             this.finish_import(toml, window, cx);
                         }
-                    }
-                    // PRIVACY: the file changed after its review, so the new changes are shown before anything is saved.
-                    Err(e)
-                        if matches!(action, PendingGateAction::EditApply(_) | PendingGateAction::AcceptRejected(_))
-                            && AgentErrors::is_presence_required(&e.message)
-                            && !review_lines(&e.message).is_empty() =>
-                    {
-                        this.pending_presence = Some(action);
-                        this.review_then_presence(&e.message, window, cx);
                     }
                     Err(e) => {
                         if let PendingGateAction::SetToml { .. } = action {
@@ -1363,7 +1387,7 @@ impl GateView {
                     t,
                     cx.listener(|this, _, window, cx| {
                         this.dialog = None;
-                        this.start_presence(window, cx);
+                        this.after_review(window, cx);
                     }),
                     cx.listener(|this, _, window, cx| this.cancel_presence(None, window, cx)),
                 ))

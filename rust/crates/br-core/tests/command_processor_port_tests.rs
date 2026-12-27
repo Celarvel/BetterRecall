@@ -1678,6 +1678,26 @@ fn audio_on_with_models_is_saved() {
 }
 
 #[test]
+fn powerful_rule_changes_are_listed_also_right_after_a_check_d111() {
+    let _why = br_testwhy::why!("D-111 (hand check of 0.7.0, round 3): within 60 s of a Windows Hello check a changed PowerShell rule was turned on without showing what it does; the check replaces Windows Hello only, the list is always shown once for exactly that change");
+    let f = PortFixture::new();
+    let mut ui = PortFixture::ui();
+    let asks = |t: &str| *f.agent.gate_asks.lock().unwrap() = Some(format!("backup\tpowershell\t{t}"));
+    let mut enable = || f.call(&mut ui, "gate enable backup");
+    asks("whoami");
+    assert!(!enable().0 && !enable().0, "no check: listed, never saved");
+    assert!(f.call(&mut PortFixture::ui(), "confirm-presence").0);
+    assert!(enable().0, "listed before the check, saved after it");
+    asks("cd C:\\");
+    let (ok, _, err) = enable();
+    assert!(!ok && err.unwrap().contains("cd C:"), "a check of the last 60 s does not skip the list");
+    asks("del C:\\a.txt");
+    assert!(!enable().0, "another change than the one listed");
+    assert!(enable().0);
+    assert!(!enable().0, "each save is listed again");
+}
+
+#[test]
 fn gate_run_locked_needs_presence_like_work_while_locked() {
     let _why = br_testwhy::why!("S18-3-07: gate run-locked let a rule keep IPC access after auto-relock with no presence, while ipc.workWhileLocked needs Hello/password; run-locked now needs fresh presence unless workWhileLocked is already on");
     let f = PortFixture::new();
