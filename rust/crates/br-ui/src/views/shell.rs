@@ -831,7 +831,10 @@ impl MainShell {
             Page::Danger => self.danger_view.update(cx, |d, cx| d.on_leave(window, cx)),
             _ => {}
         }
-        self.settings_view.update(cx, |v, _| v.stop_status_retry());
+        self.settings_view.update(cx, |v, cx| {
+            v.stop_status_retry();
+            v.clear_unsaved_keys(window, cx);
+        });
         self.explicit_unlock_overlay = false;
         self.unlock_view.update(cx, |v, cx| v.wipe_inputs(window, cx));
         self.close_recovery(window, cx);
@@ -840,6 +843,9 @@ impl MainShell {
     }
 
     pub fn on_status_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shown && self.is_show_unlock(self.agent.status().locked) {
+            self.unlock_view.update(cx, |v, cx| v.follow_mode(window, cx));
+        }
         let now = self.agent.status().reindex;
         if crate::views::reindex::pictures_may_have_changed(self.last_reindex.as_ref(), now.as_ref()) {
             self.timeline_view.update(cx, |v, cx| v.on_pictures_changed(cx));

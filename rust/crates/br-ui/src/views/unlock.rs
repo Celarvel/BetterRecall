@@ -122,12 +122,20 @@ pub struct UnlockPanelView {
     err_field: ErrField,
     busy: bool,
     last_mode: Option<EffectiveUnlockMode>,
+    mode_watch: bool,
+    drawn: bool,
     last_lang: &'static str,
     on_unlocked: UnlockCallback,
     on_wipe_requested: Option<UnlockCallback>,
     focus_handle: FocusHandle,
     page_scroll: gpui::ScrollHandle,
     _subscriptions: Vec<Subscription>,
+}
+
+const MODE_WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+
+fn follows_mode(last: Option<EffectiveUnlockMode>, now: EffectiveUnlockMode, error_shown: bool) -> bool {
+    last != Some(now) && (!error_shown || last == Some(EffectiveUnlockMode::NewPassphrase))
 }
 
 impl UnlockPanelView {
@@ -204,6 +212,8 @@ impl UnlockPanelView {
             err_field: ErrField::Panel,
             busy: false,
             last_mode: None,
+            mode_watch: false,
+            drawn: false,
             last_lang: crate::i18n::current(),
             on_unlocked,
             on_wipe_requested,
@@ -240,10 +250,37 @@ impl UnlockPanelView {
     }
 
     pub fn follow_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let idle = !self.busy && self.error.is_none() && !self.code_open && !self.reset_open;
-        if idle && self.last_mode != Some(effective_unlock_mode(self.agent.as_ref())) {
-            self.refresh(true, window, cx);
+        let now = effective_unlock_mode(self.agent.as_ref());
+        if self.busy || self.code_open || self.reset_open || !follows_mode(self.last_mode, now, self.error.is_some()) {
+            return;
         }
+        let kept = self.error.take();
+        self.refresh(true, window, cx);
+        self.error = kept;
+    }
+
+    fn watch_new_passphrase(&mut self, cx: &mut Context<Self>) {
+        self.drawn = true;
+        if self.mode_watch || !self.agent.is_live() {
+            return;
+        }
+        self.mode_watch = true;
+        cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor().timer(MODE_WATCH_EVERY).await;
+                let Ok(Some(agent)) = weak.update(cx, |this, _| {
+                    this.mode_watch = std::mem::take(&mut this.drawn);
+                    this.mode_watch.then(|| this.agent.clone())
+                }) else {
+                    return;
+                };
+                cx.background_spawn(async move { agent.refresh_status() }).await;
+                if weak.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     pub fn load_code_status(&mut self, cx: &mut Context<Self>) {
@@ -436,6 +473,9 @@ impl UnlockPanelView {
                     }
                     Err(e) => {
                         this.set_error(e.message, ErrField::Secret);
+                        if this.last_mode == Some(EffectiveUnlockMode::NewPassphrase) {
+                            this.load_code_status(cx);
+                        }
                         this.pass_input.update(cx, |inp, cx| inp.focus(window, cx));
                     }
                 }
@@ -554,6 +594,10 @@ impl Render for UnlockPanelView {
                     inp.update(cx, |inp, cx| inp.set_placeholder(tr(text), window, cx));
                 }
             }
+        }
+
+        if mode == EffectiveUnlockMode::NewPassphrase {
+            self.watch_new_passphrase(cx);
         }
 
         let no_hello = !pw_status.hello_available || self.agent.settings().security.unlock_method == "password";
@@ -904,6 +948,16 @@ mod code_offer_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_passphrase_that_is_back_is_asked_for_once() {
+        let _why = br_testwhy::why!("0.7.1 hand check p-120: with the key file back while the locked page was open, the page went on asking for a new passphrase in two boxes, even after 'not correct'; the main window follows the mode and a shown refusal does not stop that");
+        use EffectiveUnlockMode::{NewPassphrase, Passphrase, Password};
+        assert!(follows_mode(Some(NewPassphrase), Passphrase, false));
+        assert!(follows_mode(Some(NewPassphrase), Passphrase, true));
+        assert!(!follows_mode(Some(Passphrase), Passphrase, false));
+        assert!(!follows_mode(Some(Password), Passphrase, true), "an error stays with its boxes");
+    }
 
     #[test]
     fn errors_sit_next_to_their_field() {

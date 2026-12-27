@@ -1051,10 +1051,10 @@ impl Render for McpView {
                                                 ),
                                         )
                                         .children(target_hint.map(|hint| {
-                                            caption(hint)
+                                            caption(crate::views::detail_pane::breakable(&hint))
                                                 .text_color(t.text_secondary)
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
+                                                .w_full()
+                                                .min_w_0()
                                         })),
                                 )
                                 .child(
