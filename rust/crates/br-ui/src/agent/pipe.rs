@@ -940,6 +940,10 @@ impl AgentApi for PipeAgent {
         self.state.read().unwrap().settings.clone()
     }
 
+    fn status_known(&self) -> bool {
+        self.state.read().unwrap().has_status
+    }
+
     fn settings_known(&self) -> bool {
         self.state.read().unwrap().settings_loaded
     }

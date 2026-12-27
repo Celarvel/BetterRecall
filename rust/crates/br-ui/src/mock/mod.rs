@@ -443,6 +443,10 @@ pub trait AgentApi: Send + Sync {
     fn now(&self) -> DateTime<Utc>;
     fn status(&self) -> AgentStatus;
     fn settings(&self) -> Settings;
+    fn status_known(&self) -> bool {
+        true
+    }
+
     fn settings_known(&self) -> bool {
         true
     }

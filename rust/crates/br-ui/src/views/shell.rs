@@ -848,6 +848,7 @@ impl MainShell {
         }
         self.refresh_bypass(cx);
         self.on_bench_changed(window, cx);
+        self.maybe_show_deferred_donate(window, cx);
         self.refresh_gate_callers(cx);
         cx.notify();
     }
@@ -1383,7 +1384,7 @@ impl MainShell {
         if !crate::views::donate::should_auto_show(s.ui.donate_hidden, &s.ui.donate_shown, onboarded, current) {
             return;
         }
-        let locked = self.agent.status().locked;
+        let locked = self.agent.status().locked || !self.agent.status_known();
         let show_unlock = self.is_show_unlock(locked);
         let gate = DonateGate {
             onboarding: self.show_intro_wizard,
