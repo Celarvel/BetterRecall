@@ -49,21 +49,21 @@ pub struct Banner {
     pub light: &'static [u8],
 }
 
-type BuiltIn = (&'static str, Option<(i32, u32, u32)>, &'static str, Option<Banner>);
+type BuiltIn = (&'static str, Option<&'static str>, &'static str, Option<Banner>);
 
 const BUILT_IN: &[BuiltIn] = &[
     ("0.7.1-beta", None, include_str!("../../../../../docs/releases/v0.7.1-beta-release-notes.md"), None),
-    ("0.7.0-beta", Some((2026, 12, 27)), include_str!("../../../../../docs/releases/v0.7.0-beta-release-notes.md"), Some(BANNER_070)),
-    ("0.6.1-beta", Some((2026, 12, 20)), include_str!("../../../../../docs/releases/v0.6.1-beta-release-notes.md"), None),
-    ("0.6.0-beta", Some((2026, 12, 20)), include_str!("../../../../../docs/releases/v0.6.0-beta-release-notes.md"), None),
-    ("0.5.3-beta", Some((2026, 12, 15)), include_str!("../../../../../docs/releases/v0.5.3-beta-release-notes.md"), None),
-    ("0.5.2-beta", Some((2026, 12, 11)), include_str!("../../../../../docs/releases/v0.5.2-beta-release-notes.md"), None),
-    ("0.5.1-beta", Some((2026, 12, 10)), include_str!("../../../../../docs/releases/v0.5.1-beta-release-notes.md"), None),
-    ("0.5.0-beta", Some((2026, 12, 10)), include_str!("../../../../../docs/releases/v0.5.0-beta-release-notes.md"), None),
-    ("0.4.5-beta.part3.hf2", Some((2026, 12, 6)), include_str!("../../../../../docs/releases/v0.4.5-beta.part3.hf2-release-notes.md"), None),
-    ("0.4.5-beta.part3.hf1", Some((2026, 12, 6)), include_str!("../../../../../docs/releases/v0.4.5-beta.part3.hf1-release-notes.md"), None),
-    ("0.4.5-beta.part3", Some((2026, 12, 6)), include_str!("../../../../../docs/releases/v0.4.5-beta.part3-release-notes.md"), None),
-    ("0.4.5-beta.part2", Some((2026, 12, 4)), include_str!("../../../../../docs/releases/v0.4.5-beta.part2-release-notes.md"), None),
+    ("0.7.0-beta", Some("2026-12-27T05:59:12Z"), include_str!("../../../../../docs/releases/v0.7.0-beta-release-notes.md"), Some(BANNER_070)),
+    ("0.6.1-beta", Some("2026-12-20T07:49:54Z"), include_str!("../../../../../docs/releases/v0.6.1-beta-release-notes.md"), None),
+    ("0.6.0-beta", Some("2026-12-19T23:49:16Z"), include_str!("../../../../../docs/releases/v0.6.0-beta-release-notes.md"), None),
+    ("0.5.3-beta", Some("2026-12-15T06:23:32Z"), include_str!("../../../../../docs/releases/v0.5.3-beta-release-notes.md"), None),
+    ("0.5.2-beta", Some("2026-12-11T14:00:22Z"), include_str!("../../../../../docs/releases/v0.5.2-beta-release-notes.md"), None),
+    ("0.5.1-beta", Some("2026-12-10T15:57:55Z"), include_str!("../../../../../docs/releases/v0.5.1-beta-release-notes.md"), None),
+    ("0.5.0-beta", Some("2026-12-10T14:29:41Z"), include_str!("../../../../../docs/releases/v0.5.0-beta-release-notes.md"), None),
+    ("0.4.5-beta.part3.hf2", Some("2026-12-06T07:00:31Z"), include_str!("../../../../../docs/releases/v0.4.5-beta.part3.hf2-release-notes.md"), None),
+    ("0.4.5-beta.part3.hf1", Some("2026-12-06T04:36:02Z"), include_str!("../../../../../docs/releases/v0.4.5-beta.part3.hf1-release-notes.md"), None),
+    ("0.4.5-beta.part3", Some("2026-12-06T02:04:09Z"), include_str!("../../../../../docs/releases/v0.4.5-beta.part3-release-notes.md"), None),
+    ("0.4.5-beta.part2", Some("2026-12-04T16:55:18Z"), include_str!("../../../../../docs/releases/v0.4.5-beta.part2-release-notes.md"), None),
 ];
 
 const HIGHLIGHTS: &str = "Highlights";
@@ -150,10 +150,14 @@ pub fn releases(ui_exe_dir: Option<&Path>, current: &str) -> Vec<Release> {
         .take(RELEASES_BEFORE + 1)
         .map(|(version, date, built_in, banner)| {
             let installed = (*version == current).then(|| load_notes(ui_exe_dir)).flatten();
-            let date = date.and_then(|(y, m, d)| NaiveDate::from_ymd_opt(y, m, d));
+            let date = date.and_then(|t| local_date(t, &chrono::Local));
             Release { banner: *banner, ..release(version, date, installed.as_deref().unwrap_or(built_in)) }
         })
         .collect()
+}
+
+fn local_date<Tz: chrono::TimeZone>(released_utc: &str, zone: &Tz) -> Option<NaiveDate> {
+    chrono::DateTime::parse_from_rfc3339(released_utc).ok().map(|t| t.with_timezone(zone).date_naive())
 }
 
 fn release(version: &str, date: Option<NaiveDate>, md: &str) -> Release {
@@ -272,6 +276,14 @@ mod tests {
         assert_eq!(items, ["One x", "Two"]);
         assert_eq!(all[0].groups[0].items[0].bold.first(), Some(&(0..3)));
         assert_eq!(all[1..], releases(None, current)[1..]);
+    }
+
+    #[test]
+    fn the_release_day_follows_the_time_zone() {
+        let _why = br_testwhy::why!("0.7.1: the release dates were fixed days, so they were wrong in other time zones; 0.6.0-beta came out on 19 December in London and on 20 December in Hanoi");
+        let day = |hours: i32| local_date("2026-12-19T23:49:16Z", &chrono::FixedOffset::east_opt(hours * 3600).unwrap()).unwrap().to_string();
+        assert_eq!(("2026-12-19".to_string(), "2026-12-20".to_string()), (day(0), day(7)));
+        assert!(BUILT_IN.iter().all(|(v, t, ..)| t.is_none_or(|t| local_date(t, &chrono::Utc).is_some()) || panic!("{v}: bad release time")));
     }
 
     #[test]

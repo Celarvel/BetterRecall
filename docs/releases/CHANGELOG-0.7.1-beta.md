@@ -1,10 +1,10 @@
 # BetterRecall 0.7.1-beta: changelog (fixes and problems)
 
-Covers `v071` after 0.7.0-beta. Contains all of 0.7.0 (`docs\releases\CHANGELOG-0.7.0-beta.md`). Fixes, and changed behavior where the user decided it (D-1 to D-11). Sources: `docs\v0.7.1-plan.md`, the commit log, sweep 20 (code at `d7fcd03`), sweep 21 and sweep 22.
+Covers `v071` after 0.7.0-beta. Contains all of 0.7.0 (`docs\releases\CHANGELOG-0.7.0-beta.md`). Fixes, and changed behavior where the user decided it (D-1 to D-11). Sources: `docs\v0.7.1-plan.md`, the commit log, sweep 21 (code at `d7fcd03`), sweep 22 and sweep 23.
 
-Status is "fixed" unless an entry says otherwise. "Review" marks a correction the second agent asked for. IDs start again in every sweep: D16 of sweep 20 and D16 of sweep 21 are different findings.
+Status is "fixed" unless an entry says otherwise. "Review" marks a correction the second agent asked for. IDs start again in every sweep: D16 of sweep 21 and D16 of sweep 22 are different findings.
 
-## Sweep 20, small, rare or old bugs
+## Sweep 21, small, rare or old bugs
 
 What was wrong, file and fix for each ID: `docs\v0.7.1-plan.md` section 1.
 
@@ -87,7 +87,7 @@ What was wrong, file and fix for each ID: `docs\v0.7.1-plan.md` section 1.
 - **C10** `96ee5a20`: Delete everything clears our model files in a custom folder and names what is left.
 - **R11** `425e6db2`: Shortcut COM work runs one thread at a time, installer_tests no longer abort.
 
-## Sweeps 21 and 22, low findings
+## Sweeps 22 and 23, low findings
 
 ### Capture and replay
 
@@ -208,16 +208,16 @@ What was wrong, file and fix for each ID: `docs\v0.7.1-plan.md` section 1.
 - **R6** `b829a9fd`: Every stuck old folder gets its own clean-up after a restart.
 - **R7** `e1d0b372`: An interrupted upgrade outside the default folder is put back too.
 
-### Sweep 22 (pass after sweep 21)
+### Sweep 23 (pass after sweep 22)
 
 - **D1** `aa4ffe29`: Delete everything also removes the temp copy a crash left of the rules.
 - **W1** `5d97121e`: A waiting image job gets the device after at most one more OCR or Whisper turn.
 - **B1** `e5721169`: Delete everything waits for a running rule save, so the rules do not come back.
 - **R2** `2ff15d18`: Thinning waits once per run for a busy image file.
 
-## After sweeps 21 and 22 (to `19b325eb`)
+## After sweeps 22 and 23 (to `19b325eb`)
 
-IDs: `D-` = decision of the user on 2026-12-23; `F` = sandbox test of Lite; `B` = first Optiplex pass; other IDs are findings of the reviews. The fixes of 0.7.0 after sweep 21 are included and listed in its changelog.
+IDs: `D-` = decision of the user on 2026-12-23; `F` = sandbox test of Lite; `B` = first Optiplex pass; other IDs are findings of the reviews. The fixes of 0.7.0 after sweep 22 are included and listed in its changelog.
 
 ### Decisions
 
@@ -293,7 +293,7 @@ IDs: `D-` = decision of the user on 2026-12-23; `F` = sandbox test of Lite; `B` 
 
 ### Small windows, texts and key protection
 
-IDs: F15 and F16 continue the sandbox test. G1, G2, G6 to G8, T1, T2 and U2 to U5 are from the last look at small windows and texts, and are not the IDs of sweep 21.
+IDs: F15 and F16 continue the sandbox test. G1, G2, G6 to G8, T1, T2 and U2 to U5 are from the last look at small windows and texts, and are not the IDs of sweep 22.
 
 - **G6** (medium, security) `21f5aff5` `5d96c5f4` `c5f0578d`: On a PC without Windows Hello a key passphrase could not be set; Save only said to unlock with Windows Hello first. Save opens a dialog for the new passphrase now. Setting it needs a check that it is you, with Windows Hello or the unlock password. A passphrase that exists is not replaced without the old one, and leaving Settings cancels the change. The new key file is read back before it replaces the old one and the TPM key is deleted. Only a key the TPM is losing can be saved without the check. Limit: see "Not done or deferred".
 - **Forgotten passphrase** (since 0.4.2) `7acbc674` `2eee5710` `a86c23dc`: With a key passphrase, the locked screen offered no recovery code, only wiping all data. Now it offers the code in the main window, the search window and the Recall Gate Editor, or says that none is set. The locked page scrolls in a small window, and typed codes and passphrases are cleared when the window hides or another window unlocks.
@@ -405,7 +405,7 @@ User decision D-52, added after the freeze.
 
 ## Tests and texts
 
-- `8d28b5bf`: The capture interval test follows the worker setting; the desktop handle test runs without an input desktop (A10, A2 of sweep 20).
+- `8d28b5bf`: The capture interval test follows the worker setting; the desktop handle test runs without an input desktop (A10, A2 of sweep 21).
 - `4cdb6acf` `868ac61d` `09a66173`: MCP and Recall Gate tests follow the fixes above.
 - `d68a913e` `df4ecf7b` `9e3338d5`: New texts in all languages.
 - Tests that failed once under full load and passed alone: `delete_files_leaves_nothing_to_flag_at_start`, `attaching_to_the_input_desktop_keeps_one_handle`, `a_response_that_breaks_off_is_an_error`, `lite_keeps_captures_through_a_locked_store`.
@@ -413,8 +413,8 @@ User decision D-52, added after the freeze.
 ## Not done or deferred
 
 - Hand-check builds (`docs\v0.7.1-plan.md` section 2): built, not yet checked on a test machine.
-- R11 of sweep 20, second test (`a_crash_with_both_lanes_busy_blames_the_first_op_of_each_lane`): 1500 runs without a failure, cause not found, nothing changed.
-- H8 of sweep 20 was already fixed in 0.7.0. E6 and F9 of sweep 21 were refuted.
+- R11 of sweep 21, second test (`a_crash_with_both_lanes_busy_blames_the_first_op_of_each_lane`): 1500 runs without a failure, cause not found, nothing changed.
+- H8 of sweep 21 was already fixed in 0.7.0. E6 and F9 of sweep 22 were refuted.
 - B16: the worker in Lite uses 1029 to 1287 MB where its limit is 1024 MB. Open. It does not grow: 1031 MB after 1 minute, 1035 MB after 30 minutes of work (`735c5c33`, Optiplex).
 - Windows text recognition, when chosen, leaves out lines made mostly of ones. Open; BetterRecall OCR reads them.
 - G5, downgrade: 0.5.0 to 0.6.1 mark a screen that could not be read as read, and it is not offered again after the next upgrade.
@@ -434,3 +434,10 @@ User decision D-52, added after the freeze.
 - Optiplex, first pass with `1f5335df`: update from 0.7.0, refused downgrade, pause by an AI client, menus, export, long rule prompt, text recognition in five languages, Lite install, guide, search, MCP tools and greyed settings passed.
 - Optiplex, `79742fc1`: update over a running agent with settings, history and keys kept, and hand checks 116 to 126 passed. The replay start test (5 of 5 clean) ran on `e53c6df0`. Not checked: the reset question over an open Settings list. Known: when an old key file is put back while the page asks for a new passphrase, the two boxes can stay for up to about 40 s; a text typed there is refused and the file stays.
 - Not tested by hand: the fixes after the first pass and the checks in `docs\v0.7.1-plan.md`, after those of 0.7.0.
+
+## After the release of 0.7.0 (2026-12-27)
+
+- **What's new window: "Full changelog"** opens the page of the release on celarvel.com (`/BetterRecall/Changelogs/<version>`) instead of the release on GitHub, for every release in the list. The dates come from the exact time of each release and follow the time zone of the PC; they were fixed days before.
+- **Sweep 24 D1 (medium): Setup announced a smaller model download than it made** (1.1 GB shown, 1.62 GB loaded, seen on a real upgrade). Cause: a model with one version on disk counted as complete, although the new choice also wanted versions that had been left out. Fix: `remaining_model_bytes` counts every file with the new choice.
+- **Sweep 24 D2 (medium): Home asked for files of the image filter (46.1 MB) although the filter worked.** Cause: the comparison with fp32 noted the missing file in `models-needed.json`, and nothing took the note back. Fix: a comparison notes nothing, and the note goes once a filter has loaded on Automatic.
+- **Tests:** the runner no longer reports an error when only `br-ui` is tested (it has no documentation tests).

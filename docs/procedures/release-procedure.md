@@ -111,6 +111,7 @@ Unsigned builds are flagged more often by heuristic engines; that is one reason 
 
 ## 6. After release
 
+- Write the exact time of the release (UTC, from the GitHub page) into `BUILT_IN` in `rust/crates/br-ui/src/views/release_notes.rs`, on every branch that is not released yet. The "What's new" window turns it into the day in the user's time zone. Before the build, use the planned time.
 - Triage new GitHub issues daily for the first week (labels: `bug`, `enhancement`, `question`, `needs-info`, `needs-triage`, `release-blocker`; the issue forms apply `needs-triage`, so the label must exist in the repository; security reports go through private advisories, see `SECURITY.md`).
 - If a release is broken, publish a fixed version rather than deleting the release: installed copies only ever move forward.
 

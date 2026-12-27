@@ -32,7 +32,7 @@ use crate::views::release_notes::{Banner, NewsText, Release, releases};
 use crate::views::templates::{AtlasImage, SharedImage};
 use crate::{motion, platform, theme};
 
-const RELEASE_URL: &str = "https://github.com/Celarvel/BetterRecall/releases/tag/v";
+const CHANGELOG_URL: &str = "https://celarvel.com/BetterRecall/Changelogs/";
 pub const SEEN_KEY: &str = "ui.whatsNewSeen";
 const TWO_PANES_FROM: f32 = 720.0;
 const LIST_W: f32 = 200.0;
@@ -219,7 +219,7 @@ impl WhatsNewView {
 
     // PRIVACY: BetterRecall fetches nothing here; the address goes to the user's browser after a click.
     fn open_full(&mut self, cx: &mut Context<Self>) {
-        let Some(url) = self.releases.get(self.selected).map(|r| format!("{RELEASE_URL}{}", r.version)) else {
+        let Some(url) = self.releases.get(self.selected).map(|r| format!("{CHANGELOG_URL}{}", r.version)) else {
             return;
         };
         self.open_link(&url, cx);
@@ -359,7 +359,7 @@ impl WhatsNewView {
     }
 
     fn release_page(&self, r: &Release, width: f32, scale: f32, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
-        let link = FluentHyperlinkButton::new("whats-new-full", tr("View on GitHub"))
+        let link = FluentHyperlinkButton::new("whats-new-full", tr("Full changelog"))
             .padding(px(2.0), px(4.0), px(2.0), px(4.0))
             .on_click(cx.listener(|this, _, _, cx| this.open_full(cx)));
         let mut page = v_flex()
