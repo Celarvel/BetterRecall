@@ -37,6 +37,8 @@ python Scripts/run_tests.py -p br-core # tests of one crate
 | Run the tests | about 460 s | about 100 s | Several test programs at once, and libraries are built with `opt-level = 1` in test builds |
 | First build from nothing | 145 s | 258 s | Price of the optimized libraries, once per build folder |
 
+The test step of the build pipeline, tried on this PC with 4 cores like the build server (0.7.1, all tests, libraries built before): 595 s before, 355 s now. Other builds ran at the same time, so the numbers are rough, and it hasn't been measured on GitHub yet. The order of the release build stayed: two other orders took as long (245 s, 248 s and 251 s).
+
 Tried and not kept: the linker `rust-lld` (13 s instead of 14 s). A first build with other settings, or for one part only instead of several, compiles the libraries once more.
 
 **Models.** Tests use made-up results unless the real models are installed. The scripts in `Scripts/models` make the model files from their sources.

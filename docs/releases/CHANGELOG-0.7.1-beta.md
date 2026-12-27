@@ -397,6 +397,12 @@ User decision D-52, added after the freeze.
 
 - (D-94) A prompt darkens the whole window. The Settings menu, the page heading and the title bar stayed bright, because each part of the window drew its own dark strip and new parts were forgotten. Now one sheet covers the window, painted last, right under the prompt. A picture test opens a prompt on every page it can reach and checks each edge of the window; with the old code it failed on every page that had a prompt.
 
+### What's new window (2026-12-27)
+
+- (D-106) The "What's new" window of 0.7.0 also shows the changes of this version. The release notes start with a short list; the full text is folded below it. The page of a release starts with a banner (from 0.7.0 on, in a dark and a light version) and Highlights, and every section has an icon. "View on GitHub" opens the release on GitHub. Links in the texts work. The list shows the version first and the full date below it.
+- The pictures in the window are made smaller with smoothing first. Before, thin lines of the banner, such as the edge of a box, disappeared in a small window.
+- The window also opens while BetterRecall is locked or a benchmark runs. Before, it waited for both without a word, so it seemed to be missing after an update.
+
 ## Tests and texts
 
 - `8d28b5bf`: The capture interval test follows the worker setting; the desktop handle test runs without an input desktop (A10, A2 of sweep 21).
@@ -428,3 +434,29 @@ User decision D-52, added after the freeze.
 - Optiplex, first pass with `1f5335df`: update from 0.7.0, refused downgrade, pause by an AI client, menus, export, long rule prompt, text recognition in five languages, Lite install, guide, search, MCP tools and greyed settings passed.
 - Optiplex, `79742fc1`: update over a running agent with settings, history and keys kept, and hand checks 116 to 126 passed. The replay start test (5 of 5 clean) ran on `e53c6df0`. Not checked: the reset question over an open Settings list. Known: when an old key file is put back while the page asks for a new passphrase, the two boxes can stay for up to about 40 s; a text typed there is refused and the file stays.
 - Not tested by hand: the fixes after the first pass and the checks in `docs\v0.7.1-plan.md`, after those of 0.7.0.
+
+## After the release of 0.7.0 (2026-12-27)
+
+- **What's new window: "Full changelog"** opens the page of the release on celarvel.com (`/BetterRecall/Changelogs/<version>`) instead of the release on GitHub, for every release in the list. The dates come from the exact time of each release and follow the time zone of the PC; they were fixed days before.
+- **Sweep 24 D1 (medium): Setup announced a smaller model download than it made** (1.1 GB shown, 1.62 GB loaded, seen on a real upgrade). Cause: a model with one version on disk counted as complete, although the new choice also wanted versions that had been left out. Fix: `remaining_model_bytes` counts every file with the new choice.
+- **Sweep 24 D2 (medium): Home asked for files of the image filter (46.1 MB) although the filter worked.** Cause: the comparison with fp32 noted the missing file in `models-needed.json`, and nothing took the note back. Fix: a comparison notes nothing, and the note goes once a filter has loaded on Automatic.
+- **Tests:** the runner no longer reports an error when only `br-ui` is tested (it has no documentation tests).
+
+## Sweep 24 (2026-12-27)
+
+Report: `docs\bugsweep\sweep-24.md` on `main`. The setup and image filter faults D1 and D2 are listed further up.
+
+| ID | Severity | What was wrong | Fix |
+|---|---|---|---|
+| A1 | medium (privacy) | Pressing the panic key at the moment an unlock finishes locks BetterRecall, but the pause of the panic key is lost and recording goes on. | The lock comes first, and an unlock ends only a panic from before it. |
+| A2 | low (privacy) | The delete of the panic key is not repeated after a restart when the process ends while it runs. | The delete is written down before it starts. |
+| B2 | medium (security) | A lasting approval of a signed program is not exact enough about which program it covers. | The name from the signed version data is part of the approval when it differs from the file name. |
+| D3 | low | An update that is fully loaded waits for Wi-Fi when only its models are unfinished. | Only the models wait. |
+| D4 | low | Cancelling Setup throws away models that BetterRecall had already loaded for the update. | Setup keeps the folder when it held a plan before. |
+| E1 | medium | On the Recall Gate page, an identity check that is still open after leaving the page can confirm another rule that is waiting. | A check belongs to one question and ends with it. |
+| E2 | medium (privacy) | The Developer Mode dialogs on About stay open after a lock, with the part of the password that was typed. | Lock and leaving the page close it. |
+| E3 | low | Windows Hello stays open after leaving Settings or the first-start pages. Its answer changes nothing. | The check ends with the page. |
+| E5 | low | On a slow PC, an identity check can open after its page was left or BetterRecall was locked. | An answer after leaving opens nothing. |
+| E7 | low (privacy) | The words and filters typed in Timeline stay in memory while BetterRecall is locked, and the filters are still set after the unlock. | The lock clears both boxes and the filters. |
+| F4 | low | With a passphrase, pages in Settings can go on showing an error after the history has opened. | The open page loads again. |
+| F5 | low (privacy) | Settings > Integrations goes on showing the names of saved secrets after a lock. The secrets are not shown. | Cleared on lock. |
