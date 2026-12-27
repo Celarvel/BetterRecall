@@ -111,7 +111,7 @@ Up to step 3 Cancel leaves everything as it was. Afterwards it stops only the mo
 | Per-user install orchestrator | `rust/crates/br-installer/src/install.rs`, `install_with_progress` | The order of an installation: check, close the app, exchange the folder, register, load models, start. |
 | Model mode Modify | `rust/crates/br-installer/src/install.rs`, `modify_with_progress` | Adds or removes model sets. |
 | Three-choice uninstaller | `rust/crates/br-installer/src/install.rs`, `uninstall_with_progress` | Keep everything, delete the data but keep the models, or delete everything. |
-| Uninstall data-left list | `rust/crates/br-installer/src/install.rs`, `DataLeft` | The last page lists what could not be deleted. |
+| Uninstall data-left list | `rust/crates/br-installer/src/install.rs`, `DataLeft` | The last page lists what could not be deleted. Since 0.7.0 it also names the folders with exported replay videos (`export-folders.json`). |
 | Old install folders clean-up | `rust/crates/br-installer/src/install.rs`, `sweep_setup_leftovers` | Removes program folders that earlier runs of Setup left. |
 | Preselected model mode | `rust/crates/br-installer/src/install.rs`, `preselected_model_mode` | Which model set is chosen in advance. |
 | Patient model folder removal | `rust/crates/br-fetch/src/download.rs`, `remove_dir_patiently` | Waits up to 5 seconds for files that are still in use. |

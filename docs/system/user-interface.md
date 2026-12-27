@@ -46,7 +46,7 @@ The search window opens with a shortcut and closes after use. The main window ha
 | Integration secrets client | `rust/crates/br-ui/src/agent/client.rs`, `WireAgentApi::set_integration_secret` | Sends secrets of integrations to the agent. Only names come back. |
 | Status & removal subscriber | `rust/crates/br-ui/src/agent/subscription.rs`, `StatusSubscription::start` | Receives status, new captures and deletes as a stream. |
 | Agent watcher & launcher | `rust/crates/br-ui/src/agent/pipe.rs`, `PipeAgent::start` | Starts the agent when it is not running and ends with it. |
-| Internationalization | `rust/crates/br-ui/src/i18n.rs`, `apply_language_setting` | 10 languages, dates in the format of the region, fonts for Chinese, Japanese and Korean. |
+| Internationalization | `rust/crates/br-ui/src/i18n.rs`, `apply_language_setting` | 10 languages, dates in the format of the region, fonts for Chinese, Japanese and Korean. Emoji are in colour since 0.8.0: the emoji font comes before the symbol font (`font_fallbacks`). |
 | Motion tokens & animations | `rust/crates/br-ui/src/motion.rs`, `exit_frame` | Times and curves of all animations. |
 | Stretch selection pill | `rust/crates/br-ui/src/motion.rs`, `pill_stretch` | The mark of the selected entry moves between entries. |
 | Expander reveal | `rust/crates/br-ui/src/motion.rs`, `Reveal::track` | Rows open and close with an animation. |
@@ -75,7 +75,7 @@ The search window opens with a shortcut and closes after use. The main window ha
 
 | Feature | Code entry point | Notes |
 |---|---|---|
-| Main window shell & banners | `rust/crates/br-ui/src/views/shell.rs`, `MainShell::new` | Navigation, warning banners, lock and first start. |
+| Main window shell & banners | `rust/crates/br-ui/src/views/shell.rs`, `MainShell::new` | Navigation, warning banners, lock and first start. Since 0.8.0 the "Long index queue" banner can be closed. It comes back only after the queue was short once. |
 | Capture actions | `rust/crates/br-ui/src/views/capture_actions.rs`, `request_delete` | New in 0.8.0. Copy, save, delete and describe are the same in search, timeline and viewer. |
 | Start BetterRecall action | `rust/crates/br-ui/src/agent/start.rs`, `start` | New in 0.8.0. The button "Start BetterRecall" in both windows. |
 | Graphics adapter fallback log | `rust/crates/br-ui/src/graphics_log.rs`, `install` | If a graphics card fails, the next one is used, then software drawing. |
@@ -83,7 +83,7 @@ The search window opens with a shortcut and closes after use. The main window ha
 | Dialog epoch | `rust/crates/br-ui/src/views/presence.rs`, `DialogEpoch` | An answer that comes after Cancel or a lock is dropped. |
 | Home dashboard | `rust/crates/br-ui/src/views/home.rs`, `render_home_page` | State of capture, updates and Recall Gate, history, shortcuts and quick access. |
 | Home feature switches | `rust/crates/br-ui/src/views/home.rs`, `FEATURES` | 9 switches for the main functions, the same as in Settings. The detail switches (AI Ask, integrations, IPC and so on) are only in Settings. |
-| No-network guarantee state | `rust/crates/br-ui/src/views/notices.rs`, `guarantee_status` | The About page lists every function that can send data out of the PC and leads to its setting. |
+| No-network guarantee state | `rust/crates/br-ui/src/views/notices.rs`, `guarantee_status` | The About page lists every function that can send data out of the PC and leads to its setting. Since 0.8.0 it says "Not available" with the reason, for example "Not available: cloud AI is on". |
 | No-network integrations reason | `rust/crates/br-ui/src/views/notices.rs`, `integrations_reach_network` | Webhooks and Home Assistant as reasons. |
 | No-network localhost API + screenshots reasons | `rust/crates/br-ui/src/views/notices.rs`, `local_api_on` | The localhost API and screenshots of rules as reasons. |
 | Page reload when store opens later | `rust/crates/br-ui/src/agent/pipe.rs`, `StoreRetry` | Pages load again when the history opens later. |
@@ -99,7 +99,7 @@ The search window opens with a shortcut and closes after use. The main window ha
 | Settings schema & routes | `rust/crates/br-ui/src/views/settings_schema.rs`, `resolve_route` | The table of all settings with their pages, names and limits. |
 | Release notes viewer | `rust/crates/br-ui/src/views/release_notes.rs`, `load_notes` | Shows the release notes that belong to the version. Since 0.8.0 also the 10 versions before. |
 | Shortcuts editor & probe | `rust/crates/br-ui/src/views/shortcuts.rs`, `ShortcutsView::new` | Records a shortcut and tests if it is free. |
-| Donate prompt & Help | `rust/crates/br-ui/src/views/donate.rs`, `render_donate_dialog` | A request for support after the first start. "Report a problem" opens a GitHub issue. |
+| Donate prompt & Help | `rust/crates/br-ui/src/views/donate.rs`, `render_donate_dialog` | A request for support after the first start and after an update. Since 0.8.0 it waits until the window knows whether BetterRecall is locked. "Report a problem" opens a GitHub issue. |
 | User guide pages | `rust/crates/br-ui/src/views/help.rs`, `HelpView::arrive` | New in 0.8.0. The user guide inside Settings, with a tree and search. |
 | What's new window | `rust/crates/br-ui/src/views/whats_new.rs`, `open` | New in 0.7.0. A window with the changes, once after an update. |
 

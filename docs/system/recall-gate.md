@@ -80,8 +80,8 @@ A rule has a trigger, conditions and steps. Triggers are for example a new captu
 | Transcript/blocked/dropped/entity triggers | `rust/crates/br-agent/src/host/gate/model.rs`, `RuleSet::wanted_signals` | Triggers for new speech text, blocked screens, dropped screens and private data types. |
 | Recall Gate NSFW flagged signal | `rust/crates/br-agent/src/host/gate_signals.rs`, `nsfw_flagged` | Tells rules that the explicit-image filter blocked a screen. |
 | Outside opt-in | `rust/crates/br-agent/src/host/gate/model.rs`, `RuleDef.outside` | Other programs may start a rule only with the rule key `outside`, AI clients without a question only with `mcp`. Turning them on needs an identity check. |
-| Webhook step | `rust/crates/br-agent/src/host/gate/integrations.rs`, `run_webhook` | `integrations.webhooks`: sends up to 60 KB to an allowed host, signed with a secret if there is one. Two more tries. |
-| Home_assistant step | `rust/crates/br-agent/src/host/gate/integrations.rs`, `run_home_assistant` | `integrations.homeAssistant` and `integrations.homeAssistantUrl`: calls a service of Home Assistant with a stored token. |
+| Webhook step | `rust/crates/br-agent/src/host/gate/integrations.rs`, `run_webhook` | `integrations.webhooks`: sends up to 60 KB to an allowed host, signed with a secret if there is one. Two more tries. Since 0.8.0 an answer of HTTP 400 or higher is an error in the steps of the run. |
+| Home_assistant step | `rust/crates/br-agent/src/host/gate/integrations.rs`, `run_home_assistant` | `integrations.homeAssistant` and `integrations.homeAssistantUrl`: calls a service of Home Assistant with a stored token. Errors as for webhooks. |
 | Live integration switches | `rust/crates/br-agent/src/host/gate/integrations.rs`, `IntegrationSwitches` | Turning an integration off stops its running requests at once. |
 | Integration failure alert | `rust/crates/br-agent/src/host/gate/integrations.rs`, `note_delivery` | Three failures in a row raise an alert. |
 | Https rule | `rust/crates/br-agent/src/host/gate/actions.rs`, `check_https_rule` | Private networks may use HTTP. Internet hosts need HTTPS. |
