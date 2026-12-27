@@ -35,6 +35,7 @@ pub struct AgentErrors;
 
 #[allow(dead_code)]
 impl AgentErrors {
+    pub const UPDATE_INSTALLING: &'static str = "BetterRecall is installing an urgent update. Try again in a minute.";
     pub const STORE_LOCKED: &'static str = "Store is locked.";
     pub const STORE_NOT_OPEN: &'static str = "Store is not open.";
     pub const UNLOCK_CANCELLED: &'static str = "Unlock cancelled.";
@@ -157,6 +158,9 @@ pub const PURGE_CONFIRM_ROUNDS: u8 = 3;
 
 pub fn friendly_server_error(error: Option<&str>) -> String {
     match error {
+        Some(AgentErrors::UPDATE_INSTALLING) => {
+            tr("BetterRecall is installing an urgent update. Try again in a minute.").to_string()
+        }
         Some(AgentErrors::NOT_FOUND) => tr("That item no longer exists.").to_string(),
         Some(AgentErrors::AUDIO_MODELS) => {
             tr("Audio transcription needs the speech models. Download them in Settings > Inference & Performance > Models.")

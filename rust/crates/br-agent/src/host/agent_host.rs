@@ -52,7 +52,8 @@ use crate::host::retention_clock::{RETENTION_CLOCK_META_KEY, RetentionClock};
 use crate::host::shell::{StartupRegistration, UiLauncher};
 use crate::host::storage_guard::{StorageGuard, StorageStore};
 use crate::host::update::{
-    AUTO_INITIAL_DELAY, AUTO_WAKE_INTERVAL, UpdateManager, UpdateTestConfig,
+    AUTO_INITIAL_DELAY, AUTO_WAKE_INTERVAL, AutoStep, AutoStepOutcome, URGENT_WAKE_INTERVAL, UpdateManager,
+    UpdateTestConfig, UrgentInstall,
 };
 use crate::native::{
     WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT,
@@ -411,6 +412,8 @@ pub struct AgentHost {
     window: Mutex<Option<Arc<MessageWindow>>>,
     hello_owner: Mutex<Option<(isize, i32)>>,
     last_ui_pid: AtomicU32,
+    held_ticks: AtomicU32,
+    is_update_step: AtomicBool,
     ui_tether: crate::host::ui_tether::UiTether,
     ui_restarted_at: Mutex<Option<i64>>,
     ui_restart_pid: AtomicU32,
@@ -880,6 +883,8 @@ impl AgentHost {
             window: Mutex::new(None),
             hello_owner: Mutex::new(None),
             last_ui_pid: AtomicU32::new(0),
+            held_ticks: AtomicU32::new(0),
+            is_update_step: AtomicBool::new(false),
             ui_tether: crate::host::ui_tether::UiTether::new(),
             ui_restarted_at: Mutex::new(None),
             ui_restart_pid: AtomicU32::new(0),
@@ -4548,6 +4553,7 @@ impl AgentHost {
             }
         }
         self.gate_tick(&s, store_open);
+        self.urgent_tick();
         self.raise_status(false);
         let check_lock = self.connect_checks_left.load(Ordering::Acquire) != 0;
         if let Some(win) = self
@@ -5450,6 +5456,102 @@ impl AgentHost {
             || crate::util::try_lock_recover(&self.bench_lock, "bench_lock").is_none()
     }
 
+    // PRIVACY: an urgent update interrupts nothing that writes or deletes the user's data: new work is refused first, then it goes on only if none runs. Pause, lock and panic are kept in holds.json over the restart.
+    #[doc(hidden)]
+    pub fn hold_work_for_update(&self) -> bool {
+        self.core.hold_work(true);
+        let is_loading = self.models_downloading.load(Ordering::Acquire) || self.update_downloading.load(Ordering::Acquire);
+        let is_free = !(is_loading || self.is_user_work_running());
+        if is_free {
+            self.save_holds();
+        } else {
+            AgentLog::info("auto-update: the urgent update waits for work that must not be cut off");
+            self.core.hold_work(false);
+        }
+        is_free
+    }
+
+    fn is_user_work_running(&self) -> bool {
+        crate::util::try_lock_recover(&self.save_lock, "save_lock").is_none()
+            || self.last_acts.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|a| !a.is_finished())
+            || self.core.is_work_running()
+    }
+
+    // LOCK: a Setup that still runs after `limit` no longer holds the user's work. From then on work and Setup exclude each other through the fence: Setup gives up while work runs, and no work starts once Setup closes BetterRecall.
+    #[doc(hidden)]
+    pub fn late_setup_tick(&self, limit: Duration) {
+        let fence = self.updater.fence();
+        if self.updater.is_setup_late(limit) {
+            if self.core.is_work_held() && !self.is_update_step.load(Ordering::Acquire) && !fence.is_setup_closing() {
+                AgentLog::warn("auto-update: Setup takes too long; saving, export, backup and delete work again");
+                let gate = fence.clone();
+                self.core.set_work_gate(Some(Arc::new(move || gate.enter().map(|u| Box::new(u) as _))));
+                self.core.hold_work(false);
+            }
+            if self.core.has_work_gate() && self.is_user_work_running() {
+                drop(fence.enter());
+            }
+        } else if self.core.has_work_gate() && !self.updater.is_applying() {
+            self.core.set_work_gate(None);
+        }
+        fence.leave_if(|| !self.is_user_work_running());
+    }
+
+    #[doc(hidden)]
+    pub fn urgent_tick(&self) {
+        self.updater.settle_install(Utc::now());
+        self.late_setup_tick(LATE_SETUP);
+        if !self.core.is_work_held() || self.updater.is_applying() || self.is_update_step.load(Ordering::Acquire) {
+            self.held_ticks.store(0, Ordering::Release);
+        } else if self.held_ticks.fetch_add(1, Ordering::AcqRel) > 0 {
+            self.core.hold_work(false);
+        }
+        self.urgent_told_tick_with(&Self::fullscreen_now, &|title, body| {
+            self.show_balloon(title, body, balloon_click_page_for(Notification::SecurityUpdate))
+        });
+    }
+
+    #[doc(hidden)]
+    pub fn urgent_told_tick_with(&self, fullscreen: &dyn Fn() -> bool, show: &dyn Fn(&str, &str) -> bool) {
+        let (done, failed) = (self.updater.urgent_install_to_tell(), self.updater.urgent_failure_to_tell());
+        if (done.is_none() && failed.is_none()) || (self.settings().notifications.quiet_fullscreen && fullscreen()) {
+            return;
+        }
+        if done.is_some_and(|d| show("Urgent update installed", &urgent_done_text(&d))) {
+            self.updater.note_urgent_install(None);
+        }
+        if failed.is_some_and(|f| show("Urgent update not installed", &urgent_failed_text(&f.version))) {
+            self.updater.note_urgent_failure_told();
+        }
+    }
+
+    // LOCK: new work stays refused from `may_cut_in` until the step has ended, whatever the status tick sees; then only a started Setup keeps the hold.
+    #[doc(hidden)]
+    pub fn run_update_step(&self, step: impl FnOnce() -> AutoStepOutcome) -> AutoStepOutcome {
+        struct Hold<'a>(&'a AgentHost, Option<AutoStepOutcome>);
+        impl Drop for Hold<'_> {
+            fn drop(&mut self) {
+                if self.1 != Some(AutoStepOutcome::Applied) {
+                    self.0.core.hold_work(false);
+                }
+                self.0.is_update_step.store(false, Ordering::Release);
+            }
+        }
+        self.is_update_step.store(true, Ordering::Release);
+        let mut hold = Hold(self, None);
+        let out = step();
+        hold.1 = Some(out);
+        out
+    }
+
+    fn tell_urgent_update(&self, version: &str, reason: &str) -> bool {
+        self.show_balloon(
+            "Urgent update",
+            &format!("BetterRecall {version} repairs a critical problem and is installed now. BetterRecall restarts. Reason: {reason}"),
+            balloon_click_page_for(Notification::SecurityUpdate),
+        )
+    }
+
     // PRIVACY: An install restarts the agent, so it waits while the user paused, locked or used panic.
     #[doc(hidden)]
     pub fn idle_and_busy_for_auto_update(&self, idle_ms: i64) -> (i64, bool) {
@@ -5513,18 +5615,18 @@ impl AgentHost {
                         continue;
                     }
                     let was_revoked = h.release_key_revoked();
-                    let _ = h.updater.auto_step_telling(
-                        Utc::now(),
-                        &|| h.idle_and_busy_for_auto_update(crate::native::idle_milliseconds()),
-                        auto_on,
-                        &|version, bytes| h.notify_security_update(version, bytes),
-                        &|version, app, models| h.notify_model_update(version, app, models),
-                        &ct,
-                    );
+                    let step = AutoStep {
+                        idle_and_busy: &|| h.idle_and_busy_for_auto_update(crate::native::idle_milliseconds()),
+                        on_metered_download: &|version, bytes| h.notify_security_update(version, bytes),
+                        on_new_models: &|version, app, models| h.notify_model_update(version, app, models),
+                        may_cut_in: &|| h.hold_work_for_update(),
+                        tell_urgent: &|version, reason| h.tell_urgent_update(version, reason),
+                    };
+                    let out = h.run_update_step(|| h.updater.auto_step_as(Utc::now(), auto_on, &step, &ct));
                     if h.release_key_revoked() != was_revoked {
                         h.raise_status(true);
                     }
-                    wait = AUTO_WAKE_INTERVAL;
+                    wait = if out == AutoStepOutcome::WaitsForWork { URGENT_WAKE_INTERVAL } else { AUTO_WAKE_INTERVAL };
                 }
             })
             .ok();
@@ -7895,6 +7997,7 @@ impl AgentControl for AgentHost {
         let capture = self
             .capture()
             .ok_or_else(|| AgentError::InvalidOperation("Replay is not running.".to_string()))?;
+        let _pass = self.core.enter_work().map_err(|e| AgentError::InvalidOperation(e.to_string()))?;
         // LOCK: Serialize replay saves via save_lock so concurrent saves do not collide on export scratch or clip IDs.
         let guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
         let sw = Instant::now();
@@ -8683,6 +8786,18 @@ fn model_update_text(version: &str, app: u64, models: u64) -> String {
         "BetterRecall {version} ({} MB) comes with new AI models ({} MB). They are downloading now, replace the old ones and are installed with the update.",
         app.div_ceil(1_000_000),
         models.div_ceil(1_000_000)
+    )
+}
+
+fn urgent_done_text(done: &UrgentInstall) -> String {
+    format!("BetterRecall {} was installed because it repairs a critical problem. Reason: {}", done.version, done.reason)
+}
+
+const LATE_SETUP: Duration = Duration::from_secs(10 * 60);
+
+fn urgent_failed_text(version: &str) -> String {
+    format!(
+        "BetterRecall {version} repairs a critical problem, but it could not be installed. Click to open the update page and install it yourself. BetterRecall now tries again only while you are away."
     )
 }
 

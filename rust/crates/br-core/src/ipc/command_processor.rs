@@ -163,7 +163,7 @@ struct ActiveExportGuard<'a>(&'a AtomicUsize);
 
 impl<'a> ActiveExportGuard<'a> {
     fn acquire(counter: &'a AtomicUsize) -> Self {
-        counter.fetch_add(1, Ordering::AcqRel);
+        counter.fetch_add(1, Ordering::SeqCst);
         Self(counter)
     }
 }
@@ -393,6 +393,9 @@ struct LeavePassphrase {
     epoch: u64,
 }
 
+pub type WorkPass = Box<dyn std::any::Any + Send>;
+pub type WorkGate = Arc<dyn Fn() -> Option<WorkPass> + Send + Sync>;
+
 pub struct CommandProcessor {
     d: CommandDeps,
     mcp_gate: Arc<McpGate>,
@@ -420,6 +423,9 @@ pub struct CommandProcessor {
     unlocked_with_recovery: AtomicBool,
     leave_passphrase: Mutex<Option<LeavePassphrase>>,
     active_exports: AtomicUsize,
+    active_work: AtomicUsize,
+    work_held: AtomicBool,
+    work_gate: Mutex<Option<WorkGate>>,
     ui_status_streams: AtomicUsize,
     describe_tickets: DescribeTickets,
     describe_epoch: Arc<AtomicU64>,
@@ -500,6 +506,7 @@ impl CommandProcessor {
     pub const ERR_AUDIO_MODELS: &'static str = "Audio models are not installed.";
     pub const USAGE_UPDATE: &'static str =
         "Usage: update status | update check | update download | update apply";
+    pub const ERR_UPDATE_INSTALLING: &'static str = "BetterRecall is installing an urgent update. Try again in a minute.";
     pub const ERR_UPDATE_BUSY: &'static str = "An update download is already running.";
     pub const ERR_UPDATE_RUNNING_FOR_MODELS: &'static str = "An update download is running.";
     pub const ERR_MODELS_RUNNING_FOR_UPDATE: &'static str = "A model download is running.";
@@ -816,6 +823,9 @@ impl CommandProcessor {
             unlocked_with_recovery: AtomicBool::new(false),
             leave_passphrase: Mutex::new(None),
             active_exports: AtomicUsize::new(0),
+            active_work: AtomicUsize::new(0),
+            work_held: AtomicBool::new(false),
+            work_gate: Mutex::new(None),
             ui_status_streams: AtomicUsize::new(0),
             describe_tickets,
             describe_epoch,
@@ -836,6 +846,45 @@ impl CommandProcessor {
 
     pub fn is_export_running(&self) -> bool {
         self.active_exports.load(Ordering::Acquire) > 0
+    }
+
+    pub fn is_work_running(&self) -> bool {
+        self.active_work.load(Ordering::SeqCst) > 0 || self.is_export_running()
+    }
+
+    pub fn is_work_held(&self) -> bool {
+        self.work_held.load(Ordering::SeqCst)
+    }
+
+    pub fn hold_work(&self, on: bool) {
+        self.work_held.store(on, Ordering::SeqCst);
+    }
+
+    pub fn set_work_gate(&self, gate: Option<WorkGate>) {
+        *self.work_gate.lock().unwrap_or_else(|e| e.into_inner()) = gate;
+    }
+
+    pub fn has_work_gate(&self) -> bool {
+        self.work_gate.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    // LOCK: keep what this returns until the work counts as running (or has ended).
+    pub fn enter_work(&self) -> Result<Option<WorkPass>, &'static str> {
+        if self.is_work_held() {
+            return Err(Self::ERR_UPDATE_INSTALLING);
+        }
+        let gate = self.work_gate.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        gate.map(|g| g().ok_or(Self::ERR_UPDATE_INSTALLING)).transpose()
+    }
+
+    fn is_work(line: &str) -> bool {
+        let mut words = line.split_whitespace().map(str::to_ascii_lowercase);
+        let (verb, sub) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
+        match verb.as_str() {
+            "purge" | "export" | "logs-export" => true,
+            "replay" => matches!(sub.as_str(), "save" | "export" | "delete"),
+            _ => false,
+        }
     }
 
     pub fn set_now_for_test(&self, now: impl Fn() -> DateTime<Utc> + Send + Sync + 'static) {
@@ -1475,7 +1524,13 @@ impl CommandProcessor {
         }
     }
 
+    // LOCK: work counts itself first and then looks at the hold, and an urgent update sets the hold first and then looks at the count, so one of the two always sees the other.
     pub fn handle(&self, session: &mut ClientSession, line: &str, ct: &CancelToken) -> Reply {
+        let work = Self::is_work(line).then(|| ActiveExportGuard::acquire(&self.active_work));
+        let _pass = match work.as_ref().map(|_| self.enter_work()).transpose() {
+            Ok(pass) => pass,
+            Err(e) => return Reply::err(e),
+        };
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.dispatch(session, line, ct)
         })) {
