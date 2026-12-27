@@ -24,7 +24,7 @@ Up to step 3 Cancel leaves everything as it was. Afterwards it stops only the mo
 
 **Automatic updates** (`update.auto`, on by default):
 
-1. Every 4 hours (0.7.1: 12 hours) the agent asks GitHub for the list of signing keys and the releases.
+1. Every 4 hours (0.7.0: 12 hours) the agent asks GitHub for the list of signing keys and the releases.
 2. The signature of `update.json`, the hash of the installer and the version number must be right. Only newer versions are taken.
 3. The download waits for a connection that is not metered.
 4. The installation waits until the user was away for 10 minutes and nothing important runs.
@@ -32,7 +32,7 @@ Up to step 3 Cancel leaves everything as it was. Afterwards it stops only the mo
 
 **Withdrawn signing key.** If the key of the installed version is no longer trusted, the update also loads over a metered connection.
 
-**Emergency updates** are new in 0.8.0. A signed file marks a small fix as urgent, with a reason that the user sees. It does not wait for idle time or an unmetered connection, but it waits for running saves, exports, backups and deletes.
+**Emergency updates** exist since 0.7.1; 0.7.0 does not know the file. A signed file marks a small fix as urgent, with a reason that the user sees. It does not wait for idle time or an unmetered connection, but it waits for running saves, exports, backups and deletes.
 
 ### Exit codes of Setup
 
@@ -56,21 +56,21 @@ Up to step 3 Cancel leaves everything as it was. Afterwards it stops only the mo
 
 | Feature | Code entry point | Notes |
 |---|---|---|
-| Urgent update hold | `rust/crates/br-agent/src/host/agent_host.rs`, `AgentHost::hold_work_for_update` | New in 0.8.0. An emergency update waits for a running save, export, backup, restore, delete or model download, then refuses new ones until it is done. |
-| Late Setup fence | `rust/crates/br-agent/src/host/setup_fence.rs`, `SetupFence.enter` | New in 0.8.0. If Setup still runs after 10 minutes, work is allowed again. Either the agent or Setup holds the lock, never both. |
+| Urgent update hold | `rust/crates/br-agent/src/host/agent_host.rs`, `AgentHost::hold_work_for_update` | Since 0.7.1. An emergency update waits for a running save, export, backup, restore, delete or model download, then refuses new ones until it is done. |
+| Late Setup fence | `rust/crates/br-agent/src/host/setup_fence.rs`, `SetupFence.enter` | Since 0.7.1. If Setup still runs after 10 minutes, work is allowed again. Either the agent or Setup holds the lock, never both. |
 
 ### Benchmark, models, updates and approvals in the agent
 
 | Feature | Code entry point | Notes |
 |---|---|---|
-| Auto-updater & GitHub feed | `rust/crates/br-agent/src/host/update.rs`, `UpdateManager::check` | Asks GitHub every 4 hours (0.7.1: 12 hours), first 10 minutes after the start. Checks the signature and the hash of the installer. `update.auto` turns it off. |
+| Auto-updater & GitHub feed | `rust/crates/br-agent/src/host/update.rs`, `UpdateManager::check` | Asks GitHub every 4 hours (0.7.0: 12 hours), first 10 minutes after the start. Checks the signature and the hash of the installer. `update.auto` turns it off. |
 | Metered update for withdrawn key | `rust/crates/br-agent/src/host/update.rs`, `UpdateManager::waits_when_metered` | If the signing key of the installed version was withdrawn, the update also loads over a metered connection, with a limit of 2 wasted downloads. |
 | Metered connection gate | `rust/crates/br-agent/src/host/metered.rs`, `Metered::run_unmetered` | Automatic downloads wait while the connection is metered. Downloads that the user starts do not wait. |
 | Silent update step | `rust/crates/br-agent/src/host/update.rs`, `UpdateManager::auto_step` | Downloads and installs while the user is away. Checks idle time, running work, pause and lock again right before the start. Failures wait 1 hour, later up to 24 hours. |
 | New models with an update | `rust/crates/br-agent/src/host/update.rs`, `UpdateManager::load_new_models` | New models of an update are loaded before the program is replaced, for at most 30 minutes of loading time. |
 | Rest of update models | `rust/crates/br-agent/src/host/agent_host.rs`, `AgentHost::finish_update_models` | The new version puts the loaded models in place and loads the rest as a visible download. |
-| Emergency update | `rust/crates/br-agent/src/host/update.rs`, `UpdateManager::cuts_in` | New in 0.8.0. A signed `emergency.json` marks an urgent fix of the same version line. It does not wait for idle time or an unmetered connection. Only with `update.auto` on. |
-| Install that ended without result | `rust/crates/br-agent/src/host/update.rs`, `UpdateManager::settle_install` | New in 0.8.0. The start of Setup is noted first. If the old version still runs afterwards, it counts as a failure and there is no install loop. |
+| Emergency update | `rust/crates/br-agent/src/host/update.rs`, `UpdateManager::cuts_in` | Since 0.7.1. A signed `emergency.json` marks an urgent fix of the same version line. It does not wait for idle time or an unmetered connection. Only with `update.auto` on. |
+| Install that ended without result | `rust/crates/br-agent/src/host/update.rs`, `UpdateManager::settle_install` | Since 0.7.1. The start of Setup is noted first. If the old version still runs afterwards, it counts as a failure and there is no install loop. |
 
 ### Shared types and settings
 

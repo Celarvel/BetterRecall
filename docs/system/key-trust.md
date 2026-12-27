@@ -13,7 +13,7 @@ A single key that is built into every program has two weak points. If it is stol
 | Key | Number | Signs | Used |
 |---|---|---|---|
 | Root | 3, any 2 must sign | Only the list of keys | A few times a year at most |
-| Release | 1 active, 2 during a change | `integrity.json`, `update.json` and, since 0.8.0, `emergency.json` | Every release |
+| Release | 1 active, 2 during a change | `integrity.json`, `update.json` and, since 0.7.1, `emergency.json` | Every release |
 
 One stolen or lost root key changes nothing, because two signatures are needed. Root keys are kept offline in separate places.
 

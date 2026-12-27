@@ -53,7 +53,7 @@ Tried and not kept: the linker `rust-lld` (13 s instead of 14 s). A first build 
 | `Scripts/handcheck_keys.py` | The separate key for hand-check builds (0.7.0) |
 | `Scripts/ci_release.py` | Steps of the release build by GitHub (0.8.0), with `.github/workflows/release-build.yml` and `release-pack.yml` |
 | `Scripts/ci_sign.py` | Signs a release that GitHub built, from the maintainer's PC (0.8.0) |
-| `Scripts/release_emergency.py` | Rules for emergency releases (0.8.0) |
+| `Scripts/release_emergency.py` | Rules for emergency releases (from 0.7.1) |
 | `Scripts/common.py` | Functions that several scripts share (0.8.0) |
 | `Scripts/build_env.py` | Build folders, number of jobs, and the check that no path of the build PC gets into a release |
 | `Scripts/run_tests.py` | Builds the tests once, then runs several test programs at the same time (`BR_TEST_PROGRAMS`, default a quarter of the threads, 2 to 6), with low priority and a log. Tests in `timing_tests.txt` run alone afterwards. A failed test is tried again alone. `--in-turn` runs one program after another. Reports crashed and hanging tests |

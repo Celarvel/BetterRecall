@@ -467,3 +467,15 @@ Report: `docs\bugsweep\sweep-24.md` on `main`. The setup and image filter faults
 |---|---|---|---|
 | x-editor-relock | high (privacy) | After the Recall Gate editor was closed, the history no longer relocked when BetterRecall was minimized or closed, until the app was restarted. The closed editor still counted as a window in front. 0.7.0 has this fault too. | Closing the editor clears that mark. |
 | Local AI pictures | medium (privacy) | With Local AI, AI Ask sent redacted pictures of captures to the local server although "Local model can read images" was off. After the first answer the chat also said that earlier content had more details than you share now. | The chat uses the level that may really be sent: text only for a model without images. |
+
+## Emergency updates (2026-12-27)
+
+Taken over from 0.8.0 (D-54 to D-56).
+
+- `978f2842`: `emergency.json` is a signed file beside `update.json`, bound to its SHA-256, with a class (privacy, data-loss, security, other-critical), a reason and `emergencySince`. It counts only inside the same major and minor version, with a higher patch number. Format and signature are those of 0.8.0.
+- `b4c1b87f`: With automatic updates on, a marked update installs without waiting for an idle PC, also on a metered connection and with notifications muted. A running save, export, delete or model download is not interrupted, and new work is refused until the step has ended. A missing, damaged or wrongly signed mark leaves a normal update. Automatic checks run every 4 hours (before: 12).
+- `b4c1b87f`: A Setup that ends without a result counts as a failure. After 3 failures of an emergency update one notification asks the user to install it, and later tries wait until the user is away. A Setup that hangs holds up saving, export and delete for about 10 minutes at most.
+- `89c86cae`: The release scripts and CI make and sign the mark. They refuse it without class and reason, with a new major or minor number, or with anything but critical fixes in the changelog. A published mark can't be withdrawn quickly, only a newer release helps.
+- It helps only from 0.7.1 on: 0.7.0 does not know the file and takes such a release as a normal update.
+- Not taken over: the update banner on every page, the yellow dot and the notification once per start (0.8.0). The reason shows in the notifications, and an error on the update page.
+- Needs testing: checked by automated tests only, not in the running app.

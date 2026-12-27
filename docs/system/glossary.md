@@ -17,7 +17,7 @@ This page explains the words that the pages in this folder use.
 | Developer Mode | Switches protections off for tests. See [Developer Mode](developer-mode.md) |
 | Edition | Full or Lite |
 | Embedding, search vector | List of numbers that stands for the meaning of a text or image |
-| Emergency update | Update that is marked as urgent with a signed file (0.8.0) |
+| Emergency update | Update that is marked as urgent with a signed file (from 0.7.1) |
 | Exclusion | Program, folder or window title that is never recorded |
 | Explicit-image filter | Models that keep explicit images out of the history. In code: NSFW |
 | Fail closed | If a check cannot run, the result is "no" |
