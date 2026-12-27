@@ -16,7 +16,7 @@ The search window opens with a shortcut and closes after use. The main window ha
 
 **Pages.** Each page is one file in `rust/crates/br-ui/src/views`. The table of all settings with their page, name and limits is `settings_schema.rs` in the same folder.
 
-**Texts.** English texts are in the code. The other languages are in `rust/crates/br-ui/locales`. A script finds missing translations, see [translations](../procedures/translations.md).
+**Texts.** English texts are in the code and are the keys of the translations. Where the shown English text differs from its key, it is in `rust/crates/br-ui/locales/en.json` (0.8.0). The other languages are in the same folder. A script finds missing translations, see [translations](../procedures/translations.md).
 
 **Dangerous actions.** Allow buttons work only after half a second. Enter never confirms a dangerous choice.
 

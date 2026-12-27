@@ -12,6 +12,8 @@ How the texts of the program are translated. BetterRecall has 10 languages: Engl
 
 The English text itself is the key. There are no separate names for texts.
 
+From 0.8.0 on, each `locales` folder also has an `en.json`. It holds the English text that is shown where it differs from its key. To reword an English text, change it there; the key and the code stay as they are. Then check whether the translations still fit.
+
 ## Where the texts are
 
 | Part | Files | In the code |

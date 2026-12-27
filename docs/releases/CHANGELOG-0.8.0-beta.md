@@ -520,6 +520,8 @@ Decisions of the user D-51 to D-79. Each part had a review, and the faults it fo
 - `6d2f90c1` `cf82a9a0` `b948694c` `be30a573` `3a4b7b8b` `a8727a2f` `b313f71b`: Tests for the fixes above, or changed with them.
 - `17b8c459` `94227720` `ed79aa9d` `c94bed94` `f8f3a402`: New texts in all languages, unused ones removed.
 
+- (D-112) 890 texts of the window, Setup and the notifications are written again in clear, neutral English and translated again into all 9 languages. The new English text is in `locales/en.json` of each part; the old one stays the key.
+
 ## Not done or deferred
 
 - Backup: time asleep counts for its limits.
