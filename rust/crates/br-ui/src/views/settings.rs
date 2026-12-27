@@ -6620,6 +6620,8 @@ fn remove_password(
     {
         return Err(err);
     }
+    // PRIVACY: the switch of the unlock method asks for presence; the password that was just typed is the check.
+    agent.confirm_presence(Some(current))?;
     agent.set_string_setting("security.unlockMethod", "hello".to_string())?;
     match agent.password_clear(current) {
         Ok(()) => Ok(Some(agent.settings())),

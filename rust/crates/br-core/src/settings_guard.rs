@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use br_contracts::{
-    DataPaths, KEY_PROTECTION, Settings, extract_guarded_values, key_protection_weaker,
+    DataPaths, KEY_PROTECTION, Settings, UNLOCK_METHOD, extract_guarded_values, key_protection_weaker,
     restore_weakened_keys_trusting,
 };
 use serde::{Deserialize, Serialize};
@@ -313,6 +313,7 @@ impl SettingsGuard {
             "capture.consented",
             "ocr.enabled",
             "inference.edition",
+            UNLOCK_METHOD,
         ];
         if !auth.values.contains_key("gate.enabled")
             && current.gate.enabled
@@ -339,6 +340,21 @@ impl SettingsGuard {
             if let Some(v) = current_values.get(k) {
                 baseline.insert(k.to_string(), v.clone());
             }
+        }
+        // PRIVACY: a signed method that this PC cannot use already gives way to the other one at the unlock, so taking the other one over opens nothing. BetterRecall sets it itself after a password setup, also while the key is not loaded.
+        let has_password = DataPaths::unlock_password_file(home).exists();
+        let takes_over = match (
+            baseline.get(UNLOCK_METHOD).and_then(Value::as_str),
+            current.security.unlock_method.as_str(),
+        ) {
+            (Some("hello"), "password") => {
+                has_password && if keys.hello_checked() { !keys.hello_available() } else { !keys.reprobe_hello() }
+            }
+            (Some("password"), "hello") => !has_password,
+            _ => false,
+        };
+        if takes_over {
+            baseline.insert(UNLOCK_METHOD.to_string(), Value::from(current.security.unlock_method.as_str()));
         }
         if let Some(mode) = kept_wrap {
             let signed = baseline.get(KEY_PROTECTION);
@@ -763,6 +779,66 @@ mod tests {
             other => panic!("expected Restored, got {other:?}"),
         }
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn baseline_without_an_unlock_method_keeps_the_users_choice_d3() {
+        let _why = br_testwhy::why!("D-3: a baseline signed before the unlock method was guarded has no value for it; the choice of the user stays and is signed, and only a later edit is undone");
+        let home = temp_home("old_baseline_071");
+        let kv = vault_with_key(&home);
+        let subkey = kv.derive(GUARD_KEY_LABEL).unwrap();
+        let store = SettingsStore::load(&home);
+        let mut mine = store.current();
+        mine.security.unlock_method = "password".into();
+        store.replace(mine.clone()).unwrap();
+        let mut values = extract_guarded_values(&mine);
+        values.remove(UNLOCK_METHOD);
+        write_values(&home, &subkey, None, 1, values).unwrap();
+        assert_eq!(GuardCheckOutcome::UpdatedStronger, SettingsGuard::check_and_reconcile(&home, &kv, &store, None));
+        assert_eq!(mine, store.current());
+
+        fs::write(DataPaths::unlock_password_file(&home), b"x").unwrap();
+        let mut edited = mine.clone();
+        edited.security.unlock_method = "hello".into();
+        fs::write(DataPaths::settings_file(&home), serde_json::to_string_pretty(&edited).unwrap()).unwrap();
+        let store = SettingsStore::load(&home);
+        match SettingsGuard::check_and_reconcile(&home, &kv, &store, None) {
+            GuardCheckOutcome::Restored { keys, .. } => assert_eq!(keys, vec![UNLOCK_METHOD]),
+            other => panic!("expected Restored, got {other:?}"),
+        }
+        assert_eq!("password", store.current().security.unlock_method);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_method_this_pc_cannot_use_gives_way_without_an_alarm_c3() {
+        let _why = br_testwhy::why!("D-3 review C3: without Windows Hello the password setup switched the unlock method while the key was not loaded; after a restart the check put hello back with a false alarm. The signed method gives way only when this PC cannot use it");
+        for (signed, now, file, hello, kept) in [
+            ("hello", "password", true, false, true),
+            ("hello", "password", false, false, false),
+            ("hello", "password", true, true, false),
+            ("password", "hello", false, false, true),
+            ("password", "hello", true, false, false),
+        ] {
+            let home = temp_home("unusable_method");
+            let kv = vault_with_key(&home);
+            kv.set_hello_available_for_test(hello);
+            let store = SettingsStore::load(&home);
+            let mut s = store.current();
+            s.security.unlock_method = signed.into();
+            SettingsGuard::write(&home, &kv, None, &s).unwrap();
+            s.security.unlock_method = now.into();
+            store.replace(s).unwrap();
+            if file {
+                fs::write(DataPaths::unlock_password_file(&home), b"x").unwrap();
+            }
+            let outcome = SettingsGuard::check_and_reconcile(&home, &kv, &store, None);
+            let case = format!("{signed} to {now}, file {file}, hello {hello}: {outcome:?}");
+            assert_eq!(kept, outcome == GuardCheckOutcome::UpdatedStronger, "{case}");
+            assert_eq!(!kept, matches!(outcome, GuardCheckOutcome::Restored { .. }), "{case}");
+            assert_eq!(if kept { now } else { signed }, store.current().security.unlock_method, "{case}");
+            let _ = fs::remove_dir_all(&home);
+        }
     }
 
     #[test]

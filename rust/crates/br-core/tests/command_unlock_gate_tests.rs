@@ -485,6 +485,7 @@ fn password_method_guard_unlock_change_clear_first_gate_and_rate_limit() {
     assert!(ok);
     assert_eq!(true, st.unwrap()["set"]);
 
+    assert!(f.call(&mut ui_s, "confirm-presence").0);
     let (ok, _, _) = f.call(&mut ui_s, r#"settings set {"security":{"unlockMethod":"password"}}"#);
     assert!(ok);
 
@@ -842,6 +843,7 @@ fn no_hello_t5_fallback_b15_damaged_password_file_and_b3_stuck_setup() {
     assert_eq!(CommandProcessor::ERR_PASSPHRASE_FIRST, err.unwrap());
     assert_eq!("dpapi", f3.current_settings().security.key_protection);
 
+    assert!(f3.call(&mut ui_s3, "confirm-presence").0);
     let (ok, _, _) = f3.call(&mut ui_s3, r#"settings set {"security":{"unlockMethod":"hello"}}"#);
     assert!(ok);
     let (ok, _, _) = f3.call(
@@ -1312,4 +1314,23 @@ fn a_key_that_does_not_exist_yet_asks_for_a_new_passphrase() {
         let next = KeyVault::new(f.home.path(), move || s.current(), None, false);
         assert!(next.needs_passphrase() && !next.would_set_passphrase(), "{method}: next start");
     }
+}
+
+#[test]
+fn a_changed_unlock_method_asks_first_d3() {
+    let _why = br_testwhy::why!("D-3, round 3 hand check of 0.7.0: settings set changed the unlock method without Windows Hello or the password; each direction asks first, and the change is noted as a change, not as weaker protection");
+    let f = PortFixture::new();
+    let mut ui = PortFixture::ui();
+    assert!(f.call(&mut ui, r#"password set {"new":"pw-123456"}"#).0);
+    for method in ["password", "hello"] {
+        let line = format!("settings set {}", json!({"security": {"unlockMethod": method}}));
+        let (ok, _, err) = f.call(&mut ui, &line);
+        assert!(!ok && err.unwrap().contains("security.unlockMethod"), "{method}");
+        assert!(f.call(&mut ui, "confirm-presence").0 || f.call(&mut ui, "confirm-presence pw-123456").0);
+        assert!(f.call(&mut ui, &line).0, "{method}");
+        f.advance(ChronoDuration::seconds(61));
+    }
+    let log = fs::read_to_string(DataPaths::privacy_log_file(f.home.path())).unwrap();
+    assert_eq!(2, log.matches("unlock_method_changed").count(), "{log}");
+    assert!(!log.contains("settings_weakened"), "another method is not called weaker: {log}");
 }
