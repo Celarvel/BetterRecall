@@ -65,7 +65,7 @@ A lock, a panic or turning AI off stops all chats. Chats are stored encrypted. A
 | Feature | Code entry point | Notes |
 |---|---|---|
 | AI feature switches | `rust/crates/br-contracts/src/settings.rs`, `AiDefaults::ask_on` | `ai.askEnabled`, `ai.ruleAssist`, `ai.rulePlaceholders`. |
-| Local AI vision gate | `rust/crates/br-contracts/src/settings.rs`, `AiDefaults::share_rank` | `ai.localVision`: a local model gets images only when this is on. |
+| Local AI vision gate | `rust/crates/br-contracts/src/settings.rs`, `AiDefaults::share_rank` | `ai.localVision`: a local model gets images only when this is on. While it is off, pictures from earlier in a chat are left out of each question too (`ChatShareGate::sent_transcript`); the kept chat is not changed. |
 | Ai.localApi | `rust/crates/br-contracts/src/settings.rs`, `AiSettings.local_api` | `ai.localApi`: `openai` or `ollama`. |
 | Local AI provider | `rust/crates/br-contracts/src/settings.rs`, `AiDefaults::wire` | `ai.provider` set to `local`: only addresses on this PC are allowed. A key is optional. |
 

@@ -1,6 +1,6 @@
 ---
 about: providers, Local AI, sharing, limits
-full: 75411f6300ae
+full: a1d2178ca93c
 ---
 `ai.enabled` "AI Features": default off. Normal search does not need it. `ai.askEnabled` "AI Ask": default on. `ai.ruleAssist` "AI Rule Assist": default on. Both and Describe need "AI Features". Settings > Inference & Performance > AI Features.
 
@@ -24,7 +24,7 @@ Provider `local`: Ollama, LM Studio, llama.cpp. Only addresses on this PC.
 2. Detect, or type `ai.endpoint`.
 3. "Check connection", pick model. Also checks whether model runs in the cloud.
 - `ai.localApi` "Local server API": `openai` (default), `ollama`. Set by "Check connection".
-- `ai.localVision` "Local model can read images": default off.
+- `ai.localVision` "Local model can read images": default off. While off, older pictures in a chat are not sent either.
 - `ai.rulePlaceholders` "Hide secrets in rules sent to Local AI": default on. Cloud: always.
 
 Server can send data on.

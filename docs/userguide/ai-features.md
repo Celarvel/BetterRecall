@@ -35,7 +35,7 @@ Choose "Local AI (on this PC)" to use a server such as Ollama, LM Studio or llam
 3. Select "Check connection" and pick a model. This also checks whether the model runs in the cloud.
 
 - **Local server API**: how BetterRecall talks to the server. "Check connection" sets it.
-- **Local model can read images**: turn it on only when the model accepts pictures.
+- **Local model can read images**: turn it on only when the model accepts pictures. While it is off, older pictures in a chat are not sent either.
 - **Hide secrets in rules sent to Local AI**: replaces tokens and similar with placeholders. Cloud providers always get placeholders.
 
 The server is a separate program. BetterRecall can't stop it from sending data on.

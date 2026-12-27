@@ -2017,3 +2017,45 @@ fn bypass_of_one_chat_asks_for_presence_and_stays_with_that_chat_and_server() {
     let types = send(&mut ui, &srv, Some(&id), false);
     assert!(asked(&types), "the panic key ends it: {types:?}");
 }
+
+#[test]
+fn old_pictures_stay_here_once_the_local_model_reads_no_images() {
+    let _why = br_testwhy::why!("0.7.1 recheck x-old-chat-images: PRIVACY after \"Local model can read images\" was turned off, the next question in an older chat sent its old pictures to the local server again; sent_transcript leaves them out of the request and out of the shared level, and the kept chat stays whole");
+    let captures = "Captures from the user's history (share level textImages). Cite them as [S1], [S2]:\n[S1] 2026-12-23 | screen | app: a.exe";
+    let openai = json!({ "role": "user", "content": [
+        { "type": "text", "text": "Images for the search results above (redacted)." },
+        { "type": "image_url", "image_url": { "url": "data:image/webp;base64,AA==" } }
+    ] });
+    let ollama = json!({ "role": "user", "content": "Images for the search results above (redacted).", "images": ["AA=="] });
+    for picture in [openai, ollama] {
+        let run = |vision: bool| {
+            let h = ChatHarness::new(Some(Arc::new(FixedRedactor::ok())));
+            {
+                let mut s = h.settings.lock().unwrap();
+                s.ai.share = AiShare::TEXT_IMAGES.to_string();
+                s.ai.provider = AiDefaults::LOCAL.to_string();
+                s.ai.endpoint = "http://127.0.0.1:11434".to_string();
+                s.ai.model = "m".to_string();
+                s.ai.local_vision = vision;
+            }
+            h.provider.push(ScriptProvider::answer("First", "end"));
+            let id = h.send(None, "one").iter().find_map(|e| e.chat_id.clone()).unwrap();
+            let mut chat = h.store.get_chat(&id).unwrap().unwrap();
+            let mut kept: Vec<serde_json::Value> = serde_json::from_str(&chat.transcript).unwrap();
+            kept.push(json!({ "role": "tool", "content": captures }));
+            kept.push(picture.clone());
+            chat.transcript = serde_json::Value::Array(kept).to_string();
+            h.store.save_chat(&chat).unwrap();
+            h.provider.push(ScriptProvider::answer("Second", "end"));
+            let evs = h.send(Some(&id), "two");
+            let sent = h.provider.requests.lock().unwrap().last().unwrap().transcript.clone();
+            assert!(sent.iter().any(|v| v["content"] == captures), "the text of the older question is still sent");
+            let saved = h.store.get_chat(&id).unwrap().unwrap().transcript;
+            assert!(saved.contains("AA=="), "the kept chat stays whole");
+            let share = evs.iter().find(|e| e.event_type == "start").unwrap().share.clone();
+            (sent.contains(&picture), share)
+        };
+        assert_eq!((false, Some(AiShare::TEXT.to_string())), run(false));
+        assert_eq!((true, Some(AiShare::TEXT_IMAGES.to_string())), run(true));
+    }
+}

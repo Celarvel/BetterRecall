@@ -434,6 +434,21 @@ impl ChatShareGate {
         AiShare::ALL.into_iter().find(|&a| AiShare::rank(Some(a)) == rank)
     }
 
+    // PRIVACY: a local model without images gets no picture from earlier in the chat either; the kept chat is not changed.
+    pub fn sent_transcript(transcript: &[Value], sends_images: bool) -> Vec<Value> {
+        transcript
+            .iter()
+            .filter(|v| {
+                let (mut rank, mut image) = (-1, false);
+                if !sends_images && v.get("role").and_then(Value::as_str) == Some("user") {
+                    scan_shared(v, &mut rank, &mut image);
+                }
+                !image
+            })
+            .cloned()
+            .collect()
+    }
+
     pub fn tool_text(plan: &SharePlan, declined: bool) -> String {
         if declined {
             return "The user did not allow sharing captures for this question. Answer without them, or say what you would need.".to_string();

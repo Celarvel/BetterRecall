@@ -2906,3 +2906,26 @@ mod invalid_line_tests {
         assert_eq!(None, refreshed_lines(&["Save failed".to_string()], &[], Vec::new()));
     }
 }
+
+#[cfg(test)]
+mod relock_tests {
+    use super::*;
+    use crate::presence::{Slot, any_active, window_active};
+
+    #[test]
+    fn a_closed_editor_no_longer_keeps_the_history_unlocked_a7404a39() {
+        let _why = br_testwhy::why!("a7404a39 (x-editor-relock): PRIVACY the history never relocked in the background after the Recall Gate editor was closed, because the closed editor still counted as a window in front; every way to close it goes through forget_slot, which clears its presence slot, and the close callback holds the editor weakly");
+        let cx = gpui::TestAppContext::single();
+        cx.update(|cx| {
+            crate::presence::init(Arc::new(crate::mock::MockAgent::new(crate::mock::MockOptions::default())), cx);
+            cx.set_global(EditorGlobal(None));
+            window_active(Slot::Editor, true, cx);
+            assert!(any_active(cx));
+            forget_slot(cx);
+            assert!(!any_active(cx), "the closed editor still counts as in front");
+        });
+        let source = include_str!("mod.rs").split("#[cfg(test)]").next().unwrap();
+        assert_eq!(1, source.matches("EditorGlobal(None)").count(), "only forget_slot may clear the editor");
+        assert!(source.contains("let close_ref = editor.downgrade();"), "the close callback must not keep the editor alive");
+    }
+}
