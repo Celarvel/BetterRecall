@@ -423,6 +423,10 @@ impl CaptureService {
             for m in cur.iter().filter(|m| !held.contains(m)) {
                 p.restart_unchecked_clock_for(*m);
             }
+            // PRIVACY: what a monitor shows from now on is hidden, so its last replay sample no longer stands for the screen.
+            for m in held.iter().filter(|m| !cur.contains(m)) {
+                p.note_screen_change(*m, None);
+            }
         }
         *cur = held;
     }
@@ -2078,6 +2082,49 @@ fn is_on_monitor(w: &WindowInfo, o: &OutputInfo) -> bool {
 mod tests {
     use super::*;
     use crate::guardrails::{GuardDecision, MonitorTop};
+
+    #[test]
+    fn an_excluded_window_ends_what_the_last_sample_stands_for() {
+        let _why = br_testwhy::why!("0.7.1 hand check p-80: a replay that began while an excluded window was open got a search frame of the page from before it; a monitor that becomes hidden counts as changed, so no older sample is carried to 0:00");
+        let guard = GuardrailService::new(Settings::default, || false, Vec::new, std::path::Path::new("C:\\none"));
+        let pipe = KeyframePipeline::new(Arc::new(|| None), Arc::new(Settings::default), Arc::new(|_| {}), None, None, None);
+        let cs = CaptureService::new(
+            Arc::new(Settings::default),
+            Arc::new(|| false),
+            Arc::new(|| true),
+            guard,
+            Some(pipe.clone()),
+            None,
+            false,
+        );
+        let sampler = Arc::new(crate::replay::ReplaySampler::new());
+        pipe.set_sampler(Some(sampler.clone()));
+        let now = Utc::now();
+        for monitor in [0, 1] {
+            sampler.push_for_test(crate::replay::Sample {
+                ts: now - chrono::Duration::seconds(5),
+                monitor,
+                app: "browser".to_string(),
+                title: String::new(),
+                site: String::new(),
+                width: 1,
+                height: 1,
+                bytes: vec![1],
+                mime: "image/webp".to_string(),
+                grabbed: None,
+                masks_age_ms: None,
+            });
+        }
+        let carried = || {
+            let start = Utc::now() + chrono::Duration::seconds(1);
+            let taken = sampler.take(start, start + chrono::Duration::seconds(30), 5);
+            taken.iter().map(|s| s.monitor).collect::<Vec<_>>()
+        };
+        assert_eq!(vec![0, 1], carried(), "control: a still screen keeps its sample");
+        cs.set_guard_held(vec![0]);
+        assert_eq!(vec![1], carried());
+        pipe.stop();
+    }
 
     #[test]
     fn a_screenshot_that_waited_for_the_scan_is_taken_right_after_it() {

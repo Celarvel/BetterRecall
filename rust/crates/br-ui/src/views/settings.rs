@@ -1388,7 +1388,7 @@ impl SettingsShellView {
     }
 
     // PRIVACY: a key or token that was typed but not saved must not wait in its box after a lock or after Settings is left.
-    fn clear_unsaved_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn clear_unsaved_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
         for input in [
             &self.ai_key_input,
             &self.local_key_input,

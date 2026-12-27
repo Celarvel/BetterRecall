@@ -5217,6 +5217,13 @@ fn step_label(action: &ActionDef) -> String {
     }
 }
 
+fn app_matches(pattern: &str, app: &str) -> bool {
+    fn bare(s: &str) -> &str {
+        br_contracts::strip_suffix_ci(s, ".exe").unwrap_or(s)
+    }
+    glob_match(pattern, app, true) || glob_match(bare(pattern), bare(app), true)
+}
+
 fn event_matches(ev: &GateEvent, kind: &TriggerKind) -> bool {
     match (ev, kind) {
         (
@@ -5241,7 +5248,7 @@ fn event_matches(ev: &GateEvent, kind: &TriggerKind) -> bool {
                 return false;
             }
             if let Some(pat) = want_app
-                && !glob_match(pat, app, true)
+                && !app_matches(pat, app)
             {
                 return false;
             }
@@ -5279,7 +5286,7 @@ fn event_matches(ev: &GateEvent, kind: &TriggerKind) -> bool {
             },
         ) => {
             if let Some(pat) = want_app
-                && !glob_match(pat, app, true)
+                && !app_matches(pat, app)
             {
                 return false;
             }
@@ -5354,7 +5361,7 @@ fn event_matches(ev: &GateEvent, kind: &TriggerKind) -> bool {
             if !reasons.is_empty() && !reasons.contains(reason) {
                 return false;
             }
-            want_app.as_ref().is_none_or(|pat| glob_match(pat, app, true))
+            want_app.as_ref().is_none_or(|pat| app_matches(pat, app))
         }
         (GateEvent::Dropped { reason, .. }, TriggerKind::Dropped { reasons }) => {
             reasons.is_empty() || reasons.contains(reason)
@@ -6496,6 +6503,16 @@ step = [{ sleep = "3s" }, { notify = { text = "other" } }]
         let sw = GateEvent::AppSwitch { app: "secret.exe".to_string(), title: String::new() };
         assert_eq!(trigger_log_desc(&event_trigger_desc(&sw)), "app_switch");
         assert_eq!(trigger_log_desc("manual:ui"), "manual:ui");
+    }
+
+    #[test]
+    fn an_app_filter_matches_with_and_without_exe() {
+        let _why = br_testwhy::why!("0.7.1 hand check x-capture-app: capture = { app = \"notepad.exe\" } never started, because captures carry the name without .exe and app_switch carries it with; both forms match both");
+        for (pattern, app) in [("notepad.exe", "notepad"), ("notepad", "notepad.exe"), ("Notepad.EXE", "notepad"), ("note*", "notepad.exe"), ("notepad", "Notepad")] {
+            assert!(app_matches(pattern, app), "{pattern} {app}");
+        }
+        assert!(!app_matches("notepad.exe", "notepad2"));
+        assert!(!app_matches("pad.exe", "notepad"));
     }
 
     #[test]
