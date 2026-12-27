@@ -28,6 +28,17 @@ python Scripts/run_tests.py -p br-core # tests of one crate
 - A test exists because of a fixed fault or a checked behaviour. Its first line says which one, and the text is printed when it fails. See [tests](../procedures/tests.md).
 - Every release is also checked by hand, see [hand checks](../procedures/hand-checks.md).
 
+**Speed.** Measured on 2026-12-27 on a PC with 20 threads, for the window, the core, the shared types and the agent (2748 tests), after a change in the core:
+
+| Step | Before | Now | Why |
+|---|---|---|---|
+| Build the tests | 62 s | 14 to 17 s | Incremental builds, 12 jobs instead of 4 |
+| Build after a change in the window only | 23 s | 6 to 8 s | Same |
+| Run the tests | about 460 s | about 100 s | Several test programs at once, and libraries are built with `opt-level = 1` in test builds |
+| First build from nothing | 145 s | 258 s | Price of the optimized libraries, once per build folder |
+
+Tried and not kept: the linker `rust-lld` (13 s instead of 14 s). A first build with other settings, or for one part only instead of several, compiles the libraries once more.
+
 **Models.** Tests use made-up results unless the real models are installed. The scripts in `Scripts/models` make the model files from their sources.
 
 ### Scripts
@@ -45,7 +56,7 @@ python Scripts/run_tests.py -p br-core # tests of one crate
 | `Scripts/release_emergency.py` | Rules for emergency releases (0.8.0) |
 | `Scripts/common.py` | Functions that several scripts share (0.8.0) |
 | `Scripts/build_env.py` | Build folders, number of jobs, and the check that no path of the build PC gets into a release |
-| `Scripts/run_tests.py` | Runs the tests with low priority and a log. Reports crashed and hanging tests |
+| `Scripts/run_tests.py` | Builds the tests once, then runs several test programs at the same time (`BR_TEST_PROGRAMS`, default a quarter of the threads, 2 to 6), with low priority and a log. Tests in `timing_tests.txt` run alone afterwards. A failed test is tried again alone. `--in-turn` runs one program after another. Reports crashed and hanging tests |
 | `Scripts/timing_tests.txt` | List of tests that must run alone |
 | `Scripts/hand_test_checklist.py` | Page with the checklist for hand tests on 127.0.0.1 |
 | `Scripts/virustotal_check.py` | Looks up the release files at VirusTotal. Uploads only with `--upload` |

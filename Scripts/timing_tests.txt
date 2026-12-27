@@ -23,3 +23,8 @@ apply_watcher_detects_exit_code_3
 c3_watcher_marks
 caller_timeout_does_not_cancel
 cold_worker_gives_text
+# Added 2026-12-27: failed when several test programs ran at the same time, passed alone. Fixed waits:
+# 15 s for a busy file, a helper that lives 30 s, a wait measured against the reading time.
+a_busy_image_file_is_waited_for_once_per_purge
+exit_watch_stays_alive_while_switching_to_a_live_pid_s17_5_03
+ocr_slower_than_the_timeout_gets_a_longer_wait_and_keyframes_are_kept
