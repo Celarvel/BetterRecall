@@ -139,8 +139,8 @@ Exit codes of `ipc`: 0 success, 1 the agent refused, 2 the agent does not run, 3
 | `version` | `rust/crates/br-core/src/ipc/command_processor.rs`, `version` | All pipes. Version of the app and of the protocol. |
 | `help` | `rust/crates/br-core/src/ipc/command_processor.rs`, `help` | Window and public. The commands that work with the present settings. |
 | `status` | `rust/crates/br-core/src/ipc/command_processor.rs`, `status` | All pipes. State, warnings, pause reason. Counts are hidden while locked. |
-| `search` | `rust/crates/br-core/src/ipc/command_processor.rs`, `search` | All pipes. Words, vectors or both, with filters and pages. Works with words only when the search model is not ready. |
-| `latest` | `rust/crates/br-core/src/ipc/command_processor.rs`, `latest` | All pipes. The newest 1 to 20 captures. |
+| `search` | `rust/crates/br-core/src/ipc/command_processor/reading.rs`, `search` | All pipes. Words, vectors or both, with filters and pages. Works with words only when the search model is not ready. |
+| `latest` | `rust/crates/br-core/src/ipc/command_processor/reading.rs`, `latest` | All pipes. The newest 1 to 20 captures. |
 | `gate` | `rust/crates/br-core/src/ipc/command_processor.rs`, `gate` | Window: all rule functions. Public: `run`, `emit`, `subscribe`, `status`, `list`, `history`, with `gate.enabled`, `gate.allowOutsideTrigger` and an allowed program. |
 | Gate subscribe caller check | `rust/crates/br-core/src/ipc/command_processor.rs`, `gate_sub_allowed` | Ends the event stream as soon as the switch is off or the program is blocked. |
 | Settings post-steps | `rust/crates/br-core/src/ipc/command_processor.rs`, `CommandProcessor::after_settings_change` | Work after every settings change: privacy log, signature, notification. |
@@ -149,30 +149,30 @@ Exit codes of `ipc`: 0 success, 1 the agent refused, 2 the agent does not run, 3
 | `tools` | `rust/crates/br-core/src/ipc/command_processor.rs`, `tools` | MCP only. The enabled tools. |
 | `client` | `rust/crates/br-core/src/ipc/command_processor.rs`, `client` | MCP only. The name that the client gives itself. |
 | `tool` | `rust/crates/br-core/src/ipc/command_processor.rs`, `tool` | MCP only. Checks the switch, the lock, the arguments and the approval, then runs the tool. |
-| `thumb` | `rust/crates/br-core/src/ipc/command_processor.rs`, `thumb` | Window and public (`ipc.allowThumbnails`). A small picture. |
+| `thumb` | `rust/crates/br-core/src/ipc/command_processor/reading.rs`, `thumb` | Window and public (`ipc.allowThumbnails`). A small picture. |
 | `subscribe` | `rust/crates/br-core/src/ipc/command_processor.rs`, `subscribe` | Window and public. A stream of status lines and capture events. |
 | `pause` | `rust/crates/br-core/src/ipc/command_processor.rs`, `pause` | Window and public (`ipc.allowControl`). |
 | `gpu` | `rust/crates/br-core/src/ipc/command_processor.rs`, `gpu` | Window and public. Shows or requests that BetterRecall leaves the graphics card. |
 | `resume` | `rust/crates/br-core/src/ipc/command_processor.rs`, `resume` | Window and public. Other programs end only pauses by programs. A pause by the user or the panic key stays. |
-| `purge` | `rust/crates/br-core/src/ipc/command_processor.rs`, `purge` | Window and public (`ipc.allowPurge`). Preview first, then confirm. "All" works only in the window. |
-| `unlock` | `rust/crates/br-core/src/ipc/command_processor.rs`, `unlock` | Window only. Windows Hello, password or passphrase. |
+| `purge` | `rust/crates/br-core/src/ipc/command_processor/deleting.rs`, `purge` | Window and public (`ipc.allowPurge`). Preview first, then confirm. "All" works only in the window. |
+| `unlock` | `rust/crates/br-core/src/ipc/command_processor/unlocking.rs`, `unlock` | Window only. Windows Hello, password or passphrase. |
 | `lock` | `rust/crates/br-core/src/ipc/command_processor.rs`, `lock` | Window and public. Locks at once. |
 | `presence` | `rust/crates/br-core/src/ipc/command_processor.rs`, `presence` | Window only. Tells the agent if the window is in front. |
 | `hello-owner` | `rust/crates/br-core/src/ipc/command_processor.rs`, `hello-owner` | Window only. Gives the window for the Windows Hello prompt. |
 | `confirm-presence` | `rust/crates/br-core/src/ipc/command_processor.rs`, `confirm-presence` | Window only. Identity check that holds for 60 seconds. |
 | `consent` | `rust/crates/br-core/src/ipc/command_processor.rs`, `consent` | Window only. Consent to capture. |
 | `panic` | `rust/crates/br-core/src/ipc/command_processor.rs`, `panic` | Window only. Since 0.8.0 the first call locks and a second within 10 seconds deletes. |
-| `bench` | `rust/crates/br-core/src/ipc/command_processor.rs`, `bench` | Window only. Benchmarks and their last report. |
+| `bench` | `rust/crates/br-core/src/ipc/command_processor/tasks.rs`, `bench` | Window only. Benchmarks and their last report. |
 | `settings` | `rust/crates/br-core/src/ipc/command_processor.rs`, `settings` | Window only. Read, change and reset the settings. |
 | `performance` | `rust/crates/br-core/src/ipc/command_processor.rs`, `performance` | Window only. Estimate of the daily use per performance mode. |
-| `timeline` | `rust/crates/br-core/src/ipc/command_processor.rs`, `timeline` | Window only. Captures of a time range. Since 0.8.0 also the number per day. |
-| `pauses` | `rust/crates/br-core/src/ipc/command_processor.rs`, `pauses` | Window and public. When capture was paused. |
-| `keyframe` | `rust/crates/br-core/src/ipc/command_processor.rs`, `keyframe` | Window only. One image in full size. |
+| `timeline` | `rust/crates/br-core/src/ipc/command_processor/reading.rs`, `timeline` | Window only. Captures of a time range. Since 0.8.0 also the number per day. |
+| `pauses` | `rust/crates/br-core/src/ipc/command_processor/reading.rs`, `pauses` | Window and public. When capture was paused. |
+| `keyframe` | `rust/crates/br-core/src/ipc/command_processor/reading.rs`, `keyframe` | Window only. One image in full size. |
 | `info` | `rust/crates/br-core/src/ipc/command_processor.rs`, `info` | Window only. Details of one capture. |
-| `replay` | `rust/crates/br-core/src/ipc/command_processor.rs`, `replay` | Window and public (`save` needs `ipc.allowControl`, `list` needs an unlocked history). Export and delete in the window only. |
+| `replay` | `rust/crates/br-core/src/ipc/command_processor/tasks.rs`, `replay` | Window and public (`save` needs `ipc.allowControl`, `list` needs an unlocked history). Export and delete in the window only. |
 | `audit` | `rust/crates/br-core/src/ipc/command_processor.rs`, `audit` | Window only. The audit log. |
-| `facets` | `rust/crates/br-core/src/ipc/command_processor.rs`, `facets` | Window only. Most used apps and sites. |
-| `history` | `rust/crates/br-core/src/ipc/command_processor.rs`, `history` | Window only. Search history. |
+| `facets` | `rust/crates/br-core/src/ipc/command_processor/reading.rs`, `facets` | Window only. Most used apps and sites. |
+| `history` | `rust/crates/br-core/src/ipc/command_processor/reading.rs`, `history` | Window only. Search history. |
 | `password` | `rust/crates/br-core/src/ipc/command_processor.rs`, `password` | Window only. Set, change, clear and reset the unlock password. |
 | `passphrase` | `rust/crates/br-core/src/ipc/command_processor.rs`, `passphrase` | Window only. Checks or sets the passphrase of the data key. |
 | `recovery` | `rust/crates/br-core/src/ipc/command_processor.rs`, `recovery` | Window only. Create, remove and use the recovery code. |
@@ -182,8 +182,8 @@ Exit codes of `ipc`: 0 success, 1 the agent refused, 2 the agent does not run, 3
 | `reindex` | `rust/crates/br-core/src/ipc/command_processor.rs`, `reindex` | Window only. Starts and stops the update of older captures. |
 | `embedding-switch-estimate` | `rust/crates/br-core/src/ipc/command_processor.rs`, `embedding-switch-estimate` | Window only. How long a change of the search model would take. |
 | `ai` | `rust/crates/br-core/src/ipc/command_processor.rs`, `ai` | Window only. State, key, local servers and AI Rule Assist. |
-| `describe` | `rust/crates/br-core/src/ipc/command_processor.rs`, `describe` | Window only. Preview and send of one screenshot. The preview is valid for 120 seconds and one use. |
-| `export` | `rust/crates/br-core/src/ipc/command_processor.rs`, `export` | Window only. Export as ZIP. |
+| `describe` | `rust/crates/br-core/src/ipc/command_processor/ai.rs`, `describe` | Window only. Preview and send of one screenshot. The preview is valid for 120 seconds and one use. |
+| `export` | `rust/crates/br-core/src/ipc/command_processor/reading.rs`, `export` | Window only. Export as ZIP. |
 | `logs-export` | `rust/crates/br-core/src/ipc/command_processor.rs`, `logs-export` | Window only. Export of the logs. |
 | `chat` | `rust/crates/br-core/src/ipc/command_processor.rs`, `chat` | Window only. Chats and their approvals. |
 | `models` | `rust/crates/br-core/src/ipc/command_processor.rs`, `models` | Window only. List, download, remove, and since 0.8.0 cancel. |
@@ -208,7 +208,7 @@ Exit codes of `ipc`: 0 success, 1 the agent refused, 2 the agent does not run, 3
 
 | Feature | Code entry point | Notes |
 |---|---|---|
-| Localhost API card | `rust/crates/br-ui/src/views/settings.rs`, `SettingsShellView::render_local_api_card` | Turn on, port and token of the HTTP server. |
+| Localhost API card | `rust/crates/br-ui/src/views/settings/outside.rs`, `SettingsShellView::render_local_api_card` | Turn on, port and token of the HTTP server. |
 | MCP setup page | `rust/crates/br-ui/src/views/mcp.rs`, `McpView::new` | Finds AI programs on the PC and adds BetterRecall to them. |
 | MCP tools & approvals panel | `rust/crates/br-ui/src/views/mcp.rs`, `McpView::settings_panel` | Tool switches and approvals. |
 | Bypass permissions page part | `rust/crates/br-ui/src/views/bypass.rs`, `BypassView::new` | New in 0.8.0. Bypass permissions: a master switch, six single ones and a time. A red banner stays on every page. |

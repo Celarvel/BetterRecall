@@ -605,3 +605,19 @@ Report: `docs\bugsweep\sweep-24.md`. The setup and image filter faults D1 and D2
 | p-120 | low | The key file came back while the locked page was open. The page went on asking for a new passphrase in two boxes, also after "That passphrase is not correct." | While the page asks for a new passphrase it checks every 3 seconds, and after a refusal, whether the old one is needed, and then shows one box. |
 | x-capture-app | low | A Recall Gate rule with `capture = { app = "notepad.exe" }` never started; only the name without `.exe` matched. | `capture`, `app_switch` and `blocked` match an app with and without `.exe`. |
 | p-92 | low | In the smallest window, the paths of the AI clients on the MCP page were cut off. | Long paths wrap. |
+
+## Sweep 25 (2026-12-28)
+
+Commits since sweep 24, structure of the code, tests and docs. Full report: [sweep-25.md](../bugsweep/sweep-25.md).
+
+| ID | Severity | What was wrong | Fix |
+|---|---|---|---|
+| A1 | high (privacy) | A card number with hyphens in an Arabic, Persian or Urdu line with brackets was stored backwards and not hidden. | The check of the reading order knows mirrored brackets. |
+| A2 | high (privacy) | Something deleted between "Go back" and the restart came back with the earlier history when that history could not be opened at the start. | The restored history stays, and the delete is kept until you go back again. |
+| O1 | medium (privacy) | Private numbers in Arabic, Persian or Indic digits were not hidden. | Digits of all scripts count as 0 to 9. |
+| O2 | medium (privacy) | One refused delete after a restore kept all later deletes from the earlier history. | It is dropped from the list. |
+| A3, A4 | medium | The benchmark counted the speed of OCR Lite where the full model would run, and "Automatic" could switch to Lite without a question. | Only the model that will run counts; every way to Lite asks. |
+| A7 | medium | Without the dictionary of OCR 2.0 no screen was read, although OCR Lite was complete. | Lite is used until the file is there. |
+| A5, A6, A8, A9 | low | Older captures in the word index of test builds, a cancelled Setup and models that were already loaded, the balance between models after the benchmark, and the size of the OCR download. | See the report. |
+
+The seven longest source files are split into smaller ones, without a change of the code in them.

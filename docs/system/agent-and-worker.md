@@ -52,7 +52,7 @@ The agent starts with Windows and shows an icon in the tray. It captures, stores
 | Autostart registration | `rust/crates/br-agent/src/host/shell.rs`, `StartupRegistration::register` | Writes the `Run` value of the current user. Only an installed copy with the normal data folder does this. |
 | UI launcher activation | `rust/crates/br-agent/src/host/shell.rs`, `UiLauncher::show_launcher` | Shows the search window through a named event, or starts the verified window program. |
 | Restart at end of quit | `rust/crates/br-agent/src/lib.rs`, `LastStep` | New in 0.8.0. The new agent waits up to 15 seconds for the old one and takes over the panic, lock and pause keys early. |
-| Logoff shutdown | `rust/crates/br-agent/src/host/agent_host.rs`, `AgentHost::end_session_shutdown` | At sign-out the agent stops the writers side by side, saves transcripts that wait, and writes the database log back, within the time Windows gives. |
+| Logoff shutdown | `rust/crates/br-agent/src/host/agent_host/stop.rs`, `AgentHost::end_session_shutdown` | At sign-out the agent stops the writers side by side, saves transcripts that wait, and writes the database log back, within the time Windows gives. |
 | Hardware capability probe | `rust/crates/br-agent/src/host/hardware_probe.rs`, `HardwareProbe::collect` | Finds the processor, memory, battery, graphics cards, AI accelerator and screens. |
 | Laptop power mode switch | `rust/crates/br-agent/src/host/laptop_power.rs`, `LaptopPower::tick` | Chooses the performance mode and the allowed accelerators when the power source changes. |
 

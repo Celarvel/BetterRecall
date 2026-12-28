@@ -20,7 +20,7 @@ The search window opens with a shortcut and closes after use. The main window ha
 
 **Dangerous actions.** Allow buttons work only after half a second. Enter never confirms a dangerous choice.
 
-**Test data.** `--mock` starts the window with made-up data and without an agent. The pictures in the README are made this way.
+**Test data.** In development builds, `--mock` starts the window with made-up data and without an agent. A signed release refuses it. The pictures in the README are made this way.
 
 ## Features
 
@@ -57,19 +57,19 @@ The search window opens with a shortcut and closes after use. The main window ha
 | Main window maximized memory | `rust/crates/br-ui/src/platform/window.rs`, `note_main_maximized` | Remembers if the main window was maximised. |
 | External editor pick | `rust/crates/br-ui/src/platform/shell.rs`, `external_editor` | Opens rules in Visual Studio Code, the default editor or Notepad. |
 | GPUI library with fixes | `rust/vendor/gpui-ce/src/executor.rs`, `DeferWhileAppBorrowed` | The user interface library is part of the repository, with fixes listed in `rust/vendor/gpui-ce/PATCHES.md`. |
-| Dialogs centred on window | `rust/crates/br-ui/src/fluent/controls.rs`, `WindowCentered` | New in 0.8.0. Dialogs are in the middle of the window. |
+| Dialogs centred on window | `rust/crates/br-ui/src/fluent/controls/dialog.rs`, `WindowCentered` | New in 0.8.0. Dialogs are in the middle of the window. |
 | Secret copy to clipboard | `rust/crates/br-ui/src/platform/clipboard.rs`, `copy_secret` | New in 0.8.0. A copied secret stays out of the clipboard history and is cleared after 60 seconds. |
 | Highlight fill with text color | `rust/crates/br-ui/src/fluent/tokens.rs`, `FluentTheme::fill` | New in 0.8.0. Text and background of a highlight always change together, also in high contrast. |
 | User guide source | `rust/crates/br-ui/src/wiki.rs`, `learn_more` | New in 0.8.0. "Learn more" links open the matching page of the user guide in the app. |
 | Search by meaning | `rust/crates/br-ui/src/meaning.rs`, `MeaningBox::typed` | New in 0.8.0. Finds settings, guide pages and places in the docs of the Recall Gate Editor by meaning, 200 ms after the last key. At most 5 results. Each search sees only its own texts. |
 | Short text & 10 best hits | `rust/crates/br-ui/src/short_search.rs`, `typed` | New in 0.8.0. Rules for short search words. The 10 best results come first. |
-| One dark sheet behind a prompt | `rust/crates/br-ui/src/fluent/controls.rs`, `over_window`, `window_smoke` | A prompt is painted after everything else, on one sheet that darkens the whole window, title bar included. Parts of the window never darken themselves. `prompt_sheet_tests.rs` opens a prompt on each page it can reach with the keyboard and compares pictures. |
-| Dialog focus trap & restore | `rust/crates/br-ui/src/fluent/controls.rs`, `dialog_focus_trap` | The Tab key stays inside an open dialog. The focus goes back afterwards. |
+| One dark sheet behind a prompt | `rust/crates/br-ui/src/fluent/controls/dialog.rs`, `over_window`, `window_smoke` | A prompt is painted after everything else, on one sheet that darkens the whole window, title bar included. Parts of the window never darken themselves. `prompt_sheet_tests.rs` opens a prompt on each page it can reach with the keyboard and compares pictures. |
+| Dialog focus trap & restore | `rust/crates/br-ui/src/fluent/controls/dialog.rs`, `dialog_focus_trap` | The Tab key stays inside an open dialog. The focus goes back afterwards. |
 | Fluent & Catppuccin themes | `rust/crates/br-ui/src/theme.rs`, `apply_theme_setting` | `ui.theme`, `ui.catppuccinAccent`: Windows light and dark, high contrast, and 4 Catppuccin themes with 14 accent colours. |
-| Dropdown keyboard navigation | `rust/crates/br-ui/src/fluent/controls.rs`, `dropdown_key` | All lists can be used with the keyboard. |
-| Open lists above banners | `rust/crates/br-ui/src/fluent/controls.rs`, `render_popup_layer` | Open lists are drawn above banners and close on a click elsewhere. |
+| Dropdown keyboard navigation | `rust/crates/br-ui/src/fluent/controls/dropdown.rs`, `dropdown_key` | All lists can be used with the keyboard. |
+| Open lists above banners | `rust/crates/br-ui/src/fluent/controls/dropdown.rs`, `render_popup_layer` | Open lists are drawn above banners and close on a click elsewhere. |
 | Capture-excluded clipboard | `rust/crates/br-ui/src/platform/clipboard.rs`, `copy_text_excluded` | Copied captures stay out of the clipboard history and the cloud clipboard. |
-| Dialog keyboard answers | `rust/crates/br-ui/src/fluent/controls.rs`, `render_content_dialog` | Escape closes. Enter confirms, but never a dangerous choice. |
+| Dialog keyboard answers | `rust/crates/br-ui/src/fluent/controls/dialog.rs`, `render_content_dialog` | Escape closes. Enter confirms, but never a dangerous choice. |
 
 ### Window program: pages
 
@@ -91,10 +91,10 @@ The search window opens with a shortcut and closes after use. The main window ha
 | OOBE onboarding & What's new | `rust/crates/br-ui/src/views/onboarding.rs`, `start_mode` | Guided first start and the guide after an upgrade. |
 | Capture consent view | `rust/crates/br-ui/src/views/consent.rs`, `ConsentView::new` | Consent before the first capture. |
 | Categorized Settings shell | `rust/crates/br-ui/src/views/settings.rs`, `SettingsShellView::new` | Settings in categories (6 since 0.8.0, before 5) with a search over names, pages and descriptions. |
-| Page keys & focus scroll | `rust/crates/br-ui/src/fluent/controls.rs`, `page_scroll` | New in 0.8.0. Page Up, Page Down, Home and End scroll. The focused control comes into view. |
+| Page keys & focus scroll | `rust/crates/br-ui/src/fluent/controls/dialog.rs`, `page_scroll` | New in 0.8.0. Page Up, Page Down, Home and End scroll. The focused control comes into view. |
 | Scroll line | `rust/crates/br-ui/src/fluent/scroll_line.rs`, `scroll_y`, `scroll_x`, `scroll_xy`, `scroll_lines`, `scroll_line_across` | New in 0.8.0. The scroll bar of every scroll area except Home: an accent line with a knob to drag. `page_line` marks a full page: the knob always shows and there is no track. In vertical lists the knob shows near the mouse, or after a touch. |
 | Settings nav stays open | `rust/crates/br-ui/src/views/settings.rs`, `settings_fits_open_nav` | The navigation stays open while there is enough space. |
-| Turn-on warnings | `rust/crates/br-ui/src/views/settings.rs`, `TurnOnWarning::for_change` | A dialog explains the effect of a switch before the identity check. |
+| Turn-on warnings | `rust/crates/br-ui/src/views/settings/warnings.rs`, `TurnOnWarning::for_change` | A dialog explains the effect of a switch before the identity check. |
 | Settings page arrive hook | `rust/crates/br-ui/src/views/settings.rs`, `SettingsShellView::set_page_arrive` | Pages can load fresh data when they open. |
 | Settings search related-only pages | `rust/crates/br-ui/src/views/settings_schema.rs`, `related_parent` | The search also finds pages without their own entry in the list. |
 | Settings schema & routes | `rust/crates/br-ui/src/views/settings_schema.rs`, `resolve_route` | The table of all settings with their pages, names and limits. |

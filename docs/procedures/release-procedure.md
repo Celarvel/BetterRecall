@@ -178,4 +178,4 @@ The wait gives users time to update. It does not hide the hole: somebody can com
 - It installs at once, also on a metered connection and with notifications muted. It waits only while a save, export, backup, restore, delete or model download runs.
 - It shows the reason before and after. If the install fails it tries again after 1 hour, then 2, 4 and up to 24 hours, and the banner in the window says why. A Setup that ends without a result, for example after a power cut, counts as failed too. After 3 failures one notification tells the user to install the version by hand, and from then on it waits until the PC is idle, like a normal update.
 - With "Install updates automatically" off, it is a normal update.
-- 0.7.x and older do not know the file. A mark that is missing, damaged or not signed with a valid key leaves a normal update.
+- 0.7.0 and older do not know the file. A mark that is missing, damaged or not signed with a valid key leaves a normal update.

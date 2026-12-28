@@ -41,10 +41,10 @@ Minimal is a download choice in Setup and on the Models page. It is not an editi
 | Feature | Code entry point | Notes |
 |---|---|---|
 | Model catalog & download | `rust/crates/br-agent/src/host/models.rs`, `download_models` | Downloads the model set of the edition or single models. Since 0.8.0 a download by the agent shows its progress and can be stopped. |
-| Edition sizes = download selection | `rust/crates/br-agent/src/host/agent_host.rs`, `AgentHost::keep_measured_files` | The sizes on the Models page and the download use the same list of files. |
-| Models later after edition change | `rust/crates/br-agent/src/host/agent_host.rs`, `AgentHost::apply_setup_models_later` | If the user chose "Install models later" in Setup, the missing set is only offered. |
-| Stale model & edition pruner | `rust/crates/br-agent/src/host/agent_host.rs`, `AgentHost::prune_stale_models` | Deletes models and variants that this PC does not use, only after the new set is complete. |
-| Filter model on demand | `rust/crates/br-agent/src/host/agent_host.rs`, `AgentHost::filter_model_lacking` | New in 0.8.0. The model of the explicit-image filter is loaded only when the chosen level needs it. |
+| Edition sizes = download selection | `rust/crates/br-agent/src/host/agent_host/model_files.rs`, `AgentHost::keep_measured_files` | The sizes on the Models page and the download use the same list of files. |
+| Models later after edition change | `rust/crates/br-agent/src/host/agent_host/model_updates.rs`, `AgentHost::apply_setup_models_later` | If the user chose "Install models later" in Setup, the missing set is only offered. |
+| Stale model & edition pruner | `rust/crates/br-agent/src/host/agent_host/model_updates.rs`, `AgentHost::prune_stale_models` | Deletes models and variants that this PC does not use, only after the new set is complete. |
+| Filter model on demand | `rust/crates/br-agent/src/host/agent_host/model_fetch.rs`, `AgentHost::filter_model_lacking` | New in 0.8.0. The model of the explicit-image filter is loaded only when the chosen level needs it. |
 | Outdated head fetch | `rust/crates/br-agent/src/host/models.rs`, `head_update` | New in 0.8.0. From Embedding 1.1 to 1.2 only the small filter part is loaded. |
 
 ### Engines and devices
@@ -104,7 +104,7 @@ Minimal is a download choice in Setup and on the Models page. It is not an editi
 | Hardware load solver | `rust/crates/br-contracts/src/hw_balance.rs`, `solve` | Solves the split of the models over the devices. |
 | Inference.amdExperimental | `rust/crates/br-contracts/src/settings.rs`, `InferenceSettings.amd_experimental` | Experimental AMD devices. |
 | Privacy.nsfwLevel | `rust/crates/br-contracts/src/settings.rs`, `PrivacySettings.nsfw_level` | `fast`, `balanced` or `strongest`. New installs start with `fast`. An older file without the key keeps `strongest`. |
-| Ocr.model | `rust/crates/br-contracts/src/settings.rs`, `OcrSettings.model` | `auto`, `medium`, `lite` or `original`. |
+| Ocr.model | `rust/crates/br-contracts/src/settings.rs`, `OcrSettings.model` | `auto`, `medium` or `lite`. |
 
 ### Window program: pages
 

@@ -13,7 +13,7 @@ A single key that is built into every program has two weak points. If it is stol
 | Key | Number | Signs | Used |
 |---|---|---|---|
 | Root | 3, any 2 must sign | Only the list of keys | A few times a year at most |
-| Release | 1 active, 2 during a change | `integrity.json`, `update.json` and, since 0.8.0, `emergency.json` | Every release |
+| Release | 1 active, 2 during a change | `integrity.json`, `update.json` and, since 0.7.1, `emergency.json` | Every release |
 
 One stolen or lost root key changes nothing, because two signatures are needed. Root keys are kept offline in separate places.
 
@@ -38,7 +38,7 @@ One stolen or lost root key changes nothing, because two signatures are needed. 
 
 - `keyid` is the SHA-256 of the public key.
 - `version` only goes up, one step at a time. A list counts when enough root keys of the version before signed it. If the root keys change, enough of the new ones must sign too.
-- `expires` limits how long an attacker who blocks updates can keep a program on an old list. An expired list does not stop BetterRecall. It only stops updates until a newer list is there. The Update page warns 30 days before.
+- `expires` limits how long an attacker who blocks updates can keep a program on an old list. An expired list does not stop BetterRecall. It only stops updates until a newer list is there. Settings > About warns 30 days before.
 - `channels` says whether a key may sign test versions (`dev`), final versions (`stable`) or both.
 - Unknown fields are refused.
 
@@ -48,14 +48,14 @@ The code is in `rust/crates/br-trust/src/lib.rs`, `verify_chain`.
 
 Every update check first looks for newer lists, then for releases. The lists are files of one GitHub release with the tag `trust`. The program goes up one version at a time until the next file is missing and checks each step. Checked lists are stored in `cache\updates\trust` in the data folder. At start, a program joins the lists in the data folder and in the install folder with the built-in one, so a withdrawn key stays withdrawn even if the cache is deleted.
 
-An installation that never checks for updates never learns that a key was withdrawn. The Update page says so when automatic updates are off.
+An installation that never checks for updates never learns that a key was withdrawn. Settings > About says so when automatic updates are off.
 
 ## What the state of a key means
 
 | Check | Accepts | Refuses |
 |---|---|---|
 | Start of a program | Active and retired keys. With a revoked key the program starts and shows a warning | Unknown keys and wrong signatures (exit code 86) |
-| Update | Active keys with the right channel, from a list that has not expired | All others, with the reason on the Update page |
+| Update | Active keys with the right channel, from a list that has not expired | All others, with the reason in Settings > About |
 | Setup | Active and retired keys | Revoked and unknown keys |
 
 A revoked key does not stop a program that is installed already. A signature has no reliable time, so nobody can tell a file that was signed before a theft from one that was signed by the thief. Stopping would hit every honest installation. Refusing updates from that key stops the attack.

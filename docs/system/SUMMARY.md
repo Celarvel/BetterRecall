@@ -1,6 +1,6 @@
 # How BetterRecall works
 
-Every part of the program as it works in 0.8.0, which is in development. Pages mark what is newer than the released version 0.6.1. Start with the [overview](overview.md); all setting keys are in [settings](settings.md).
+Every part of the program as it works in 0.8.0, which is in development. Pages mark what is newer than the released version 0.7.1. Start with the [overview](overview.md); all setting keys are in [settings](settings.md).
 
 | Page | What is in it |
 |---|---|
@@ -30,4 +30,4 @@ Every part of the program as it works in 0.8.0, which is in development. Pages m
 | [Text recognition and models](text-recognition-and-models.md) | This page describes the AI models that run on the PC, which device runs them and how they are downloaded. |
 | [User interface](user-interface.md) | The window program shows the search window, the main window and the small windows that ask for approval. |
 
-The help text of Recall Gate inside the app is in [recall-gate](recall-gate/).
+The help text of Recall Gate inside the app is in [recall-gate](recall-gate/): [code](recall-gate/code.md), [code, short form for AI tools](recall-gate/code.mcp.md), [visual editor](recall-gate/visual.md) and [localhost API](recall-gate/localhost-api.md).

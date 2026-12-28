@@ -78,7 +78,7 @@ Every release contains a signed list of its files. Each program checks the list 
 | Embedded trust & update verifier | `rust/crates/br-integrity/src/lib.rs`, `verify_update_manifest` | Checks `update.json` against the newest known signing keys. |
 | Trust files from two folders | `rust/crates/br-integrity/src/lib.rs`, `load_trust_from_dirs` | Key files in the data folder and the install folder form one chain, so a withdrawn key stays withdrawn. |
 | Evaluation (hand-check) build | `rust/crates/br-integrity/src/lib.rs`, `is_eval_build` | Test builds for hand checks have their own key and name and cannot update. |
-| Emergency mark | `rust/crates/br-integrity/src/emergency.rs`, `EmergencyManifest` | New in 0.8.0. The format and the checks of the mark for urgent updates. |
+| Emergency mark | `rust/crates/br-integrity/src/emergency.rs`, `EmergencyManifest` | New in 0.7.1. The format and the checks of the mark for urgent updates. |
 
 ### Signing keys
 

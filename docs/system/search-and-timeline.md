@@ -38,10 +38,10 @@ The two lists are merged by rank. Hits without a matching word and with low simi
 |---|---|---|
 | Index version of the search model | `rust/crates/br-core/src/store/index_version.rs`, `EncryptedStore::ensure_own_space` | New in 0.8.0. A number for the generation of the search model. It only goes up. An older version refuses a newer index and does not write to it. |
 | Vector side index | `rust/crates/br-core/src/store/side_index.rs`, `EncryptedStore::check_migration_space` | New in 0.8.0. Side tables for vectors, so opening and counting need no full scan. |
-| Hybrid FTS5 & vector search | `rust/crates/br-core/src/store/encrypted_store.rs`, `EncryptedStore::search` | Combines word search and vector search. Filters for time, app, site and kind work inside the search. Languages without spaces are searched by character. |
+| Hybrid FTS5 & vector search | `rust/crates/br-core/src/store/encrypted_store/find.rs`, `EncryptedStore::search` | Combines word search and vector search. Filters for time, app, site and kind work inside the search. Languages without spaces are searched by character. |
 | Binary sign-bit vector index | `rust/crates/br-core/src/store/vector_index.rs`, `BinaryVectorIndex::new` | Short form of all vectors in memory for a first fast pass. The best ones are compared exactly. |
-| Timeline & neighbor queries | `rust/crates/br-core/src/store/encrypted_store.rs`, `EncryptedStore::timeline` | Newest first, up to 5,000 rows per request. |
-| Facets & search history | `rust/crates/br-core/src/store/encrypted_store.rs`, `EncryptedStore::facets` | The 30 most used apps and sites as filters. The search history is encrypted (`privacy.searchHistory`). |
+| Timeline & neighbor queries | `rust/crates/br-core/src/store/encrypted_store/reads.rs`, `EncryptedStore::timeline` | Newest first, up to 5,000 rows per request. |
+| Facets & search history | `rust/crates/br-core/src/store/encrypted_store/find.rs`, `EncryptedStore::facets` | The 30 most used apps and sites as filters. The search history is encrypted (`privacy.searchHistory`). |
 | Capture pause span log | `rust/crates/br-core/src/store/pause_spans.rs`, `EncryptedStore::add_pause_span` | Stores when capture was paused. The timeline shows these gaps. |
 
 ### Shared security rules

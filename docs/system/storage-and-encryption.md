@@ -45,16 +45,16 @@ All captures, images, transcripts, chats and the search history are stored encry
 |---|---|---|
 | Core host & purge-all | `rust/crates/br-core/src/core_host.rs`, `CoreHost::create` | Owns the settings, the key, the database, the pipes and the chat service. Runs "Delete everything". |
 | Encrypted SQLCipher store | `rust/crates/br-core/src/store/encrypted_store.rs`, `EncryptedStore::open` | SQLite with SQLCipher encryption. One main database and one image database per month. Deleted text is overwritten. |
-| Purge in slices | `rust/crates/br-core/src/store/encrypted_store.rs`, `EncryptedStore::finish_stopped_purge` | New in 0.8.0. Large deletes run in steps of 500 rows. A stopped delete is finished at the next start. |
-| Scoped purge & fence | `rust/crates/br-core/src/store/encrypted_store.rs`, `EncryptedStore::purge` | Deletes by time, app, site or one capture. Late writes for the deleted time are refused, and all parts of the program are told. |
+| Purge in slices | `rust/crates/br-core/src/store/encrypted_store/deletes.rs`, `EncryptedStore::finish_stopped_purge` | New in 0.8.0. Large deletes run in steps of 500 rows. A stopped delete is finished at the next start. |
+| Scoped purge & fence | `rust/crates/br-core/src/store/encrypted_store/deletes.rs`, `EncryptedStore::purge` | Deletes by time, app, site or one capture. Late writes for the deleted time are refused, and all parts of the program are told. |
 | Retention & progressive thinning | `rust/crates/br-core/src/store/storage.rs`, `EncryptedStore::thin_days_locked` | `retention.days` deletes old captures. `retention.progressiveAfterDays` and `retention.progressiveOverDays` thin older days once a day. |
 | Retention limits memory | `rust/crates/br-core/src/retention_memory.rs`, `settle` | Keeps the last valid limits in the database. If `settings.json` is lost, nothing is deleted by a wrong default. |
 | Damaged month file set aside | `rust/crates/br-core/src/store/set_aside.rs`, `EncryptedStore::set_month_aside` | A damaged month file is renamed and a new one starts. A file that is only locked stays. |
 | Images of a set-aside month come back | `rust/crates/br-core/src/store/set_aside.rs`, `EncryptedStore::bring_months_back` | New in 0.8.0. If the key opens the file later, its images come back in small steps. |
 | Set-aside file deletion | `rust/crates/br-core/src/store/set_aside.rs`, `EncryptedStore::purge_set_aside_locked` | The renamed file is deleted together with its captures. |
 | Space deletion & month rebuild | `rust/crates/br-core/src/store/storage.rs`, `EncryptedStore::delete_for_space` | Images are deleted before rows, oldest first. |
-| Maintenance & WAL checkpoint | `rust/crates/br-core/src/store/encrypted_store.rs`, `EncryptedStore::run_maintenance_cancellable` | Hourly work that gives way to captures and deletes. |
-| Store stats | `rust/crates/br-core/src/store/encrypted_store.rs`, `EncryptedStore::stats` | Counts and sizes for the status. |
+| Maintenance & WAL checkpoint | `rust/crates/br-core/src/store/encrypted_store/upkeep.rs`, `EncryptedStore::run_maintenance_cancellable` | Hourly work that gives way to captures and deletes. |
+| Store stats | `rust/crates/br-core/src/store/encrypted_store/upkeep.rs`, `EncryptedStore::stats` | Counts and sizes for the status. |
 | Plain ZIP capture exporter | `rust/crates/br-core/src/store/capture_exporter.rs`, `CaptureExporter::write_with_lock` | A ZIP file with images and `captures.json`, not encrypted. A lock or delete stops it and removes the unfinished file. |
 | Export partial journal | `rust/crates/br-core/src/store/export_journal.rs`, `ExportJournal::sweep` | Remembers unfinished exports and removes them later, also when the drive was away. |
 

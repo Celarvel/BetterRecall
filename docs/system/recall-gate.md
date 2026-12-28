@@ -87,25 +87,25 @@ A rule has a trigger, conditions and steps. Triggers are for example a new captu
 | Https rule | `rust/crates/br-agent/src/host/gate/actions.rs`, `check_https_rule` | Private networks may use HTTP. Internet hosts need HTTPS. |
 | Wait notices | `rust/crates/br-agent/src/host/gate_host.rs`, `GateRuntime::wait_check` | Tells the user once that rules wait for the passphrase or the first unlock. |
 | Outside messages | `rust/crates/br-agent/src/host/gate/engine.rs`, `GateEngine::emit_outside` | Messages from programs and AI clients reach only rules that listen for them. Their number is limited. |
-| Taint guard | `rust/crates/br-agent/src/host/gate/engine.rs`, `Scheduler::taint_refusal` | Data from outside may not choose the file, host, program or script of a step. |
+| Taint guard | `rust/crates/br-agent/src/host/gate/engine/steps.rs`, `Scheduler::taint_refusal` | Data from outside may not choose the file, host, program or script of a step. |
 | Shell program guard | `rust/crates/br-agent/src/host/gate/engine.rs`, `Scheduler` | Command shells are refused when their arguments contain data from outside. |
 | Taint persistence | `rust/crates/br-agent/src/host/gate/engine.rs`, `format_persisted_vars` | The mark "from outside" is saved with the variables. Panic and deletes clear the variables. |
 | Public events | `rust/crates/br-agent/src/host/gate_host.rs`, `GateRuntime::set_public_sink` | Other programs can follow starts and ends of rules, without captured text. |
 | Held runs drop | `rust/crates/br-agent/src/host/gate_host.rs`, `GateRuntime::on_panic` | Panic drops all waiting runs with captured data. A delete drops the runs of the deleted captures. |
 | Lock at once | `rust/crates/br-agent/src/host/gate/engine.rs`, `OWN_LOCK_GRACE` | A lock stops rules at once. A rule that locks BetterRecall itself gets 1 more second. |
-| Power level trigger | `rust/crates/br-agent/src/host/gate/engine.rs`, `event_matches` | Starts a rule once when the battery falls below a level. |
+| Power level trigger | `rust/crates/br-agent/src/host/gate/engine/event_data.rs`, `event_matches` | Starts a rule once when the battery falls below a level. |
 | Busy outside runs | `rust/crates/br-agent/src/host/gate/engine.rs`, `Scheduler::handle_manual_run` | Runs from outside follow the limit of the rule and get "rule is busy". |
 | Rules file mutex | `rust/crates/br-agent/src/host/gate_host.rs`, `GateRuntime::check_rules_file` | Saving, the file watch and "Delete everything" exclude each other, so deleted rules do not come back. |
 | Direct edit review | `rust/crates/br-agent/src/host/gate_host.rs`, `GateRuntime::apply_file` | The saved text must be exactly the text that the user reviewed. |
 | File trigger | `rust/crates/br-agent/src/host/gate_host.rs`, `GateRuntime::file_tick` | Watches up to 20,000 files of a folder inside `gate.writeFolders` or `gate.watchFolders`, every 2 seconds. |
 | Screenshot step | `rust/crates/br-agent/src/host/gate/shots.rs`, `ShotRequest` | Picture of an app, a screen or a stored capture for a rule. Needs `gate.screenshotsOut`. All privacy checks apply. If one fails, no picture is sent. |
 | Screenshot confirm | `rust/crates/br-agent/src/host/gate_host.rs`, `ask_shot_prompt` | `gate.screenshotsOutConfirm`: a window shows each picture and waits 60 seconds for an answer. |
-| Screenshot outputs | `rust/crates/br-agent/src/host/gate/engine.rs`, `ShotOut` | A picture can go to a file, a host, a pipe or the program that started the rule. At most 12 MB per picture and 12 MB per minute. |
+| Screenshot outputs | `rust/crates/br-agent/src/host/gate/engine/action_jobs.rs`, `ShotOut` | A picture can go to a file, a host, a pipe or the program that started the rule. At most 12 MB per picture and 12 MB per minute. |
 | Run reply wait | `rust/crates/br-agent/src/host/gate/shots.rs`, `ReplyBox::wait` | The program that started a rule can wait for its reply. A cancelled run answers at once. |
 | Recall Gate Home Assistant trigger | `rust/crates/br-agent/src/host/gate/ha_watch.rs`, `HaWatch::start` | Starts a rule when a Home Assistant entity changes. Uses one WebSocket connection with growing waits. |
 | Recall Gate HA link sync | `rust/crates/br-agent/src/host/gate_host.rs`, `GateRuntime::ha_tick` | The connection exists only while an enabled rule needs it. |
 | Integration audit | `rust/crates/br-agent/src/host/gate_host.rs`, `audit_integration` | Every request to another PC gets a row in the audit log. |
-| Remote http drop | `rust/crates/br-agent/src/host/gate/engine.rs`, `Scheduler::drop_remote_http` | Requests in progress stop when `integrations.http` is turned off or the host is no longer allowed. |
+| Remote http drop | `rust/crates/br-agent/src/host/gate/engine/steps.rs`, `Scheduler::drop_remote_http` | Requests in progress stop when `integrations.http` is turned off or the host is no longer allowed. |
 
 ### Security, keys and callers
 
@@ -166,8 +166,8 @@ A rule has a trigger, conditions and steps. Triggers are for example a new captu
 | Recall Gate save review lines | `rust/crates/br-ui/src/views/gate_page.rs`, `review_lines` | One sentence for each thing a rule may do. |
 | Integrations group | `rust/crates/br-ui/src/views/settings.rs`, `HTTP_ENABLE_TEXT` | The page Integrations with a warning before HTTP is turned on. |
 | Webhooks + Home Assistant switches | `rust/crates/br-ui/src/views/settings.rs`, `WEBHOOKS_ENABLE_TEXT` | Warnings before webhooks and Home Assistant are turned on. |
-| Integration secrets card | `rust/crates/br-ui/src/views/settings.rs`, `SettingsShellView::render_integration_secrets_card` | Set or clear a secret. It is never shown again. |
-| Outside access card | `rust/crates/br-ui/src/views/settings.rs`, `SettingsShellView::render_outside_access_card` | Allowed, blocked and waiting programs. |
+| Integration secrets card | `rust/crates/br-ui/src/views/settings/outside.rs`, `SettingsShellView::render_integration_secrets_card` | Set or clear a secret. It is never shown again. |
+| Outside access card | `rust/crates/br-ui/src/views/settings/outside.rs`, `SettingsShellView::render_outside_access_card` | Allowed, blocked and waiting programs. |
 | Screenshots out settings | `rust/crates/br-ui/src/views/settings_schema.rs`, `ALL_SETTINGS` | Switches for screenshots of rules and for watched folders. |
 
 ## Settings

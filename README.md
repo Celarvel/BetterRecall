@@ -22,14 +22,14 @@ BetterRecall is a local alternative to Windows Recall. It keeps an encrypted his
 
 Screenshots show the real app running on demo data (`--mock`).
 
-**Status:** beta (0.4.5-beta.part3.hf1), Windows 11 x64 only. Linux is planned; macOS is not.
+**Status:** beta, newest release 0.7.1-beta. Windows 11 x64; the Lite edition also runs on Windows 10 2004 or later. Linux is planned; macOS is not.
 
 ## Privacy
 
-- Everything stays on your PC. Images and text are embedded on your NPU or GPU with EmbeddingGemma 2; nothing is uploaded for search.
-- The history is encrypted with a key that a TPM key, a passphrase or Windows (DPAPI) protects; Windows Hello only asks for consent before the history is shown. Data protected by the TPM or by Windows cannot be opened on another PC, after a TPM clear or after Windows is reinstalled. A passphrase or a recovery code (Settings > Security) can.
+- Everything stays on your PC. Images and text are embedded on your NPU or GPU with BetterRecall Embedding, a model based on EmbeddingGemma 2; nothing is uploaded for search.
+- The history is encrypted with a key that a TPM key, a passphrase or Windows (DPAPI) protects; Windows Hello only asks for consent before the history is shown. Data protected by the TPM or by Windows cannot be opened on another PC, after a TPM clear or after Windows is reinstalled. A passphrase or a recovery code (Settings > Privacy & Security > Security) can.
 - It skips private windows of the browsers it knows (Chrome, Edge, Brave, Firefox and others, see the [user guide](docs/userguide/privacy.md)), apps you exclude and explicit images, and removes card numbers and similar details from stored text.
-- On its own BetterRecall connects only to GitHub Releases, to check for signed updates, and to Hugging Face, to download models. Updates and automatic model downloads wait until you have given consent and finished the first-run pages, or until BetterRecall has been in use for a day after consent. Setup itself downloads the models you choose there. If you turn on the experimental AMD support, Windows may also download AMD packages from Microsoft. Automatic updates are on by default: BetterRecall checks every 12 hours and installs a new version while you are away. You can turn that off in the first-run pages or in Settings, and then it checks only when you ask. Models are downloaded when you choose them; if some are already installed, missing files of the set are fetched too. Models you left for later or removed are not. Cloud describe is off by default. Turning cloud describe on adds a third kind of connection: a confirmation says so, and from then on BetterRecall can send a single image you have previewed to the AI provider you configured, only when you click Send. It also enables Ask, a chat that searches your history and answers with sources; each chat shows exactly which captures it would send, with sensitive details redacted, and sends them only after you allow it. Turn it off to stop that.
+- With its default settings, BetterRecall connects only to GitHub Releases, to check for signed updates, and to Hugging Face, to download models. Updates and automatic model downloads wait until you have given consent and finished the first-run pages, or until BetterRecall has been in use for a day after consent. Setup itself downloads the models you choose there. If you turn on the experimental AMD support, Windows may also download AMD packages from Microsoft. Automatic updates are on by default: BetterRecall checks every 4 hours and installs a new version while you are away. You can turn that off in the first-run pages or in Settings, and then it checks only when you ask. Models are downloaded when you choose them; if some are already installed, missing files of the set are fetched too. Models you left for later or removed are not. Two groups of features can send more, and both are off by default. **AI features** talk to the AI provider you set up, in the cloud or on this PC: Describe sends one image that you have previewed, only when you click Send. AI Ask searches your history and answers with sources; each chat shows which captures it would send, with sensitive details redacted, and sends them only after you allow it. **Recall Gate** runs rules that you write; they can call web addresses, webhooks and Home Assistant and send screenshots, each after you have turned it on. Turn a feature off to stop its connections.
 
 ## Install
 
@@ -41,16 +41,16 @@ Updates are checked against GitHub Releases and verified with the release signat
 
 ## First steps
 
-- `Ctrl+Shift+Space` opens search, `Ctrl+Alt+P` pauses capture, `Ctrl+Alt+R` saves the replay, `Ctrl+Alt+Shift+X` is the panic key: it stops capture, clears what is held in memory, and locks the history at once. If you set panic purge minutes, pressing it a second time within 10 seconds also deletes that many recent minutes; the tray menu Panic item does both in one click. All can be changed on the Shortcuts page.
+- `Ctrl+Shift+Space` opens search, `Ctrl+Alt+P` pauses capture, `Ctrl+Alt+R` saves the replay, `Ctrl+Alt+Shift+X` is the panic key: it stops capture, clears what is held in memory, and locks the history at once. If you set panic purge minutes, pressing it a second time within 10 seconds also deletes that many recent minutes. In the tray menu, click Panic a second time within 30 seconds. All can be changed on the Shortcuts page.
 - The Home page shows what is running and turns features on and off.
 - Timeline browses your day; Replays holds saved clips.
 - The [user guide](docs/user-guide.md) walks through the rest.
 
 ## MCP: use your history from AI tools
 
-BetterRecall includes an MCP server, so AI tools on your PC can search your history when you ask them to. It is off by default; turn it on in Settings > IPC and MCP. The tools are read-only (`search_history`, `get_capture`, `recall_status`) and return text, never images. Results go only to the tool that asked.
+BetterRecall includes an MCP server, so AI tools on your PC can search your history when you ask them to. It is off by default; turn it on in Settings > Privacy & Security > IPC and MCP. At first, AI tools can only read text from your history and lock BetterRecall. Tools that return images, change settings, control recording or run Recall Gate rules are off until you turn them on. Results go only to the tool that asked, but an AI tool that works in the cloud sends them there.
 
-Set up a client from the command line (an in-app page follows in 0.4). The CLI is installed at `%LOCALAPPDATA%\BetterRecall\app\bin\betterrecall.cmd`; it is not on `PATH`, so in PowerShell:
+Set up a client on the MCP page of the app or from the command line. The CLI is installed at `%LOCALAPPDATA%\BetterRecall\app\bin\betterrecall.cmd`; it is not on `PATH`, so in PowerShell:
 
 ```powershell
 & "$env:LOCALAPPDATA\BetterRecall\app\bin\betterrecall.cmd" mcp clients
@@ -69,11 +69,11 @@ The server command is `%LOCALAPPDATA%\BetterRecall\app\bin\betterrecall-mcp.exe`
 
 ## System requirements
 
-Estimates for 0.4.0-dev, from the code's defaults and the dev PC's measurements. The first run's benchmark adjusts settings to the machine; the reasons below say what it changes.
+Estimates from the code's defaults and the dev PC's measurements. The first run's benchmark adjusts settings to the machine; the reasons below say what it changes.
 
 **Minimum**
 
-BetterRecall comes in two editions from the same installer (0.4.2). **Lite** does what Windows Recall does: screen snapshots, screen text (OCR), text search over them, the explicit-content filter and the same security. **Full** adds instant replay, sound transcription, search by picture content, name and address redaction and screenshot tools for AI. Setup preselects Lite when its hardware check warns, and you can switch either way later on Settings > Models; the history and keys stay.
+BetterRecall comes in two editions from the same installer (0.4.2). **Lite** does what Windows Recall does: screen snapshots, screen text (OCR), text search over them, the explicit-content filter and the same security. **Full** adds instant replay, sound transcription, search by picture content, name and address redaction and screenshot tools for AI. Setup preselects Lite when its hardware check warns, and you can switch either way later in Settings > Inference & Performance > Models; the history and keys stay.
 
 | Part | Lite | Full | Why |
 |---|---|---|---|

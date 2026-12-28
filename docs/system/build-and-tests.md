@@ -53,9 +53,10 @@ Tried and not kept: the linker `rust-lld` (13 s instead of 14 s). A first build 
 | `Scripts/release_layout.py` | Puts the release folder together with licences and Visual C++ files |
 | `Scripts/release_keys.py` | Creates, shows and uses the release keys |
 | `Scripts/handcheck_keys.py` | The separate key for hand-check builds (0.7.0) |
-| `Scripts/ci_release.py` | Steps of the release build by GitHub (0.8.0), with `.github/workflows/release-build.yml` and `release-pack.yml` |
-| `Scripts/ci_sign.py` | Signs a release that GitHub built, from the maintainer's PC (0.8.0) |
-| `Scripts/release_emergency.py` | Rules for emergency releases (0.8.0) |
+| `Scripts/ci_release.py` | Steps of the release build by GitHub (0.7.0), with `.github/workflows/release-build.yml` and `release-pack.yml` |
+| `Scripts/ci_sign.py` | Signs a release that GitHub built, from the maintainer's PC (0.7.0) |
+| `Scripts/release_emergency.py` | Rules for emergency releases (0.7.1) |
+| `Scripts/ci_local.py` | Runs the steps of the GitHub release build on the PC, for security fixes whose code is not public yet |
 | `Scripts/common.py` | Functions that several scripts share (0.8.0) |
 | `Scripts/build_env.py` | Build folders, number of jobs, and the check that no path of the build PC gets into a release |
 | `Scripts/run_tests.py` | Builds the tests once, then runs several test programs at the same time (`BR_TEST_PROGRAMS`, default a quarter of the threads, 2 to 6), with low priority and a log. Tests in `timing_tests.txt` run alone afterwards. A failed test is tried again alone. `--in-turn` runs one program after another. Reports crashed and hanging tests |
@@ -129,4 +130,4 @@ See `developer.mode` and `inference.fake` in [settings](settings.md) and the pag
 
 - Drivers, accelerators and Windows Hello cannot be tested without real hardware. These parts are covered by hand checks.
 - The build works on Windows x64 only.
-- The release build by GitHub (0.8.0) was tried with test keys only. See [the pipeline](../procedures/ci-release-pipeline.md).
+- The release build by GitHub made 0.7.0-beta and 0.7.1-beta. SignPath is not connected yet. See [the pipeline](../procedures/ci-release-pipeline.md).

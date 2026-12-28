@@ -36,7 +36,7 @@ Programs, folders and window titles can be excluded. Password managers, remote d
 | Feature | Code entry point | Notes |
 |---|---|---|
 | Fail closed without text recognition | `rust/crates/br-agent/src/capture/keyframe_pipeline.rs`, `KeyframePipeline::no_text_reader` | Without working text recognition no screen is saved and the replay is black, if text redaction is on. Since 0.8.0 `privacy.requireTextRecognition` (on by default) controls this. |
-| Screens read again after OCR change | `rust/crates/br-agent/src/host/agent_host.rs`, `AgentHost::text_reader_changed` | After a change of `ocr.engine`, `ocr.device`, `ocr.languages` or `inference.laptopMode` the screens are read again. |
+| Screens read again after OCR change | `rust/crates/br-agent/src/host/agent_host/replay.rs`, `AgentHost::text_reader_changed` | After a change of `ocr.engine`, `ocr.device`, `ocr.languages` or `inference.laptopMode` the screens are read again. |
 | Replay blackout after new redaction | `rust/crates/br-agent/src/capture/capture_service.rs`, `CaptureService::black_out_replay` | When the user turns on more redaction, all pictures in the running replay become black. Sound and length stay. |
 | Hidden monitors until read | `rust/crates/br-agent/src/capture/keyframe_pipeline.rs`, `KeyframePipeline::hide_until_read` | After such a change each screen stays black in the replay until a new read of it is accepted. There is no time limit. |
 | Unread monitors black in replay | `rust/crates/br-agent/src/capture/capture_service.rs`, `CaptureService::unread_rects` | Every screen that was not read is black as a whole: at start, after a display change and after a restart of the worker. |

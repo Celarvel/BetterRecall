@@ -53,8 +53,8 @@ The signature commit sits on top of the exact commit run A built, so run B's che
 |---|---|---|
 | `br-sign manifest <layout> --version V --unsigned` | writes `integrity.json` only (same bytes as the signed path) | none |
 | `br-sign update --installer X --version V --out D --unsigned` | writes `update.json` only | none |
-| `br-sign emergency --update U --class C --reason R --since V --out D` (0.8.0) | writes `emergency.json` only: version, SHA-256 of this `update.json`, class, reason, `emergencySince` ([release-procedure.md](release-procedure.md) section 7) | none |
-| `br-sign sign-file <file> --kind integrity\|update --key K --trust T --version V [--classic-trust C] [--out D]` | signs the exact bytes of an existing `integrity.json` / `update.json` (0.8.0 also `emergency.json`, `--kind emergency`): `integrity.sig.json`, or `update.pq.sig.json` + `update.sig.json`, or `emergency.pq.sig.json` + `emergency.sig.json` (signed with its own leading bytes, and only next to the `update.json` it names); same active-key and channel checks as today | release key |
+| `br-sign emergency --update U --class C --reason R --since V --out D` (0.7.1) | writes `emergency.json` only: version, SHA-256 of this `update.json`, class, reason, `emergencySince` ([release-procedure.md](release-procedure.md) section 7) | none |
+| `br-sign sign-file <file> --kind integrity\|update --key K --trust T --version V [--classic-trust C] [--out D]` | signs the exact bytes of an existing `integrity.json` / `update.json` (from 0.7.1 also `emergency.json`, `--kind emergency`): `integrity.sig.json`, or `update.pq.sig.json` + `update.sig.json`, or `emergency.pq.sig.json` + `emergency.sig.json` (signed with its own leading bytes, and only next to the `update.json` it names); same active-key and channel checks as today | release key |
 | `br-sign verify-file <file> --kind integrity\|update --trust T [--classic-trust C]` | checks a signature file against the trust chain; the key must be active, allowed on the version's channel, and the trust file not expired | none |
 
 The existing `manifest` and `update` keep their behaviour; they call the same hash and sign halves.
@@ -109,7 +109,7 @@ Artifacts expire after 3 days (`layout-unsigned`, `tools`, `installer-unsigned`)
 
 ## 6. Tests on CI
 
-- `cargo test --workspace` with `BR_TEST_TMP` and `BR_NATIVE_DIR` set, then the 22 timing tests from `Scripts/timing_tests.txt` with `--test-threads=1`, like `run_tests.py`.
+- `cargo test --workspace` with `BR_TEST_TMP` and `BR_NATIVE_DIR` set, then the 24 timing tests from `Scripts/timing_tests.txt` with `--test-threads=1`, like `run_tests.py`.
 - The conformance tests (real agent and worker over their pipes) run in the `build` job with `BR_REQUIRE_LAYOUT=1`, which turns a missing layout into a failure. In `checks` there is no layout, so they only count as passed there; `run_tests.py` prints how many did (`NOT RUN`).
 - A hang adds at most 45 minutes, also when a failed test hangs on its retry: `run_tests.py` stops there, names the test that was still running and fails. The job limits (75 minutes for `checks`, 60 for `build`) are the backstop.
 - Expected gaps on a GitHub runner (no GPU, NPU, Windows Hello, OCR language packs): those tests already skip or are `#[ignore]`. Tests that still fail on the runner but pass on the PC are listed in the report of the dry run, not edited (test-edit rule 3 needs the maintainer).

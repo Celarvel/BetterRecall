@@ -104,6 +104,9 @@ def docs() -> None:
                         path = None
                 elif path in text and re.fullmatch(r"\w+(?:(?:::|\.)\w+)*(?:\(\))?", c):
                     last = re.findall(r"\w+", c)[-1]
+                    snake = re.sub(r"([A-Z])", r"_\1", last).lower()
+                    if "::" not in c and (last in words or snake in words):
+                        continue
                     if last not in text[path]:
                         print(f"{f}:{n} symbol {code} not in {path}" + ("" if last in words else ", nor anywhere"))
                         bad += 1

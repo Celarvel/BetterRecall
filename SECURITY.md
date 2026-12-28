@@ -12,7 +12,7 @@ We aim to answer within 7 days and to ship a fix for confirmed high-severity pro
 
 ## Supported versions
 
-Only the latest release gets security fixes. BetterRecall updates itself to the latest release when you install an update from Settings > Update.
+Only the latest release gets security fixes. BetterRecall updates itself to the latest release when you install an update from Settings > About.
 
 ## Scope
 

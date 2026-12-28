@@ -47,7 +47,7 @@ A new key file is read back and compared before it replaces the old one. A new d
 | Read gate & UI relock | `rust/crates/br-agent/src/host/agent_state.rs`, `ReadGate::presence` | Keeps two unlock periods: one for the BetterRecall window, one for the pipes. |
 | Lock state after remote connection | `rust/crates/br-agent/src/host/agent_host.rs`, `AgentHost::check_lock_after_connect` | After a console or remote connection, capture goes on only after an unlock event or 3 unlocked readings over at least 2 seconds. |
 | Lock state without Windows events | `rust/crates/br-agent/src/host/agent_host.rs`, `AgentHost::match_lock_state` | If Windows does not deliver lock events, the agent reads the lock state every second. |
-| Owed purge retry | `rust/crates/br-agent/src/host/agent_host.rs`, `AgentHost::retry_owed_purges` | A panic delete that could not finish is tried again after 60 seconds, later up to every 30 minutes. |
+| Owed purge retry | `rust/crates/br-agent/src/host/agent_host/panic.rs`, `AgentHost::retry_owed_purges` | A panic delete that could not finish is tried again after 60 seconds, later up to every 30 minutes. |
 | Process memory isolation | `rust/crates/br-agent/src/security/memory_isolation.rs`, `MemoryIsolation::apply_early` | `security.memoryIsolation`: no crash dumps, limited process access, locked memory for secrets. It does not stop programs with administrator rights. |
 
 ### Security, keys and callers
@@ -88,7 +88,7 @@ A new key file is read back and compared before it replaces the old one. A new d
 | Unlock in place | `rust/crates/br-ui/src/views/shell.rs`, `MainShell::show_unlock_overlay` | Unlocks on the page that is open. |
 | Unlock & recovery panel | `rust/crates/br-ui/src/views/unlock.rs`, `UnlockPanelView::new` | Unlock with Windows Hello, password, passphrase or recovery code. |
 | Recovery code on locked screen | `rust/crates/br-ui/src/views/unlock.rs`, `UnlockPanelView::submit_code` | The recovery code can be entered on the lock page. Typed secrets are cleared when the page hides. |
-| New key passphrase dialog | `rust/crates/br-ui/src/views/settings.rs`, `SettingsShellView::submit_new_passphrase` | Sets a first passphrase. |
+| New key passphrase dialog | `rust/crates/br-ui/src/views/settings/saving.rs`, `SettingsShellView::submit_new_passphrase` | Sets a first passphrase. |
 | Unknown recovery status retry | `rust/crates/br-ui/src/views/settings.rs`, `SettingsShellView::load_security_status` | Asks again every 5 seconds while the state of the recovery code is unknown. |
 | Presence confirmation modal | `rust/crates/br-ui/src/views/presence.rs`, `PresencePrompt::set_bool_with_presence` | Asks for Windows Hello or the password before a protection is lowered. |
 
