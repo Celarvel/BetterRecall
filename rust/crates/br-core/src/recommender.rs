@@ -689,10 +689,10 @@ fn interval_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>)
     }
 }
 
-fn runtime_of_ep(ep: &str) -> Option<&'static str> {
+pub fn runtime_of_ep(ep: &str) -> Option<&'static str> {
     if is_ci(ep, "OpenVINO") {
         Some("openvino")
-    } else if is_ci(ep, "DirectML") {
+    } else if is_ci(ep, "DirectML") || is_ci(ep, "dml") {
         Some("directml")
     } else if is_ci(ep, "CPU") {
         Some("ort")

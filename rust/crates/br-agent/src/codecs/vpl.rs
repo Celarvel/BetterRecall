@@ -82,11 +82,8 @@ static VPL_STATE: OnceLock<Result<VplApi, String>> = OnceLock::new();
 pub struct Vpl;
 
 impl Vpl {
-    pub const ERR_NONE: i32 = 0;
-    pub const ERR_UNSUPPORTED: i32 = -3;
     pub const ERR_NOT_FOUND: i32 = -9;
     pub const ERR_MORE_DATA: i32 = -10;
-    pub const ERR_DEVICE_LOST: i32 = -13;
     pub const WRN_IN_EXECUTION: i32 = 1;
     pub const WRN_DEVICE_BUSY: i32 = 2;
 
@@ -113,8 +110,6 @@ impl Vpl {
     pub const P_FOURCC: usize = 80;
     pub const P_WIDTH: usize = 84;
     pub const P_HEIGHT: usize = 86;
-    pub const P_CROP_X: usize = 88;
-    pub const P_CROP_Y: usize = 90;
     pub const P_CROP_W: usize = 92;
     pub const P_CROP_H: usize = 94;
     pub const P_FRAME_RATE_N: usize = 96;
@@ -125,7 +120,6 @@ impl Vpl {
     pub const P_CHROMA_FORMAT: usize = 112;
     pub const P_CODEC_ID: usize = 116;
     pub const P_CODEC_PROFILE: usize = 120;
-    pub const P_CODEC_LEVEL: usize = 122;
     pub const P_TARGET_USAGE: usize = 126;
     pub const P_GOP_PIC_SIZE: usize = 128;
     pub const P_GOP_REF_DIST: usize = 130;

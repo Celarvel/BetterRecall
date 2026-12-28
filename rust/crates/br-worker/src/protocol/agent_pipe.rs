@@ -15,18 +15,14 @@ use windows::Win32::Foundation::{
     ERROR_PIPE_NOT_CONNECTED, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
-use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFinalPathNameByHandleW,
-    OPEN_EXISTING, ReadFile, WriteFile,
-};
+use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::{GetNamedPipeServerProcessId, PeekNamedPipe};
 use windows::Win32::System::Threading::{
     CreateEventW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     QueryFullProcessImageNameW, WaitForSingleObject,
 };
-use windows::core::{PCWSTR, PWSTR};
+use windows::core::PWSTR;
 
 use crate::protocol::worker_loop::{FrameRead, PipeIo};
 
@@ -150,44 +146,9 @@ impl AgentPipe {
     }
 
     pub fn final_path(path: &Path) -> PathBuf {
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        // SAFETY: wide is NUL-terminated UTF-16; returned handle is immediately wrapped in PipeHandle.
-        let Ok(h) = (unsafe {
-            CreateFileW(
-                PCWSTR(wide.as_ptr()),
-                FILE_READ_ATTRIBUTES.0,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                None,
-                OPEN_EXISTING,
-                FILE_FLAG_BACKUP_SEMANTICS,
-                None,
-            )
-        }) else {
-            return full_path(path).unwrap_or_else(|_| path.to_path_buf());
-        };
-        let _guard = PipeHandle(h);
-
-        let mut buf = vec![0u16; 1024];
-        // SAFETY: h is an open file handle and buf is a valid writable u16 slice.
-        let mut ret = unsafe { GetFinalPathNameByHandleW(h, &mut buf, FILE_NAME_NORMALIZED) };
-        if ret as usize >= buf.len() {
-            buf.resize(ret as usize + 1, 0);
-            // SAFETY: h is still open and buf has been resized to fit the full normalized path.
-            ret = unsafe { GetFinalPathNameByHandleW(h, &mut buf, FILE_NAME_NORMALIZED) };
-        }
-        if ret == 0 || ret as usize >= buf.len() {
-            return full_path(path).unwrap_or_else(|_| path.to_path_buf());
-        }
-        let s = OsString::from_wide(&buf[..ret as usize])
-            .to_string_lossy()
-            .into_owned();
-        if s.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\UNC\")) {
-            PathBuf::from(format!(r"\\{}", &s[8..]))
-        } else if s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\")) {
-            PathBuf::from(&s[4..])
-        } else {
-            PathBuf::from(s)
-        }
+        br_contracts::layout::final_path(path)
+            .or_else(|| full_path(path).ok())
+            .unwrap_or_else(|| path.to_path_buf())
     }
 
     // PRIVACY: refuse to send or receive frames unless the pipe server resolves to the expected agent executable.

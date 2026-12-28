@@ -9,8 +9,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use br_contracts::languages::{LANGUAGES, supported_code};
-use windows::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
+use br_contracts::languages::{LANGUAGES, system_code};
 
 pub(crate) const CATALOGS: [&str; 9] = [
     include_str!("../locales/ja.json"),
@@ -86,14 +85,6 @@ fn decimal_in(code: &str, value: f64, places: usize) -> String {
         "de" | "es" | "fr" | "pt-BR" | "ru" | "vi" => text.replace('.', ","),
         _ => text,
     }
-}
-
-fn system_code() -> &'static str {
-    let mut buf = [0u16; 85];
-    // SAFETY: GetUserDefaultUILanguage has no preconditions and buf is a live buffer of the documented maximum locale name length.
-    let n = unsafe { LCIDToLocaleName(u32::from(GetUserDefaultUILanguage()), Some(&mut buf), 0) };
-    let len = usize::try_from(n).unwrap_or(0).saturating_sub(1);
-    supported_code(&String::from_utf16_lossy(&buf[..len]))
 }
 
 pub fn initial_code(home: &Path) -> &'static str {

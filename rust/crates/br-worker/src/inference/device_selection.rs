@@ -56,15 +56,6 @@ impl DeviceCacheKey {
         }
     }
 
-    pub fn setting_of_with_precision_and_model(
-        device: &str,
-        gpu_adapter: &str,
-        embedding_precision: &str,
-        embedding_model: &str,
-    ) -> String {
-        Self::setting_of_full(device, gpu_adapter, embedding_precision, embedding_model, "auto")
-    }
-
     pub fn setting_of_full(
         device: &str,
         gpu_adapter: &str,

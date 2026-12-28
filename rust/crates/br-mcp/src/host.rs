@@ -191,11 +191,6 @@ impl McpPipe {
         self
     }
 
-    pub fn with_stale_grace(mut self, grace: Duration) -> Self {
-        self.stale_grace = grace;
-        self
-    }
-
     pub fn is_stale(&self) -> bool {
         win32::mutex_exists(&self.setup_mutex)
     }

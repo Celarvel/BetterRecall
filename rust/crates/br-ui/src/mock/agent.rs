@@ -2381,7 +2381,7 @@ impl AgentApi for MockAgent {
         let mut st = self.state.lock().unwrap();
         if let Some(rep) = st.last_bench.as_mut() {
             rep.undo = Some(match rep.undo.take() {
-                Some(prev) => crate::views::bench::merge_undo(prev, undo),
+                Some(prev) => br_core::recommender::merge_undo(prev, undo),
                 None => undo,
             });
         }
@@ -2394,7 +2394,7 @@ impl AgentApi for MockAgent {
             return Ok(());
         };
         let current = serde_json::to_value(&st.settings).unwrap_or(serde_json::Value::Null);
-        let merged = crate::views::bench::merge_undo(undo, current);
+        let merged = br_core::recommender::merge_undo(undo, current);
         if let Ok(s) = serde_json::from_value(merged) {
             st.settings = s;
         }

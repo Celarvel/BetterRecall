@@ -710,7 +710,6 @@ pub struct QueueClosed;
 impl TranscriptSource {
     pub const QUEUE_SEGMENTS: usize = 8;
     pub const QUEUE_MAX_AUDIO_MS: i64 = 120_000;
-    pub const QUEUE_MAX_SEGMENTS: usize = 64;
     pub const LOADING_MAX_AUDIO_MS: i64 = 300_000;
     pub const LOADING_MAX_SEGMENTS: usize = 512;
     pub const GUARD_PAD_100NS: i64 = 2_500_000;

@@ -200,7 +200,7 @@ impl InstallLayout {
     }
 }
 
-fn final_path(path: &Path) -> Option<PathBuf> {
+pub fn final_path(path: &Path) -> Option<PathBuf> {
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     // SAFETY: wide is NUL-terminated UTF-16; returned handle is immediately wrapped in OwnedHandle.
     let h = unsafe {

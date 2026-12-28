@@ -3,6 +3,7 @@
 
 //! NSFW filter level and precision, embedding family and runtime choices (0.4.6 X1h, X3c).
 
+use br_core::recommender::runtime_of_ep;
 use crate::i18n::{tr, trf};
 use crate::views::settings_schema::SettingChoice;
 
@@ -185,15 +186,6 @@ pub fn split_runtime_pair(value: &str) -> (String, Option<String>) {
     match value.split_once(':') {
         Some((rt, dev)) => (rt.to_string(), Some(dev.to_string())),
         None => (value.to_string(), None),
-    }
-}
-
-fn runtime_of_ep(ep: &str) -> Option<&'static str> {
-    match ep.to_ascii_lowercase().as_str() {
-        "openvino" => Some("openvino"),
-        "cpu" => Some("ort"),
-        "directml" | "dml" => Some("directml"),
-        _ => None,
     }
 }
 

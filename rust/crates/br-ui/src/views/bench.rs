@@ -5,6 +5,7 @@
 //! Hardware summary card, Recommendations checklist with Apply selected, and collapsible
 //! Raw results Expander (Inference 6-col table, Capture & search lines, Video encoders table).
 
+use br_core::recommender::merge_undo;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -935,22 +936,6 @@ impl BenchView {
 
 const RAW_INF_MIN_W: f32 = 240.0 + 90.0 * 3.0 + 80.0 * 2.0 + 16.0 * 5.0;
 const RAW_ENC_MIN_W: f32 = 170.0 + 50.0 + 40.0 + 170.0 + 90.0 + 35.0 + 55.0 + 45.0 + 40.0 + 100.0 + 10.0 * 9.0 + 24.0;
-
-pub fn merge_undo(earlier: serde_json::Value, later: serde_json::Value) -> serde_json::Value {
-    match (earlier, later) {
-        (serde_json::Value::Object(mut a), serde_json::Value::Object(b)) => {
-            for (k, v) in b {
-                let merged = match a.remove(&k) {
-                    Some(old) => merge_undo(old, v),
-                    None => v,
-                };
-                a.insert(k, merged);
-            }
-            serde_json::Value::Object(a)
-        }
-        (earlier, _) => earlier,
-    }
-}
 
 pub(crate) fn undo_patch(before: &Settings, keys: &[String]) -> serde_json::Value {
     let all = serde_json::to_value(before).unwrap_or(serde_json::Value::Null);

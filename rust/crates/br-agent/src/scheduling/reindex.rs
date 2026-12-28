@@ -409,7 +409,6 @@ impl ReindexRunner {
     pub const OFFER_REFRESH_MS: i64 = 5 * 60 * 1000;
     pub const START_PENDING_MS: i64 = 10 * 60 * 1000;
     pub const TRANSIENT_BACKOFF: Duration = Duration::from_secs(15);
-    pub const ACTIVE_PACE_DELAY: Duration = Duration::from_secs(1);
     pub const KEYFRAME_FIRST_RETRY: Duration = Duration::from_millis(300);
     pub const EMBED_POLL_DELAY: Duration = Duration::from_secs(2);
 

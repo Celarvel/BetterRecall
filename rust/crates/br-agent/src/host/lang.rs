@@ -6,8 +6,7 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use br_contracts::languages::{LANGUAGES, supported_code};
-use windows::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
+use br_contracts::languages::{LANGUAGES, system_code};
 
 const CATALOGS: [&str; 10] = [
     include_str!("../../locales/en.json"),
@@ -191,14 +190,6 @@ fn fill(template: &str, args: &[String]) -> String {
     }
     out.push_str(rest);
     out
-}
-
-fn system_code() -> &'static str {
-    let mut buf = [0u16; 85];
-    // SAFETY: GetUserDefaultUILanguage has no preconditions and buf is a live buffer of the documented maximum locale name length.
-    let n = unsafe { LCIDToLocaleName(u32::from(GetUserDefaultUILanguage()), Some(&mut buf), 0) };
-    let len = usize::try_from(n).unwrap_or(0).saturating_sub(1);
-    supported_code(&String::from_utf16_lossy(&buf[..len]))
 }
 
 #[cfg(test)]

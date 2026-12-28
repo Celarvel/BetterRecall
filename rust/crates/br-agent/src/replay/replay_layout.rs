@@ -11,9 +11,6 @@ use crate::native::Rect;
 pub struct ReplayScaling;
 
 impl ReplayScaling {
-    pub const RESOLUTIONS: &'static [&'static str] = &[
-        "native", "2160p", "1440p", "1080p", "900p", "720p", "540p", "scale",
-    ];
 
     pub fn target_height(h: i32, resolution: Option<&str>, scale_percent: i32) -> i32 {
         let target = match resolution.map(|s| s.to_ascii_lowercase()).as_deref() {

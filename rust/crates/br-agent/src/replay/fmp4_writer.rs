@@ -90,7 +90,6 @@ const LATE_TRACK_100NS: i64 = 20_000_000;
 pub struct Fmp4Writer;
 
 impl Fmp4Writer {
-    pub const VIDEO_TIMESCALE: i32 = 90_000;
 
     pub fn video_timescale_for(fps: i32) -> i32 {
         if fps <= 0 || 90_000 % fps == 0 {

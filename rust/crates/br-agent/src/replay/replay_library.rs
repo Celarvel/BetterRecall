@@ -73,7 +73,6 @@ pub struct ReplayLibrary {
 
 impl ReplayLibrary {
     pub const TIME_FORMAT: &'static str = "%Y%m%dT%H%M%S%3fZ";
-    pub const LEGACY_TIME_FORMAT: &'static str = "%Y%m%dT%H%M%SZ";
 
     pub fn new(
         home: PathBuf,

@@ -205,7 +205,6 @@ impl KeyVault {
     pub const MODE_PASSPHRASE: &'static str = "passphrase";
     pub const MODE_DPAPI: &'static str = "dpapi";
 
-    pub const TPM_PROVIDER: &'static str = "Microsoft Platform Crypto Provider";
     pub const LEGACY_TPM_KEY_NAME: &'static str = br_contracts::LEGACY_TPM_KEY_NAME;
     pub const TPM_TRANSIENT_MAX_RETRIES: u32 = 5;
     pub const ERR_WRONG_ACCOUNT: &'static str =

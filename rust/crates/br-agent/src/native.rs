@@ -13,9 +13,6 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
-use windows::Win32::System::ProcessStatus::{
-    GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX,
-};
 use windows::Win32::System::RemoteDesktop::{
     WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSFreeMemory, WTSQuerySessionInformationW,
     WTSSessionInfoEx,
@@ -177,26 +174,8 @@ pub fn process_cpu_ms_by_pid(pid: u32) -> Option<f64> {
 }
 
 pub fn process_memory_mb() -> (i64, i64) {
-    let mut pmc = PROCESS_MEMORY_COUNTERS_EX {
-        cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: `PROCESS_MEMORY_COUNTERS_EX` is a layout-compatible extension of `PROCESS_MEMORY_COUNTERS` with `cb` set to its full size.
-    let ok = unsafe {
-        GetProcessMemoryInfo(
-            GetCurrentProcess(),
-            (&raw mut pmc).cast(),
-            std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
-        )
-    };
-    if ok.is_ok() {
-        (
-            (pmc.WorkingSetSize / 1_048_576) as i64,
-            (pmc.PrivateUsage / 1_048_576) as i64,
-        )
-    } else {
-        (0, 0)
-    }
+    let (ws, private) = br_contracts::usage::sample_memory(std::process::id());
+    (ws.max(0), private.max(0))
 }
 
 pub fn foreground_window() -> isize {
