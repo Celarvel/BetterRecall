@@ -27,7 +27,9 @@ use crate::install::{
 };
 use crate::log::log_line;
 use crate::progress::NoProgress;
+use crate::rollback;
 use crate::running::{normalized_dir_prefix, path_is_under_prefix};
+use crate::start_check;
 use crate::strings;
 use crate::wizard;
 
@@ -54,6 +56,7 @@ pub struct CliArgs {
     pub dev_models_catalog: Option<PathBuf>,
     pub dev_models_url: Option<String>,
     pub dev_windows_build: Option<u32>,
+    pub dev_start: bool,
     pub relaunched: bool,
     pub model_plan: Option<(u32, PathBuf)>,
 }
@@ -73,6 +76,7 @@ where
     let mut model_mode: Option<ModelMode> = None;
     let mut edition: Option<Edition> = None;
     let mut dev_windows_build: Option<u32> = None;
+    let mut dev_start = false;
     let mut delete_data = false;
     let mut keep_models = false;
     let mut dev_root: Option<PathBuf> = None;
@@ -148,6 +152,7 @@ where
             "deletedata" => delete_data = true,
             "keepmodels" => keep_models = true,
             "relaunched" => relaunched = true,
+            "dev-start" => dev_start = true,
             "model-plan" => {
                 let val = iter.next().and_then(|v| v.as_ref().parse::<u32>().ok()).filter(|n| *n > 0);
                 plan_format = Some(val.ok_or_else(|| {
@@ -193,6 +198,11 @@ where
     if dev_root.is_some() != dev_reg_prefix.is_some() {
         return Err(InstallError::Usage(
             "--dev-root and --dev-reg-prefix must be supplied together".to_string(),
+        ));
+    }
+    if dev_start && dev_root.is_none() {
+        return Err(InstallError::Usage(
+            "/dev-start requires --dev-root and --dev-reg-prefix".to_string(),
         ));
     }
     if dev_windows_build.is_some() && dev_root.is_none() {
@@ -261,6 +271,7 @@ where
         dev_models_catalog,
         dev_models_url,
         dev_windows_build,
+        dev_start,
         relaunched,
         model_plan,
     })
@@ -404,9 +415,9 @@ pub fn run_main() -> i32 {
         wizard::run_wizard(ctx.clone(), args.clone())
     } else {
         let old = crate::extract::read_install_marker(&ctx.install_dir).map(|m| m.version);
-        match dispatch_silent(&ctx, &args) {
-            Ok(outcome) => check_update_starts(&ctx, old.as_deref(), &outcome),
-            Err(e) => e.exit_code(),
+        match exe.as_deref().filter(|_| args.action == Action::Install).and_then(|e| refuse_repeat(&ctx, &args, e)) {
+            Some(code) => code,
+            None => finish_silent(&ctx, args.action, old.as_deref(), dispatch_silent(&ctx, &args)),
         }
     };
 
@@ -423,9 +434,13 @@ pub fn build_ctx(args: &CliArgs) -> Result<Ctx, InstallError> {
         _ => Ctx::production(),
     };
     ctx.use_registered_dir();
+    if args.dev_start {
+        ctx.start_after = true;
+    }
     if args.no_run {
         ctx.start_after = false;
     }
+    ctx.keep_old = args.silent && args.action == Action::Install && ctx.start_after;
     ctx.reopen_ui = !args.auto;
     Ok(ctx)
 }
@@ -460,22 +475,59 @@ pub(crate) fn load_dev_catalog(args: &CliArgs) -> Result<Option<Catalog>, Instal
     }
 }
 
-fn check_update_starts(ctx: &Ctx, old: Option<&str>, outcome: &Outcome) -> i32 {
-    let Outcome::Installed { version, .. } = outcome else {
-        return exit_code::OK;
-    };
-    if !ctx.start_after || old.is_none_or(|v| v == version.as_str()) {
-        return exit_code::OK;
+fn refuse_repeat(ctx: &Ctx, args: &CliArgs, exe: &Path) -> Option<i32> {
+    let version = crate::read_trailer(exe).and_then(|t| crate::payload::read_setup_manifest(exe, &t)).ok()?.version;
+    if !rollback::is_repeat_by_old_app(ctx, exe, &version, args.auto, rollback::idle_time()) {
+        return None;
     }
+    log_line(&ctx.home, &format!("install refused: {version} did not start here before, and nobody asked for it"));
+    crate::install::report_last_install(&ctx.home, &version, exit_code::PUT_BACK);
+    Some(exit_code::PUT_BACK)
+}
+
+fn finish_silent(ctx: &Ctx, action: Action, old: Option<&str>, result: Result<Outcome, InstallError>) -> i32 {
+    let code = result.as_ref().map_or_else(InstallError::exit_code, |_| exit_code::OK);
+    if action != Action::Install || !ctx.start_after || matches!(result, Err(InstallError::AlreadyRunning)) {
+        return code;
+    }
+    let installed = match &result {
+        Ok(Outcome::Installed { version, .. }) if old.is_some_and(|v| v != version.as_str()) => Some(version.clone()),
+        _ => None,
+    };
+    // LOCK: a second Setup must not exchange the folders while this one decides which of them stays.
+    let Ok(lock) = crate::install::acquire_setup_lock(&ctx.home) else {
+        return code;
+    };
+    let kept = rollback::kept(&ctx.home, &ctx.install_dir);
+    let Some(version) = kept.as_ref().map(|k| k.new.clone()).or(installed) else {
+        return code;
+    };
     let start_again = || {
-        if let Err(e) = crate::install::start_agent(ctx) {
+        let started = crate::install::start_agent(ctx);
+        if let Err(e) = &started {
             log_line(&ctx.home, &format!("starting it again failed: {e}"));
         }
+        started.is_ok()
     };
-    if crate::start_check::new_version_starts(ctx, version, &start_again) {
-        return exit_code::OK;
+    if start_check::version_starts(ctx, &version, &start_again) {
+        if let Some(k) = &kept {
+            rollback::drop_kept(ctx, k);
+        }
+        return code;
     }
-    crate::start_check::tell_not_started(ctx, version);
+    let put_back = kept.as_ref().map(|k| (k, rollback::put_back(ctx, k)));
+    if let Some((k, Ok(()))) = put_back {
+        let is_running = start_check::version_starts(ctx, &k.old, &start_again);
+        drop(lock);
+        start_check::tell_put_back(ctx, k, is_running);
+        return exit_code::PUT_BACK;
+    }
+    if let Some((k, Err(e))) = put_back {
+        log_line(&ctx.home, &format!("putting {} back failed: {e}", k.old));
+        crate::install::report_last_install(&ctx.home, &version, exit_code::NOT_STARTED);
+    }
+    drop(lock);
+    start_check::tell_not_started(ctx, &version);
     exit_code::NOT_STARTED
 }
 

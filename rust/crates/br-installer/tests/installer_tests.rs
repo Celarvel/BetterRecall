@@ -5799,3 +5799,96 @@ fn cancelling_setup_keeps_models_that_the_app_already_loaded_s24_d4() {
     let (plan, _) = br_fetch::staged_plan(&models).expect("the models of the app went");
     assert_eq!("0.4.0", plan.version, "s25 A6: a cancelled Setup had put its own plan in their place");
 }
+
+fn names_beside_the_install(env: &TestEnv) -> Vec<String> {
+    fs::read_dir(&env.root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(OLD_PREFIX) || n.starts_with(STAGING_PREFIX))
+        .collect()
+}
+
+fn version_env(name: &str) -> (TestEnv, impl Fn(&TestEnv, &str) -> PathBuf) {
+    let mut env = TestEnv::new(name);
+    env.ctx.keep_old = true;
+    let setup = |env: &TestEnv, version: &str| {
+        let agent = format!("agent {version}");
+        env.build_installer(version, b"MZ-STUB", version, &[(InstallLayout::AGENT_EXE, agent.as_bytes())])
+    };
+    (env, setup)
+}
+
+fn installed(env: &TestEnv) -> (String, Option<String>) {
+    let marker = read_install_marker(&env.ctx.install_dir).expect("a whole program folder").version;
+    let agent = fs::read_to_string(env.ctx.install_dir.join(InstallLayout::AGENT_EXE)).unwrap();
+    assert_eq!(agent, format!("agent {marker}"));
+    let key = env.ctx.reg_key(UNINSTALL_SUBKEY);
+    (marker, read_reg_sz(&key, "DisplayVersion").unwrap())
+}
+
+#[test]
+fn a_silent_update_keeps_the_old_version_until_it_is_put_back_or_dropped() {
+    let _why = br_testwhy::why!("0.8.0 way back, verified 2026-12-28: Setup deleted the old program folder before the new version had started, so an update that did not start left the PC without a recorder until someone ran Setup again");
+    use br_installer::rollback::{kept, put_back};
+    let _guard = br_installer::TestHookGuard::install(true);
+    let (mut env, setup) = version_env("way-back");
+    install(&env.ctx, &setup(&env, "0.8.0"), &InstallOpts::default()).expect("0.8.0");
+    assert!(kept(&env.ctx.home, &env.ctx.install_dir).is_none(), "a first install keeps nothing");
+
+    install(&env.ctx, &setup(&env, "0.8.1"), &InstallOpts::default()).expect("0.8.1");
+    assert_eq!(installed(&env), ("0.8.1".into(), Some("0.8.1".into())));
+    let k = kept(&env.ctx.home, &env.ctx.install_dir).expect("0.8.0 is kept");
+    assert_eq!((k.old.as_str(), k.new.as_str()), ("0.8.0", "0.8.1"));
+
+    install(&env.ctx, &setup(&env, "0.8.2"), &InstallOpts::default()).expect("0.8.2");
+    let k = kept(&env.ctx.home, &env.ctx.install_dir).expect("still kept");
+    assert_eq!((k.old.as_str(), k.new.as_str()), ("0.8.0", "0.8.2"), "0.8.1 never proved that it runs");
+    assert_eq!(names_beside_the_install(&env).len(), 1);
+
+    put_back(&env.ctx, &k).expect("put back");
+    assert_eq!(installed(&env), ("0.8.0".into(), Some("0.8.0".into())));
+    let report = fs::read_to_string(br_contracts::DataPaths::updates_dir(&env.ctx.home).join("last-install.json")).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+    assert_eq!((report["version"].as_str(), report["exitCode"].as_i64()), (Some("0.8.2"), Some(13)));
+    assert!(kept(&env.ctx.home, &env.ctx.install_dir).is_none());
+    assert_eq!(names_beside_the_install(&env), Vec::<String>::new());
+
+    env.ctx.keep_old = false;
+    install(&env.ctx, &setup(&env, "0.8.3"), &InstallOpts::default()).expect("0.8.3");
+    assert!(kept(&env.ctx.home, &env.ctx.install_dir).is_none(), "nothing checks the start after an install by hand");
+    assert_eq!(names_beside_the_install(&env), Vec::<String>::new());
+}
+
+#[test]
+fn a_way_back_that_was_cut_off_between_its_two_renames_ends_with_the_proven_version() {
+    let _why = br_testwhy::why!("0.8.0 way back, verified 2026-12-28: a stop between the two renames leaves no program folder; the next Setup must take the recorded folder, not another old one, and register its version");
+    use br_installer::install::restore_interrupted_install;
+    let _guard = br_installer::TestHookGuard::install(true);
+    let (env, setup) = version_env("way-back-cut");
+    install(&env.ctx, &setup(&env, "0.8.0"), &InstallOpts::default()).expect("0.8.0");
+    install(&env.ctx, &setup(&env, "0.8.1"), &InstallOpts::default()).expect("0.8.1");
+    fs::rename(&env.ctx.install_dir, env.root.join(format!("{OLD_PREFIX}ffffffffffffffff"))).unwrap();
+    assert!(restore_interrupted_install(&env.ctx));
+    assert_eq!(installed(&env), ("0.8.0".into(), Some("0.8.0".into())));
+    assert!(br_installer::rollback::kept(&env.ctx.home, &env.ctx.install_dir).is_none());
+}
+
+#[test]
+fn an_app_before_0_8_0_does_not_install_the_same_broken_version_every_night() {
+    let _why = br_testwhy::why!("0.8.0 way back, 2026-12-28: 0.7.1 knows nothing of a version that was put back and started its Setup again each night, which closed the app for minutes; Setup refuses only that run, never the user's click");
+    use br_installer::rollback::{is_repeat_by_old_app, kept, put_back};
+    let _guard = br_installer::TestHookGuard::install(true);
+    let (env, setup) = version_env("way-back-repeat");
+    install(&env.ctx, &setup(&env, "0.7.1"), &InstallOpts::default()).expect("0.7.1");
+    install(&env.ctx, &setup(&env, "0.8.0"), &InstallOpts::default()).expect("0.8.0");
+    let exe = br_contracts::DataPaths::updates_dir(&env.ctx.home).join("0.8.0").join("Setup.exe");
+    let away = Duration::from_secs(600);
+    assert!(!is_repeat_by_old_app(&env.ctx, &exe, "0.8.0", false, away), "nothing was put back yet");
+    put_back(&env.ctx, &kept(&env.ctx.home, &env.ctx.install_dir).unwrap()).unwrap();
+
+    assert!(is_repeat_by_old_app(&env.ctx, &exe, "0.8.0", false, away));
+    assert!(!is_repeat_by_old_app(&env.ctx, &exe, "0.8.0", false, Duration::from_secs(20)), "the user clicked");
+    assert!(!is_repeat_by_old_app(&env.ctx, &exe, "0.8.0", true, away), "newer apps decide themselves");
+    assert!(!is_repeat_by_old_app(&env.ctx, &exe, "0.8.1", false, away), "a newer version");
+    assert!(!is_repeat_by_old_app(&env.ctx, &env.root.join("Setup.exe"), "0.8.0", false, away), "a loaded Setup");
+}

@@ -561,3 +561,18 @@ pub fn update_failed_title() -> &'static str {
 pub fn update_not_started(version: &str) -> String {
     tf("BetterRecall {0} was installed, but it does not start and records nothing. Restart the PC or run Setup again.", &[&version])
 }
+
+pub fn update_put_back(new: &str, old: &str) -> String {
+    tf("BetterRecall {0} did not start, so {1} was put back. It is recording again.", &[&new, &old])
+}
+
+pub fn update_put_back_off(new: &str, old: &str) -> String {
+    tf("BetterRecall {0} did not start, so {1} was put back. Recording is off or paused, as before.", &[&new, &old])
+}
+
+pub fn update_put_back_not_running(new: &str, old: &str) -> String {
+    tf(
+        "BetterRecall {0} did not start, so {1} was put back. It does not start either and records nothing. Restart the PC or run Setup again.",
+        &[&new, &old],
+    )
+}

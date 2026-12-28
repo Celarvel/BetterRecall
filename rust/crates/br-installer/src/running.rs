@@ -179,6 +179,17 @@ pub fn close_running_report(ctx: &Ctx) -> Result<Closed, InstallError> {
     })
 }
 
+pub(crate) fn end_all_in(dir: &Path, home: &Path) {
+    // SAFETY: GetCurrentProcessId takes no arguments and returns the calling process ID.
+    let my_pid = unsafe { GetCurrentProcessId() };
+    let my_session = process_session_id(my_pid).unwrap_or(0);
+    for pid in pick_processes_to_end(&snapshot_processes(), None, dir, my_session) {
+        if pid != my_pid {
+            terminate_pid(pid, home);
+        }
+    }
+}
+
 fn wait_all_exited(handles: &[OwnedHandle], timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     for h in handles {

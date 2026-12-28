@@ -17,6 +17,7 @@ use crate::InstallError;
 use crate::ctx::Ctx;
 use crate::extract::Staged;
 use crate::log::log_line;
+use crate::rollback::{self, Kept};
 
 pub const OLD_PREFIX: &str = ".BetterRecall.old-";
 
@@ -32,10 +33,25 @@ pub fn swap_into_place(ctx: &Ctx, staged: Staged) -> Result<(), InstallError> {
         .parent()
         .ok_or_else(|| InstallError::Other("install_dir has no parent directory".to_string()))?;
 
-    sweep_old_folders(parent, &ctx.home);
+    let earlier = rollback::kept(&ctx.home, &ctx.install_dir);
+    for dir in old_folders(parent) {
+        if earlier.as_ref().is_none_or(|k| k.dir != dir) {
+            remove_dir_logged(&dir, &ctx.home, "leftover old install folder");
+        }
+    }
+
+    let old_dir = old_folder_path(parent);
+    let new_version = &staged.manifest.version;
+    let kept = match &earlier {
+        _ if !ctx.keep_old => None,
+        Some(k) => Some(Kept::new(k.old.clone(), new_version.clone(), k.dir.clone())),
+        None => crate::read_install_marker(&ctx.install_dir)
+            .filter(|m| m.version != *new_version && is_whole_install(&ctx.install_dir))
+            .map(|m| Kept::new(m.version, new_version.clone(), old_dir.clone())),
+    };
+    let kept = kept.filter(|k| rollback::remember(&ctx.home, k));
 
     let moved_old = if ctx.install_dir.exists() {
-        let old_dir = old_folder_path(parent);
         if let Err(e) = rename_with_retry(&ctx.install_dir, &old_dir) {
             log_line(
                 &ctx.home,
@@ -81,14 +97,18 @@ pub fn swap_into_place(ctx: &Ctx, staged: Staged) -> Result<(), InstallError> {
         ));
     }
 
-    if let Some(old_dir) = moved_old
-        && let Err(e) = remove_with_retry(&old_dir)
-    {
-        log_line(
-            &ctx.home,
-            &format!("cleanup: failed to remove old install folder {}: {e}", old_dir.display()),
-        );
-        crate::install::schedule_old_folder_cleanup(ctx, &old_dir);
+    match &kept {
+        Some(k) => log_line(&ctx.home, &format!("swap: {} stays in {} until {} runs", k.old, k.dir.display(), k.new)),
+        None => rollback::forget(&ctx.home),
+    }
+    for dir in moved_old.into_iter().chain(earlier.map(|k| k.dir)) {
+        if kept.as_ref().is_some_and(|k| k.dir == dir) {
+            continue;
+        }
+        if let Err(e) = remove_with_retry(&dir) {
+            log_line(&ctx.home, &format!("cleanup: failed to remove old install folder {}: {e}", dir.display()));
+            crate::install::schedule_old_folder_cleanup(ctx, &dir);
+        }
     }
 
     Ok(())
@@ -153,7 +173,7 @@ pub(crate) fn remove_with_retry(dir: &Path) -> io::Result<()> {
     unreachable!("REMOVE_RETRIES > 0")
 }
 
-fn is_our_old_folder(name: &str) -> bool {
+pub(crate) fn is_our_old_folder(name: &str) -> bool {
     name.strip_prefix(OLD_PREFIX)
         .is_some_and(|id| id.len() == 16 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
 }
@@ -168,7 +188,10 @@ pub(crate) fn restore_interrupted_swap(home: &Path, install_dir: &Path) -> bool 
     let Some(parent) = install_dir.parent().filter(|_| missing) else {
         return false;
     };
-    let whole: Vec<PathBuf> = old_folders(parent).into_iter().filter(|d| is_whole_install(d)).collect();
+    let whole: Vec<PathBuf> = match rollback::kept(home, install_dir) {
+        Some(k) => vec![k.dir],
+        None => old_folders(parent).into_iter().filter(|d| is_whole_install(d)).collect(),
+    };
     let [old] = whole.as_slice() else {
         return false;
     };
@@ -180,7 +203,7 @@ pub(crate) fn restore_interrupted_swap(home: &Path, install_dir: &Path) -> bool 
     result.is_ok()
 }
 
-fn is_whole_install(dir: &Path) -> bool {
+pub(crate) fn is_whole_install(dir: &Path) -> bool {
     const MARKER_AND_SETUP: u64 = 2;
     fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
         && dir.join(InstallLayout::AGENT_EXE).is_file()

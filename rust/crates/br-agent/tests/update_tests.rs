@@ -4457,3 +4457,68 @@ fn u4_a_setup_that_hangs_gives_the_work_back_and_can_not_cut_it_off_later() {
     host.shutdown();
     core.shutdown();
 }
+
+#[test]
+fn a_version_that_was_put_back_is_told_once_and_only_the_user_installs_it_again() {
+    let _why = br_testwhy::why!("0.8.0 way back, verified 2026-12-28: without its own record the version that Setup had just taken away again was installed by itself each night; the user is told once, may still install it, and a newer version comes by itself");
+    let u = U4::new("way-back-told");
+    u.serve(&U4::release("0.8.1", &u.key), "0.8.1", &[]);
+    let auto = |host: &br_agent::host::AgentHost, days: i64| {
+        host.updater().auto_step(Utc::now() + chrono::Duration::days(days), IDLE, false, true, &CancelToken::none())
+    };
+    let host = u.host("0.8.0");
+    assert_eq!(auto(&host, 0), AutoStepOutcome::Applied);
+    host.shutdown();
+    drop(host);
+    let report = serde_json::json!({ "version": "0.8.1", "exitCode": 13, "utc": Utc::now().to_rfc3339() });
+    let updates = DataPaths::updates_dir(&u.dir.path().join("home"));
+    fs::write(updates.join("last-install.json"), report.to_string()).unwrap();
+
+    let shown = Mutex::new(Vec::new());
+    for _ in 0..2 {
+        let host = u.host("0.8.0");
+        for _ in 0..70 {
+            host.update_told_tick_with(&|| false, &|title, body| {
+                shown.lock().unwrap().push(format!("{title}: {body}"));
+                true
+            });
+        }
+        assert_eq!(update_state_of(&u.dir)["putBackVersion"], "0.8.1");
+        for days in [1, 3, 30] {
+            assert_eq!(auto(&host, days), AutoStepOutcome::Deferred, "{days}");
+        }
+        host.shutdown();
+    }
+    let shown = shown.into_inner().unwrap();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(shown[0].starts_with("Update failed: BetterRecall 0.8.1 did not start, so 0.8.0"), "{shown:?}");
+    assert!(shown[0].contains("was put back") && !shown[0].contains("It is recording again"), "nothing records here: {shown:?}");
+    assert_eq!(u.launched(), 1);
+
+    let host = u.host("0.8.0");
+    host.update_apply().expect("the user may try it again");
+    assert_eq!(u.launched(), 2);
+    host.shutdown();
+    drop(host);
+    fs::write(updates.join("last-install.json"), report.to_string().replace("202", "203")).unwrap();
+    u.serve(&U4::release("0.8.2", &u.key), "0.8.2", &[]);
+    let host = u.host("0.8.0");
+    assert_eq!(auto(&host, 60), AutoStepOutcome::Applied);
+    assert_eq!(u.launched(), 3);
+    host.shutdown();
+}
+
+#[test]
+fn the_kept_old_version_is_given_up_once_the_new_one_runs_steadily() {
+    let _why = br_testwhy::why!("0.8.0 way back, verified 2026-12-28: a Setup killed during its start check left the record of the old folder, so a later stop could bring an old version back over one that had run for weeks");
+    let u = U4::new("way-back-steady");
+    let host = u.host("0.8.1");
+    let record = DataPaths::updates_dir(&u.dir.path().join("home")).join("kept-program.json");
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(&record, "{}").unwrap();
+    host.updater().note_steady(Duration::from_secs(60));
+    assert!(record.is_file(), "too early");
+    host.updater().note_steady(Duration::ZERO);
+    assert!(!record.exists());
+    host.shutdown();
+}

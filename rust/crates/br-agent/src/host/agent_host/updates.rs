@@ -6,6 +6,27 @@ use super::*;
 
 const PRESENT_WITHIN_MS: i64 = 60_000;
 const PROOF_TICKS: u32 = 5 * 60;
+const PUT_BACK_TICKS: u32 = 60;
+
+enum AfterPutBack {
+    Recording,
+    Off,
+    NewerHistory,
+    Broken,
+}
+
+fn put_back_text(version: &str, running: &str, now: &AfterPutBack) -> String {
+    match now {
+        AfterPutBack::Recording => format!("BetterRecall {version} did not start, so {running} was put back. It is recording again."),
+        AfterPutBack::Off => format!("BetterRecall {version} did not start, so {running} was put back. Recording is off or paused, as before."),
+        AfterPutBack::NewerHistory => format!(
+            "BetterRecall {version} did not start, so {running} was put back. The new version had already changed the history, so nothing is recorded. Install a newer version."
+        ),
+        AfterPutBack::Broken => {
+            format!("BetterRecall {version} did not start, so {running} was put back, but it saves no new screens. Click to see why.")
+        }
+    }
+}
 
 impl AgentHost {
     pub fn is_busy_for_auto_update(&self) -> bool {
@@ -87,7 +108,15 @@ impl AgentHost {
         };
         let info = &r.info;
         let is_installed = info.version == info.running;
-        if info.successful {
+        if r.is_put_back {
+            if let Some(now) = self.after_put_back(PUT_BACK_TICKS)
+                && self.told(Notification::UpdateFailed, fullscreen, &|| {
+                    show("Update failed", &put_back_text(&info.version, &info.running, &now))
+                })
+            {
+                self.updater.note_result_told();
+            }
+        } else if info.successful {
             let urgent = self.updater.urgent_install_to_tell();
             let told = self.told(Notification::UpdateInstalled, fullscreen, &|| match &urgent {
                 Some(d) => show("Urgent update installed", &urgent_done_text(d)),
@@ -127,6 +156,20 @@ impl AgentHost {
             && self.broken_ticks.fetch_add(1, Ordering::AcqRel) + 1 == limit
         {
             self.updater.note_not_recording(reason, Utc::now());
+        }
+    }
+
+    fn after_put_back(&self, limit: u32) -> Option<AfterPutBack> {
+        let s = self.settings();
+        if self.pause.has(PAUSE_HISTORY_NEWER) {
+            Some(AfterPutBack::NewerHistory)
+        } else if self.is_capture_stored.load(Ordering::Acquire) {
+            Some(AfterPutBack::Recording)
+        } else if !s.capture.consented || !s.capture.enabled || self.pause.paused_by_request() {
+            Some(AfterPutBack::Off)
+        } else {
+            let is_broken = self.capture_problem(&s).is_some() && self.broken_ticks.fetch_add(1, Ordering::AcqRel) + 1 >= limit;
+            is_broken.then_some(AfterPutBack::Broken)
         }
     }
 

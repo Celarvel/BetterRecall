@@ -1016,9 +1016,17 @@ pub fn restore_interrupted_install(ctx: &Ctx) -> bool {
     let (Ok(_lock), Ok(_mutex)) = (acquire_setup_lock(&ctx.home), acquire_setup_mutex(&ctx.home)) else {
         return false;
     };
-    registry::registered_install_dirs(ctx)
-        .iter()
-        .any(|dir| dir.is_absolute() && restore_interrupted_swap(&ctx.home, dir))
+    let restored = registry::registered_install_dirs(ctx)
+        .into_iter()
+        .find(|dir| dir.is_absolute() && restore_interrupted_swap(&ctx.home, dir));
+    let Some(install_dir) = restored else {
+        return false;
+    };
+    crate::rollback::forget(&ctx.home);
+    if let Some(m) = read_install_marker(&install_dir) {
+        crate::rollback::restore_registration(&Ctx { install_dir, ..ctx.clone() }, &m.version);
+    }
+    true
 }
 
 pub fn uninstall(ctx: &Ctx, opts: &UninstallOpts) -> Result<Outcome, InstallError> {
@@ -1253,6 +1261,7 @@ fn sweep_setup_leftovers(ctx: &Ctx) {
         sweep_stale_staging(parent, &ctx.home);
         sweep_old_folders(parent, &ctx.home);
     }
+    crate::rollback::forget(&ctx.home);
 }
 
 fn remove_or_schedule_old_folders(ctx: &Ctx) -> bool {
@@ -1548,6 +1557,13 @@ fn verify_relay_copy(ctx: &Ctx, trust: Option<&br_integrity::VerifiedTrust>) {
     }
 }
 
+pub(crate) fn verify_relay_with(ctx: &Ctx) {
+    let trust = resolve_trust_root(None).and_then(|v1| {
+        br_integrity::load_startup_trust_with_root(&v1, &ctx.home, &ctx.install_dir, std::time::SystemTime::now()).ok()
+    });
+    verify_relay_copy(ctx, trust.as_ref());
+}
+
 fn persist_payload_trust(
     home: &Path,
     install_dir: &Path,
@@ -1603,15 +1619,19 @@ pub(crate) fn start_agent(ctx: &Ctx) -> Result<(), InstallError> {
         }
         return Ok(());
     }
-    Command::new(&agent)
-        .arg(InstallLayout::FROM_SETUP_FLAG)
-        .current_dir(br_contracts::DataPaths::ensure_run_dir(&ctx.home))
-        .spawn()
+    let mut cmd = Command::new(&agent);
+    cmd.arg(InstallLayout::FROM_SETUP_FLAG)
+        .current_dir(br_contracts::DataPaths::ensure_run_dir(&ctx.home));
+    // PRIVACY: a test install must never open the real history or write the real autostart entry.
+    if ctx.is_dev() {
+        cmd.arg("--no-autostart").env(DataPaths::HOME_ENV, &ctx.home);
+    }
+    cmd.spawn()
         .map_err(|e| InstallError::io(format!("starting {}", agent.display()), e))?;
     Ok(())
 }
 
-fn start_ui(ctx: &Ctx) {
+pub(crate) fn start_ui(ctx: &Ctx) {
     if !ctx.reopen_ui {
         log_line(&ctx.home, "the window stays closed after an automatic update");
         return;
@@ -1625,6 +1645,9 @@ fn start_ui(ctx: &Ctx) {
     let mut cmd = Command::new(&ui);
     cmd.args(InstallLayout::UI_SHOW_HOME)
         .current_dir(br_contracts::DataPaths::ensure_run_dir(&ctx.home));
+    if ctx.is_dev() {
+        cmd.env(DataPaths::HOME_ENV, &ctx.home);
+    }
     if let Err(e) = cmd.spawn() {
         log_line(&ctx.home, &format!("reopening the UI failed: {e}"));
     }
@@ -2643,11 +2666,11 @@ fn schedule_delete_on_reboot(ctx: &Ctx, path: &Path) -> bool {
 }
 
 // LOCK: single-instance SetupLock prevents two installers from modifying the same data folder at once.
-fn acquire_setup_lock(home: &Path) -> Result<OwnedMutex, InstallError> {
+pub(crate) fn acquire_setup_lock(home: &Path) -> Result<OwnedMutex, InstallError> {
     acquire_named_mutex(home, &PipeNames::setup_lock_for(home), "setup lock", false)
 }
 
-fn acquire_setup_mutex(home: &Path) -> Result<OwnedMutex, InstallError> {
+pub(crate) fn acquire_setup_mutex(home: &Path) -> Result<OwnedMutex, InstallError> {
     let mutex = acquire_named_mutex(home, &PipeNames::setup_mutex_for(home), "setup mutex", true)?;
     record_hook(TestHookEvent::AcquireSetupMutex);
     Ok(mutex)
@@ -2694,7 +2717,7 @@ pub fn report_last_install(home: &Path, version: &str, exit_code: i32) {
     }
 }
 
-struct OwnedMutex {
+pub(crate) struct OwnedMutex {
     handle: HANDLE,
     is_setup_mutex: bool,
 }

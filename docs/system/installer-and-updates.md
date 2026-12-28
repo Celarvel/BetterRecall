@@ -15,6 +15,7 @@ Setup needs no administrator rights. It checks the PC, suggests the Full or Lite
 3. It closes the agent and the window program and exchanges the folders by renaming. If that fails, the old folder comes back.
 4. It writes the entries of the current user: start with Windows, Start menu, list of installed apps.
 5. It loads the models and starts the agent.
+6. After a silent update of an older version Setup keeps the old folder until the new version has passed the start check (0.8.0). See "Way back" below. Setup with a window has no start check and removes the old folder at once.
 
 Up to step 3 Cancel leaves everything as it was. Afterwards it stops only the model download.
 
@@ -39,8 +40,20 @@ Up to step 3 Cancel leaves everything as it was. Afterwards it stops only the mo
 - *Silent.* The agent starts Setup with `/S /AUTO`. With `/AUTO` Setup does not open the window again, and the agent does not open it either (`UpdateManager::is_own_update`, `ui_due_at_start`). An update from the About page has no `/AUTO`, so a window that was open comes back.
 - *Successful* means that the new version saved a screen (`AgentHost::prove_update_tick`), or that capture was off or paused by the user. If capture is known to be broken for 5 minutes while the user is at the PC, the result is a failure with `running` equal to `version`. A later screen turns it into a success. A screen that does not change is no failure.
 - *Failed* is told once per version. The status verb of updates has it as `lastResult`, and the About page shows it even with notifications off.
-- *Nothing left to report it.* After a silent update Setup waits until the new agent has run for 10 seconds (at most 45 seconds, one second try). If it does not, Setup shows the notification itself, unless `updateFailed` is muted, and ends with code 12.
+- *Nothing left to report it.* After a silent update Setup waits until the new agent has run for 10 seconds (at most 45 seconds, one second try). If it does not, Setup puts the old version back and ends with code 13. If there is no old version to put back, or that fails too, Setup shows the notification itself, unless `updateFailed` is muted, and ends with code 12.
 - *Recall Gate.* The `update` trigger gets the same result when the engine runs. Changelog and picture are `RELEASE-NOTES.md` and `WHATS-NEW.png` in the install folder.
+
+**Way back (0.8.0).** A silent update that does not start is undone:
+
+1. During the exchange Setup keeps the old folder as `.BetterRecall.old-<id>` and writes `updates/kept-program.json` with both versions and the folder name. If no version has proven itself since, the first kept folder stays, not a newer one that never ran.
+2. If the new agent runs, Setup removes the old folder and the record. If Setup was stopped before that, the agent removes the record after it has run for 60 seconds, and the next Setup removes the folder.
+3. If the new agent does not run, Setup writes code 13 into `last-install.json`, ends what is left of the new version, exchanges the folders again, and restores the version in the list of installed apps and the MCP relay. Then it starts the old agent and checks it in the same way.
+4. The agent of 0.8.0 or later reads code 13, tells the user once, and keeps `putBackVersion` in `state.json`. It does not install this version by itself again. The user can, and a newer version comes as usual. Older versions do not know the code, so Setup shows the notification itself and refuses the automatic repeats of the same version.
+5. If Setup or the PC stops between the two renames, there is no program folder. The next Setup takes the folder from the record (`restore_interrupted_install`). Nothing starts BetterRecall until then.
+
+The history, the settings and the models are not changed back. 0.7.1 can write to a history that 0.8.0 has opened, because the index version is still 1. If a later version raises it, the version that was put back records nothing, and the notification says so.
+
+The check for free space runs while the old folder is there, so keeping it needs no extra space. Unchanged files are links and take no space twice.
 
 ### Exit codes of Setup
 
@@ -58,7 +71,8 @@ Up to step 3 Cancel leaves everything as it was. Afterwards it stops only the mo
 | 9 | Models could not be loaded |
 | 10 | File check failed |
 | 11 | Windows version not supported |
-| 12 | Silent update installed, but the new version does not keep running (0.8.0) |
+| 12 | Silent update installed, but the new version does not keep running, and no old version could be put back (0.8.0) |
+| 13 | The new version did not keep running, so the old version was put back (0.8.0) |
 
 ## Features
 
@@ -130,6 +144,7 @@ Up to step 3 Cancel leaves everything as it was. Afterwards it stops only the mo
 | Payload trailer & Authenticode | `rust/crates/br-installer/src/payload.rs`, `verify` | The program files are packed at the end of the Setup file, with their hash. |
 | Staging extraction & space | `rust/crates/br-installer/src/extract.rs`, `extract_to_staging_with_progress` | Unpacks into a second folder, checks the free space and the signed file list. |
 | Changed-files upgrade | `rust/crates/br-installer/src/extract.rs`, `same_content` | Files that did not change are linked instead of written again. |
+| Way back after a failed start | `rust/crates/br-installer/src/rollback.rs`, `put_back` | Keeps the old folder until the new version runs, and puts it back if it does not. |
 | Atomic folder swap & rollback | `rust/crates/br-installer/src/swap.rs`, `swap_into_place` | Exchanges the folders by renaming. An error puts the old folder back. |
 | Running process closer | `rust/crates/br-installer/src/running.rs`, `close_running_report` | Closes the agent and the window before the exchange. |
 | Edition rules & preservation | `rust/crates/br-installer/src/edition.rs`, `resolve_edition` | Lite needs Windows 10 build 19041, Full needs Windows 11 (build 22000). Weak PCs get Lite as the suggestion. |

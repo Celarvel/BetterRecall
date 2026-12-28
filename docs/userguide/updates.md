@@ -28,7 +28,8 @@ If BetterRecall is pinned to the taskbar, Windows draws the dot at the bottom ri
 An automatic update does not open the window. A notification tells you the result:
 
 - **Update installed**: the new version runs and has saved a screen again. If capture was off or paused, it says so.
-- **Update failed**: it names the version that failed and the one you still have. You see it once for each version, also when BetterRecall tries again. If the new version is installed but saves no new screens, or does not start, you get a notification too.
+- **Update failed**: it names the version that failed and the one you still have. You see it once for each version, also when BetterRecall tries again. If the new version is installed but saves no new screens, you get a notification too.
+- **The new version does not start**: BetterRecall puts the previous version back and starts it. The notification says whether it is recording again. This version is not installed by itself again. You can still install it on the About page, and a newer version comes as usual. If you run Setup yourself, the previous version is not kept.
 
 You can turn off both in Settings > Notifications. The About page always shows the last result and the reason of a failure.
 

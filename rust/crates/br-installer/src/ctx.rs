@@ -31,6 +31,7 @@ pub struct Ctx {
     pub temp_dir: PathBuf,
     pub start_after: bool,
     pub reopen_ui: bool,
+    pub keep_old: bool,
 }
 
 impl Ctx {
@@ -51,6 +52,7 @@ impl Ctx {
             temp_dir: env::temp_dir(),
             start_after: true,
             reopen_ui: true,
+            keep_old: false,
         }
     }
 
@@ -77,6 +79,7 @@ impl Ctx {
             temp_dir: root_full.join("temp"),
             start_after: false,
             reopen_ui: true,
+            keep_old: false,
         })
     }
 

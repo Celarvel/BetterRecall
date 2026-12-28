@@ -91,6 +91,9 @@ const NOTICE_WAIT_HOURS: i64 = 24;
 const MAX_URGENT_FAILURES: u32 = 3;
 const MODELS_TIME_SAVE_EVERY: Duration = Duration::from_secs(60);
 const SETUP_POLL: Duration = Duration::from_secs(1);
+const SETUP_PUT_BACK: i32 = 13;
+const KEPT_PROGRAM: &str = "kept-program.json";
+const RUNS_STEADILY: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 #[doc(hidden)]
@@ -212,6 +215,8 @@ struct PersistedState {
     result: Option<UpdateResult>,
     #[serde(default)]
     unproven: Option<String>,
+    #[serde(default)]
+    put_back_version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -221,6 +226,8 @@ pub struct UpdateResult {
     pub info: LastUpdate,
     #[serde(default)]
     pub urgent: bool,
+    #[serde(default)]
+    pub is_put_back: bool,
     #[serde(default)]
     is_told: bool,
     #[serde(default)]
@@ -270,6 +277,7 @@ impl PersistedState {
         let same = self.result.take().filter(|r| (&r.info.version, &r.info.running, r.info.successful) == (&info.version, &info.running, info.successful));
         self.result = Some(UpdateResult {
             urgent: urgent || same.as_ref().is_some_and(|r| r.urgent),
+            is_put_back: false,
             is_told: same.as_ref().is_some_and(|r| r.is_told),
             is_gate_told: same.as_ref().is_some_and(|r| r.is_gate_told),
             info,
@@ -285,6 +293,22 @@ impl PersistedState {
             at,
             reason: Some(reason.to_string()),
         });
+    }
+
+    fn note_put_back(&mut self, version: &str, running: &str, at: DateTime<Utc>) {
+        self.result = None;
+        self.note_not_installed(version, running, &format!("BetterRecall {version} did not start, so {running} was put back."), at);
+        if let Some(r) = self.result.as_mut() {
+            r.is_put_back = true;
+        }
+        self.record_failure(version, at);
+        self.put_back_version = Some(version.to_string());
+        self.install_started = None;
+        self.counted_without_report = None;
+    }
+
+    fn is_put_back(&self, version: &str) -> bool {
+        self.put_back_version.as_deref().is_some_and(|v| same_version(v, version))
     }
 
     fn record_metered_failure(&mut self, version: &str) {
@@ -338,6 +362,15 @@ fn take_install_report(persisted: &mut PersistedState, home: &Path, running_vers
     let version = report.version.as_str();
     let versions = (Version::parse(version), Version::parse(running_version));
     let is_running = version == running_version || matches!(&versions, (Ok(a), Ok(b)) if a == b);
+    if report.exit_code == SETUP_PUT_BACK && matches!(&versions, (Ok(a), Ok(b)) if a > b) {
+        AgentLog::warn(&format!(
+            "update {version} did not start and Setup put version {running_version} back; it is not installed again by itself"
+        ));
+        let at = DateTime::parse_from_rfc3339(&report.utc).map_or_else(|_| Utc::now(), |t| t.with_timezone(&Utc));
+        persisted.note_put_back(version, running_version, at);
+        let _ = save_state(&updates_state_path(home), persisted);
+        return Some(format!("Update could not be installed (setup exit code {}).", report.exit_code));
+    }
     let error = if report.exit_code == 0 && matches!(&versions, (Ok(a), Ok(b)) if a > b) {
         AgentLog::warn(&format!(
             "update {version} reported installed, but version {running_version} is running; not applying it again"
@@ -523,6 +556,8 @@ pub struct UpdateManager {
     model_hooks: Mutex<Option<ModelTestHooks>>,
     fence: Arc<SetupFence>,
     is_own_update: bool,
+    created: Instant,
+    is_steady: AtomicBool,
 }
 
 impl UpdateManager {
@@ -565,6 +600,8 @@ impl UpdateManager {
         Self {
             fence: SetupFence::new(&home),
             is_own_update,
+            created: Instant::now(),
+            is_steady: AtomicBool::new(false),
             home,
             install_dir: None,
             test_config: Mutex::new(None),
@@ -716,11 +753,12 @@ impl UpdateManager {
     fn cuts_in(&self) -> Option<EmergencyManifest> {
         let urgent = self.urgent()?;
         let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-        (rt.persisted.failures(&urgent.version) < MAX_URGENT_FAILURES).then_some(urgent)
+        (!rt.persisted.is_put_back(&urgent.version) && rt.persisted.failures(&urgent.version) < MAX_URGENT_FAILURES).then_some(urgent)
     }
 
     #[doc(hidden)]
     pub fn settle_install(&self, now: DateTime<Utc>) {
+        self.note_steady(RUNS_STEADILY);
         let started = {
             let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
             rt.persisted.install_started.clone().filter(|_| !rt.is_watched)
@@ -770,6 +808,18 @@ impl UpdateManager {
         let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
     }
 
+    // LOCK: Setup keeps the old program folder while this file exists and may have been killed before its check ended. A version that runs this long is no longer replaced by the old one; the next Setup removes the folder.
+    #[doc(hidden)]
+    pub fn note_steady(&self, after: Duration) {
+        if self.is_steady.load(Ordering::Acquire) || self.created.elapsed() < after || self.fence.is_setup_closing() {
+            return;
+        }
+        self.is_steady.store(true, Ordering::Release);
+        if fs::remove_file(DataPaths::updates_dir(&self.home).join(KEPT_PROGRAM)).is_ok() {
+            AgentLog::info("update: Setup did not finish its check; this version runs, so it stays");
+        }
+    }
+
     fn take_late_report(&self) {
         let running = self.effective_config().current_version;
         let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
@@ -807,7 +857,8 @@ impl UpdateManager {
             (Ok(v), Ok(running)) => v > running,
             _ => false,
         };
-        let urgent = self.urgent().filter(|_| auto_enabled).map(|e| UrgentUpdate {
+        let is_put_back = self.runtime.lock().unwrap_or_else(|e| e.into_inner()).persisted.is_put_back(&latest);
+        let urgent = self.urgent().filter(|_| auto_enabled && !is_put_back).map(|e| UrgentUpdate {
             class: e.class,
             reason: e.reason,
             error: {
@@ -1094,6 +1145,12 @@ impl UpdateManager {
             let is_running = |v: &String| same_version(v, &cfg.current_version);
             let before = rt.persisted.unproven.clone();
             rt.persisted.unproven.take_if(|v| !is_running(v));
+            if let (Some(put_back), Ok(running)) = (&rt.persisted.put_back_version, Version::parse(&cfg.current_version))
+                && Version::parse(put_back).is_ok_and(|v| running >= v)
+            {
+                rt.persisted.put_back_version = None;
+                let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
+            }
             if rt.persisted.unproven.is_none() && rt.persisted.downloaded.as_ref().is_some_and(is_running) {
                 rt.persisted.unproven = Some(cfg.current_version.clone());
             }
@@ -1280,6 +1337,10 @@ impl UpdateManager {
                 rt.persisted.last_check = Some(now);
                 rt.persisted.latest = Some(rel.latest());
                 rt.is_checked = true;
+                if rt.persisted.is_put_back(&ver_str) && self.is_published_again(&rel) {
+                    AgentLog::info(&format!("update check: {ver_str} was published again; it may be installed by itself"));
+                    rt.persisted.put_back_version = None;
+                }
                 if !is_running && rt.persisted.downloaded.as_deref() == Some(ver_str.as_str()) && self.is_published_again(&rel) {
                     AgentLog::info(&format!("update check: {ver_str} was published again; the downloaded files are of the old one"));
                     rt.persisted.downloaded = None;
@@ -2057,6 +2118,9 @@ impl UpdateManager {
 
         {
             let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            if latest_ver.as_deref().is_some_and(|v| rt.persisted.is_put_back(v)) {
+                return AutoStepOutcome::Deferred;
+            }
             if let (Some(target), Some(failed_ver)) = (&latest_ver, &rt.persisted.failed_version)
                 && target == failed_ver
                 && let Some(failed_at) = rt.persisted.failed_at

@@ -238,5 +238,9 @@
 "BetterRecall {0} is installed and recording.",
 "BetterRecall {0} is installed. Recording is off or paused, as before.",
 "BetterRecall {0} could not be installed. You still have {1}. Click to see why.",
+"BetterRecall {0} did not start, so {1} was put back. It is recording again.",
+"BetterRecall {0} did not start, so {1} was put back. Recording is off or paused, as before.",
+"BetterRecall {0} did not start, so {1} was put back. The new version had already changed the history, so nothing is recorded. Install a newer version.",
+"BetterRecall {0} did not start, so {1} was put back, but it saves no new screens. Click to see why.",
 "BetterRecall {0} is installed, but it saves no new screens. Click to see why."
 ]
