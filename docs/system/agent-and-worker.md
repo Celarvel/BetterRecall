@@ -31,6 +31,10 @@ The agent starts with Windows and shows an icon in the tray. It captures, stores
 
 **Background work waits** on battery, in full screen, and while the processor or graphics card is busier than the limits. The mode `fullSteam` does not wait.
 
+**Model run times (in development, off).** With the environment variable `BR_AUTO_PLACEMENT=1` the worker counts every finished model run: how often, and how long it took on its device. The time spent waiting for the device is not part of it, and the first run after a load is counted apart. The totals travel with a normal reply, at most every 5 seconds. The agent turns them into a median, the slowest 10 %, the amount of work per minute and the load of each device by BetterRecall and by other programs. It calculates every 30 seconds, and up to every 5 minutes when nothing happens. Each calculation is one line in the log, and the command `performance models` returns the same as JSON.
+
+The figures are kept in `cache\live-hw.json`. The file has at most 64 KB and holds no user content, window titles or program names. It is written after a change of 10 % or more, at most once an hour, and when the agent ends normally. A new graphics driver removes the figures of that card. A new runtime version keeps the times as a weak starting point. Nothing is moved to another device yet.
+
 **Editions.** Full needs Windows 11. Lite runs on weaker PCs and on Windows 10 from build 19041. Lite has no replays, no speech, no image search, no name redaction and no image tools for AI clients. The worker may use about 2,200 MB for models in Full and 600 MB in Lite.
 
 **Stop.** Quitting is limited to about 10 seconds. At sign-out the agent has less time and saves only what is needed. The panic, lock and pause keys work until the end.
@@ -62,6 +66,7 @@ The agent starts with Windows and shows an icon in the tray. It captures, stores
 |---|---|---|
 | Resource governance | `rust/crates/br-agent/src/scheduling/governance.rs`, `Governance::decide` | Background work waits on battery, in full screen and above the limits `governance.deferCpuPercent` and `governance.deferGpuPercent`. |
 | GPU load probe | `rust/crates/br-agent/src/scheduling/governance.rs`, `busiest_engine_percent` | Reads the busiest graphics engine of all cards without BetterRecall's own load. |
+| Model run times | `rust/crates/br-agent/src/worker/measure.rs`, `Measure::calculate` | Off without `BR_AUTO_PLACEMENT=1`. The file is handled by `rust/crates/br-agent/src/worker/run_figures.rs`, `RunFigures`. |
 | External GPU AI & game scanner | `rust/crates/br-agent/src/scheduling/gpu_apps.rs`, `GpuApps::scan` | Finds other AI programs and games that use the graphics card. |
 | GPU yield coordinator | `rust/crates/br-agent/src/host/gpu_yield.rs`, `GpuYield::tick` | `governance.gpuYield`: moves the models off the graphics card or pauses indexing while another program needs it. See [add-ons](addons.md). |
 | Worker supervisor & liveness | `rust/crates/br-agent/src/worker/worker_supervisor.rs`, `WorkerSupervisor::ensure` | Starts one worker, watches it (90 seconds without a sign of life ends it) and waits longer after each crash. A damaged file (exit code 86) stops new starts. |

@@ -390,6 +390,10 @@ impl DataPaths {
         home.join("cache").join("device.json")
     }
 
+    pub fn run_figures(home: &Path) -> PathBuf {
+        home.join("cache").join("live-hw.json")
+    }
+
     pub fn balance_cache(home: &Path) -> PathBuf {
         home.join("cache").join("balance.json")
     }

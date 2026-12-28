@@ -3,8 +3,10 @@
 
 pub mod compiled_copies;
 pub mod kill_on_close_job;
+pub mod measure;
 pub mod placement_book;
 pub mod prepare_helper;
+pub mod run_figures;
 pub mod vc_runtime;
 pub mod worker_client;
 pub mod worker_connection;

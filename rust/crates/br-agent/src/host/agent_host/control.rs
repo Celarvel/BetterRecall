@@ -107,6 +107,10 @@ impl AgentControl for AgentHost {
         }
     }
 
+    fn model_measurements(&self) -> Option<br_contracts::ModelMeasurements> {
+        self.measuring.as_ref().map(|m| m.view())
+    }
+
     fn gpu_request(&self, seconds: Option<u64>, by: &str) {
         self.request_gpu(seconds, by);
     }

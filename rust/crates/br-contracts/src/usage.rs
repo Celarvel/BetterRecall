@@ -367,6 +367,14 @@ impl Drop for PdhQueryGuard {
     }
 }
 
+pub fn cpu_ms(pid: u32) -> f64 {
+    sample_mem_and_cpu(pid).2
+}
+
+pub fn is_npu_adapter(luid: u64) -> bool {
+    adapter_kinds().get(&luid) == Some(&AdapterKind::Npu)
+}
+
 fn sample_mem_and_cpu(pid: u32) -> (i64, i64, f64) {
     let (handle, _owned) = if pid == std::process::id() {
         // SAFETY: GetCurrentProcess returns a constant pseudo-handle that does not need closing.

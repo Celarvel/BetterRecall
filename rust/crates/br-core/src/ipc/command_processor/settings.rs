@@ -10,8 +10,13 @@ impl CommandProcessor {
     }
 
     pub(super) fn performance_verb(&self, args: &[&str]) -> Reply {
-        if args.first().copied() != Some("estimate") || args.len() != 1 {
-            return Reply::err("Usage: performance estimate");
+        match args {
+            ["estimate"] => {}
+            ["models"] => {
+                let measured = self.d.agent.model_measurements().unwrap_or_default();
+                return Reply::ok(CoreJson::to_string(&measured).unwrap());
+            }
+            _ => return Reply::err("Usage: performance estimate|models"),
         }
         let since_ms = (Utc::now() - ChronoDuration::hours(24)).timestamp_millis();
         let recent = (self.d.store)()

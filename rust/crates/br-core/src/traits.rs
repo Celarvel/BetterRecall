@@ -94,6 +94,9 @@ pub trait AgentControl: Send + Sync {
         false
     }
     fn gpu_request(&self, _seconds: Option<u64>, _by: &str) {}
+    fn model_measurements(&self) -> Option<br_contracts::ModelMeasurements> {
+        None
+    }
     fn is_unlocked(&self) -> bool;
     fn is_unlocked_for_pipes(&self) -> bool {
         self.is_unlocked()

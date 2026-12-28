@@ -9,8 +9,14 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::run_times::ModelRuns;
+
 pub const PLACEMENT_OP: &str = "placement";
 pub const AUTO_PLACEMENT_ENV: &str = "BR_AUTO_PLACEMENT";
+
+pub fn auto_placement_on() -> bool {
+    std::env::var_os(AUTO_PLACEMENT_ENV).is_some_and(|v| v == "1")
+}
 
 const CPU: &str = "cpu";
 const NPU: &str = "npu";
@@ -128,6 +134,8 @@ pub struct PlacementReport {
     pub sequence: u64,
     pub generation: u64,
     pub models: BTreeMap<String, RunningModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs: Option<Vec<ModelRuns>>,
 }
 
 impl PlacementReport {

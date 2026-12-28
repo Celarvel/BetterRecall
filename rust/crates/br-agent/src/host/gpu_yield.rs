@@ -51,6 +51,10 @@ impl GpuYield {
         self.pausing.load(Ordering::Acquire)
     }
 
+    pub fn sees_programs(&self) -> bool {
+        !self.programs.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
+
     pub fn tick(
         &self,
         s: &Settings,

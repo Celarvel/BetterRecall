@@ -28,6 +28,7 @@ pub struct NsfwFilter {
     pub file: String,
     thresholds: FilterThresholds,
     pub manifest: ModelManifest,
+    pub ran: bool,
 }
 
 impl NsfwFilter {
@@ -69,6 +70,7 @@ impl NsfwFilter {
             file,
             thresholds,
             manifest,
+            ran: false,
         };
         let (pw, ph) = (filter.spec.pad[0], filter.spec.pad[1]);
         filter.session_for(pw, ph)?;

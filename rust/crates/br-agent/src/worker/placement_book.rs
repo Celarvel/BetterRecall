@@ -7,8 +7,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
-use br_contracts::placement::AUTO_PLACEMENT_ENV;
-use br_contracts::{ModelPlacement, Placement, PlacementReport, RunningModel};
+use br_contracts::placement::auto_placement_on;
+use br_contracts::{ModelPlacement, ModelRuns, Placement, PlacementReport, RunTotals, RunningModel};
 
 use crate::util::AgentLog;
 
@@ -21,6 +21,8 @@ struct Book {
     restarting: bool,
     worker: u64,
     seen: PlacementReport,
+    totals: Vec<ModelRuns>,
+    new_runs: Vec<ModelRuns>,
 }
 
 #[derive(Debug, Default)]
@@ -30,7 +32,7 @@ pub struct PlacementBook {
 
 impl PlacementBook {
     pub fn on_by_env() -> bool {
-        std::env::var_os(AUTO_PLACEMENT_ENV).is_some_and(|v| v == "1")
+        auto_placement_on()
     }
 
     pub fn new(enabled: bool) -> Self {
@@ -59,6 +61,7 @@ impl PlacementBook {
         b.worker += 1;
         b.sent = 0;
         b.seen = PlacementReport::default();
+        b.totals.clear();
         b.restarting = false;
         b.changed = b.enabled && !b.want.models.is_empty();
         (b.worker, b.changed.then(|| b.want.clone()))
@@ -85,7 +88,13 @@ impl PlacementBook {
 
     pub fn note_report(&self, worker: u64, report: &PlacementReport) {
         let mut b = self.lock();
-        if b.worker != worker || report.sequence <= b.seen.sequence {
+        if b.worker != worker {
+            return;
+        }
+        if let Some(runs) = report.runs.as_ref().filter(|_| b.enabled) {
+            b.count(runs);
+        }
+        if report.sequence <= b.seen.sequence {
             return;
         }
         let line = format!("worker models: {} (placement {})", report.summary(), report.generation);
@@ -96,6 +105,10 @@ impl PlacementBook {
         }
         b.seen = report.clone();
         b.learn();
+    }
+
+    pub fn take_runs(&self) -> Vec<ModelRuns> {
+        std::mem::take(&mut self.lock().new_runs)
     }
 
     pub fn set(&self, models: BTreeMap<String, ModelPlacement>) {
@@ -122,6 +135,25 @@ impl PlacementBook {
 }
 
 impl Book {
+    fn count(&mut self, runs: &[ModelRuns]) {
+        for r in runs {
+            let before = self.totals.iter().find(|t| t.setup == r.setup).map(|t| &t.totals);
+            let new = before.map_or_else(|| r.totals.clone(), |b| r.totals.since(b));
+            if new == RunTotals::default() {
+                continue;
+            }
+            if let Some(have) = self.new_runs.iter_mut().find(|n| n.setup == r.setup) {
+                have.totals.merge(&new);
+            } else {
+                self.new_runs.push(ModelRuns {
+                    setup: r.setup.clone(),
+                    totals: new,
+                });
+            }
+        }
+        self.totals = runs.to_vec();
+    }
+
     fn decide(&mut self, models: BTreeMap<String, ModelPlacement>) {
         if self.enabled {
             self.want.models = models;
@@ -162,6 +194,7 @@ mod tests {
             sequence,
             generation,
             models: BTreeMap::from([("ocr".to_string(), model)]),
+            runs: None,
         }
     }
 

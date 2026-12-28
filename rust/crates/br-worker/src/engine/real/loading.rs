@@ -598,12 +598,14 @@ impl RealState {
         self.residency.touch(Slot::Ocr, Instant::now());
         let dev = self.ocr.as_ref().expect("ocr").device.clone();
         let dev_label = NsfwDevicePlan::label(&dev);
-        let res = run_usage("ocr", ModelCatalog::OCR, &dev_label, || {
+        let (res, ms) = run_timed("ocr", ModelCatalog::OCR, &dev_label, || {
             self.ocr.as_mut().expect("ocr").read(rgb)
         });
         match res {
             Ok(lines) => {
                 self.run_failures.remove("ocr");
+                let first = !std::mem::replace(&mut self.ocr.as_mut().expect("ocr").ran, true);
+                self.count_run(KIND_OCR, ms, first, 0);
                 Ok(lines)
             }
             Err(e) => Err(self.record_failure("ocr", e, &[dev])),

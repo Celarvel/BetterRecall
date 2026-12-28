@@ -15,6 +15,7 @@ use br_contracts::GpuProgram;
 use br_contracts::gpu_yield::{
     ai_runtime_of, is_compute_engine, pdh_instance_engtype, pdh_instance_pid, uses_gpu,
 };
+use br_contracts::usage::parse_luid;
 use windows::Win32::Foundation::{CloseHandle, ERROR_BAD_LENGTH};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE,
@@ -143,6 +144,35 @@ impl SharedQuery {
             )
         }
     }
+}
+
+pub(crate) fn load_per_card(engines: &[(String, f64)], own_pids: &[u32]) -> HashMap<u64, (f64, f64)> {
+    let mut per_engine: HashMap<(u64, &str), (f64, f64)> = HashMap::new();
+    for (name, percent) in engines {
+        let model_engine = pdh_instance_engtype(name).is_some_and(|t| is_compute_engine(t) || is_3d_or_npu(t));
+        let (Some(luid), Some(pid), Some(at)) = (parse_luid(name), pdh_instance_pid(name), name.find("_eng_")) else {
+            continue;
+        };
+        if model_engine {
+            let e = per_engine.entry((luid, &name[at..])).or_default();
+            if own_pids.contains(&pid) {
+                e.0 += percent;
+            } else {
+                e.1 += percent;
+            }
+        }
+    }
+    let mut cards: HashMap<u64, (f64, f64)> = HashMap::new();
+    for ((luid, _), (own, others)) in per_engine {
+        let c = cards.entry(luid).or_default();
+        *c = (c.0.max(own.min(100.0)), c.1.max(others.min(100.0)));
+    }
+    cards
+}
+
+fn is_3d_or_npu(engtype: &str) -> bool {
+    let t = engtype.to_ascii_lowercase();
+    t.starts_with("3d") || t.starts_with("neural")
 }
 
 pub struct GpuApps {

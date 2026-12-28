@@ -6,6 +6,7 @@
 mod audio;
 mod control;
 mod gate_link;
+mod measuring;
 mod model_fetch;
 mod model_files;
 mod model_updates;
@@ -452,6 +453,7 @@ pub struct AgentHost {
     quit_watcher: Mutex<Option<QuitEventWatcher>>,
     laptop_power: crate::host::laptop_power::LaptopPower,
     gpu_yield: Arc<crate::host::gpu_yield::GpuYield>,
+    measuring: Option<measuring::Measuring>,
     guard: Mutex<Option<Arc<GuardrailService>>>,
     scheduler: Mutex<Option<Arc<EmbeddingScheduler>>>,
     reindex: Mutex<Option<Arc<ReindexRunner>>>,
@@ -596,6 +598,7 @@ impl AgentHost {
         let settings_for_eco = settings_store.clone();
         let settings_for_json = settings_store.clone();
         let gpu_yield = Arc::new(crate::host::gpu_yield::GpuYield::new(&opt.install_dir));
+        let measuring = br_contracts::placement::auto_placement_on().then(|| measuring::Measuring::new(&opt.home));
         let gpu_yield_for_json = gpu_yield.clone();
         let last_bench = Arc::new(Mutex::new(core.load_bench_report()));
         let last_bench_for_json = last_bench.clone();
@@ -715,6 +718,7 @@ impl AgentHost {
             usage_prev: Mutex::new(None),
             laptop_power: crate::host::laptop_power::LaptopPower::new(),
             gpu_yield,
+            measuring,
             quit_watcher: Mutex::new(None),
             guard: Mutex::new(None),
             scheduler: Mutex::new(None),
@@ -1861,6 +1865,14 @@ impl AgentHost {
             Duration::from_secs(60),
             |h| h.usage_tick(),
         ));
+        if self.measuring.is_some() {
+            list.push(self.spawn_timer(
+                "BetterRecall.MeasureTimer",
+                crate::worker::measure::LOOK_EVERY,
+                crate::worker::measure::LOOK_EVERY,
+                |h| h.measure_tick(),
+            ));
+        }
     }
 
     fn is_first_run_done(&self) -> bool {
@@ -1987,6 +1999,9 @@ impl AgentHost {
             self.memory_report_worker_pid(),
             &self.memory_report_ui_pids(),
         );
+        if let Some(m) = &self.measuring {
+            m.note_memory(mem.worker);
+        }
         let (first, lines, mem_line) = {
             let mut g = self
                 .resource_monitor
@@ -3890,6 +3905,7 @@ impl AgentHost {
         self.stop_session_writers();
         self.stop_audio();
         self.supervisor.dispose();
+        self.save_measurements();
         if let Some(g) = self.guard.lock().unwrap_or_else(|e| e.into_inner()).take() {
             g.stop();
         }

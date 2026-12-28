@@ -109,6 +109,7 @@ pub struct PaddleOcr {
     fixed_shapes: bool,
     pub device: DeviceInfo,
     per_shape: bool,
+    pub ran: bool,
 }
 
 impl PaddleOcr {
@@ -175,6 +176,7 @@ impl PaddleOcr {
             fixed_shapes,
             device,
             per_shape,
+            ran: false,
         })
     }
 

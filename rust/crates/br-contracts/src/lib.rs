@@ -43,6 +43,7 @@ pub mod placement;
 pub mod privacy_guard;
 pub mod process_args;
 pub mod replay_folders;
+pub mod run_times;
 pub mod settings;
 pub mod text;
 pub mod usage;
@@ -69,6 +70,9 @@ pub use laptop_power::{
     LAPTOP_MODES, LaptopMode, PowerPlan, PowerState,
 };
 pub use placement::{DeviceClass, DeviceId, ModelPlacement, Placement, PlacementReport, RunningModel};
+pub use run_times::{
+    MeasuredDevice, MeasuredModel, ModelMeasurements, ModelRuns, ModelSetup, RunTimes, RunTotals,
+};
 pub const PREPARE_MODELS_FLAG: &str = "--prepare-models";
 
 pub use layout::{

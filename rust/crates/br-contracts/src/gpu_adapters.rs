@@ -10,7 +10,7 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_DevNode_PropertyW, CM_Get_Device_Interface_List_SizeW,
     CM_Get_Device_Interface_ListW, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CR_SUCCESS,
 };
-use windows::Win32::Devices::Properties::{DEVPROP_TYPE_UINT64, DEVPROPTYPE};
+use windows::Win32::Devices::Properties::{DEVPROP_TYPE_STRING, DEVPROP_TYPE_UINT64, DEVPROPTYPE};
 use windows::Win32::Foundation::DEVPROPKEY;
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1};
 use windows::core::{GUID, PCWSTR};
@@ -24,6 +24,10 @@ const GPU_LUID: DEVPROPKEY = DEVPROPKEY {
     fmtid: GUID::from_u128(0x60b193cb_5276_4d0f_96fc_f173abad3ec6),
     pid: 2,
 };
+const DRIVER_VERSION: DEVPROPKEY = DEVPROPKEY {
+    fmtid: GUID::from_u128(0xa8b865dd_2e3d_4094_ad97_e593a70c75d6),
+    pid: 3,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphicsCard {
@@ -34,6 +38,7 @@ pub struct GraphicsCard {
     pub vendor_id: u32,
     pub device_id: u32,
     pub integrated: bool,
+    pub driver: String,
 }
 
 pub fn is_integrated_gpu(name: &str, dedicated_bytes: u64) -> bool {
@@ -118,7 +123,9 @@ pub fn graphics_cards() -> Vec<GraphicsCard> {
         let name = String::from_utf16_lossy(&desc.Description[..end]).trim().to_string();
         let integrated = is_integrated_gpu(&name, desc.DedicatedVideoMemory as u64);
         let luid = crate::usage::luid_to_u64(desc.AdapterLuid);
-        let instance = instances.get(&luid).cloned().unwrap_or_else(|| {
+        let known = instances.get(&luid);
+        let driver = known.and_then(|id| driver_version(id)).unwrap_or_default();
+        let instance = known.cloned().unwrap_or_else(|| {
             let n = unnamed.entry((desc.VendorId, desc.DeviceId)).or_default();
             *n += 1;
             format!("VEN_{:04X}&DEV_{:04X}#{n}", desc.VendorId, desc.DeviceId)
@@ -131,6 +138,7 @@ pub fn graphics_cards() -> Vec<GraphicsCard> {
             vendor_id: desc.VendorId,
             device_id: desc.DeviceId,
             integrated,
+            driver,
         });
     }
     cards
@@ -186,17 +194,42 @@ fn display_interfaces() -> Vec<String> {
     Vec::new()
 }
 
-fn luid_of_instance(instance: &str) -> Option<u64> {
+fn devnode(instance: &str) -> Option<u32> {
     let wide: Vec<u16> = instance.encode_utf16().chain(Some(0)).collect();
     let mut node = 0u32;
     // SAFETY: wide is NUL-terminated and outlives the call; node is a valid out-parameter.
-    if unsafe { CM_Locate_DevNodeW(&mut node, PCWSTR(wide.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) } != CR_SUCCESS {
+    let found = unsafe { CM_Locate_DevNodeW(&mut node, PCWSTR(wide.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) };
+    (found == CR_SUCCESS).then_some(node)
+}
+
+fn driver_version(instance: &str) -> Option<String> {
+    let node = devnode(instance)?;
+    let mut ty = DEVPROPTYPE::default();
+    let mut value = [0u8; 128];
+    let mut size = value.len() as u32;
+    // SAFETY: value is a writable buffer, its size in bytes is passed in size, and node comes from CM_Locate_DevNodeW.
+    let read = unsafe {
+        CM_Get_DevNode_PropertyW(node, &DRIVER_VERSION, &mut ty, Some(value.as_mut_ptr()), &mut size, 0)
+    };
+    if read != CR_SUCCESS || ty != DEVPROP_TYPE_STRING {
         return None;
     }
+    let wide: Vec<u16> = value[..(size as usize).min(value.len())]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
+        .take_while(|&c| c != 0)
+        .collect();
+    Some(String::from_utf16_lossy(&wide))
+}
+
+fn luid_of_instance(instance: &str) -> Option<u64> {
+    let node = devnode(instance)?;
     let mut ty = DEVPROPTYPE::default();
     let mut value = [0u8; 8];
     let mut size = value.len() as u32;
-    // SAFETY: value is a writable 8-byte buffer, its size is passed in size, and node comes from the call above.
+    // SAFETY: value is a writable 8-byte buffer, its size is passed in size, and node comes from CM_Locate_DevNodeW.
     let read = unsafe {
         CM_Get_DevNode_PropertyW(node, &GPU_LUID, &mut ty, Some(value.as_mut_ptr()), &mut size, 0)
     };

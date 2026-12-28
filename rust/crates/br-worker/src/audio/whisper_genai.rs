@@ -152,6 +152,7 @@ pub struct WhisperGenAi {
     api: &'static GenAiApi,
     pipe: *mut c_void,
     pub device_id: String,
+    pub ran: bool,
 }
 
 // SAFETY: WhisperGenAi exclusively owns its OpenVINO GenAI pipeline handle and static API reference.
@@ -232,6 +233,7 @@ impl WhisperGenAi {
             api,
             pipe,
             device_id: device_id.to_string(),
+            ran: false,
         })
     }
 

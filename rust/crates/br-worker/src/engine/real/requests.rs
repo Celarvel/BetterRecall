@@ -2,6 +2,8 @@
 // Copyright (c) Celarvel
 //! The requests the worker answers.
 
+use br_contracts::model_pick::KIND_WHISPER;
+
 use super::*;
 
 impl IWorkerEngine for RealEngine {
@@ -21,8 +23,8 @@ impl IWorkerEngine for RealEngine {
         Ok(())
     }
 
-    fn placement_report(&self) -> Option<br_contracts::PlacementReport> {
-        Some(self.state.lock().expect("real engine lock").placement_report())
+    fn placement_report(&self, with_runs: bool) -> Option<br_contracts::PlacementReport> {
+        Some(self.state.lock().expect("real engine lock").placement_report(with_runs))
     }
 
     fn hello(&self, dim: i32) -> Result<WorkerHello, WorkerError> {
@@ -400,19 +402,21 @@ impl IWorkerEngine for RealEngine {
             .whisper_model
             .map_or(ModelCatalog::WHISPER, WhisperModel::component_id);
         let whisper_key = st.whisper_device.as_ref().map_or_else(|| "cpu".to_string(), DeviceGate::key);
-        let Some(whisper) = st.whisper.take() else {
+        let Some(mut whisper) = st.whisper.take() else {
             return Err(WorkerError::Loading(st.whisper_loading_label()));
         };
         st.out.push(Slot::Whisper);
         drop(st);
-        let res = {
+        let (res, ms) = {
             let _turn = self.devices.enter(whisper_key.clone(), true);
-            run_usage("whisper", whisper_comp, whisper_label, || {
+            run_timed("whisper", whisper_comp, whisper_label, || {
                 whisper.transcribe(pcm_16k_mono, language, started)
             })
         };
         let mut st = self.state.lock().expect("real engine lock");
         st.out.retain(|s| *s != Slot::Whisper);
+        let first = !whisper.ran;
+        whisper.ran |= res.is_ok();
         if !st.keep_returned(Slot::Whisper) {
             if res.is_err() && whisper_key != "cpu" {
                 std::mem::forget(whisper);
@@ -423,6 +427,7 @@ impl IWorkerEngine for RealEngine {
         let res = match res {
             Ok(mut r) => {
                 st.run_failures.remove("whisper");
+                st.count_run(KIND_WHISPER, ms, first, pcm_16k_mono.len() as u64 / 16);
                 r.speech_ms = speech_ms;
                 Ok(r)
             }

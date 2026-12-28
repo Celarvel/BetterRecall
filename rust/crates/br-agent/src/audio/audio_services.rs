@@ -1161,6 +1161,11 @@ impl TranscriptSource {
         }
     }
 
+    pub fn waiting_ms(&self) -> i64 {
+        let q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        q.items.iter().map(|s| i64::from(s.duration_ms.max(0))).sum()
+    }
+
     pub fn peek_front_meta(&self) -> Option<(i64, i32)> {
         self.queue
             .lock()

@@ -5,7 +5,10 @@
 use std::collections::BTreeMap;
 
 use br_contracts::model_pick::{KIND_EMBEDDER, KIND_NER, KIND_NSFW, KIND_OCR, KIND_WHISPER};
-use br_contracts::{DeviceId, GraphicsCard, ModelPlacement, Placement, PlacementReport, RunningModel};
+use br_contracts::{
+    DeviceClass, DeviceId, GraphicsCard, ModelPlacement, ModelRuns, ModelSetup, Placement, PlacementReport, RunTotals,
+    RunningModel,
+};
 use sha2::{Digest, Sha256};
 
 use super::*;
@@ -18,6 +21,24 @@ const KINDS: [(&str, Slot); 5] = [
     (KIND_WHISPER, Slot::Whisper),
 ];
 const VENDOR_AMD: u32 = 0x1002;
+
+pub(super) struct RunBook {
+    on: bool,
+    changed: bool,
+    rows: Vec<ModelRuns>,
+    current: HashMap<&'static str, usize>,
+}
+
+impl Default for RunBook {
+    fn default() -> Self {
+        Self {
+            on: br_contracts::placement::auto_placement_on(),
+            changed: false,
+            rows: Vec::new(),
+            current: HashMap::new(),
+        }
+    }
+}
 
 pub(super) struct PlacedEmbedder {
     pub want: ModelPlacement,
@@ -443,12 +464,90 @@ impl RealState {
         r.fallback = want.is_some_and(|w| !w.device.same_device(&r.device));
     }
 
-    pub(super) fn placement_report(&mut self) -> PlacementReport {
+    pub(super) fn count_run(&mut self, kind: &'static str, ms: f64, first: bool, audio_ms: u64) {
+        if !self.runs.on {
+            return;
+        }
+        let known = self.runs.current.get(kind).copied().filter(|_| !first);
+        if let Some(i) = known.or_else(|| self.run_row(kind)) {
+            self.runs.rows[i].totals.add(ms, first, audio_ms);
+            self.runs.changed = true;
+        }
+    }
+
+    pub(super) fn count_failure(&mut self, component: &str) {
+        let Some((kind, _)) = KINDS.into_iter().find(|k| k.0 == component).filter(|_| self.runs.on) else {
+            return;
+        };
+        if let Some(i) = self.run_row(kind) {
+            self.runs.rows[i].totals.failed += 1;
+            self.runs.changed = true;
+        }
+    }
+
+    fn run_row(&mut self, kind: &'static str) -> Option<usize> {
+        let setup = self.model_setup(kind)?;
+        let i = self.runs.rows.iter().position(|r| r.setup == setup).unwrap_or_else(|| {
+            self.runs.rows.push(ModelRuns { setup, totals: RunTotals::default() });
+            self.runs.rows.len() - 1
+        });
+        self.runs.current.insert(kind, i);
+        Some(i)
+    }
+
+    fn model_setup(&mut self, kind: &str) -> Option<ModelSetup> {
+        let text = kind == RUNS_SEARCH_TEXT;
+        let slot = KINDS.iter().find(|k| k.0 == kind).map_or(Slot::TextTower, |k| k.1);
+        let mut running = self.loaded_model(slot)?;
+        if text && let Some(d) = self.embedder.as_ref().map(|e| e.text_device.clone()) {
+            running.device = self.device_id(&d);
+            running.runtime = d.ep;
+        }
+        let of_manifest = |st: &Self, name| ModelCatalog::load(&st.s.model_dir, name).map(|m| m.hash);
+        let (hash, variant) = match slot {
+            Slot::Ocr => (
+                of_manifest(self, ModelCatalog::OCR),
+                self.ocr_loaded_model.map(|m| m.as_str().to_string()),
+            ),
+            Slot::Ner => (of_manifest(self, ModelCatalog::NER), None),
+            Slot::Nsfw => (self.nsfw.as_ref().map(|g| g.filter.manifest.hash.clone()), None),
+            Slot::Whisper => {
+                let name = self.whisper_model?.component_id();
+                (Some(folder_hash(&ModelCatalog::dir(&self.s.model_dir, name))), Some(name.to_string()))
+            }
+            _ => {
+                let e = self.embedder.as_ref()?;
+                (Some(e.manifest.hash.clone()), (!text).then(|| format!("{} tokens", e.image_tokens())))
+            }
+        };
+        let main = self.main.clone().filter(|b| b.is_openvino_backend());
+        let driver = match running.device.class() {
+            Some(DeviceClass::Npu) => main.as_ref().map(|b| b.npu_driver_version().to_string()),
+            Some(DeviceClass::Cpu) | None => None,
+            _ => self.cards().iter().find(|c| c.id == running.device).map(|c| c.driver.clone()),
+        };
+        let backend = if running.runtime == "OpenVINO" { main } else { self.cpu_ort.clone() };
+        Some(ModelSetup {
+            model: kind.to_string(),
+            variant,
+            model_hash: hash.unwrap_or_default().chars().take(16).collect(),
+            device: running.device,
+            precision: running.precision,
+            runtime: running.runtime,
+            runtime_version: backend.map_or(String::new(), |b| b.version().to_string()),
+            driver: driver.unwrap_or_default(),
+        })
+    }
+
+    pub(super) fn placement_report(&mut self, with_runs: bool) -> PlacementReport {
         self.note_running();
+        let runs = (with_runs && self.runs.changed).then(|| self.runs.rows.clone());
+        self.runs.changed &= runs.is_none();
         PlacementReport {
             sequence: self.report_seq,
             generation: self.placement.generation,
             models: self.running.clone(),
+            runs,
         }
     }
 }

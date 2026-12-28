@@ -1,0 +1,397 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
+//! The small file of model run times per device (`cache\live-hw.json`): kept across restarts, written
+//! rarely, started again when it is damaged or from a newer version.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use br_contracts::{DeviceId, ModelRuns, ModelSetup, RunTimes, atomic_file};
+use serde::{Deserialize, Serialize};
+
+use crate::util::AgentLog;
+
+const FORMAT: u32 = 1;
+const MAX_BYTES: usize = 64 * 1024;
+const MAX_ROWS: usize = 120;
+const WRITE_EVERY: Duration = Duration::from_secs(60 * 60);
+const KEEP_RUNS: u64 = 400;
+const HINT_RUNS: u64 = 5;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Block {
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Figure {
+    pub setup: ModelSetup,
+    pub runs: u64,
+    pub median_ms: u32,
+    pub slow_ms: u32,
+    times: RunTimes,
+    #[serde(default, skip_serializing_if = "RunTimes::is_empty")]
+    next_to_game: RunTimes,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ms_per_audio_second: Option<f64>,
+    pub last_good: i64,
+    pub failures: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<Block>,
+}
+
+impl Figure {
+    fn new(setup: ModelSetup) -> Self {
+        Self {
+            setup,
+            runs: 0,
+            median_ms: 0,
+            slow_ms: 0,
+            times: RunTimes::default(),
+            next_to_game: RunTimes::default(),
+            ms_per_audio_second: None,
+            last_good: 0,
+            failures: 0,
+            blocked: None,
+        }
+    }
+
+    pub fn game_factor(&self) -> Option<f64> {
+        let (usual, game) = (self.times.median()?, self.next_to_game.median()?);
+        let n = self.next_to_game.count() as f64;
+        Some(1.0 + (game / usual - 1.0) * n / (n + 20.0))
+    }
+
+    fn add(&mut self, r: &ModelRuns, game: bool, now: i64) {
+        let times = if game { &mut self.next_to_game } else { &mut self.times };
+        times.merge(&r.totals.times);
+        if times.count() > KEEP_RUNS {
+            times.shrink(2);
+        }
+        self.runs += r.totals.count;
+        self.failures += r.totals.failed;
+        if r.totals.count + r.totals.first > 0 {
+            self.last_good = now;
+        }
+        if r.totals.audio_ms > 0 {
+            let new = r.totals.total_us as f64 / r.totals.audio_ms as f64;
+            let old = self.ms_per_audio_second.unwrap_or(new);
+            self.ms_per_audio_second = Some(old + (new - old) * 0.2);
+        }
+        self.settle();
+    }
+
+    fn settle(&mut self) {
+        let shown = if self.times.is_empty() { &self.next_to_game } else { &self.times };
+        self.median_ms = shown.median().unwrap_or(0.0).round() as u32;
+        self.slow_ms = shown.slow().unwrap_or(0.0).round() as u32;
+    }
+
+    fn into_hint(mut self, setup: ModelSetup) -> Self {
+        let n = self.times.count();
+        if n > HINT_RUNS {
+            self.times.shrink(n.div_ceil(HINT_RUNS) as u32);
+        }
+        Self {
+            setup,
+            next_to_game: RunTimes::default(),
+            failures: 0,
+            blocked: None,
+            ..self
+        }
+    }
+
+    fn worth_writing(&self, old: &Self) -> bool {
+        let moved = |a: f64, b: f64| (a - b).abs() > b.abs() * 0.1;
+        moved(f64::from(self.median_ms), f64::from(old.median_ms))
+            || moved(f64::from(self.slow_ms), f64::from(old.slow_ms))
+            || moved(self.game_factor().unwrap_or(1.0), old.game_factor().unwrap_or(1.0))
+            || moved(self.ms_per_audio_second.unwrap_or(0.0), old.ms_per_audio_second.unwrap_or(0.0))
+            || (self.failures > 0) != (old.failures > 0)
+            || self.blocked != old.blocked
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    format: u32,
+    rows: Vec<Figure>,
+}
+
+#[derive(Debug)]
+pub struct RunFigures {
+    path: PathBuf,
+    rows: Vec<Figure>,
+    written: Vec<Figure>,
+    written_at: Instant,
+}
+
+impl RunFigures {
+    pub fn load(path: PathBuf, now: Instant) -> Self {
+        let rows = match std::fs::metadata(&path) {
+            Err(_) => Vec::new(),
+            Ok(m) => Self::read(&path, m.len()).unwrap_or_else(|why| {
+                AgentLog::warn(&format!("run times of the models: {why}; started again"));
+                Vec::new()
+            }),
+        };
+        Self {
+            path,
+            written: rows.clone(),
+            rows,
+            written_at: now,
+        }
+    }
+
+    fn read(path: &std::path::Path, len: u64) -> Result<Vec<Figure>, &'static str> {
+        if len > MAX_BYTES as u64 {
+            return Err("the file is too large");
+        }
+        let bytes = std::fs::read(path).map_err(|_| "the file cannot be read")?;
+        let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| "the file is damaged")?;
+        if v["format"] != FORMAT {
+            return Err("the file has another format");
+        }
+        let saved: Saved = serde_json::from_value(v).map_err(|_| "the file is damaged")?;
+        Ok(saved.rows)
+    }
+
+    pub fn rows(&self) -> &[Figure] {
+        &self.rows
+    }
+
+    pub fn driver_is(&mut self, device: &DeviceId, driver: &str) {
+        if !driver.is_empty() {
+            self.rows
+                .retain(|r| r.setup.driver == driver || !r.setup.device.same_device(device));
+        }
+    }
+
+    pub fn add(&mut self, r: &ModelRuns, game: bool, now: i64) {
+        let i = self.row_of(&r.setup);
+        self.rows[i].add(r, game, now);
+    }
+
+    pub fn block(&mut self, setup: &ModelSetup, block: Option<Block>, now: Instant) {
+        let i = self.row_of(setup);
+        self.rows[i].blocked = block;
+        self.write(true, now);
+    }
+
+    fn row_of(&mut self, setup: &ModelSetup) -> usize {
+        if let Some(i) = self.rows.iter().position(|r| r.setup == *setup) {
+            return i;
+        }
+        self.driver_is(&setup.device, &setup.driver);
+        self.rows
+            .retain(|r| r.setup.model != setup.model || r.setup.model_hash == setup.model_hash);
+        let other_runtime = self.rows.iter().position(|r| {
+            let same_but_runtime = ModelSetup {
+                runtime_version: setup.runtime_version.clone(),
+                ..r.setup.clone()
+            };
+            same_but_runtime == *setup
+        });
+        let row = match other_runtime {
+            Some(i) => self.rows.remove(i).into_hint(setup.clone()),
+            None => Figure::new(setup.clone()),
+        };
+        if self.rows.len() >= MAX_ROWS {
+            self.drop_oldest();
+        }
+        self.rows.push(row);
+        self.rows.len() - 1
+    }
+
+    fn drop_oldest(&mut self) {
+        let oldest = self
+            .rows
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, r)| (r.blocked.is_some(), r.last_good))
+            .map(|(i, _)| i);
+        if let Some(i) = oldest {
+            self.rows.remove(i);
+        }
+    }
+
+    pub fn write_if_due(&mut self, now: Instant, ending: bool) {
+        let due = ending || now.saturating_duration_since(self.written_at) >= WRITE_EVERY;
+        let changed = || {
+            self.rows.len() != self.written.len()
+                || self.rows.iter().any(|r| {
+                    let old = self.written.iter().find(|w| w.setup == r.setup);
+                    old.is_none_or(|old| r.worth_writing(old))
+                })
+        };
+        if due && changed() {
+            self.write(false, now);
+        }
+    }
+
+    fn write(&mut self, flush: bool, now: Instant) {
+        let bytes = loop {
+            let saved = Saved {
+                format: FORMAT,
+                rows: self.rows.clone(),
+            };
+            let Ok(bytes) = serde_json::to_vec(&saved) else {
+                return;
+            };
+            if bytes.len() <= MAX_BYTES || self.rows.is_empty() {
+                break bytes;
+            }
+            self.drop_oldest();
+        };
+        self.written_at = now;
+        let res = if flush {
+            atomic_file::write(&self.path, &bytes)
+        } else {
+            atomic_file::write_unsynced(&self.path, &bytes)
+        };
+        match res {
+            Ok(()) => {
+                self.written.clone_from(&self.rows);
+                AgentLog::debug(&format!(
+                    "run times of the models: {} rows, {} bytes written",
+                    self.rows.len(),
+                    bytes.len()
+                ));
+            }
+            Err(e) => AgentLog::warn_err("run times of the models not written", &e.to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use br_contracts::RunTotals;
+
+    fn setup(model: &str, device: DeviceId, driver: &str, runtime_version: &str) -> ModelSetup {
+        ModelSetup {
+            model: model.to_string(),
+            variant: None,
+            model_hash: "aa".to_string(),
+            device,
+            precision: Some("fp16".to_string()),
+            runtime: "OpenVINO".to_string(),
+            runtime_version: runtime_version.to_string(),
+            driver: driver.to_string(),
+        }
+    }
+
+    fn runs(setup: &ModelSetup, ms: f64, n: usize) -> ModelRuns {
+        let mut totals = RunTotals::default();
+        for _ in 0..n {
+            totals.add(ms, false, 0);
+        }
+        ModelRuns {
+            setup: setup.clone(),
+            totals,
+        }
+    }
+
+    fn file(name: &str) -> PathBuf {
+        let dir = std::env::var_os("BR_TEST_TMP").map_or_else(std::env::temp_dir, PathBuf::from);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("br-figures-{name}-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    #[test]
+    fn it_writes_rarely_and_reads_back_what_it_wrote() {
+        let _why = br_testwhy::why!("verified behavior (hardware order, step C): the file of run times is written at most once an hour and only after a change of 10 %, else every look would wear the disk; at the end it is written without waiting");
+        let path = file("rare");
+        let start = Instant::now();
+        let hour = Duration::from_secs(3600);
+        let ocr = setup("ocr", DeviceId::npu(), "1", "1");
+        let mut f = RunFigures::load(path.clone(), start);
+        f.add(&runs(&ocr, 800.0, 20), false, 7);
+        f.write_if_due(start + hour / 2, false);
+        assert!(!path.exists(), "too early");
+        f.write_if_due(start + hour, false);
+        assert!(path.exists());
+        std::fs::remove_file(&path).unwrap();
+        f.add(&runs(&ocr, 800.0, 20), false, 8);
+        f.write_if_due(start + hour * 3, true);
+        assert!(!path.exists(), "nothing changed");
+        f.add(&runs(&ocr, 3000.0, 80), false, 9);
+        f.write_if_due(start + hour + hour / 2, true);
+        let back = RunFigures::load(path.clone(), start);
+        assert_eq!(f.rows(), back.rows());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_damaged_or_newer_file_is_started_again() {
+        let _why = br_testwhy::why!("verified behavior (hardware order, step C): a damaged, newer or too large file of run times is ignored and must never stop the agent");
+        let path = file("bad");
+        let huge = " ".repeat(MAX_BYTES + 1);
+        for bad in ["{\"format\":1,\"rows\":[{\"runs\":", "{\"format\":2,\"rows\":[]}", "[]", &huge] {
+            std::fs::write(&path, bad).unwrap();
+            let len = std::fs::metadata(&path).unwrap().len();
+            assert!(RunFigures::read(&path, len).is_err());
+            assert!(RunFigures::load(path.clone(), Instant::now()).rows().is_empty());
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_new_driver_drops_the_card_and_a_new_runtime_keeps_a_hint() {
+        let _why = br_testwhy::why!("verified behavior (hardware order, step C): times and blocks of an old driver say nothing about the new one, so all rows of that card go; after a new runtime the times stay as a weak hint without the old block");
+        let now = Instant::now();
+        let card = DeviceId::card(false, r"PCI\VEN_10DE&DEV_1\A");
+        let (ocr, ner) = (setup("ocr", card.clone(), "1", "1"), setup("ner", card, "1", "1"));
+        let on_npu = setup("ocr", DeviceId::npu(), "9", "1");
+        let path = file("driver");
+        let mut f = RunFigures::load(path.clone(), now);
+        for s in [&ocr, &ner, &on_npu] {
+            f.add(&runs(s, 800.0, 100), false, 1);
+        }
+        let block = Block { reason: "failed".to_string(), until: None };
+        f.block(&on_npu, Some(block.clone()), now);
+        let saved = RunFigures::load(path.clone(), now);
+        assert!(saved.rows().iter().any(|r| r.blocked == Some(block.clone())), "a block is on disk at once");
+
+        let new_runtime = ModelSetup { runtime_version: "2".to_string(), ..on_npu };
+        f.add(&runs(&new_runtime, 400.0, 20), false, 2);
+        let row = f.rows().iter().find(|r| r.setup == new_runtime).unwrap();
+        assert!(row.blocked.is_none());
+        assert!(row.median_ms < 500, "20 new runs outweigh the hint: {}", row.median_ms);
+        assert_eq!(f.rows().len(), 3);
+
+        f.add(&runs(&ModelSetup { driver: "2".to_string(), ..ocr }, 700.0, 1), false, 3);
+        let left: Vec<&str> = f.rows().iter().map(|r| r.setup.driver.as_str()).collect();
+        assert_eq!(left, ["9", "2"]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_file_stays_below_its_limit() {
+        let _why = br_testwhy::why!("verified behavior (hardware order, step C): the file of run times has a limit of 64 KB and 120 rows; the oldest rows go first, a block stays");
+        let path = file("limit");
+        let now = Instant::now();
+        let mut f = RunFigures::load(path.clone(), now);
+        let long = "X".repeat(400);
+        for i in 0..150 {
+            let s = setup("ocr", DeviceId::card(false, &format!("{long}{i}")), "1", "1");
+            f.add(&runs(&s, 800.0, 3), false, i);
+            if i == 0 {
+                f.block(&s, Some(Block { reason: "failed".to_string(), until: Some(9) }), now);
+            }
+        }
+        assert_eq!(f.rows().len(), MAX_ROWS);
+        f.write_if_due(now, true);
+        assert!(std::fs::metadata(&path).unwrap().len() <= MAX_BYTES as u64);
+        assert!(f.rows()[0].blocked.is_some());
+        assert_eq!(f.rows().last().unwrap().last_good, 149);
+        let _ = std::fs::remove_file(&path);
+    }
+}

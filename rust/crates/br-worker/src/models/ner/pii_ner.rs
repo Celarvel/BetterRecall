@@ -23,6 +23,7 @@ pub struct PiiNer {
     session: Box<dyn IInferenceSession>,
     tok: BpeTokenizer,
     tags: Vec<Option<TagEntry>>,
+    pub ran: bool,
 }
 
 impl PiiNer {
@@ -63,6 +64,7 @@ impl PiiNer {
             session,
             tok,
             tags,
+            ran: false,
         })
     }
 

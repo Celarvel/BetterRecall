@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use br_contracts::{BinaryFrame, WhisperLanguages, WorkerRequest, WorkerResponse};
 
@@ -25,7 +25,10 @@ pub struct RequestHandler<'a> {
     missing_logged: Mutex<HashSet<String>>,
     fallbacks_sent: std::sync::atomic::AtomicU64,
     placement_sent: std::sync::atomic::AtomicU64,
+    runs_sent: Mutex<Option<Instant>>,
 }
+
+const RUNS_EVERY: Duration = Duration::from_secs(5);
 
 impl<'a> RequestHandler<'a> {
     pub const IMAGE_FORMATS: [&'static str; 4] = ["webp", "jpeg", "png", "bgra8"];
@@ -41,6 +44,7 @@ impl<'a> RequestHandler<'a> {
             missing_logged: Mutex::new(HashSet::new()),
             fallbacks_sent: std::sync::atomic::AtomicU64::new(u64::MAX),
             placement_sent: std::sync::atomic::AtomicU64::new(0),
+            runs_sent: Mutex::new(None),
         }
     }
 
@@ -53,7 +57,7 @@ impl<'a> RequestHandler<'a> {
         if let Some(fb_gen) = self.attach_fallbacks(&mut reply.header) {
             self.mark_fallbacks_sent(fb_gen);
         }
-        if let Some(seq) = self.attach_placement(&mut reply.header) {
+        if let Some(seq) = self.attach_placement(&mut reply.header, reply.shutdown) {
             self.mark_placement_sent(seq);
         }
         reply
@@ -81,9 +85,13 @@ impl<'a> RequestHandler<'a> {
             .store(fb_gen, std::sync::atomic::Ordering::Release);
     }
 
-    pub fn attach_placement(&self, header: &mut WorkerResponse) -> Option<u64> {
-        let r = self.engine.placement_report()?;
-        if r.sequence <= self.placement_sent.load(std::sync::atomic::Ordering::Acquire) {
+    pub fn attach_placement(&self, header: &mut WorkerResponse, last: bool) -> Option<u64> {
+        let mut runs_sent = self.runs_sent.lock().unwrap_or_else(|e| e.into_inner());
+        let runs_due = last || runs_sent.is_none_or(|at| at.elapsed() >= RUNS_EVERY);
+        let r = self.engine.placement_report(runs_due)?;
+        if r.runs.is_some() {
+            *runs_sent = Some(Instant::now());
+        } else if r.sequence <= self.placement_sent.load(std::sync::atomic::Ordering::Acquire) {
             return None;
         }
         let seq = r.sequence;

@@ -112,7 +112,7 @@ pub trait IWorkerEngine: Sync {
         Ok(())
     }
 
-    fn placement_report(&self) -> Option<br_contracts::PlacementReport> {
+    fn placement_report(&self, _with_runs: bool) -> Option<br_contracts::PlacementReport> {
         None
     }
 

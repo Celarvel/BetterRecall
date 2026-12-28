@@ -17,7 +17,9 @@ use br_contracts::{
     BenchDevice, BenchResult, CpuThreadsBench, DataPaths, LaptopMode, NsfwScores, OcrEntity, OcrLine, OcrResult, PowerState,
     TokenBench, TranscribeResult, WorkerHello,
 };
+use br_contracts::model_pick::{KIND_EMBEDDER, KIND_NER, KIND_NSFW, KIND_OCR};
 use br_contracts::ocr_models::{OcrDeviceClass, OcrModel, OcrPrecision};
+use br_contracts::run_times::RUNS_SEARCH_TEXT;
 use chrono::{SecondsFormat, Utc};
 
 use crate::audio::{SileroVad, WhisperGenAi, WhisperModel};
@@ -202,6 +204,7 @@ struct RealState {
     report_seq: u64,
     reported_generation: u64,
     cards: Option<Vec<br_contracts::GraphicsCard>>,
+    runs: placed::RunBook,
 }
 
 type ImageVector = (crate::ZeroOnDrop<Vec<f32>>, i32);
@@ -801,6 +804,7 @@ impl RealState {
             report_seq: 0,
             reported_generation: 0,
             cards: None,
+            runs: placed::RunBook::default(),
         }
     }
 
@@ -1566,12 +1570,14 @@ impl RealState {
             self.residency.touch(Slot::Ner, Instant::now());
             let dev = self.ner.as_ref().expect("ner").device().clone();
             let dev_label = NsfwDevicePlan::label(&dev);
-            let res = run_usage("ner", ModelCatalog::NER, &dev_label, || {
+            let (res, ms) = run_timed("ner", ModelCatalog::NER, &dev_label, || {
                 self.ner.as_ref().expect("ner").find(texts)
             });
             match res {
                 Ok(ents) => {
                     self.run_failures.remove("ner");
+                    let first = !std::mem::replace(&mut self.ner.as_mut().expect("ner").ran, true);
+                    self.count_run(KIND_NER, ms, first, 0);
                     return Ok(ents);
                 }
                 Err(e @ WorkerError::DeviceFailed(_)) if attempt == 0 && dev.kind != DeviceKind::Cpu => {
@@ -1654,6 +1660,7 @@ impl RealState {
 
     fn record_failure(&mut self, component: &str, err: WorkerError, devices: &[DeviceInfo]) -> WorkerError {
         if let WorkerError::DeviceFailed(ref detail) = err {
+            self.count_failure(component);
             let n = self.run_failures.get(component).copied().unwrap_or(0) + 1;
             if n < RUN_FAILURES_BEFORE_REPLAN {
                 self.run_failures.insert(component.to_string(), n);
@@ -1748,10 +1755,12 @@ impl RealEngine {
         drop(st);
         let dev = ocr.device.clone();
         let dev_label = NsfwDevicePlan::label(&dev);
-        let res = {
+        let (res, ms) = {
             let _turn = self.devices.enter(DeviceGate::key(&dev), true);
-            run_usage("ocr", ModelCatalog::OCR, &dev_label, || ocr.read(rgb))
+            run_timed("ocr", ModelCatalog::OCR, &dev_label, || ocr.read(rgb))
         };
+        let first = !ocr.ran;
+        ocr.ran |= res.is_ok();
         let mut st = self.state.lock().expect("real engine lock");
         st.out.retain(|s| *s != Slot::Ocr);
         self.slot_back.notify_all();
@@ -1761,6 +1770,7 @@ impl RealEngine {
         let res = match res {
             Ok(lines) => {
                 st.run_failures.remove("ocr");
+                st.count_run(KIND_OCR, ms, first, 0);
                 Ok(lines)
             }
             Err(e) => Err(st.record_failure("ocr", e, &[dev])),
@@ -1791,10 +1801,12 @@ impl RealEngine {
         drop(st);
         let dev = gate.device.clone();
         let label = gate.device_label.clone();
-        let res = {
+        let (res, ms) = {
             let _turn = self.devices.enter(DeviceGate::key(&dev), false);
-            run_usage("nsfw_filter", ModelCatalog::NSFW_FILTER, &label, || gate.filter.score(rgb))
+            run_timed("nsfw_filter", ModelCatalog::NSFW_FILTER, &label, || gate.filter.score(rgb))
         };
+        let first = !gate.filter.ran;
+        gate.filter.ran |= res.is_ok();
         let mut st = self.state.lock().expect("real engine lock");
         st.out.retain(|s| *s != Slot::Nsfw);
         if st.keep_returned(Slot::Nsfw) && st.nsfw.is_none() {
@@ -1804,6 +1816,7 @@ impl RealEngine {
         let res = match res {
             Ok(s) => {
                 st.run_failures.remove("nsfw");
+                st.count_run(KIND_NSFW, ms, first, 0);
                 scores.filter_nsfw = Some(round_dp(s.nsfw, 3));
                 scores.filter_border = Some(round_dp(s.border, 3));
                 Ok(s.blocked)
@@ -1870,11 +1883,14 @@ impl RealEngine {
         } else {
             String::new()
         };
-        let res = {
+        let (res, ms) = {
             let _turn = image.then(|| self.devices.enter(DeviceGate::key(&devs[0]), false));
             let label = devs[usize::from(!image)].label();
-            run_usage(op, &model_id, label, || run(&mut emb))
+            run_timed(op, &model_id, label, || run(&mut emb))
         };
+        let ran = if image { &mut emb.image_ran } else { &mut emb.text_ran };
+        let first = !*ran;
+        *ran |= res.is_ok();
         let mut st = self.state.lock().expect("real engine lock");
         st.out.retain(|s| !matches!(s, Slot::TextTower | Slot::VisionTower));
         if st.keep_returned(Slot::TextTower) && st.embedder.is_none() {
@@ -1884,6 +1900,7 @@ impl RealEngine {
         let res = match res {
             Ok(v) => {
                 st.run_failures.remove("embedder");
+                st.count_run(if image { KIND_EMBEDDER } else { RUNS_SEARCH_TEXT }, ms, first, 0);
                 Ok(v)
             }
             Err(e) => {
@@ -2205,8 +2222,14 @@ fn folder_hash(dir: &Path) -> String {
 }
 
 fn run_usage<T>(component: &str, model: &str, device: &str, f: impl FnOnce() -> T) -> T {
+    run_timed(component, model, device, f).0
+}
+
+fn run_timed<T>(component: &str, model: &str, device: &str, f: impl FnOnce() -> T) -> (T, f64) {
     if !Log::debug_enabled() {
-        return f();
+        let started = Instant::now();
+        let out = f();
+        return (out, started.elapsed().as_secs_f64() * 1000.0);
     }
     let pid = std::process::id();
     let before = br_contracts::usage::sample_process(pid);
@@ -2222,7 +2245,7 @@ fn run_usage<T>(component: &str, model: &str, device: &str, f: impl FnOnce() -> 
         "run {component} {model} on {device}: wall={wall:.1} cpu={cpu:.1} gpu={gpu:.1} npu={npu:.1} private={} ({dpriv:+}) ws={}",
         after.private_mb, after.ws_mb
     ));
-    out
+    (out, wall)
 }
 
 fn round_dp(v: f64, digits: i32) -> f64 {

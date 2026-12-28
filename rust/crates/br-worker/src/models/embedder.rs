@@ -121,6 +121,8 @@ pub struct Embedder {
     pub text_device: DeviceInfo,
     pub precision: Option<String>,
     pub dropped_lengths: Vec<i32>,
+    pub text_ran: bool,
+    pub image_ran: bool,
 }
 
 impl Embedder {
@@ -214,6 +216,8 @@ impl Embedder {
             text_device,
             precision,
             dropped_lengths: Vec::new(),
+            text_ran: false,
+            image_ran: false,
         })
     }
 
@@ -270,6 +274,7 @@ impl Embedder {
     }
 
     pub fn drop_vision(&mut self) {
+        self.image_ran = false;
         let Some(ref v) = self.vision else {
             return;
         };
