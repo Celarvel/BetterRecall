@@ -7899,12 +7899,11 @@ impl AgentHost {
         let dir = models_dir.join("ocr");
         let used = br_contracts::ModelFileList::load(&DataPaths::models_used(&self.opt.home));
         let loaded = used.components.get("ocr");
-        let model = br_contracts::ocr_models::OcrModel::resolve(&s.ocr.model, lite);
         let any_wanted_loaded = |l: &std::collections::BTreeSet<String>| {
-            l.is_empty() || wanted.iter().any(|w| *w != model.dict() && l.contains(*w))
+            l.is_empty() || wanted.iter().any(|w| !br_contracts::ocr_models::DICTS.contains(w) && l.contains(*w))
         };
         let mut keep = br_contracts::ocr_models::keep_files(&s.ocr.model, lite, &wanted, |f| {
-            let rec_wanted = wanted.contains(&f) && f != model.dict();
+            let rec_wanted = wanted.contains(&f) && !br_contracts::ocr_models::DICTS.contains(&f);
             dir.join(f).is_file() && (!rec_wanted || loaded.is_some_and(any_wanted_loaded))
         });
         for f in br_contracts::ocr_models::choice_files() {

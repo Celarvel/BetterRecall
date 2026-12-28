@@ -154,7 +154,7 @@
  "Uses the data and settings that are still on this PC.": "Usa los datos y la configuración que aún están en este PC.",
  "Verifying the installer...": "Verificando el instalador...",
  "Welcome to BetterRecall Setup. Please review the licence agreement before continuing.": "Te damos la bienvenida al instalador de BetterRecall. Lee el contrato de licencia antes de continuar.",
- "What Windows Recall does: screen snapshots, text search and security. Smaller download, for older or slower PCs.": "Hace lo que hace Windows Recall: capturas de pantalla, búsqueda de texto y seguridad. Una descarga más pequeña, para PC antiguos o lentos.",
+ "What Windows Recall does: screen snapshots, text search and security. Smaller download, for older or slower PCs. By default it reads only Latin script, Chinese and Japanese.": "Hace lo que hace Windows Recall: capturas de pantalla, búsqueda de texto y seguridad. Una descarga más pequeña, para PC antiguos o lentos. De forma predeterminada solo lee escritura latina, chino y japonés.",
  "Works with your AI tools": "Funciona con tus herramientas de IA",
  "You can still install BetterRecall, but the experience is not guaranteed. Expect a performance impact while it records and searches.": "Puedes instalar BetterRecall de todos modos, pero no podemos garantizar que funcione bien. Es probable que el PC vaya más lento mientras BetterRecall graba y busca.",
  "You can switch between the full edition and Lite. Your data and settings are kept.": "Puedes cambiar entre la edición completa y Lite. Tus datos y tu configuración se conservan.",

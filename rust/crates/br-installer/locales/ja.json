@@ -154,7 +154,7 @@
  "Uses the data and settings that are still on this PC.": "この PC に残っているデータと設定を使用します。",
  "Verifying the installer...": "インストーラーを検証しています...",
  "Welcome to BetterRecall Setup. Please review the licence agreement before continuing.": "BetterRecall セットアップへようこそ。続行する前にライセンス契約をお読みください。",
- "What Windows Recall does: screen snapshots, text search and security. Smaller download, for older or slower PCs.": "Windows Recall と同等の機能: 画面スナップショット、テキスト検索、セキュリティ。ダウンロード サイズが小さく、古い PC や低速な PC 向けです。",
+ "What Windows Recall does: screen snapshots, text search and security. Smaller download, for older or slower PCs. By default it reads only Latin script, Chinese and Japanese.": "Windows Recall と同等の機能: 画面スナップショット、テキスト検索、セキュリティ。ダウンロード サイズが小さく、古い PC や低速な PC 向けです。既定で読み取るのはラテン文字、中国語、日本語だけです。",
  "Works with your AI tools": "お使いの AI ツールと連携",
  "You can still install BetterRecall, but the experience is not guaranteed. Expect a performance impact while it records and searches.": "BetterRecall はこのままインストールできますが、快適な動作は保証されません。記録中や検索中は PC の動作が遅くなることがあります。",
  "You can switch between the full edition and Lite. Your data and settings are kept.": "フル エディションと Lite を切り替えられます。データと設定は保持されます。",

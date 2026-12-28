@@ -2,6 +2,7 @@
 // Copyright (c) Celarvel
 
 pub mod bench;
+pub mod direction;
 pub mod ocr_math;
 pub mod paddle_ocr;
 pub mod windows_ocr;

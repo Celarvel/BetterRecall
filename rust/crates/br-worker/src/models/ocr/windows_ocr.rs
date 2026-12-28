@@ -263,6 +263,7 @@ impl WindowsOcr {
                 h: y1 - y0,
                 confidence: 1.0,
                 cuts,
+                edges: Vec::new(),
                 entities: None,
             });
         }
@@ -277,6 +278,7 @@ impl WindowsOcr {
             h: y1 - y0,
             confidence: 1.0,
             cuts,
+            edges: Vec::new(),
             entities: None,
         })
     }

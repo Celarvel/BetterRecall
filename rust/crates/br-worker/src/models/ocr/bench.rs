@@ -98,6 +98,7 @@ pub fn measure(
         languages_covered,
         meets_target: false,
         picked: false,
+        advised: false,
     };
     let before = crate::memory::bench_before(private_mb());
     let id = match target.load() {
@@ -154,6 +155,7 @@ pub fn measure(
         languages_covered,
         meets_target: false,
         picked: false,
+        advised: false,
     };
     if input.best_ms.get().is_some_and(|best| warm_ms > best * OCR_TOO_SLOW_FACTOR) {
         return Some(row(warm_ms, Some(OCR_TOO_SLOW.to_string())));
@@ -189,6 +191,7 @@ fn row_too_slow(engine: &str, id: &OcrBenchId, first_ms: f64, mem_mb: Option<f64
         languages_covered,
         meets_target: false,
         picked: false,
+        advised: false,
     }
 }
 

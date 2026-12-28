@@ -1547,7 +1547,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "ocr.engine", group: "ocr", kind: SettingKind::Choice,
         label: "Engine",
-        description: Some("BetterRecall OCR runs on this PC and reads Latin script (including Vietnamese), Greek, Chinese and Japanese. Windows uses the text recognition languages installed in Windows. It can miss lines, such as some card numbers. What it misses is not hidden."),
+        description: Some("BetterRecall OCR runs on this PC. The full model reads 41 languages in Latin, Chinese, Japanese, Korean, Cyrillic, Greek, Arabic, Thai, Hindi, Tamil and Telugu script. Lite reads Latin script, Chinese and Japanese. Windows uses the text recognition languages installed in Windows. It can miss lines, such as some card numbers. What it misses is not hidden."),
         min: None, max: None, choices: CHOICES_OCR_ENGINE, warning: None,
         enabled_when: Some(("ocr.enabled", "true")),
     },

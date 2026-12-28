@@ -154,7 +154,7 @@
  "Uses the data and settings that are still on this PC.": "Dùng dữ liệu và cài đặt vẫn còn trên PC này.",
  "Verifying the installer...": "Đang kiểm tra trình cài đặt...",
  "Welcome to BetterRecall Setup. Please review the licence agreement before continuing.": "Chào mừng bạn đến với trình cài đặt BetterRecall. Vui lòng đọc thỏa thuận cấp phép trước khi tiếp tục.",
- "What Windows Recall does: screen snapshots, text search and security. Smaller download, for older or slower PCs.": "Làm những gì Windows Recall làm: ảnh chụp màn hình, tìm kiếm văn bản và bảo mật. Gói tải nhẹ hơn, dành cho PC cũ hoặc chậm.",
+ "What Windows Recall does: screen snapshots, text search and security. Smaller download, for older or slower PCs. By default it reads only Latin script, Chinese and Japanese.": "Làm những gì Windows Recall làm: ảnh chụp màn hình, tìm kiếm văn bản và bảo mật. Gói tải nhẹ hơn, dành cho PC cũ hoặc chậm. Mặc định chỉ đọc chữ Latin, chữ Trung và chữ Nhật.",
  "Works with your AI tools": "Dùng được với công cụ AI của bạn",
  "You can still install BetterRecall, but the experience is not guaranteed. Expect a performance impact while it records and searches.": "Bạn vẫn có thể cài BetterRecall, nhưng không đảm bảo ứng dụng hoạt động tốt. PC có thể chậm hơn khi BetterRecall ghi và tìm kiếm.",
  "You can switch between the full edition and Lite. Your data and settings are kept.": "Bạn có thể chuyển giữa phiên bản đầy đủ và Lite. Dữ liệu và cài đặt được giữ lại.",

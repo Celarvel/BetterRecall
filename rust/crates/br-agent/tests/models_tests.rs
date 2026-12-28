@@ -2582,6 +2582,7 @@ fn prune_keeps_the_bench_picks_even_when_settings_name_other_files() {
                 files: [
                     "manifest.json",
                     "dict-vi.txt",
+                    "dict-2.txt",
                     "rec-br.onnx",
                     "rec-br.fp16.onnx",
                     "rec-br.int8.onnx",

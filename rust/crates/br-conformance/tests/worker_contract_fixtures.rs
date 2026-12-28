@@ -119,6 +119,7 @@ fn jane_line() -> OcrLine {
         h: 16,
         confidence: 1.0,
         cuts: vec![8, 18, 28, 38, 48, 58, 68, 78, 88],
+        edges: Vec::new(),
         entities: Some(vec![entity()]),
     }
 }
@@ -259,6 +260,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                         h: 16,
                         confidence: 0.98,
                         cuts: vec![8, 18, 28],
+                        edges: Vec::new(),
                         entities: None,
                     },
                 ],

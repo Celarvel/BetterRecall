@@ -52,7 +52,6 @@
  "These folders were not deleted. Check them for BetterRecall data, they may also hold your own files:": "These folders were not deleted. Check them for BetterRecall data. They may also contain your own files:",
  "This PC is below what BetterRecall is built for:": "This PC is weaker than what BetterRecall is built for:",
  "Welcome to BetterRecall Setup. Please review the licence agreement before continuing.": "Welcome to BetterRecall Setup. Please read the licence agreement before you continue.",
- "What Windows Recall does: screen snapshots, text search and security. Smaller download, for older or slower PCs.": "Does what Windows Recall does: screen snapshots, text search and security. A smaller download, for older or slower PCs.",
  "You can still install BetterRecall, but the experience is not guaranteed. Expect a performance impact while it records and searches.": "You can still install BetterRecall, but we cannot guarantee that it works well. Expect your PC to be slower while BetterRecall records and searches.",
  "Your own scripts can search and control BetterRecall through its command line and local pipe. Off until you turn it on.": "Your own scripts can search and control BetterRecall through its command line and local pipe. This is off until you turn it on.",
  "{0} CPU cores. {1} or more are recommended.": "{0} CPU cores. We recommend {1} or more.",

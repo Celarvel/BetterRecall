@@ -1145,6 +1145,7 @@ fn reason_for<'a>(reason: &'a str, args: &[String], image_search: bool) -> &'a s
 }
 
 fn format_reason(reason: &str, args: &[String]) -> String {
+    let arg = |i: usize| args.get(i).map_or("", String::as_str);
     let tmpl = match reason {
         "device_picked" => "The test picked {0} to run the search model on this PC.",
         "R_tokens_budget" => {
@@ -1173,6 +1174,10 @@ fn format_reason(reason: &str, args: &[String]) -> String {
         "R_ocr_onnx" => "BetterRecall OCR reads a screen in {1} ms here; Windows OCR takes {0} ms.",
         "R_ocr_onnx_languages" => {
             "Windows OCR has no language pack for one of your languages; BetterRecall OCR reads a screen in {1} ms."
+        }
+        "R_ocr_lite" => {
+            let speed = trf("BetterRecall OCR 2.0 takes {0} ms per screen here, 2.0 Lite {1} ms.", &[&arg(0), &arg(1)]);
+            return format!("{speed} {}", crate::views::models_page::ocr_lite_limits());
         }
         "R_ocr_device" => "{0} reads text fastest here: {1} ms per screen.",
         "R_whisper_download" => "Whisper {0} is not installed. Download it (about {1} MB) to transcribe audio.",
@@ -2156,6 +2161,7 @@ mod reason_tests {
         let _why = br_testwhy::why!("3c478fd: every Recommender wire reason key must map to human UI text instead of leaking raw internal keys");
         for key in [
             R::R_DEVICE,
+            R::R_OCR_LITE,
             R::R_GPU_ADAPTER,
             R::R_TOKENS,
             R::R_INTERVAL,

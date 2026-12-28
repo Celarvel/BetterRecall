@@ -242,3 +242,17 @@ fn replay_frames_never_bring_back_the_re_read_offer_f1() {
     t.reopen();
     assert_eq!(1, t.store().count_stale_ocr("cur@bbbbbbbbbbbb").expect("count"), "only the screen is offered");
 }
+
+#[test]
+fn persian_and_arabic_letter_forms_find_each_other() {
+    let _why = br_testwhy::why!("0.8.0 OCR 2.0: yeh and kaf exist as an Arabic and a Persian letter and Persian words can hold a zero-width joiner that OCR never returns, so a typed word missed the text on the screen; both forms are indexed as one, and Hindi words are not cut at a virama");
+    let t = TempStore::new();
+    let s = t.store();
+    let arabic = add_text(s, 1, "Chat", "\u{643}\u{62a}\u{627}\u{628}\u{64a}");
+    let persian = add_text(s, 2, "Mail", "\u{645}\u{6cc}\u{62e}\u{648}\u{627}\u{647}\u{645}");
+    let hindi = add_text(s, 3, "Web", "\u{915}\u{94d}\u{92f}\u{93e} \u{939}\u{948}");
+    add_text(s, 4, "Web", "\u{92f}\u{93e}\u{926}");
+    assert_eq!(vec![arabic], hits(s, "\u{6a9}\u{62a}\u{627}\u{628}\u{6cc}"));
+    assert_eq!(vec![persian], hits(s, "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}"));
+    assert_eq!(vec![hindi], hits(s, "\u{915}\u{94d}\u{92f}\u{93e}"));
+}

@@ -854,6 +854,7 @@ fn ocr_screen(lines: usize, chars: usize, c: char) -> Vec<OcrLine> {
             h: 16,
             confidence: 0.98,
             cuts: cuts.clone(),
+            edges: Vec::new(),
             entities: None,
         })
         .collect()

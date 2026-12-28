@@ -1035,9 +1035,13 @@ impl RealState {
             return v;
         }
         let codes = self.ocr_language_codes();
+        let in_use = self.ocr_model_in_use();
         let paddle: Vec<String> = ModelCatalog::load(&self.s.model_dir, ModelCatalog::OCR)
             .and_then(|m| m.ocr.clone())
-            .map(|o| o.rec.iter().flat_map(|r| r.languages.clone()).collect())
+            .map(|o| {
+                let own = |r: &&OcrRecSpec| r.model.is_empty() || r.model == in_use.manifest_model();
+                o.rec.iter().filter(own).flat_map(|r| r.languages.clone()).collect()
+            })
             .unwrap_or_default();
         let lacks = RealEngine::windows_lacks_language(&codes, &paddle, WindowsOcr::supports);
         if let Some(code) = lacks.as_ref() {
@@ -3446,6 +3450,8 @@ impl RealState {
             self as ob, OcrBenchId, OcrBenchInput, OcrBenchLoad, OcrBenchTarget, OcrCandidate,
         };
 
+        let in_use = self.ocr_model_in_use();
+
         fn joined(lines: Vec<br_contracts::OcrLine>) -> String {
             lines.into_iter().map(|l| l.text).collect::<Vec<_>>().join(" ")
         }
@@ -3630,6 +3636,15 @@ impl RealState {
             }
             picked = Some(i);
         }
+        if self.s.ocr_model.trim() == "auto" {
+            picked = br_contracts::ocr_models::ask_before_lite(
+                &mut rows,
+                picked,
+                in_use,
+                target_ms,
+                br_contracts::model_pick::worker_share_mb(self.s.lite_edition),
+            );
+        }
         if let Some(m) = manifest.clone() {
             let pick_files = picked.and_then(|i| {
                 let p = br_contracts::model_pick::ModelPick::of(
@@ -3667,7 +3682,7 @@ impl RealState {
                 r.device,
                 r.ms,
                 r.mem_mb.map_or("?".to_string(), |m| m.to_string()),
-                if r.picked { " picked" } else { "" },
+                if r.picked { " picked" } else if r.advised { " advised, the user decides" } else { "" },
                 r.error.as_deref().map(|e| format!(" ({e})")).unwrap_or_default()
             ));
         }

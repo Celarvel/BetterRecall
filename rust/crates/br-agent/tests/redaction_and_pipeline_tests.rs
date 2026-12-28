@@ -129,6 +129,7 @@ fn card_ocr_result(x: i32, y: i32, entities_missing: bool) -> OcrResult {
             h: 20,
             confidence: 0.99,
             cuts,
+            edges: Vec::new(),
             entities: None,
         }],
         engine: "fake".to_string(),
@@ -277,6 +278,7 @@ fn boxes_cover_the_first_and_last_character_when_cuts_are_late() {
             h,
             confidence: 0.99,
             cuts,
+            edges: Vec::new(),
             entities: None,
         };
         let (left, right) = (h * 3, h * 5);
@@ -306,6 +308,7 @@ fn late_line(text: &str, w: i32, h: i32, cuts: Vec<i32>) -> OcrLine {
         h,
         confidence: 0.99,
         cuts,
+        edges: Vec::new(),
         entities: None,
     }
 }
@@ -1350,6 +1353,7 @@ fn clean_text_goes_out_unchanged_but_checked() {
                 h: 20,
                 confidence: 0.99,
                 cuts,
+                edges: Vec::new(),
                 entities: None,
             }],
             engine: "fake".to_string(),
@@ -4832,6 +4836,7 @@ fn span_box_maps_utf16_cuts_and_falling_cuts() {
         h: 20,
         confidence: 0.99,
         cuts,
+        edges: Vec::new(),
         entities: None,
     };
     let b = Redactor::span_box(&line, 2, 4);
@@ -6150,4 +6155,18 @@ fn a_still_screen_is_not_forced_when_text_recognition_is_off_s21_a2() {
     settings.lock().unwrap().ocr.enabled = false;
     assert!(!forced(), "text recognition off: a sample must not force the keyframe");
     pipe.stop();
+}
+
+#[test]
+fn a_number_in_an_arabic_line_is_covered_where_it_stands() {
+    let _why = br_testwhy::why!("0.8.0 OCR 2.0: characters of a right-to-left line do not follow each other from left to right, so a box made from neighbouring cuts would cover the wrong place; it is made from the edges of each character, and from the whole line when they do not fit the text");
+    let text = "\u{627}\u{628} 1234 \u{62c}";
+    let edges = vec![[90, 100], [80, 90], [70, 80], [30, 40], [40, 50], [50, 60], [60, 70], [20, 30], [10, 20]];
+    let mut l = OcrLine { text: text.into(), x: 10, y: 5, w: 90, h: 10, confidence: 0.9, cuts: Vec::new(), edges, entities: None };
+    let b = Redactor::span_box(&l, 3, 7);
+    assert!(b.x <= 30 && b.x + b.w >= 70, "{b:?}");
+    assert!(b.x > 10 && b.x + b.w < 100, "only the number and its margin: {b:?}");
+    l.edges.pop();
+    let b = Redactor::span_box(&l, 3, 7);
+    assert!(b.x <= 10 && b.x + b.w >= 100, "{b:?}");
 }

@@ -1336,6 +1336,9 @@ pub struct OcrLine {
     #[serde(serialize_with = "dotnet_float::ser_f32")]
     pub confidence: f32,
     pub cuts: Vec<i32>,
+    // PRIVACY: lines with right-to-left text have the left and right edge of each character here and no `cuts`, because neighbours in reading order do not share an edge.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edges: Vec<[i32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entities: Option<Vec<OcrEntity>>,
 }
@@ -1493,6 +1496,8 @@ pub struct OcrBenchRow {
     pub meets_target: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub picked: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub advised: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

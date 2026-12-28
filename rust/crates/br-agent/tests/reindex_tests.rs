@@ -245,6 +245,7 @@ impl KeyframeReader for FakeReader {
                 h: 20,
                 confidence: 0.99,
                 cuts: Vec::new(),
+                edges: Vec::new(),
                 entities: None,
             }],
             engine: "onnx".to_string(),
@@ -587,6 +588,7 @@ fn reindex_ocr_backs_off_on_windows_ocr_stand_in() {
                     h: 20,
                     confidence: 0.9,
                     cuts: Vec::new(),
+                    edges: Vec::new(),
                     entities: None,
                 }],
                 engine: "windows".to_string(),
@@ -663,6 +665,7 @@ fn reindex_ocr_backs_off_when_ner_detector_missing_and_names_wanted() {
                     h: 20,
                     confidence: 0.9,
                     cuts: Vec::new(),
+                    edges: Vec::new(),
                     entities: None,
                 }],
                 engine: "onnx".to_string(),
@@ -1042,6 +1045,7 @@ fn card_read() -> OcrResult {
         h: 20,
         confidence: 0.99,
         cuts: Vec::new(),
+        edges: Vec::new(),
         entities: None,
     };
     OcrResult {

@@ -12,7 +12,7 @@ All models run locally. One reads the text on the screen, one makes captures sea
 |---|---|---|---|---|
 | BetterRecall Embedding (1.2 in 0.8.0) | Search by meaning for text and images, first stage of the explicit-image filter | Yes | Yes | Text-only version |
 | Celarvel NSFW Filter (1.1 in 0.8.0) | Explicit-image filter | Yes | Yes | Yes |
-| BetterRecall OCR Medium and Lite, models for other scripts | Text recognition | Yes | Yes | Yes |
+| BetterRecall OCR (2.0 and 2.0 Lite in 0.8.0) | Text recognition | Yes | Yes | Yes |
 | BetterRecall NER 1.0 | Names, addresses and other private values | Yes | Yes | No |
 | SigLIP 2 | Image search if the main model does not fit the device | If needed | No | No |
 | Whisper large-v3-turbo, small, base | Speech to text | Yes | On demand | No |
@@ -81,7 +81,10 @@ Minimal is a download choice in Setup and on the Models page. It is not an editi
 | Celarvel NSFW CNN filter | `rust/crates/br-worker/src/models/nsfw_filter.rs`, `NsfwFilter::score` | The separate filter model looks at the whole screen in cells (1.1 since 0.8.0). |
 | Embedding 1.2 NSFW head | `rust/crates/br-worker/src/models/nsfw_head.rs`, `NsfwHead::score` | The filter part of the search model. `privacy.nsfwThreshold` acts between 0.3 and 0.95 (0.7.1: from 0.5). |
 | NSFW precision & device picker | `rust/crates/br-worker/src/inference/nsfw_precision.rs`, `pick_device_in_budget` | Picks precision and device of the filter (`privacy.nsfwPrecision`, `privacy.nsfwDevice`). |
-| ONNX OCR runner | `rust/crates/br-worker/src/models/ocr/paddle_ocr.rs`, `PaddleOcr::read` | Finds text lines and reads them with BetterRecall OCR Medium or Lite or a model for the script. At most 3,000 lines per screen. |
+| ONNX OCR runner | `rust/crates/br-worker/src/models/ocr/paddle_ocr.rs`, `PaddleOcr::read` | Finds text lines and reads them with BetterRecall OCR or OCR Lite. At most 3,000 lines per screen. |
+| Reading order of right-to-left lines (0.8.0) | `rust/crates/br-worker/src/models/ocr/direction.rs`, `reading_order` | OCR 2.0 returns Arabic, Persian and Urdu as drawn, from left to right. This puts the line into reading order. `OcrLine.edges` then holds the place of each character, and redaction uses it. |
+| Question before Lite (0.8.0) | `rust/crates/br-contracts/src/ocr_models.rs`, `ask_before_lite` | If the benchmark prefers Lite while the full model runs, the full model stays and the Benchmark page suggests Lite with the languages that are lost. |
+| Dictionaries (0.8.0) | `rust/crates/br-contracts/src/ocr_models.rs`, `OcrModel::dict` | `dict-2.txt` for OCR 2.0, `dict-vi.txt` for 2.0 Lite. |
 | OCR geometry, CTC & router | `rust/crates/br-worker/src/models/ocr/ocr_math.rs`, `OcrMath::boxes` | Geometry, decoding and the choice of the model for each script. |
 | Long low lines in parts | `rust/crates/br-worker/src/models/ocr/ocr_math.rs`, `OcrMath::join_parts` | Reads very long lines in overlapping parts and joins them. |
 | Windows WinRT OCR fallback | `rust/crates/br-worker/src/models/ocr/windows_ocr.rs`, `WindowsOcr::read` | `ocr.engine` set to `windows`, or on battery with the matching `inference.laptopMode`. It does not stand in while the other model loads. |

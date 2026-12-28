@@ -730,6 +730,7 @@ fn ner_gate_keeps_ocr_lines_on_model_missing_and_backs_off_on_failure() {
             h: 16,
             confidence: 0.9,
             cuts: (0..=11).map(|i| 10 + i * 7).collect(),
+            edges: Vec::new(),
             entities: None,
         }]
     };

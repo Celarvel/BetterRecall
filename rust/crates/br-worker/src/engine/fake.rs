@@ -249,6 +249,7 @@ impl IWorkerEngine for FakeEngine {
                 h: 16,
                 confidence: 1.0,
                 cuts,
+                edges: Vec::new(),
                 entities: if entities { Some(Vec::new()) } else { None },
             }],
             engine: "fake".to_string(),

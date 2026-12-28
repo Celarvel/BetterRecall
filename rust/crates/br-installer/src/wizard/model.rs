@@ -1215,12 +1215,12 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            vec!["rec-br.int8.onnx", "rec-br.onnx", "rec-br-lite.int8.onnx", "rec-br-lite.onnx", "dict-vi.txt"],
+            vec!["rec-br.int8.onnx", "rec-br.onnx", "rec-br-lite.int8.onnx", "rec-br-lite.onnx", "dict-2.txt", "dict-vi.txt"],
             br_contracts::ocr_models::wanted_files("auto", "auto", "auto", false, false, true)
         );
         let cpu = br_fetch::HardwareProfile::default();
         assert_eq!(
-            vec!["rec-br.int8.onnx", "rec-br-lite.int8.onnx", "dict-vi.txt"],
+            vec!["rec-br.int8.onnx", "rec-br-lite.int8.onnx", "dict-2.txt", "dict-vi.txt"],
             br_contracts::ocr_models::wanted_files("auto", "auto", "auto", false, false, false)
         );
         for profile in [&igpu, &cpu] {

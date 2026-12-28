@@ -389,8 +389,8 @@ pub fn ocr_bench_line(
         tr("Windows OCR").to_string()
     } else {
         let name = match row.model.as_deref() {
-            Some("lite") => tr("BetterRecall OCR Lite"),
-            _ => tr("BetterRecall OCR"),
+            Some("lite") => tr("BetterRecall OCR 2.0 Lite"),
+            _ => tr("BetterRecall OCR 2.0"),
         };
         match row.precision.as_deref() {
             Some(p) => format!("{name} {}", p.to_ascii_uppercase()),

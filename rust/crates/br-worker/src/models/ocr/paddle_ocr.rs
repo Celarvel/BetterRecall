@@ -11,6 +11,7 @@ use br_contracts::OcrLine;
 use crate::inference::{DeviceInfo, DeviceKind, HostTensor, IInferenceBackend, IInferenceSession};
 use crate::models::image_pipeline::{ImagePipeline, RgbImage};
 use crate::models::manifest::{ModelManifest, OcrDetSpec, OcrRecSpec};
+use crate::models::ocr::direction;
 use crate::models::ocr::ocr_math::{OcrMath, PartRead, TextBox};
 use crate::protocol::WorkerError;
 
@@ -300,6 +301,26 @@ struct Piece {
     w: i32,
 }
 
+fn line_of(text: String, confidence: f32, cuts: Vec<i32>, b: TextBox) -> OcrLine {
+    let (text, cuts, edges) = match direction::reading_order(&text) {
+        None => (text, cuts, Vec::new()),
+        Some(r) => {
+            let mut at = 0usize;
+            let seen: Vec<[i32; 2]> = text
+                .chars()
+                .map(|c| {
+                    let from = at;
+                    at += c.len_utf16();
+                    [cuts.get(from).copied().unwrap_or(b.x), cuts.get(at).copied().unwrap_or(b.x + b.w)]
+                })
+                .collect();
+            let edges = r.from.iter().map(|&i| seen[i]).collect();
+            (r.text, Vec::new(), edges)
+        }
+    };
+    OcrLine { text, x: b.x, y: b.y, w: b.w, h: b.h, confidence, cuts, edges, entities: None }
+}
+
 fn recognise_with(
     r: &mut Recogniser,
     device: &DeviceInfo,
@@ -416,16 +437,7 @@ fn recognise_with(
                 }
                 let b = boxes[orig_idx];
                 let cuts = OcrMath::cuts(&ctc, steps, width, resized[k].width, b.x, b.w);
-                result[orig_idx] = Some(OcrLine {
-                    text: ctc.text,
-                    x: b.x,
-                    y: b.y,
-                    w: b.w,
-                    h: b.h,
-                    confidence: ctc.confidence,
-                    cuts,
-                    entities: None,
-                });
+                result[orig_idx] = Some(line_of(ctc.text, ctc.confidence, cuts, b));
             }
             Ok(())
         })?;
@@ -435,7 +447,7 @@ fn recognise_with(
         let b = boxes[i];
         let (text, confidence, cuts) = OcrMath::join_parts(&parts, b.x, b.w, b.h);
         if !text.is_empty() {
-            result[i] = Some(OcrLine { text, x: b.x, y: b.y, w: b.w, h: b.h, confidence, cuts, entities: None });
+            result[i] = Some(line_of(text, confidence, cuts, b));
         }
     }
     Ok(result)

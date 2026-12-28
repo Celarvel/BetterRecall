@@ -46,24 +46,29 @@ const COMBO_POPUP_GAP: f32 = 4.0;
 
 pub(crate) fn ocr_model_name(model: OcrModel) -> &'static str {
     match model {
-        OcrModel::Medium => tr("BetterRecall OCR"),
-        OcrModel::Lite => tr("BetterRecall OCR Lite"),
+        OcrModel::Medium => tr("BetterRecall OCR 2.0"),
+        OcrModel::Lite => tr("BetterRecall OCR 2.0 Lite"),
     }
+}
+
+/// Said before the full recogniser is replaced by Lite.
+pub(crate) fn ocr_lite_limits() -> &'static str {
+    tr("Lite cannot read Thai, Arabic, Persian, Urdu, Hindi, Marathi, Nepali, Telugu, Tamil, Greek, Korean, Russian, Ukrainian or Bulgarian. Text in these languages can then not be found by search, and private text in it is not hidden.")
 }
 
 fn ocr_model_choice(value: &str) -> Option<(&'static str, &'static str)> {
     match value {
         "auto" => Some((
             tr("Automatic"),
-            tr("BetterRecall OCR on the full edition, BetterRecall OCR Lite on Lite."),
+            tr("The benchmark picks what fits this PC. You are asked before it changes from 2.0 to 2.0 Lite."),
         )),
         "medium" => Some((
             ocr_model_name(OcrModel::Medium),
-            tr("Larger and slower than Lite. Slightly better on unusual fonts and on photos of text."),
+            tr("Reads 41 languages, including Arabic, Greek, Hindi, Korean, Russian, Tamil, Telugu and Thai. Slower than Lite."),
         )),
         "lite" => Some((
             ocr_model_name(OcrModel::Lite),
-            tr("Faster. A little less accurate on unusual fonts and on photos of text."),
+            tr("Faster. Reads only Latin script (including Vietnamese), Chinese and Japanese."),
         )),
         _ => None,
     }
@@ -274,6 +279,7 @@ pub struct ModelsView {
     confirm_dialog: Option<DownloadConfirm>,
     remove_dialog: Option<RemoveConfirm>,
     edition_dialog: Option<Edition>,
+    ocr_lite_dialog: bool,
     edition_error: Option<String>,
     edition_error_locked: bool,
     switching_to: Option<Edition>,
@@ -340,6 +346,7 @@ pub fn switch_lines(to: Edition, build: u32, replay: &br_contracts::ReplaySettin
                 tr("The full models are deleted once the smaller Lite models are downloaded.")
                     .to_string(),
             );
+            lines.push(tr("By default, Lite reads only Latin script (including Vietnamese), Chinese and Japanese.").to_string());
             if install_choice(build) == InstallChoice::Both {
                 lines.push(
                     tr("Saved replays stay on this PC. You can open them again after you switch back to the full BetterRecall.").to_string(),
@@ -397,6 +404,7 @@ impl ModelsView {
             confirm_dialog: None,
             remove_dialog: None,
             edition_dialog: None,
+            ocr_lite_dialog: false,
             edition_error: None,
             edition_error_locked: false,
             switching_to: None,
@@ -420,6 +428,7 @@ impl ModelsView {
 
     fn switch_edition(&mut self, to: Edition, window: &mut Window, cx: &mut Context<Self>) {
         self.edition_dialog = None;
+        self.ocr_lite_dialog = false;
         self.edition_error = None;
         if let Some(problem) = edition_space_problem(&self.list, to) {
             self.edition_error = Some(problem);
@@ -538,6 +547,16 @@ impl ModelsView {
             cx.notify();
             return;
         }
+        if key == "ocr.model"
+            && value == OcrModel::Lite.as_str()
+            && OcrModel::resolve(current, s.inference.edition == "lite") == OcrModel::Medium
+            && !self.ocr_lite_dialog
+        {
+            self.ocr_lite_dialog = true;
+            cx.notify();
+            return;
+        }
+        self.ocr_lite_dialog = false;
         self.ocr_error = None;
         self.ocr_error_locked = false;
         if let Some((k, v)) = self.ocr_picks.enqueue(key, value) {
@@ -1052,6 +1071,26 @@ impl ModelsView {
         ))
     }
 
+    fn render_ocr_lite_dialog(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.ocr_lite_dialog.then(|| {
+            render_content_dialog(
+                "models-ocr-lite-confirm",
+                tr("Switch to BetterRecall OCR 2.0 Lite?"),
+                body(ocr_lite_limits()).text_color(t.text_primary).into_any_element(),
+                tr("Switch to Lite"),
+                tr("Cancel"),
+                true,
+                self.busy,
+                t,
+                cx.listener(|this, _, _, cx| this.select_ocr_setting("ocr.model", "lite", cx)),
+                cx.listener(|this, _, _, cx| {
+                    this.ocr_lite_dialog = false;
+                    cx.notify();
+                }),
+            )
+        })
+    }
+
     fn render_edition_dialog(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let to = self.edition_dialog?;
         let size = download_size_for(&self.list, to.as_str());
@@ -1140,6 +1179,7 @@ impl ModelsView {
             self.confirm_dialog.take().is_some(),
             self.remove_dialog.take().is_some(),
             self.edition_dialog.take().is_some(),
+            std::mem::take(&mut self.ocr_lite_dialog),
         ];
         if open.contains(&true) {
             cx.notify();
@@ -1822,6 +1862,7 @@ impl Render for ModelsView {
             .render_confirm_dialog(&t, cx)
             .or_else(|| self.render_remove_dialog(&t, cx))
             .or_else(|| self.render_edition_dialog(&t, cx))
+            .or_else(|| self.render_ocr_lite_dialog(&t, cx))
             .or_else(|| {
                 self.presence.render(
                     "models-presence-dlg",
@@ -1848,10 +1889,12 @@ impl Render for ModelsView {
                     } else if this.confirm_dialog.is_some()
                         || this.remove_dialog.is_some()
                         || this.edition_dialog.is_some()
+                        || this.ocr_lite_dialog
                     {
                         this.confirm_dialog = None;
                         this.remove_dialog = None;
                         this.edition_dialog = None;
+                        this.ocr_lite_dialog = false;
                         cx.notify();
                         cx.stop_propagation();
                     } else if this.open_dropdown.is_some() {

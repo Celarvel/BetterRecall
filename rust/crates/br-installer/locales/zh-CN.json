@@ -154,7 +154,7 @@
  "Uses the data and settings that are still on this PC.": "使用仍保留在此电脑上的数据和设置。",
  "Verifying the installer...": "正在验证安装程序...",
  "Welcome to BetterRecall Setup. Please review the licence agreement before continuing.": "欢迎使用 BetterRecall 安装程序。继续之前，请先阅读许可协议。",
- "What Windows Recall does: screen snapshots, text search and security. Smaller download, for older or slower PCs.": "提供与 Windows Recall 类似的功能：屏幕快照、文本搜索和安全保护。下载体积更小，适合较旧或性能较弱的电脑。",
+ "What Windows Recall does: screen snapshots, text search and security. Smaller download, for older or slower PCs. By default it reads only Latin script, Chinese and Japanese.": "提供与 Windows Recall 类似的功能：屏幕快照、文本搜索和安全保护。下载体积更小，适合较旧或性能较弱的电脑。默认只能识别拉丁文字、中文和日文。",
  "Works with your AI tools": "与你的 AI 工具配合使用",
  "You can still install BetterRecall, but the experience is not guaranteed. Expect a performance impact while it records and searches.": "你仍可以安装 BetterRecall，但我们无法保证流畅体验。BetterRecall 在记录和搜索时，电脑速度可能会变慢。",
  "You can switch between the full edition and Lite. Your data and settings are kept.": "可在完整版和 Lite 之间切换。你的数据和设置会保留。",

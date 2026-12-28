@@ -7705,17 +7705,17 @@ mod password_text_tests {
         s.ocr.engine = "onnx".to_string();
         s.inference.edition = "full".to_string();
         s.ocr.model = "auto".to_string();
-        assert_eq!(ocr_engine_shown_label(&s), "BetterRecall OCR");
+        assert_eq!(ocr_engine_shown_label(&s), "BetterRecall OCR 2.0");
 
         s.inference.edition = "lite".to_string();
-        assert_eq!(ocr_engine_shown_label(&s), "BetterRecall OCR Lite");
+        assert_eq!(ocr_engine_shown_label(&s), "BetterRecall OCR 2.0 Lite");
 
         s.inference.edition = "full".to_string();
         s.ocr.model = "medium".to_string();
-        assert_eq!(ocr_engine_shown_label(&s), "BetterRecall OCR");
+        assert_eq!(ocr_engine_shown_label(&s), "BetterRecall OCR 2.0");
 
         s.ocr.model = "lite".to_string();
-        assert_eq!(ocr_engine_shown_label(&s), "BetterRecall OCR Lite");
+        assert_eq!(ocr_engine_shown_label(&s), "BetterRecall OCR 2.0 Lite");
 
     }
 

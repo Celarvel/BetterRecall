@@ -1538,6 +1538,7 @@ pub fn ocr_line(text: &str, x: i32, y: i32, h: i32, entities: Option<Vec<OcrEnti
         h,
         confidence: 0.95,
         cuts,
+        edges: Vec::new(),
         entities,
     }
 }

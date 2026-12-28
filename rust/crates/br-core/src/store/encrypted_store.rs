@@ -3452,7 +3452,7 @@ impl EncryptedStore {
         for ch in q.chars() {
             if is_token_char(ch) {
                 cur.push(ch);
-            } else if is_emoji_joiner(ch) && cur.ends_with(is_emoji) {
+            } else if (is_emoji_joiner(ch) && cur.ends_with(is_emoji)) || (is_word_joiner(ch) && !cur.is_empty()) {
                 continue;
             } else if !cur.is_empty() {
                 out.push(std::mem::take(&mut cur));
@@ -4038,13 +4038,14 @@ impl EncryptedStore {
         };
         c.to_lowercase()
             .filter(|lc| !is_unicode_mark(*lc))
-            .map(|lc| match lc {
+            .filter(|lc| !is_word_joiner(*lc))
+            .map(|lc| match fold_arabic(lc) {
                 'ς' => 'σ',
                 'đ' => 'd',
                 _ if lc.is_ascii() || is_unspaced_script(lc) => lc,
                 _ => match crate::win32::decompose(lc).as_slice() {
                     [base, marks @ ..] if marks.iter().all(|m| is_unicode_mark(*m)) => *base,
-                    _ => lc,
+                    _ => fold_arabic(lc),
                 },
             })
     }
@@ -5240,12 +5241,14 @@ fn fold_width(s: &str) -> Cow<'_, str> {
 
 fn fts_text(s: &str) -> Cow<'_, str> {
     let s = fold_width(s);
-    if !s.chars().any(|c| matches!(c, 'đ' | 'Đ') || is_own_word(c)) {
+    if !s.chars().any(|c| {
+        matches!(c, 'đ' | 'Đ') || is_own_word(c) || is_word_joiner(c) || fold_arabic(c) != c
+    }) {
         return s;
     }
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     let mut prev: Option<bool> = None;
-    for c in s.chars() {
+    for c in s.chars().filter(|&c| !is_word_joiner(c)) {
         let alone = is_own_word(c);
         if prev.is_some_and(|p| p || alone) {
             out.push(' ');
@@ -5255,7 +5258,7 @@ fn fts_text(s: &str) -> Cow<'_, str> {
             _ if is_unspaced_mark(c) || is_emoji(c) => {
                 char::from_u32(MARK_WORD_BASE + c as u32).expect("private use character")
             }
-            _ => c,
+            _ => fold_arabic(c),
         });
         prev = Some(alone);
     }
@@ -5263,7 +5266,23 @@ fn fts_text(s: &str) -> Cow<'_, str> {
 }
 
 fn is_token_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || is_unicode_mark(c) || is_unspaced_mark(c) || is_emoji(c)
+    c.is_alphanumeric() || c == '_' || is_unicode_mark(c) || is_unspaced_mark(c) || is_emoji(c) || is_indic_sign(c)
+}
+
+fn is_indic_sign(c: char) -> bool {
+    matches!(c as u32, 0x0900..=0x0DFF) && matches!(c as u32 & 0x7F, 0x3C | 0x4D)
+}
+
+fn is_word_joiner(c: char) -> bool {
+    matches!(c, '\u{200C}' | '\u{200D}')
+}
+
+fn fold_arabic(c: char) -> char {
+    match c {
+        '\u{0649}' | '\u{06CC}' => '\u{064A}',
+        '\u{06A9}' => '\u{0643}',
+        _ => c,
+    }
 }
 
 fn is_unicode_mark(c: char) -> bool {

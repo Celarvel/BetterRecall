@@ -379,7 +379,14 @@ impl Redactor {
         let mut x0 = l.x;
         let mut x1 = l.x + l.w;
         let char_len = l.text.chars().count();
-        if let Some(cuts) = cuts_by_char(l)
+        if !l.edges.is_empty() {
+            if l.edges.len() == char_len && e > s && e <= char_len {
+                let reach = (l.h.max(0) * Self::REACH_GLYPH.max(Self::REACH_LEFT_SPACE).max(Self::REACH_RIGHT_SPACE) + 99) / 100;
+                let span = &l.edges[s..e];
+                x0 = span.iter().map(|b| b[0]).min().unwrap_or(x0) - reach;
+                x1 = span.iter().map(|b| b[1]).max().unwrap_or(x1) + reach;
+            }
+        } else if let Some(cuts) = cuts_by_char(l)
             && e > s
             && e <= char_len
         {
@@ -487,6 +494,10 @@ fn entity_spans(
 fn char_box(l: &OcrLine, c: usize, char_len: usize) -> Option<PixelBox> {
     if c >= char_len {
         return None;
+    }
+    if !l.edges.is_empty() {
+        let &[a, b] = l.edges.get(c).filter(|_| l.edges.len() == char_len)?;
+        return Some(PixelBox::new(a, l.y, (b - a).max(1), l.h));
     }
     let cuts = cuts_by_char(l)?;
     let (a, b) = (cuts[c].min(cuts[c + 1]), cuts[c].max(cuts[c + 1]));

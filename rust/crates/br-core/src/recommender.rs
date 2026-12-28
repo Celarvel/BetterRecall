@@ -53,6 +53,7 @@ impl Recommender {
     pub const R_OCR_ONNX: &'static str = "R_ocr_onnx";
     pub const R_OCR_ONNX_LANG: &'static str = "R_ocr_onnx_languages";
     pub const R_OCR_DEVICE: &'static str = "R_ocr_device";
+    pub const R_OCR_LITE: &'static str = "R_ocr_lite";
     pub const R_WHISPER_DOWNLOAD: &'static str = "R_whisper_download";
     pub const R_WHISPER_FASTER: &'static str = "R_whisper_faster";
 
@@ -356,6 +357,16 @@ fn ocr_rules(r: &BenchReport, s: &Settings, list: &mut Vec<Recommendation>) {
     }
     let windows_next = engine.is_some_and(|(v, _, _)| v == "windows")
         || (s.ocr.engine == "windows" && engine.is_none());
+    if !windows_next
+        && s.ocr.model == "auto"
+        && let Some((full, lite)) = br_contracts::ocr_models::advised_lite(rows)
+    {
+        let at = list.len();
+        add_str(list, "ocr.model", "lite", &s.ocr.model, Recommender::R_OCR_LITE, &[ms(full.ms), ms(lite.ms)]);
+        for r in &mut list[at..] {
+            r.needs_confirm = true;
+        }
+    }
     if !windows_next
         && s.ocr.device != "auto"
         && let Some(best) = device_choice(rows, &s.ocr.device)

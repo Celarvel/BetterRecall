@@ -93,7 +93,7 @@ pub const SYSCHECK_EDITION_FULL: &str = "BetterRecall (full)";
 pub const SYSCHECK_EDITION_FULL_DESC: &str =
     "Everything, including search by picture, sound, and instant replay, which keeps the last 2 minutes of screen and sound in memory.";
 pub const SYSCHECK_EDITION_LITE: &str = "BetterRecall Lite";
-pub const SYSCHECK_EDITION_LITE_DESC: &str = "What Windows Recall does: screen snapshots, text search and security. Smaller download, for older or slower PCs.";
+pub const SYSCHECK_EDITION_LITE_DESC: &str = "What Windows Recall does: screen snapshots, text search and security. Smaller download, for older or slower PCs. By default it reads only Latin script, Chinese and Japanese.";
 pub const SYSCHECK_FULL_NEEDS_WIN11: &str = "The full edition needs Windows 11 or later.";
 pub const SYSCHECK_EDITION_KEPT: &str =
     "An upgrade keeps the installed edition. Change it in BetterRecall under Settings > Models.";

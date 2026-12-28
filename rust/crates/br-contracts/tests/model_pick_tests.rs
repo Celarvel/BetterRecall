@@ -135,11 +135,11 @@ fn files_named_by_the_pick_caches() {
     let key = PickKey::default();
     let ocr = ModelPick::of("ocr", &c("medium", 2, "fp16", "igpu", 300.0), 1_000.0, key.clone(), "t".into());
     assert_eq!(
-        Some(["rec-br.fp16.onnx", "dict-vi.txt"]),
+        Some(["rec-br.fp16.onnx", "dict-2.txt"]),
         br_contracts::ocr_models::pick_files("auto", "auto", "auto", false, &ocr)
     );
     assert_eq!(
-        Some(["rec-br.int8.onnx", "dict-vi.txt"]),
+        Some(["rec-br.int8.onnx", "dict-2.txt"]),
         br_contracts::ocr_models::pick_files("auto", "int8", "auto", false, &ocr),
         "explicit precision wins over the pick"
     );

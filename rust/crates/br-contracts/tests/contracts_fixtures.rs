@@ -790,6 +790,7 @@ fn ocr_bench_rows_round_trip_and_old_json_reads() {
         languages_covered: true,
         meets_target: false,
         picked: true,
+        advised: false,
     };
     let j = serde_json::to_string(&row).unwrap();
     assert!(j.contains("\"languagesCovered\":true") && j.contains("\"memMb\""), "{j}");

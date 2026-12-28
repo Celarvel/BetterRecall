@@ -31,6 +31,8 @@ pub const OCR_MODELS: [&str; 3] = ["auto", "medium", "lite"];
 pub const OCR_PRECISIONS: [&str; 4] = ["auto", "fp32", "fp16", "int8"];
 
 pub const DICT_VI: &str = "dict-vi.txt";
+pub const DICT_2: &str = "dict-2.txt";
+pub const DICTS: [&str; 2] = [DICT_2, DICT_VI];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OcrModel {
@@ -93,7 +95,10 @@ impl OcrModel {
     }
 
     pub const fn dict(self) -> &'static str {
-        DICT_VI
+        match self {
+            Self::Medium => DICT_2,
+            Self::Lite => DICT_VI,
+        }
     }
 
     pub const fn fallback_order(self) -> &'static [Self] {
@@ -209,7 +214,7 @@ pub fn wanted_files(
                 }
             }
         }
-        v.push(DICT_VI);
+        v.extend(DICTS);
         return v;
     }
     let model = OcrModel::resolve(model_setting, lite_edition);
@@ -276,9 +281,46 @@ pub fn mark_pick_in(rows: &mut [crate::OcrBenchRow], target_ms: f64, budget_mb: 
     picked
 }
 
+/// Lite reads fewer languages, so the benchmark does not move a PC from the full model to it by itself:
+/// the full model stays picked and the Lite row is marked `advised`, which the user is asked about.
+pub fn ask_before_lite(
+    rows: &mut [crate::OcrBenchRow],
+    picked: Option<usize>,
+    in_use: OcrModel,
+    target_ms: f64,
+    budget_mb: f64,
+) -> Option<usize> {
+    let is = |r: &crate::OcrBenchRow, m: OcrModel| r.model.as_deref() == Some(m.as_str());
+    let Some(lite) = picked.filter(|&i| in_use == OcrModel::Medium && is(&rows[i], OcrModel::Lite)) else {
+        return picked;
+    };
+    let full: Vec<usize> = (0..rows.len())
+        .filter(|&i| rows[i].engine == crate::OCR_BENCH_BR && is(&rows[i], OcrModel::Medium))
+        .collect();
+    let cands: Vec<_> = full.iter().map(|&i| pick_candidate(&rows[i])).collect();
+    let Some(keep) = crate::model_pick::pick_in_budget(&cands, target_ms, budget_mb)
+        .or_else(|| crate::model_pick::pick_in_budget(&cands, target_ms, f64::INFINITY))
+        .map(|k| full[k])
+    else {
+        return picked;
+    };
+    for (i, r) in rows.iter_mut().enumerate() {
+        r.picked = i == keep;
+        r.advised = i == lite;
+    }
+    Some(keep)
+}
+
+pub fn advised_lite(rows: &[crate::OcrBenchRow]) -> Option<(&crate::OcrBenchRow, &crate::OcrBenchRow)> {
+    let lite = rows.iter().find(|r| r.advised)?;
+    let full = rows.iter().find(|r| r.picked)?;
+    Some((full, lite))
+}
+
 fn picked_row(rows: &[crate::OcrBenchRow], target_ms: f64) -> Option<&crate::OcrBenchRow> {
     rows.iter()
-        .find(|r| r.picked && r.ok && r.engine == crate::OCR_BENCH_BR)
+        .find(|r| r.advised)
+        .or_else(|| rows.iter().find(|r| r.picked && r.ok && r.engine == crate::OCR_BENCH_BR))
         .or_else(|| bench_pick(rows, target_ms).map(|i| &rows[i]))
 }
 
@@ -362,7 +404,7 @@ pub fn pick_files(
 
 pub fn choice_files() -> Vec<&'static str> {
     let mut v = variant_files();
-    v.push(DICT_VI);
+    v.extend(DICTS);
     v
 }
 
@@ -380,7 +422,7 @@ pub fn keep_files(
             keep.push(f);
         }
     }
-    let rec_wanted = wanted.iter().any(|f| *f != model.dict());
+    let rec_wanted = wanted.iter().any(|f| !DICTS.contains(f));
     let ready = wanted.iter().all(|f| on_disk(f));
     if rec_wanted && !ready {
         for m in [OcrModel::Medium, OcrModel::Lite] {
@@ -406,20 +448,20 @@ mod tests {
         let keep = keep_files("auto", false, &wanted, |_| true);
         assert!(keep.iter().all(|f| choice_files().contains(f)));
         let keep = keep_files("auto", false, &wanted, |f| {
-            ["rec-br.int8.onnx", "rec-br.onnx", DICT_VI].contains(&f)
+            ["rec-br.int8.onnx", "rec-br.onnx", DICT_2, DICT_VI].contains(&f)
         });
-        assert_eq!(vec!["rec-br.int8.onnx", "rec-br-lite.int8.onnx", DICT_VI, "rec-br.onnx"], keep);
+        assert_eq!(vec!["rec-br.int8.onnx", "rec-br-lite.int8.onnx", DICT_2, DICT_VI, "rec-br.onnx"], keep);
         let keep = keep_files("auto", false, &wanted, |_| false);
-        assert_eq!(vec!["rec-br.int8.onnx", "rec-br-lite.int8.onnx", DICT_VI], keep);
+        assert_eq!(vec!["rec-br.int8.onnx", "rec-br-lite.int8.onnx", DICT_2, DICT_VI], keep);
         assert_eq!(wanted_files("medium", "auto", "auto", false, false, false), wanted_files("original", "auto", "auto", false, false, false));
-        assert_eq!(7, choice_files().len());
+        assert_eq!(8, choice_files().len());
     }
 
     #[test]
     fn lite_switch_keeps_medium_until_lite_is_on_disk() {
         let _why = br_testwhy::why!("S7 (2eb825b): switching to Lite pruned Medium OCR before Lite recogniser was downloaded; keep Medium until Lite is on disk");
         let wanted = wanted_files("auto", "auto", "auto", true, false, false);
-        assert_eq!(vec!["rec-br.int8.onnx", "rec-br-lite.int8.onnx", DICT_VI], wanted);
+        assert_eq!(vec!["rec-br.int8.onnx", "rec-br-lite.int8.onnx", DICT_2, DICT_VI], wanted);
         let keep = keep_files("auto", true, &wanted, |f| f == "rec-br.onnx" || f == DICT_VI);
         assert!(keep.contains(&"rec-br.onnx"));
         assert!(keep.contains(&"rec-br-lite.int8.onnx") && keep.contains(&DICT_VI));
@@ -433,9 +475,9 @@ mod tests {
         let _why = br_testwhy::why!("documented: ocr.model=auto keeps both families for fallback/benchmark while explicit lite prunes medium once lite is present (agents.md 3.10)");
         let wanted = wanted_files("auto", "auto", "auto", true, false, false);
         let keep = keep_files("auto", true, &wanted, |f| {
-            ["rec-br.int8.onnx", "rec-br.onnx", "rec-br-lite.int8.onnx", DICT_VI].contains(&f)
+            ["rec-br.int8.onnx", "rec-br.onnx", "rec-br-lite.int8.onnx", DICT_2, DICT_VI].contains(&f)
         });
-        assert_eq!(vec!["rec-br.int8.onnx", "rec-br-lite.int8.onnx", DICT_VI], keep);
+        assert_eq!(vec!["rec-br.int8.onnx", "rec-br-lite.int8.onnx", DICT_2, DICT_VI], keep);
         let wanted = wanted_files("lite", "auto", "auto", true, false, false);
         let keep = keep_files("lite", true, &wanted, |f| {
             ["rec-br.onnx", "rec-br-lite.int8.onnx", DICT_VI].contains(&f)
@@ -469,5 +511,35 @@ mod tests {
         assert_eq!(OcrPrecision::Int8, OcrPrecision::resolve("int8", DirectMl, false));
         assert!(OcrPrecision::Int8.cpu_only());
         assert!(!OcrPrecision::Fp16.cpu_only());
+    }
+
+    #[test]
+    fn the_benchmark_does_not_leave_the_full_model_unasked() {
+        let _why = br_testwhy::why!("0.8.0 OCR 2.0: Lite reads fewer languages, so a benchmark that prefers it keeps the full model and marks Lite as advised; a PC that already runs Lite, or on which the full model fails, is not asked");
+        let row = |model: &str, ms: f64, ok: bool| crate::OcrBenchRow {
+            engine: crate::OCR_BENCH_BR.to_string(),
+            model: Some(model.to_string()),
+            precision: Some("int8".to_string()),
+            device: "cpu".to_string(),
+            ms,
+            mem_mb: Some(100.0),
+            ok,
+            error: None,
+            languages_covered: true,
+            meets_target: false,
+            picked: false,
+            advised: false,
+        };
+        let mut rows = vec![row("medium", 9_000.0, true), row("lite", 300.0, true)];
+        let best = mark_pick(&mut rows, 500.0);
+        assert_eq!(Some(1), best);
+        let mut asked = rows.clone();
+        assert_eq!(Some(0), ask_before_lite(&mut asked, best, OcrModel::Medium, 500.0, f64::INFINITY));
+        assert!(asked[0].picked && !asked[0].advised && asked[1].advised && !asked[1].picked);
+        assert_eq!(Some((9_000.0, 300.0)), advised_lite(&asked).map(|(full, lite)| (full.ms, lite.ms)));
+        assert_eq!(best, ask_before_lite(&mut rows, best, OcrModel::Lite, 500.0, f64::INFINITY));
+        assert_eq!(None, advised_lite(&rows));
+        let mut broken = vec![row("medium", 0.0, false), row("lite", 300.0, true)];
+        assert_eq!(Some(1), ask_before_lite(&mut broken, Some(1), OcrModel::Medium, 500.0, f64::INFINITY));
     }
 }
