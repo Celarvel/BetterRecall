@@ -119,7 +119,7 @@ def request(method: str, url: str, key: str, body: bytes | None = None, ctype: s
         if ctype:
             req.add_header("content-type", ctype)
         try:
-            with urllib.request.urlopen(req, timeout=120) as r:
+            with urllib.request.urlopen(req, timeout=1800 if body and len(body) > UPLOAD_LIMIT else 120) as r:
                 return json.loads(r.read() or b"{}")
         except urllib.error.HTTPError as e:
             if e.code == 404:
