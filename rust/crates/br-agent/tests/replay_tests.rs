@@ -2553,14 +2553,6 @@ fn encoder_plan_candidates_selection_order() {
 }
 
 #[test]
-fn ring_snapshot_drop_unlocks_with_original_length() {
-    let _why = br_testwhy::why!("D3 (8bfca25): RingSnapshot::drop passed truncated length to VirtualUnlock instead of original committed length (agents.md 5)");
-    let ring = PacketRing::new(64 * 1024, Duration::from_secs(10), true).unwrap();
-    let snap = ring.snapshot(0);
-    drop(snap);
-}
-
-#[test]
 fn replay_disable_clears_streams_and_refuses_save() {
     let _why = br_testwhy::why!("D2 (8bfca25): disabling replay kept old ring memory live; configure(enabled=false) must drop streams to 0 bytes and refuse save (agents.md 5)");
     let devices = Arc::new(br_agent::capture::GpuDeviceCache::new());

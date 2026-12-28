@@ -19,12 +19,3 @@ macro_rules! why {
         $crate::Why($reason)
     };
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn guard_prints_only_while_panicking() {
-        let _why = crate::why!("guard must stay silent when the test passes");
-        assert!(!std::thread::panicking());
-    }
-}

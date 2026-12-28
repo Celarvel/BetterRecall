@@ -10,7 +10,7 @@ Bug sweep 25 ran on 2026-12-28 against 0.8.0 (`v080` at `7a597ef8`). It had four
 |---|---|---|
 | New code | 11 faults | All fixed, 7 with a new or stronger test |
 | Long files | 65 files over 1,500 lines | The 7 longest are split |
-| Tests | 19 findings in 3,661 tests | 4 tests for old fixes added, 5 reasons added or corrected, 7 tests wait for a decision |
+| Tests | 19 findings in 3,661 tests | 4 tests for old fixes added, 5 reasons added or corrected, 7 useless ones deleted |
 | Docs | 21 findings | 20 fixed, 1 was no fault |
 
 ## Faults in new code
@@ -58,7 +58,7 @@ No file lost or gained a line of logic in the split; only visibility, `mod` and 
 - **Reasons:** 4 helper tests had none, and one named an old model version. Corrected.
 - **Added for old fixes that no test guarded:** update from 0.6.x with Recall Gate and HTTP on (sweep 20 B1), a rule that is off and called from outside (sweep 20 A3), a screenshot whose question is open while HTTP is turned off (sweep 20 A4), web pages and the local API (sweep 20 B3, B5). Each was seen to fail with the fix taken out.
 - **Still without a test:** masking of single windows in a monitor screenshot (sweep 20 D1), closing the prompts of the Recall Gate and About pages on lock (sweep 24 E1, E2), and two protections of the processes against foreign code (0.7.0 F2, sweep 21 K16). They need a real window or a real process.
-- **Waiting for a decision, because deleting a test needs approval:** three tests that cannot fail (`guard_prints_only_while_panicking`, `a3_write_job_zeroizes_payload_on_drop`, `ring_snapshot_drop_unlocks_with_original_length`) and four that repeat another test (`full_images_need_a_fresh_unlock_and_tools_and_approvals_persist`, `limit_is_about_3_2_tflops`, `openvino_default_layout_is_512_only`, `integrated_by_name_even_with_large_carve_out`).
+- **Deleted, with approval:** three tests that could not fail (`guard_prints_only_while_panicking`, `a3_write_job_zeroizes_payload_on_drop`, `ring_snapshot_drop_unlocks_with_original_length`) and four that repeated another test (`full_images_need_a_fresh_unlock_and_tools_and_approvals_persist`, `limit_is_about_3_2_tflops`, `openvino_default_layout_is_512_only`, `integrated_by_name_even_with_large_carve_out`).
 
 ## Docs
 

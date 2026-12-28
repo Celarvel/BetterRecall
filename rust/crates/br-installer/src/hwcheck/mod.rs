@@ -237,12 +237,6 @@ mod tests {
     }
 
     #[test]
-    fn limit_is_about_3_2_tflops() {
-        let _why = br_testwhy::why!("documented: stage 1 weak discrete GPU threshold WEAK_GPU_TFLOPS is 3.2 FP32 TFLOPS (agents.md 3.9)");
-        assert!((WEAK_GPU_TFLOPS - 3.2).abs() < 1e-9);
-    }
-
-    #[test]
     fn test_matrix_low_end_pc_is_weak_on_every_count() {
         let _why = br_testwhy::why!("documented: stage 1 flags <6 physical cores, <12 GB RAM, and missing AI accelerator when only an iGPU is present (agents.md 3.9)");
         let mut igpu = gpu("Intel(R) HD Graphics 630", 0);
@@ -317,16 +311,6 @@ mod tests {
         let v = evaluate(&hw(8, 16, vec![gpu("Contoso Compute 9000", 12)]));
         assert!(!v.is_weak());
         assert_eq!(v.best_gpu, Some(("Contoso Compute 9000".into(), None)));
-    }
-
-    #[test]
-    fn integrated_by_name_even_with_large_carve_out() {
-        let _why = br_testwhy::why!("documented: known iGPU names stay classified as integrated even with >=1 GB carve-out VRAM (agents.md 3.9)");
-        assert!(gpu("AMD Radeon 780M Graphics", 4).is_integrated());
-        assert!(gpu("Intel(R) Arc(TM) 140V GPU (16GB)", 2).is_integrated());
-        assert!(gpu("Intel(R) Arc(TM) Graphics", 2).is_integrated());
-        assert!(!gpu("Intel(R) Arc(TM) A770 Graphics", 16).is_integrated());
-        assert!(!gpu("NVIDIA GeForce RTX 3050", 8).is_integrated());
     }
 
     #[test]

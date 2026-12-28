@@ -4212,30 +4212,6 @@ mod tests {
     use crate::mock::effective_unlock_mode;
 
     #[test]
-    fn full_images_need_a_fresh_unlock_and_tools_and_approvals_persist() {
-        let _why = br_testwhy::why!("documented: enabling mcp.fullImages requires fresh presence confirmation and mcp.tools.<name> falls back to catalog defaults (agents.md 3.10, 3.12)");
-        let agent = MockAgent::new(MockOptions::default());
-        let err = agent.set_bool_setting("mcp.fullImages", true).unwrap_err();
-        assert!(
-            AgentErrors::is_presence_required(&err.message),
-            "got {}",
-            err.message
-        );
-        agent.unlock(None).unwrap();
-        assert!(agent.set_bool_setting("mcp.fullImages", true).unwrap().mcp.full_images);
-
-        let s = agent.set_bool_setting("mcp.tools.get_images", true).unwrap();
-        assert!(s.mcp.tool_on("get_images"));
-        assert!(s.get_bool("mcp.tools.get_images").unwrap());
-        assert!(s.mcp.tool_on("search_history"), "catalog default");
-
-        let list = agent.mcp_approvals().unwrap();
-        assert_eq!(1, list.len());
-        assert!(agent.mcp_approval_remove(&list[0].client).unwrap().is_empty());
-        assert!(agent.mcp_approval_remove("nobody").is_err());
-    }
-
-    #[test]
     fn purge_confirm_fresh_asks_again_when_more_rows_match_and_purges_with_a_fresh_token() {
         let _why = br_testwhy::why!("50d74c6: purge and delete confirmation must fetch a fresh token post-dialog and re-confirm if more rows match (agents.md 3.6)");
         use crate::mock::{FreshPurge, purge_confirm_fresh};

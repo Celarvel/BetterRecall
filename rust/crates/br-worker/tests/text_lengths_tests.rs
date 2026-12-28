@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use br_worker::inference::{DeviceInfo, IInferenceBackend, IInferenceSession};
 use br_worker::models::catalog::ModelCatalog;
 use br_worker::models::embedder::{
-    Embedder, OPENVINO_TEXT_LAYOUT, OPENVINO_TEXT_LENGTHS, TextLayout, fusion_seq_in,
+    Embedder, OPENVINO_TEXT_LENGTHS, TextLayout, fusion_seq_in,
     kept_lengths, parse_text_lengths,
 };
 use br_worker::models::manifest::{FusionGraph, ModelManifest, TextGraph};
@@ -130,13 +130,6 @@ fn kept_lengths_openvino_unknown_falls_back_to_longest() {
     let _why = br_testwhy::why!("documented: M1 (3bda281) OpenVINO kept_lengths falls back to the longest manifest length when requested list matches nothing");
     assert_eq!(vec![512], kept_lengths(&MANIFEST_SEQS, true, &[100]));
     assert_eq!(vec![512], kept_lengths(&MANIFEST_SEQS, true, &[]));
-}
-
-#[test]
-fn openvino_default_layout_is_512_only() {
-    let _why = br_testwhy::why!("documented: M1 (3bda281) default OpenVINO text layout is TextLayout::B (512 only) to minimize worker RAM (agents.md 3.3)");
-    assert_eq!(TextLayout::B, OPENVINO_TEXT_LAYOUT);
-    assert_eq!(&[512], OPENVINO_TEXT_LENGTHS);
 }
 
 #[test]

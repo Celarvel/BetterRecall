@@ -1083,17 +1083,6 @@ fn fill_exact(
 mod tests {
     use super::*;
 
-    #[test]
-    fn a3_write_job_zeroizes_payload_on_drop() {
-        let _why = br_testwhy::why!("PRIVACY / A3 (8bfca25): freed worker write buffers retained plaintext screen/audio bytes; WriteJob must zeroize payload on drop");
-        let job = WriteJob {
-            header: vec![1, 2, 3],
-            payload: vec![42u8; 128],
-            done: WriteDone::new(),
-        };
-        drop(job);
-    }
-
     fn wait_until(mut f: impl FnMut() -> bool) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !f() {
