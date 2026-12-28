@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use br_contracts::embedding_models::is_own_model;
 use br_contracts::placement::PLACEMENT_OP;
-use br_contracts::{CHECK_FLAG, CheckRequest, DataPaths, PREPARE_MODELS_FLAG, PipeNames, Placement, WorkerHello, WorkerRequest, WorkerResponse};
+use br_contracts::{CHECK_FLAG, CheckRequest, CrashTrace, DataPaths, PREPARE_MODELS_FLAG, PipeNames, Placement, WorkerHello, WorkerRequest, WorkerResponse};
 use br_core::{CancelSource, CancelToken, PipeStream, win32 as core_win32};
 use windows::Win32::Foundation::{HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree};
 use windows::Win32::Security::Authorization::{
@@ -418,6 +418,7 @@ struct SupervisorInner {
     retiring: Mutex<Vec<u32>>,
     placement: Arc<PlacementBook>,
     placement_sending: AtomicBool,
+    trace: Mutex<Option<Arc<CrashTrace>>>,
 }
 
 pub struct WorkerSupervisor {
@@ -428,6 +429,7 @@ pub struct WorkerSupervisor {
 impl WorkerSupervisor {
     pub const FROZEN_GAP_MS: i64 = 30_000;
     pub const DRAIN_MAX: Duration = Duration::from_secs(10);
+    const CRASH_CODE_WAIT: Duration = Duration::from_secs(2);
     pub const FROZEN_GRACE_MS: i64 = 45_000;
 
     pub fn new(
@@ -479,6 +481,7 @@ impl WorkerSupervisor {
             retiring: Mutex::new(Vec::new()),
             placement,
             placement_sending: AtomicBool::new(false),
+            trace: Mutex::new(None),
         });
 
         let sup = Arc::new(Self {
@@ -798,6 +801,8 @@ impl WorkerSupervisor {
 
         self.wait_for_retired();
         let sw = Instant::now();
+        let trace = PlacementBook::on_by_env().then(|| CrashTrace::create(&name)).flatten().map(Arc::new);
+        *self.inner.trace.lock().unwrap_or_else(|e| e.into_inner()) = trace.clone();
         let pid = match self.inner.launcher.start(&name, &self.inner.home) {
             Ok(p) => p,
             Err(e) => {
@@ -882,6 +887,7 @@ impl WorkerSupervisor {
         let reply = match hello_res {
             Ok(r) => r,
             Err(e) => {
+                self.note_bad_end(trace.as_deref(), pid, false);
                 conn.dispose();
                 cleanup(&server, pid, &self.inner.launcher);
                 return Err(e);
@@ -913,6 +919,9 @@ impl WorkerSupervisor {
         let conn_pid = pid;
         conn.set_closed_handler(Arc::new(move |err, pending| {
             if let (Some(sup), Some(conn)) = (sup_weak.upgrade(), conn_weak.upgrade()) {
+                if !conn.recycled() && !conn.shutting_down() {
+                    sup.note_bad_end(trace.as_deref(), conn_pid, false);
+                }
                 sup.inner.placement.worker_ended(worker_no);
                 sup.on_closed(&conn, conn_pid, err, pending);
             }
@@ -947,6 +956,27 @@ impl WorkerSupervisor {
                 AgentLog::warn("hello handler panicked");
             }
         }
+    }
+
+    fn note_bad_end(&self, trace: Option<&CrashTrace>, pid: u32, hung: bool) {
+        let Some(active) = trace.map(CrashTrace::active).filter(|a| !a.is_empty()) else {
+            return;
+        };
+        let code = if hung {
+            None
+        } else {
+            self.wait_exited(pid, Self::CRASH_CODE_WAIT);
+            self.inner.launcher.exit_code(pid)
+        };
+        if !hung && !code.is_some_and(crate::worker::device_check::is_crash) {
+            return;
+        }
+        let list: Vec<String> = active
+            .iter()
+            .map(|a| format!("{} {}", a.model, if a.loading { "loading" } else { "running" }))
+            .collect();
+        AgentLog::warn(&format!("worker ended badly ({}, code {:#x}): {}", if hung { "no answer" } else { "crash" }, code.unwrap_or(0), list.join(", ")));
+        self.inner.placement.note_bad_end(&active, hung);
     }
 
     fn on_closed(
@@ -1084,7 +1114,7 @@ impl WorkerSupervisor {
     }
 
     fn add_restart_reason(&self, why: &str) {
-        self.inner.placement.forget_for_restart();
+        self.inner.placement.forget_for_restart(why);
         self.inner.only_when_idle.store(false, Ordering::Release);
         let mut slot = self
             .inner
@@ -1213,7 +1243,7 @@ impl WorkerSupervisor {
         if self.inner.disposed.load(Ordering::Acquire) {
             return;
         }
-        self.inner.placement.forget_for_restart();
+        self.inner.placement.forget_for_restart(why);
         self.restart_in_place_now(why);
     }
 
@@ -1368,6 +1398,8 @@ impl WorkerSupervisor {
             self.retire(p);
             p
         };
+        let trace = self.inner.trace.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        self.note_bad_end(trace.as_deref(), pid, true);
         self.inner.recycled.fetch_add(1, Ordering::AcqRel);
         if pid != 0 {
             self.inner.launcher.kill(pid);

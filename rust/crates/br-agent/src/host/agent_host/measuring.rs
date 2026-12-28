@@ -6,22 +6,24 @@ use std::collections::HashSet;
 use std::sync::MutexGuard;
 
 use br_contracts::hw_balance::{DeviceClass, load_cap, plan_memory_limit_mb, total_ram_mb};
-use br_contracts::model_pick::{KIND_EMBEDDER, KIND_NER, KIND_NSFW, KIND_OCR, KIND_WHISPER};
+use br_contracts::placement::models_set_by_hand;
 use br_contracts::performance::PerfMode;
-use br_contracts::usage::{ProcMem, cpu_ms, has_npu, is_npu_adapter};
-use br_contracts::{DataPaths, DeviceId, GraphicsCard, ModelMeasurements, Settings};
+use br_contracts::usage::{ProcMem, cpu_ms, is_npu_adapter};
+use br_contracts::{AmdMode, DataPaths, DeviceId, GraphicsCard, ModelMeasurements, Settings};
 
+use super::amd::{cards_of_this_pc, is_shown};
 use super::checking::Checks;
 use super::moving::Moving;
 use super::*;
 use crate::scheduling::SystemProbe;
-use crate::scheduling::gpu_apps::{GpuRead, gpu_counters, load_per_card, memory_per_card};
+use crate::scheduling::gpu_apps::{GpuRead, gpu_counters, load_per_card, memory_per_card, no_more_than_in_use};
+use crate::worker::amd_gate::AmdGate;
 use crate::worker::device_check::{MAX_FOREIGN_CARD, Situation};
 use crate::worker::measure::{Load, Look, Measure, Work};
 use crate::worker::planner::{Facts, PlanDevice, Planner};
 use crate::worker::run_figures::RunFigures;
 
-const VENDOR_AMD: u32 = 0x1002;
+const CARDS_EVERY: Duration = Duration::from_secs(5 * 60);
 const CARD_SHARE: f64 = 0.85;
 
 pub(super) struct Measuring {
@@ -31,24 +33,33 @@ pub(super) struct Measuring {
     counters: Mutex<Counters>,
     planner: Mutex<Planner>,
     disturbed: AtomicBool,
+    gate: Mutex<AmdGate>,
 }
 
 struct Counters {
     cpu: SystemProbe,
     own_cpu: Option<(Instant, Vec<u32>, f64)>,
-    cards: Option<(u32, Vec<GraphicsCard>)>,
+    cards: Vec<GraphicsCard>,
+    cards_read: Option<(u32, Instant)>,
     memory: HashMap<u64, (f64, f64)>,
 }
 
 impl Measuring {
     pub fn new(home: &Path, launcher: Arc<ProcessWorkerLauncher>) -> Self {
+        let now = Instant::now();
+        let figures = RunFigures::load(DataPaths::run_figures(home), now).with_amd_copy(DataPaths::amd_faults(home));
+        let measure = Measure::new(figures);
+        let cards = cards_of_this_pc();
+        AgentLog::info(&format!("graphics cards read in {} ms", now.elapsed().as_millis()));
         Self {
             checks: Checks::new(launcher),
-            measure: Measure::new(RunFigures::load(DataPaths::run_figures(home), Instant::now())),
+            gate: Mutex::new(AmdGate::new(measure.amd(), AmdMode::Auto, &cards)),
+            measure,
             counters: Mutex::new(Counters {
                 cpu: SystemProbe::new(),
                 own_cpu: None,
-                cards: None,
+                cards,
+                cards_read: Some((0, now)),
                 memory: HashMap::new(),
             }),
             planner: Mutex::new(Planner::live()),
@@ -65,9 +76,31 @@ impl Measuring {
         self.planner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn cards(&self) -> Vec<GraphicsCard> {
-        let c = self.counters.lock().unwrap_or_else(|e| e.into_inner());
-        c.cards.as_ref().map(|c| c.1.clone()).unwrap_or_default()
+    pub fn gate(&self) -> MutexGuard<'_, AmdGate> {
+        self.gate.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn has_npu(&self) -> bool {
+        br_contracts::usage::has_npu() && is_shown("npu")
+    }
+
+    pub fn may_use(&self, model: &str, device: &DeviceId) -> bool {
+        let gate = self.gate();
+        !device.is_amd_card() || (gate.is_allowed() && !gate.barred().iter().any(|(m, d)| m == model && d.same_device(device)))
+    }
+
+    pub fn cards(&self) -> Vec<GraphicsCard> {
+        self.counters.lock().unwrap_or_else(|e| e.into_inner()).cards.clone()
+    }
+
+    pub fn cards_now(&self) -> Vec<GraphicsCard> {
+        let settled = self.gate().is_settled();
+        let mut c = self.counters.lock().unwrap_or_else(|e| e.into_inner());
+        if !settled || c.cards_read.is_none_or(|r| r.1.elapsed() >= CARDS_EVERY) {
+            let worker = c.cards_read.map_or(0, |r| r.0);
+            c.read_cards(&self.measure, worker);
+        }
+        c.cards.clone()
     }
 
     pub fn is_taken(&self, device: &DeviceId, used: &HashSet<u64>) -> bool {
@@ -77,7 +110,7 @@ impl Measuring {
         self.cards().iter().any(|c| c.id.same_device(device) && used.contains(&c.luid))
     }
 
-    fn devices(&self, s: &Settings, mode: PerfMode, view: &ModelMeasurements, used: &HashSet<u64>) -> Vec<PlanDevice> {
+    fn devices(&self, mode: PerfMode, view: &ModelMeasurements, used: &HashSet<u64>) -> Vec<PlanDevice> {
         let memory = self.counters.lock().unwrap_or_else(|e| e.into_inner()).memory.clone();
         let device = |id: DeviceId, cap: f64, card_room_mb: Option<f64>| {
             let others = view.devices.iter().find(|d| d.device == id).and_then(|d| d.others_percent);
@@ -85,11 +118,12 @@ impl Measuring {
             PlanDevice { taken: busy || self.is_taken(&id, used), id, cap, card_room_mb }
         };
         let mut out = Vec::new();
-        if has_npu() {
+        if self.has_npu() {
             out.push(device(DeviceId::npu(), 1.0, None));
         }
         let mut cards = self.cards();
-        cards.retain(|c| c.vendor_id != VENDOR_AMD || s.inference.amd_experimental);
+        let amd = self.gate().is_allowed();
+        cards.retain(|c| amd || !c.id.is_amd_card());
         cards.sort_by_key(|c| !c.integrated);
         for c in cards {
             if c.integrated {
@@ -110,6 +144,14 @@ impl Measuring {
 }
 
 impl Counters {
+    fn read_cards(&mut self, m: &Measure, worker: u32) {
+        self.cards = cards_of_this_pc();
+        for c in &self.cards {
+            m.driver_is(&c.id, &c.driver);
+        }
+        self.cards_read = Some((worker, Instant::now()));
+    }
+
     fn read(&mut self, m: &Measure, worker: u32, own: Vec<u32>) -> BTreeMap<DeviceId, Load> {
         let mut out = BTreeMap::new();
         let all = self.cpu.cpu_percent();
@@ -124,16 +166,13 @@ impl Counters {
             let load = Load { own: mine, others: (all - mine).max(0.0) };
             out.insert(DeviceId::cpu(), load);
         }
-        if self.cards.as_ref().is_none_or(|c| c.0 != worker) {
-            let cards = br_contracts::graphics_cards();
-            for c in &cards {
-                m.driver_is(&c.id, &c.driver);
-            }
-            self.cards = Some((worker, cards));
+        if self.cards_read.is_none_or(|c| c.0 != worker) {
+            self.read_cards(m, worker);
         }
-        let cards = self.cards.as_ref().map_or(&[][..], |c| &c.1);
+        let cards = &self.cards;
         if let GpuRead::Ready(c) = gpu_counters() {
             self.memory = memory_per_card(c.memory.as_deref().unwrap_or(&[]), &own);
+            no_more_than_in_use(&mut self.memory, &c.cards);
             for (luid, (own, others)) in load_per_card(&c.engines, &own) {
                 let id = if is_npu_adapter(luid) {
                     Some(DeviceId::npu())
@@ -150,16 +189,7 @@ impl Counters {
 }
 
 pub(super) fn set_by_hand(s: &Settings) -> Vec<String> {
-    let own = |device: &str| !matches!(device.trim(), "" | "auto");
-    let (text, search, filter) = (own(&s.ocr.device), own(&s.inference.device), own(&s.privacy.nsfw_device));
-    let models = [
-        (KIND_OCR, text),
-        (KIND_NER, text || search),
-        (KIND_EMBEDDER, search),
-        (KIND_WHISPER, search),
-        (KIND_NSFW, filter),
-    ];
-    models.iter().filter(|m| m.1).map(|m| m.0.to_string()).collect()
+    models_set_by_hand(&s.ocr.device, &s.inference.device, &s.privacy.nsfw_device).into_iter().map(str::to_string).collect()
 }
 
 impl AgentHost {
@@ -174,6 +204,7 @@ impl AgentHost {
             c.read(&m.measure, pid, own)
         });
         m.checks.note_loads(&loads);
+        self.amd_tick(m);
         self.end_moves(m);
         self.move_as_asked(m);
         self.act_on_tests(m);
@@ -186,6 +217,7 @@ impl AgentHost {
             m.disturbed.store(true, Ordering::Release);
         }
         self.start_check_if_due(m);
+        self.keep_places(m);
         let look = Look {
             worker_running: worker.is_some(),
             other_program: self.gpu_yield.sees_programs(),
@@ -226,11 +258,12 @@ impl AgentHost {
         let worker = view.worker_memory.map_or(0.0, |w| w.ram_mb() as f64);
         let lite = br_contracts::Edition::parse(&s.inference.edition) == br_contracts::Edition::Lite;
         let facts = Facts {
-            devices: m.devices(&s, mode, &view, &used),
+            devices: m.devices(mode, &view, &used),
             fixed: set_by_hand(&s),
             memory_limit_mb: plan_memory_limit_mb(mode, lite, total_ram_mb(), f64::from(Situation::memory().0), worker),
             rows: m.measure.rows_of_this_version(),
             unix: Utc::now().timestamp(),
+            barred: m.gate().barred(),
         };
         let mut planner = m.planner();
         planner.note(&view, ctx.on_battery);

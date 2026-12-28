@@ -2496,6 +2496,9 @@ impl Render for MainShell {
                             let agent = this.agent.clone();
                             cx.background_spawn(async move { agent.notice_dismiss("key-protection-dpapi") })
                                 .detach();
+                        } else if code.starts_with("fallback:amd-") {
+                            let agent = this.agent.clone();
+                            cx.background_spawn(async move { agent.notice_dismiss("amd-off") }).detach();
                         } else if code == BYPASS_REPLACED {
                             let agent = this.agent.clone();
                             cx.background_spawn(async move { agent.notice_dismiss(BYPASS_REPLACED) }).detach();
@@ -3664,6 +3667,17 @@ fn backup_notices(active: &[br_contracts::ActiveFallback]) -> [bool; 5] {
         .map(|id| active.iter().any(|f| f.component == id))
 }
 
+fn fallback_model_name(model: &str) -> &'static str {
+    match model {
+        "embedder" => tr("Search"),
+        "ocr" => tr("Text recognition"),
+        "nsfw" => tr("The NSFW filter"),
+        "ner" => tr("Name and address detection"),
+        "whisper" => tr("Speech to text"),
+        _ => tr("An AI model"),
+    }
+}
+
 pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningBanner> {
     active
         .iter()
@@ -3683,15 +3697,22 @@ pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningB
                 "shell-surface-stuck" => tr("Alt+Tab, Task View or a taskbar preview has been open for over 30 seconds. It can show an excluded or private window, so the replay is black and no screens are saved. This goes away by itself when it closes. If you don't see one, restart Windows Explorer in Task Manager.").to_string(),
                 "local-ai" => tr("Your local AI server keeps failing, so AI Ask and AI Rule Assist cannot get answers. Check that the server is running and the model is loaded. This goes away by itself when a request works again.").to_string(),
                 "integration-home-assistant-link" => tr("BetterRecall cannot connect to Home Assistant, so Home Assistant triggers do not fire. It keeps trying, and this goes away by itself once it connects.").to_string(),
+                "amd-off" => match f.fallback.as_str() {
+                    "wrong" => tr("A model gave wrong results on the AMD graphics, so BetterRecall uses the processor. It tries again after a driver update."),
+                    "crash" => tr("A model crashed on the AMD graphics, so BetterRecall uses the processor. It tries again after a driver update."),
+                    "reset" => tr("The AMD graphics stopped responding while a model ran, so BetterRecall uses the processor. It tries again after a driver update."),
+                    _ => tr("Several models do not work on the AMD graphics, so BetterRecall uses the processor. It tries again after a driver update."),
+                }
+                .to_string(),
+                "amd-model" => {
+                    let names: Vec<&str> = f.fallback.split(',').map(fallback_model_name).collect();
+                    trf(
+                        "Not working on the AMD graphics: {0}. The processor is used instead. BetterRecall tries again after a driver update.",
+                        &[&names.join(", ")],
+                    )
+                }
                 c if c.starts_with("device-") => {
-                    let what = match &c["device-".len()..] {
-                        "embedder" => tr("Search"),
-                        "ocr" => tr("Text recognition"),
-                        "nsfw" => tr("The NSFW filter"),
-                        "ner" => tr("Name and address detection"),
-                        "whisper" => tr("Speech to text"),
-                        _ => tr("An AI model"),
-                    };
+                    let what = fallback_model_name(&c["device-".len()..]);
                     trf(
                         "{0} kept failing on a graphics device and now runs on another device, which can be slower. Run the benchmark in Settings to try the first device again.",
                         &[&what],
@@ -3709,16 +3730,19 @@ pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningB
                 "recovery-code" => tr("Recovery code changed"),
                 "restore-unread" => tr("Check your history"),
                 "no-unlock-password" => tr("No unlock password"),
+                "amd-off" => tr("AMD graphics turned off"),
+                "amd-model" => tr("Fault on the AMD graphics"),
                 _ => tr("Running on a fallback"),
             }
             .to_string();
+            let by_user = f.id.starts_with("amd-");
             WarningBanner {
-                code: format!("fallback:{}", f.id),
+                code: if by_user { ["fallback", &f.id, &f.since_unix_ms.to_string()].join(":") } else { format!("fallback:{}", f.id) },
                 title,
                 message,
                 severity: InfoBarSeverity::Warning,
                 can_reset: false,
-                closable: false,
+                closable: by_user,
             }
         })
         .collect()

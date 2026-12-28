@@ -256,7 +256,7 @@ impl RealState {
         }
 
         let main = self.main_backend()?;
-        let main_devices = main.devices().to_vec();
+        let main_devices = self.main_devices();
         let main_is_ov = main.is_openvino_backend();
         let all_gpus = self.gpus();
         let ort_cpu = if main_is_ov {

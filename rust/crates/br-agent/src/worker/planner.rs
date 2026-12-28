@@ -48,6 +48,7 @@ pub struct PlanDevice {
 pub struct Facts {
     pub devices: Vec<PlanDevice>,
     pub fixed: Vec<String>,
+    pub barred: Vec<(String, DeviceId)>,
     pub memory_limit_mb: f64,
     pub rows: Vec<Figure>,
     pub unix: i64,
@@ -137,9 +138,13 @@ impl Facts {
             .filter(move |r| r.setup.model == model && r.setup.device.same_device(device))
     }
 
+    fn is_barred(&self, model: &str, device: &DeviceId) -> bool {
+        self.barred.iter().any(|(m, d)| m == model && d.same_device(device))
+    }
+
     fn good(&self, model: &str, device: &DeviceId) -> Option<&Figure> {
         self.rows_of(model, device)
-            .filter(|r| is_good(r, self.unix))
+            .filter(|r| is_good(r, self.unix) && !self.is_barred(model, device))
             .max_by_key(|r| (r.checked.is_some(), r.last_good))
     }
 
@@ -157,7 +162,7 @@ impl Facts {
     }
 
     fn is_known(&self, model: &str, device: &DeviceId) -> bool {
-        self.good(model, device).is_some() || self.rows_of(model, device).any(|r| is_allowed(r) && r.is_blocked(self.unix))
+        self.is_barred(model, device) || self.good(model, device).is_some() || self.rows_of(model, device).any(|r| is_allowed(r) && r.is_blocked(self.unix))
     }
 }
 
@@ -797,7 +802,7 @@ mod tests {
             .iter()
             .map(|(id, cap)| PlanDevice { id: id.clone(), cap: *cap, taken: false, card_room_mb: None })
             .collect();
-        Facts { devices, fixed: Vec::new(), memory_limit_mb, rows, unix: 100 }
+        Facts { devices, fixed: Vec::new(), memory_limit_mb, rows, unix: 100, barred: Vec::new() }
     }
 
     fn wide() -> Vec<(DeviceId, f64)> {

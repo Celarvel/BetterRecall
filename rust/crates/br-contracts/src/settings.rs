@@ -112,6 +112,7 @@ impl Settings {
             "privacy.requireTextRecognition" => self.privacy.require_text_recognition,
             "inference.fake" => self.inference.fake,
             "inference.amdExperimental" => self.inference.amd_experimental,
+            "inference.amdPackages" => self.inference.amd_packages,
             "developer.mode" => self.developer.mode,
             "governance.ecoQos" => self.governance.eco_qos,
             "governance.pauseOnBattery" => self.governance.pause_on_battery,
@@ -848,6 +849,33 @@ pub struct InferenceSettings {
     pub ner_precision: String,
     pub residency_enabled: bool,
     pub amd_experimental: bool,
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub amd_mode: String,
+    pub amd_packages: bool,
+}
+
+impl InferenceSettings {
+    pub fn amd_choice(&self) -> AmdMode {
+        match self.amd_mode.trim() {
+            "off" => AmdMode::Off,
+            "on" => AmdMode::On,
+            _ if self.amd_experimental => AmdMode::On,
+            _ => AmdMode::Auto,
+        }
+    }
+
+    pub fn amd_packages_allowed(&self) -> bool {
+        self.amd_choice() == AmdMode::On && (self.amd_packages || self.amd_experimental)
+    }
+}
+
+pub const AMD_MODES: [&str; 3] = ["auto", "on", "off"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AmdMode {
+    Auto,
+    On,
+    Off,
 }
 
 impl Default for InferenceSettings {
@@ -868,6 +896,8 @@ impl Default for InferenceSettings {
             ner_precision: "auto".to_string(),
             residency_enabled: false,
             amd_experimental: false,
+            amd_mode: "auto".to_string(),
+            amd_packages: false,
         }
     }
 }
@@ -1581,6 +1611,7 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
             "inference.laptopMode",
             crate::laptop_power::LAPTOP_MODES.contains(&s.inference.laptop_mode.as_str()),
         ),
+        ("inference.amdMode", AMD_MODES.contains(&s.inference.amd_mode.as_str())),
         (
             "inference.cpuThreads",
             range_i32(s.inference.cpu_threads, 0, crate::cpu_threads::CPU_THREADS_MAX),

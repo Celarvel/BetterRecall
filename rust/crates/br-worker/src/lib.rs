@@ -133,6 +133,7 @@ pub fn run() -> i32 {
     }
 
     crate::hosting::prepare::allow_helper(&parsed.pipe);
+    crate::inference::card_watch::share_with(&parsed.pipe);
     let engine = start_engine_with_mta(|| EngineFactory::create(&settings, &home));
     let settings_ref = settings.clone();
     let handler = RequestHandler::new(engine.as_ref(), move || settings_ref.clone());

@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use br_contracts::Trouble;
 use half::f16;
 use ort::environment::Environment;
 use ort::AsPointer;
@@ -18,6 +19,7 @@ use ort::session::{Session, SessionInputValue, SessionOutputs};
 use ort::value::{Tensor, TensorElementType, TensorRef, ValueRef, ValueType};
 
 use crate::hosting::{CpuTopology, Log};
+use crate::inference::card_watch::{self, Card};
 use crate::inference::winml_catalog::{self, CatalogProvider, ReadyState};
 use crate::inference::{
     DeviceInfo, DeviceKind, EXPERIMENTAL_SUFFIX, HostTensor, IInferenceBackend, IInferenceSession,
@@ -329,6 +331,14 @@ impl IInferenceBackend for OnnxBackend {
         _cache_dir: Option<&Path>,
         _static_shapes: Option<&HashMap<String, Vec<i64>>>,
     ) -> Result<Box<dyn IInferenceSession>, WorkerError> {
+        let card = Card::of(device);
+        if card.as_ref().is_some_and(Card::is_closed) {
+            return Err(WorkerError::DeviceFailed(format!("{} AMD graphics are off", device.label())));
+        }
+        let _mark = card.as_ref().map(Card::begin_load);
+        if card.is_some() && let Some(why) = card_watch::faked_error() {
+            return Err(card_err(device, card.as_ref(), why));
+        }
         if model_path
             .extension()
             .and_then(|e| e.to_str())
@@ -387,7 +397,7 @@ impl IInferenceBackend for OnnxBackend {
                     .with_memory_pattern(false)
                     .map_err(|e| ort_err(device, e))?
                     .with_execution_providers([dml])
-                    .map_err(|e| ort_err(device, e))?;
+                    .map_err(|e| card_err(device, card.as_ref(), &e.to_string()))?;
             }
             ep if ep.starts_with(PLUGIN_EP_PREFIX) => {
                 let provider = &ep[PLUGIN_EP_PREFIX.len()..];
@@ -441,7 +451,7 @@ impl IInferenceBackend for OnnxBackend {
         let session = match builder.commit_from_file(model_path) {
             Ok(s) => s,
             Err(e) => {
-                let err = ort_err(device, e);
+                let err = card_err(device, card.as_ref(), &e.to_string());
                 if device.is_experimental() {
                     mark_amd_failed(device, &err.wire_message());
                 }
@@ -466,6 +476,7 @@ impl IInferenceBackend for OnnxBackend {
 
         Ok(Box::new(OrtSession {
             device: device.clone(),
+            card,
             session: Mutex::new(session),
             inputs,
             outputs,
@@ -517,6 +528,14 @@ fn ort_err<R>(device: &DeviceInfo, e: ort::Error<R>) -> WorkerError {
     WorkerError::DeviceFailed(format!("{} {first}", device.label()))
 }
 
+fn card_err(device: &DeviceInfo, card: Option<&Card>, message: &str) -> WorkerError {
+    if let Some(c) = card {
+        c.failed(message);
+    }
+    let first = message.lines().next().unwrap_or("").trim();
+    WorkerError::DeviceFailed(format!("{} {first}", device.label()))
+}
+
 fn map_outlet(name: &str, dtype: &ValueType) -> TensorSpec {
     match dtype {
         ValueType::Tensor { ty, shape, .. } => {
@@ -543,6 +562,7 @@ fn map_outlet(name: &str, dtype: &ValueType) -> TensorSpec {
 
 struct OrtSession {
     device: DeviceInfo,
+    card: Option<Card>,
     session: Mutex<Session>,
     inputs: Vec<TensorSpec>,
     outputs: Vec<TensorSpec>,
@@ -666,17 +686,33 @@ impl OrtSession {
         }
 
         let mut sess = self.session.lock().expect("ort session lock");
+        let mark = self.card.as_ref().map(Card::begin);
+        if mark.is_some() && let Some(why) = card_watch::faked_error() {
+            return Err(card_err(&self.device, self.card.as_ref(), why));
+        }
         let outputs = match sess.run(ort_inputs) {
             Ok(o) => o,
             Err(e) => {
-                let err = ort_err(&self.device, e);
+                let err = card_err(&self.device, self.card.as_ref(), &e.to_string());
                 if self.device.is_experimental() {
                     mark_amd_failed(&self.device, &err.wire_message());
                 }
                 return Err(err);
             }
         };
+        drop(mark);
         read(&outputs)
+    }
+
+    // PRIVACY: a card that answers "not a number" gives no result at all, so no filter score and no text is made from it.
+    fn refuse_not_a_number(&self, bad: bool) -> Result<(), WorkerError> {
+        match self.card.as_ref().filter(|_| bad) {
+            Some(c) => {
+                c.note(Trouble::NotANumber, "the result is not a number");
+                Err(WorkerError::DeviceFailed(format!("{} the result is not a number", self.device.label())))
+            }
+            None => Ok(()),
+        }
     }
 
     fn floats_of<'v>(&self, val: &'v ValueRef<'_>) -> Result<Option<ShapedFloats<'v>>, WorkerError> {
@@ -688,6 +724,7 @@ impl OrtSession {
                 let (shape, data) = val
                     .try_extract_tensor::<f32>()
                     .map_err(|e| ort_err(&self.device, e))?;
+                self.refuse_not_a_number(self.card.is_some() && data.iter().any(|x| x.is_nan()))?;
                 Some((shape.to_vec(), Cow::Borrowed(data)))
             }
             ValueType::Tensor {
@@ -697,6 +734,7 @@ impl OrtSession {
                 let (shape, data) = val
                     .try_extract_tensor::<f16>()
                     .map_err(|e| ort_err(&self.device, e))?;
+                self.refuse_not_a_number(self.card.is_some() && data.iter().any(|x| x.is_nan()))?;
                 Some((shape.to_vec(), Cow::Owned(data.iter().map(|x| x.to_f32()).collect())))
             }
             _ => None,

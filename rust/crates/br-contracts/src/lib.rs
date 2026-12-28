@@ -9,6 +9,7 @@ pub mod atomic_file;
 pub mod backup;
 pub mod bypass;
 pub mod cpu_threads;
+pub mod crash_trace;
 pub mod developer;
 pub mod edition;
 pub mod embedding_models;
@@ -72,7 +73,10 @@ pub use laptop_power::{
     LAPTOP_MODES, LaptopMode, PowerPlan, PowerState,
 };
 pub use model_check::{CHECK_FLAG, CheckCosts, CheckRequest, CheckResult, CheckVerdict, SelfTest};
-pub use placement::{DeviceClass, DeviceId, ModelMove, ModelPlacement, Placement, PlacementReport, RunningModel};
+pub use crash_trace::CrashTrace;
+pub use placement::{
+    DeviceClass, DeviceId, DeviceTrouble, ModelMove, ModelPlacement, Placement, PlacementReport, RunningModel, Trouble,
+};
 pub use placement_plan::{PlacementPlan, PlanState, PlannedCheck, PlannedMove, PlannedPlace, PlannedShare};
 pub use run_times::{
     MeasuredDevice, MeasuredModel, ModelMeasurements, ModelRuns, ModelSetup, RunTimes, RunTotals,
@@ -115,7 +119,7 @@ pub use privacy_guard::{
 };
 pub use settings::{
     AiDefaults, AiSettings, AiShare, AudioSettings, CaptureSettings, DeveloperSettings,
-    GateSettings, GovernanceSettings,
+    AmdMode, GateSettings, GovernanceSettings,
     HotkeySettings, IMAGE_TOKEN_BUDGETS, IMAGE_TOKEN_FALLBACK, IndexSettings, InferenceSettings,
     IpcSettings, KeyframeSettings, LogSettings, McpSettings, OcrSettings, PerformanceSettings, ReadClient,
     PrivacySettings,

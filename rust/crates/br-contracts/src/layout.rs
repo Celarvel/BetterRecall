@@ -390,6 +390,10 @@ impl DataPaths {
         home.join("cache").join("device.json")
     }
 
+    pub fn amd_faults(home: &Path) -> PathBuf {
+        home.join("amd-faults.json")
+    }
+
     pub fn run_figures(home: &Path) -> PathBuf {
         home.join("cache").join("live-hw.json")
     }
@@ -576,6 +580,10 @@ impl PipeNames {
 
     pub fn ui(sid: &str, home: &Path) -> String {
         Self::scoped(&format!("BetterRecall.ui.{sid}"), home)
+    }
+
+    pub fn crash_trace(worker_pipe: &str) -> String {
+        format!(r"Local\{}.trace", Self::base(worker_pipe))
     }
 
     pub fn prepare_events(worker_pipe: &str) -> (String, String) {

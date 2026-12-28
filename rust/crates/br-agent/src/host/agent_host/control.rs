@@ -89,7 +89,7 @@ impl AgentControl for AgentHost {
                 .hello()
                 .as_ref()
                 .and_then(br_contracts::NsfwEngineStatus::from_hello),
-            amd_ep: if s.inference.amd_experimental {
+            amd_ep: if s.inference.amd_experimental || (self.measuring.is_some() && s.inference.amd_packages_allowed()) {
                 br_contracts::AmdEpStatus::load(&DataPaths::amd_ep_status(&self.opt.home))
             } else {
                 None
@@ -378,6 +378,14 @@ impl AgentControl for AgentHost {
 
     fn notify_privacy(&self, title: &str, body: &str) {
         self.notify(Notification::Privacy, title, body, None);
+    }
+
+    fn dismiss_amd_notice(&self) {
+        self.close_amd_notice();
+    }
+
+    fn retry_amd(&self) -> Result<(), AgentError> {
+        self.try_amd_again().map_err(AgentError::InvalidOperation)
     }
 
     fn dismiss_privacy_restored_notice(&self) {

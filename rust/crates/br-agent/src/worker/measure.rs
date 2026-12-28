@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 use br_contracts::model_pick::{KIND_EMBEDDER, KIND_NER, KIND_NSFW, KIND_OCR, KIND_WHISPER};
 use br_contracts::run_times::RUNS_SEARCH_TEXT;
 use br_contracts::usage::ProcMem;
-use br_contracts::{CheckResult, DeviceId, MeasuredDevice, MeasuredModel, ModelMeasurements, ModelRuns, ModelSetup, SelfTest};
+use br_contracts::{CheckResult, DeviceId, MeasuredDevice, MeasuredModel, ModelMeasurements, ModelPlacement, ModelRuns, ModelSetup, SelfTest};
 
+use crate::worker::amd_gate::AmdRecord;
 use crate::worker::run_figures::{Block, Checked, Doubtful, Figure, RunFigures};
 
 pub const LOOK_EVERY: Duration = Duration::from_secs(30);
@@ -134,6 +135,12 @@ impl Measure {
         self.state().models.get(model).cloned()
     }
 
+    pub fn runtime_version(&self, names: &[&str]) -> Option<String> {
+        let s = self.state();
+        let ours = s.models.values().find(|m| names.contains(&m.runtime.as_str()) && !m.runtime_version.is_empty());
+        ours.map(|m| m.runtime_version.clone())
+    }
+
     pub fn rows_of_this_version(&self) -> Vec<Figure> {
         let s = self.state();
         self.figures().rows().iter().filter(|r| r.is_of_version(&s.models)).cloned().collect()
@@ -161,6 +168,43 @@ impl Measure {
         let mut f = self.figures();
         f.checked(setup, unix, peak_mb, checked);
         f.write_if_due(now, true);
+    }
+
+    pub fn amd(&self) -> AmdRecord {
+        self.figures().amd()
+    }
+
+    pub fn save_amd(&self, record: &AmdRecord, now: Instant) {
+        self.figures().set_amd(record, now);
+    }
+
+    pub fn save_places(&self, places: BTreeMap<String, ModelPlacement>, now: Instant) {
+        self.figures().set_places(places, now);
+    }
+
+    pub fn start_amd_cards_again(&self, now: Instant) {
+        self.figures().start_amd_cards_again(now);
+    }
+
+    pub fn places_to_restore(&self, unix: i64, allowed: impl Fn(&DeviceId) -> bool) -> BTreeMap<String, ModelPlacement> {
+        let f = self.figures();
+        let known = |model: &str, p: &ModelPlacement| {
+            f.rows().iter().any(|r| {
+                r.setup.model == model
+                    && r.setup.device.same_device(&p.device)
+                    && (p.precision.is_none() || r.setup.precision == p.precision)
+                    && r.tested.is_some()
+                    && !r.is_blocked(unix)
+            })
+        };
+        let mut places = f.places().clone();
+        places.retain(|model, p| p.device == DeviceId::cpu() || (allowed(&p.device) && known(model, p)));
+        places
+    }
+
+    pub fn rows_on(&self, model: &str, device: &DeviceId) -> Vec<Figure> {
+        let here = |r: &&Figure| r.setup.model == model && r.setup.device.same_device(device);
+        self.figures().rows().iter().filter(here).cloned().collect()
     }
 
     pub fn doubtful(&self) -> Vec<Doubtful> {

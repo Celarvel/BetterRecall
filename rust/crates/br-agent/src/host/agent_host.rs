@@ -3,6 +3,7 @@
 
 //! Composition root and `br_core::AgentControl` implementation (`AgentHost.cs`).
 
+mod amd;
 mod audio;
 mod checking;
 mod control;
@@ -614,11 +615,15 @@ impl AgentHost {
             move || settings_for_eco.effective().budget.worker_eco_qos,
             Some(Arc::new(move || {
                 let bench = Self::cached_bench(&last_bench_for_json, &core_for_json);
-                let has_places = placed_for_json.get().is_some_and(|p| !p.wanted().models.is_empty());
+                let s = settings_for_json.effective();
+                let has_places = placed_for_json.get().is_some_and(|p| {
+                    let wanted = p.wanted().models;
+                    p.is_enabled() && measuring::set_by_hand(&s).iter().all(|m| wanted.contains_key(m))
+                });
                 let off_cards = gpu_yield_for_json.active() && !has_places;
                 off_cards_for_json.store(off_cards, Ordering::Release);
                 Self::worker_json(
-                    &settings_for_json.effective(),
+                    &s,
                     bench.as_ref(),
                     off_cards,
                 )
@@ -847,6 +852,7 @@ impl AgentHost {
             power_hold: Mutex::new((initial_on_bat, None)),
             battery_level: Mutex::new(None),
         });
+        host.prepare_places();
         *host.weak_self.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&host);
         host
     }
@@ -2551,6 +2557,10 @@ impl AgentHost {
         // PRIVACY: the worker has the filter's strength from its start, so its restart is asked for before anything else reads the new settings; a check that starts now waits for the new worker.
         if let Some(key) = WorkerSettingsDiff::changed_with_bench(&old, &s, bench.as_ref()) {
             self.supervisor.request_restart_drain(key);
+        }
+        if self.measuring.is_some() {
+            let keys = WorkerSettingsDiff::all_changed(&old, &s, bench.as_ref());
+            self.supervisor.placement().forget_after_change(&keys);
         }
         if stricter {
             // PRIVACY: samples and video recorded before the change lack the redaction that is on now, so neither the history nor a replay saved later may show them (B20-N5, D-15).

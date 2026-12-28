@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use br_contracts::model_pick::{KIND_EMBEDDER, KIND_NER, KIND_NSFW, KIND_OCR, KIND_WHISPER};
 use br_contracts::{
     DeviceClass, DeviceId, GraphicsCard, ModelPlacement, ModelRuns, ModelSetup, Placement, PlacementReport, RunTotals,
-    RunningModel,
+    RunningModel, Trouble,
 };
 use sha2::{Digest, Sha256};
 
@@ -20,7 +20,6 @@ const KINDS: [(&str, Slot); 5] = [
     (KIND_NER, Slot::Ner),
     (KIND_WHISPER, Slot::Whisper),
 ];
-const VENDOR_AMD: u32 = 0x1002;
 
 pub(super) struct RunBook {
     pub on: bool,
@@ -89,13 +88,60 @@ impl PlacedEmbedder {
 
 impl RealState {
     pub(super) fn placed(&self, kind: &str) -> Option<ModelPlacement> {
-        self.placement.models.get(kind).cloned()
+        let sent = self.placement.models.get(kind).cloned();
+        sent.or_else(|| {
+            let waits = self.runs.on && !self.tests.helper && !self.by_hand.contains(&kind);
+            waits.then(|| ModelPlacement { device: DeviceId::cpu(), precision: None, runtime: None })
+        })
+    }
+
+    pub(super) fn out_for_model(&mut self, kind: &str, d: &DeviceInfo, why: &str) {
+        let device = self.device_id(d);
+        if let Some((kind, _)) = KINDS.into_iter().find(|k| k.0 == kind) {
+            card_watch::note(kind, &device, Trouble::DoesNotRun, why);
+            self.tests.set_bad(kind, device);
+        }
+    }
+
+    pub(super) fn leave_reset_card(&mut self, kind: &str, devices: &[DeviceInfo]) {
+        if !card_watch::take_reset() {
+            return;
+        }
+        for d in devices.iter().filter(|d| d.kind != DeviceKind::Cpu) {
+            let card = self.device_id(d);
+            for (k, slot) in KINDS {
+                if k == kind {
+                    self.tests.set_bad(k, card.clone());
+                }
+                if self.loaded_model(slot).is_some_and(|m| m.device.same_device(&card)) {
+                    self.give_up(slot);
+                }
+            }
+        }
+        self.run_failures.clear();
+    }
+
+    pub(super) fn set_amd_cards(&mut self, allowed: bool) {
+        if !card_watch::allow_amd(allowed) {
+            return;
+        }
+        Log::info(if allowed { "AMD graphics may be used" } else { "AMD graphics are closed" });
+        (self.adapters, self.gpus) = (None, None);
+        for (kind, slot) in KINDS {
+            if !allowed && self.running.get(kind).is_some_and(|r| r.device.is_amd_card()) {
+                self.moves.cancel(kind);
+                self.running.remove(kind);
+                self.give_up(slot);
+            }
+        }
     }
 
     fn cards(&mut self) -> &[GraphicsCard] {
         if self.cards.is_none() {
             self.cards = Some(if self.probe_dml {
-                br_contracts::graphics_cards()
+                let mut list = br_contracts::graphics_cards();
+                list.retain(|c| c.vendor_id != card_watch::VENDOR_AMD || !card_watch::amd_closed());
+                list
             } else {
                 Vec::new()
             });
@@ -114,7 +160,7 @@ impl RealState {
             let model: Option<u32> = d.id.rsplit(':').next().and_then(|n| n.parse().ok());
             return cards
                 .iter()
-                .find(|c| c.vendor_id == VENDOR_AMD && Some(c.device_id) == model)
+                .find(|c| c.vendor_id == card_watch::VENDOR_AMD && Some(c.device_id) == model)
                 .cloned();
         }
         if let Some(l) = luid {
@@ -209,7 +255,7 @@ impl RealState {
         if !amd.is_empty()
             && let Some(b) = self.amd_backend()
         {
-            let checked = (tag != KIND_NSFW)
+            let checked = (tag != KIND_NSFW && !self.runs.on)
                 .then(|| crate::inference::amd_checked::AmdChecked::load(&DataPaths::amd_checked(&self.home)));
             pool.extend(
                 amd.into_iter()
@@ -311,6 +357,7 @@ impl RealState {
             return;
         }
         self.note_running();
+        self.set_amd_cards(p.amd);
         let old = std::mem::replace(&mut self.placement, p.clone());
         for (kind, slot) in KINDS {
             let Some(want) = p.models.get(kind) else {
@@ -470,7 +517,9 @@ impl RealState {
                 next.insert(kind.to_string(), r);
             }
         }
-        if next != self.running || self.reported_generation != self.placement.generation {
+        let troubles = if self.runs.on { card_watch::count() } else { 0 };
+        if next != self.running || self.reported_generation != self.placement.generation || self.told_troubles != troubles {
+            self.told_troubles = troubles;
             self.running = next;
             self.reported_generation = self.placement.generation;
             self.report_seq += 1;
@@ -574,6 +623,7 @@ impl RealState {
             runs,
             tests: self.tests.results(),
             moves: self.moves.done(),
+            troubles: if self.runs.on { card_watch::troubles() } else { Vec::new() },
         }
     }
 }

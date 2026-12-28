@@ -6,7 +6,12 @@ use super::*;
 
 impl RealState {
     pub(super) fn main_devices(&mut self) -> Vec<DeviceInfo> {
-        self.main_backend().map(|b| b.devices().to_vec()).unwrap_or_default()
+        let mut list = self.main_backend().map(|b| b.devices().to_vec()).unwrap_or_default();
+        if card_watch::amd_closed() {
+            let open: Vec<i32> = self.adapters().iter().map(|a| a.index).collect();
+            list.retain(|d| d.ep != "DirectML" || open.contains(&OnnxBackend::dml_device_id(&d.id)));
+        }
+        list
     }
 
     pub(super) fn main_backend(&mut self) -> Result<Arc<dyn IInferenceBackend>, WorkerError> {
@@ -172,7 +177,7 @@ impl RealState {
     pub(super) fn adapters(&mut self) -> &[DxgiAdapter] {
         if self.adapters.is_none() {
             self.adapters = Some(if self.probe_dml {
-                DxgiAdapters::enumerate()
+                open_adapters()
             } else {
                 Vec::new()
             });
@@ -197,10 +202,7 @@ impl RealState {
         if let Some(ref g) = self.gpus {
             return g.clone();
         }
-        let main_devs = self
-            .main_backend()
-            .map(|b| b.devices().to_vec())
-            .unwrap_or_default();
+        let main_devs = self.main_devices();
         let dml = self.dml_available();
         let adapters = self.adapters().to_vec();
         let mut gpus = GpuSelection::all(&main_devs, &adapters, dml);
@@ -216,10 +218,7 @@ impl RealState {
     }
 
     pub(super) fn resolve_gpu(&mut self) -> Option<DeviceInfo> {
-        let main_devs = self
-            .main_backend()
-            .map(|b| b.devices().to_vec())
-            .unwrap_or_default();
+        let main_devs = self.main_devices();
         if GpuSelection::is_auto(Some(&self.s.gpu_adapter)) {
             return GpuSelection::auto(&main_devs);
         }
@@ -254,12 +253,7 @@ impl RealState {
         if ep.is_some_and(|e| e.starts_with(crate::inference::PLUGIN_EP_PREFIX)) {
             return self.amd_devices().into_iter().find(|d| d.id == id);
         }
-        if let Ok(main) = self.main_backend()
-            && let Some(d) = main.devices().iter().find(|d| d.id == id)
-        {
-            return Some(d.clone());
-        }
-        None
+        self.main_devices().into_iter().find(|d| d.id == id)
     }
 
     pub(super) fn balance_measured(

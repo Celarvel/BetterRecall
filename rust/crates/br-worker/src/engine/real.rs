@@ -30,6 +30,7 @@ use crate::engine::{
     EmbedderIdentity, IWorkerEngine, ImageEmbedding, ImageInput, NsfwVerdict, TextKind,
 };
 use crate::hosting::{CpuTopology, FullSpeed, Log, PowerWatch, WorkerSettings};
+use crate::inference::card_watch;
 use crate::inference::device_selection::{
     BenchOutcome, DeviceCache, DeviceCacheFile, DeviceCacheKey, DeviceChoice, DevicePolicy,
     DevicePreference, PrecisionCandidate, PrecisionRef,
@@ -207,6 +208,8 @@ struct RealState {
     reported_generation: u64,
     cards: Option<Vec<br_contracts::GraphicsCard>>,
     runs: placed::RunBook,
+    by_hand: Vec<&'static str>,
+    told_troubles: u64,
     tests: checks::TestBook,
     moves: moving::MoveBook,
 }
@@ -368,6 +371,9 @@ impl RealEngine {
         }
         let mode = LaptopMode::parse(&settings.laptop_mode);
         let mut st = RealState::fresh(settings, home, None, None, true);
+        if st.runs.on {
+            card_watch::start();
+        }
         st.power = Arc::new(PowerWatch::probe(mode));
         let engine = Self::from_state(st, true);
         engine.spawn_idle_trim_thread();
@@ -769,6 +775,7 @@ impl RealState {
         probe_dml: bool,
     ) -> Self {
         let lite_edition = s.lite_edition;
+        let by_hand = br_contracts::placement::models_set_by_hand(&s.ocr_device, &s.device, &s.nsfw_device);
         Self {
             s,
             home,
@@ -825,6 +832,8 @@ impl RealState {
             reported_generation: 0,
             cards: None,
             runs: placed::RunBook::default(),
+            by_hand,
+            told_troubles: 0,
             tests: checks::TestBook::default(),
             moves: moving::MoveBook::default(),
         }
@@ -1694,6 +1703,7 @@ impl RealState {
     fn record_failure(&mut self, component: &str, err: WorkerError, devices: &[DeviceInfo]) -> WorkerError {
         if let WorkerError::DeviceFailed(ref detail) = err {
             self.count_failure(component);
+            self.leave_reset_card(component, devices);
             let n = self.run_failures.get(component).copied().unwrap_or(0) + 1;
             if n < RUN_FAILURES_BEFORE_REPLAN {
                 self.run_failures.insert(component.to_string(), n);
@@ -1703,7 +1713,11 @@ impl RealState {
             let mut ids = Vec::new();
             for d in devices {
                 if d.kind != DeviceKind::Cpu {
-                    self.failed_devices.insert(d.id.clone());
+                    if self.runs.on {
+                        self.out_for_model(component, d, detail);
+                    } else {
+                        self.failed_devices.insert(d.id.clone());
+                    }
                 }
                 if !ids.contains(&d.id) {
                     ids.push(d.id.clone());
@@ -1719,7 +1733,8 @@ impl RealState {
                 .filter(|d| d.kind != DeviceKind::Cpu)
                 .map(|d| d.id.clone())
                 .collect();
-            if !moved.is_empty() {
+            let told_by_agent = self.runs.on && devices.iter().any(|d| self.device_id(d).is_amd_card());
+            if !moved.is_empty() && !told_by_agent {
                 self.fallback_on(
                     &format!("device-{component}"),
                     format!("{component} moved off {}", moved.join("+")),
@@ -2097,11 +2112,17 @@ fn amd_tagged(setting: String, amd: bool) -> String {
     }
 }
 
+fn open_adapters() -> Vec<DxgiAdapter> {
+    let mut list = DxgiAdapters::enumerate();
+    list.retain(|a| a.vendor_id != card_watch::VENDOR_AMD || !card_watch::amd_closed());
+    list
+}
+
 fn dml_device(adapter_setting: &str, what: &str) -> Option<DeviceInfo> {
     if !OnnxBackend::dml_available() {
         return None;
     }
-    let adapters = DxgiAdapters::enumerate();
+    let adapters = open_adapters();
     let pick = DxgiAdapters::pick(Some(adapter_setting), &adapters);
     let desc: Vec<String> = adapters
         .iter()
@@ -2259,6 +2280,14 @@ fn run_usage<T>(component: &str, model: &str, device: &str, f: impl FnOnce() -> 
 }
 
 fn run_timed<T>(component: &str, model: &str, device: &str, f: impl FnOnce() -> T) -> (T, f64) {
+    let kind = match component {
+        "ocr" => KIND_OCR,
+        "ner" => KIND_NER,
+        "nsfw_filter" => KIND_NSFW,
+        "embed_image" | "embed_text" => KIND_EMBEDDER,
+        _ => "",
+    };
+    let _working = card_watch::working(kind, false);
     if !Log::debug_enabled() {
         let started = Instant::now();
         let out = f();

@@ -51,7 +51,7 @@ The worker also runs the test page of a model after each load on a device the ag
 
 **Where each model should run (in development, off).** With `BR_AUTO_PLACEMENT=1` the agent works out after each calculation where every model should run, and moves one model at a time. Without the variable nothing moves and the old memory rules stay.
 
-- Order of the devices: NPU, integrated graphics, graphics cards, processor. AMD cards are left out while the AMD experiment is off. A model with a device set by hand stays where it is.
+- Order of the devices: NPU, integrated graphics, graphics cards, processor. AMD cards are left out while they are not allowed (see "AMD graphics" below). A model with a device set by hand stays where it is.
 - Use of a device: the time the models need there for the wanted work, and the load from the Windows counters against the limit of the preset (NPU 100 %, processor 50 % and graphics 60 % times the factor of the preset, at most 95 %). The three lanes of the worker are checked as well, because a lane does one job at a time.
 - Memory: the memory of the PC that the worker uses (see "Memory limit" below) against 3 GB (Throttled, Low), 4 GB (Normal), 5 GB (High) or 6 GB (Highest, Full Steam Ahead), never more than a quarter of the memory above 6 GB, and less when Windows has little free memory. Graphics cards also need room in their own memory.
 - Only two things are a reason to move: too slow or too much memory, on average over 5 minutes and with at least 20 runs. The agent compares all combinations of checked devices. It takes the one nearest to the top of the order that needs at most 90 % of every limit, or one that is at least 20 % better if none fits. Then it names the first single move that does not make anything worse on the way.
@@ -60,7 +60,7 @@ The worker also runs the test page of a model after each load on a device the ag
 - A device that another program uses, that is blocked or that has no passed check is never a target. If such a check could help, the agent asks for it: first the model on its present device, so that both times come from the same test pages, then the other devices in the order. If the present device is too busy for its check, text recognition is planned with twice the time of the test pages, and names and speech stay where they are.
 - The edition of a model, Lite and the image detail are never changed.
 
-Each decision is one line in the log that starts with `placement:`, with the reason, the best place for each model, the use now and after, and the checks that are missing. The command `performance models`, which only the window program may send, returns the same under `plan`, with the last 50 moves that were really made. The plan is kept in memory only; the measured times and check results are in `cache\live-hw.json`. If nothing fits for 24 hours, the plan holds a notice and the log one warning a week. The edition stays the user's choice.
+Each decision is one line in the log that starts with `placement:`, with the reason, the best place for each model, the use now and after, and the checks that are missing. The command `performance models`, which only the window program may send, returns the same under `plan`, with the last 50 moves that were really made. The plan is kept in memory only; the measured times, the check results and the last places of the models are in `cache\live-hw.json`. At the next start the models begin at those places if the check is still valid. If nothing fits for 24 hours, the plan holds a notice and the log one warning a week. The edition stays the user's choice.
 
 **A move (in development, off).** The worker does not restart for a move.
 
@@ -75,6 +75,35 @@ If a step fails, the old copy stays, or is loaded again, or the processor takes 
 After a model leaves Intel graphics under OpenVINO, the worker restarts in the next moment without a request, with the same placement. This restart never holds a request back.
 
 When another program uses a graphics card (`governance.gpuYield`), the models leave that card with a move instead of a restart: to the NPU if they passed the check there, else to the processor. If a program asked for the graphics card by command, all cards are left, and after 30 seconds the worker restarts if a model is still there. A model with a device set by hand goes back when the card is free. The others go back by the rules above.
+
+**AMD graphics (in development, off).** With `BR_AUTO_PLACEMENT=1`, `inference.amdMode` decides whether a model may run on an AMD card. While AMD is not allowed, no part of the worker offers an AMD card, not even its own first choice.
+
+| `inference.amdMode` | AMD cards |
+|---|---|
+| `auto` | Used only if every real graphics adapter of the PC is from AMD. Virtual, software and Microsoft adapters do not count. The list must stay the same for 10 minutes, and an empty list changes nothing. A fault can turn AMD off. |
+| `on` | Used. A fault blocks only the model that had it, and the switch stays on. |
+| `off` | Never used, and no model is checked there. |
+
+Cards run with DirectML, which is part of BetterRecall. The AMD packages of Windows ML are a separate choice: they are used and downloaded only with `on` and the consent `inference.amdPackages`. The old key `inference.amdExperimental` counts as both.
+
+A model gets a place on an AMD card only after its check there. What counts as a fault:
+
+| What happened | When it counts |
+|---|---|
+| Wrong answer in a check or in the built-in test, or a result that is not a number | at once; a result that is not a number is never saved |
+| The model fails twice in a row, or runs on another device than asked | at once |
+| The worker or a check crashed, or the card was reset by Windows | at once if no other device ran a model, else the second time within a day |
+| The model does not load | the second time within 7 days |
+| No answer | the second time within a day |
+| The card has too little memory | never; the model rests for 6 hours |
+
+In automatic mode, one wrong answer, crash or reset, or faults of two models, turn AMD off for all models. One model that does not run is only blocked itself. The agent knows which model caused a crash from a small shared memory block, in which the worker notes the model and the device before each load and each run. After a crash the model goes to the processor before the worker starts again.
+
+The fault is written to `cache\live-hw.json` at once, with a copy in `amd-faults.json` next to the settings. The window shows a banner that can be closed, and Windows one notification per fault. A closed banner stays closed after a restart. The agent tries AMD again after a new graphics driver or runtime, at most once in 7 days and no more after three versions with a fault. The command `notice retry amd`, which only the window program may send, forgets the faults and tries at once.
+
+In automatic mode the worker makes no choice of its own: a model without a place from the agent runs on the processor. If a model fails on a card or NPU of another maker, it rests from that device for 6 hours. A change of settings removes only the places it concerns, for example `ocr.device` those of text recognition and names.
+
+In a debug build `BR_ADAPTERS` limits the graphics makers the agent sees, for example `1002` for AMD only, and hides the NPU unless `npu` is in the list. Release builds ignore it.
 
 **Memory limit (in development, off).** With `BR_AUTO_PLACEMENT=1` there is one limit, sent by the agent. The worker no longer unloads models to stay under its own budget. It unloads the model that was not used for the longest time only when Windows has less than 8 % of the memory free (at least 1 GB), three checks in a row.
 
@@ -131,6 +160,7 @@ These screens stay visible in the app and are never deleted because of the test.
 | Model run times | `rust/crates/br-agent/src/worker/measure.rs`, `Measure::calculate` | Off without `BR_AUTO_PLACEMENT=1`. The file is handled by `rust/crates/br-agent/src/worker/run_figures.rs`, `RunFigures`. |
 | Checks of a model on a device | `rust/crates/br-agent/src/worker/device_check.rs`, `run_check` | Off without `BR_AUTO_PLACEMENT=1`. Started by `rust/crates/br-agent/src/host/agent_host/checking.rs`. The test pages and the comparison are in `rust/crates/br-worker/src/checks.rs`, the test after a load is `load_tested` in `rust/crates/br-worker/src/engine/real/checks.rs`. |
 | Best place for each model | `rust/crates/br-agent/src/worker/planner.rs`, `Planner::decide` | Off without `BR_AUTO_PLACEMENT=1`. Gets the devices, limits and figures from `rust/crates/br-agent/src/host/agent_host/measuring.rs`, `plan_places`. |
+| AMD graphics allowed or not | `rust/crates/br-agent/src/worker/amd_gate.rs`, `AmdGate` | Off without `BR_AUTO_PLACEMENT=1`. The agent acts on it in `rust/crates/br-agent/src/host/agent_host/amd.rs`, `amd_tick`. The worker keeps to it in `rust/crates/br-worker/src/inference/card_watch.rs`. |
 | Move of a model | `rust/crates/br-agent/src/host/agent_host/moving.rs`, `start_planned_move` | Off without `BR_AUTO_PLACEMENT=1`. The agent follows the move in `rust/crates/br-agent/src/worker/placement_book.rs`, `PlacementBook::start_move`. The worker does it in `rust/crates/br-worker/src/engine/real/moving.rs`, `run_moves`. |
 | Work of a faulty device done again | `rust/crates/br-core/src/store/encrypted_store/redo.rs`, `EncryptedStore::queue_redo` | Filled by `redo_doubtful_work` in `moving.rs` of the agent. Read again by `rust/crates/br-agent/src/scheduling/reindex/redo.rs`, checked again by the embedding scheduler. |
 | External GPU AI & game scanner | `rust/crates/br-agent/src/scheduling/gpu_apps.rs`, `GpuApps::scan` | Finds other AI programs and games that use the graphics card. |
@@ -202,5 +232,5 @@ See `inference.*`, `governance.*` and `performance.*` in [settings](settings.md)
 ## Known limits
 
 - One worker serves all models. On a slow PC the backlog can grow faster than it is worked off. A banner says so.
-- AMD accelerators are experimental and not tested on real hardware.
+- AMD accelerators (NPU, Windows ML) are experimental and not tested on real hardware. AMD graphics with DirectML were tested on one card, a Radeon RX 6600.
 - While Setup exchanges the program files, no agent runs, so the global shortcuts do nothing.

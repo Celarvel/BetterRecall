@@ -3,6 +3,7 @@
 
 //! Worker-side settings diff and partial JSON extraction (`WorkerSettingsDiff.cs`).
 
+use br_contracts::placement::auto_placement_on;
 use br_contracts::{BenchReport, Settings};
 use br_core::Recommender;
 use serde_json::{Map, Value};
@@ -62,6 +63,9 @@ impl WorkerSettingsDiff {
             out.inference.image_tokens = Recommender::resolve_image_tokens(s, bench)
                 .max(s.budget.image_tokens_floor);
         }
+        if auto_placement_on() {
+            out.inference.amd_experimental = s.inference.amd_packages_allowed();
+        }
         out
     }
 
@@ -74,14 +78,15 @@ impl WorkerSettingsDiff {
         b: &Settings,
         bench: Option<&BenchReport>,
     ) -> Option<&'static str> {
+        Self::all_changed(a, b, bench).first().copied()
+    }
+
+    pub fn all_changed(a: &Settings, b: &Settings, bench: Option<&BenchReport>) -> Vec<&'static str> {
         let ra = Self::resolved(a, bench);
         let rb = Self::resolved(b, bench);
         let attached = attached_monitors(&crate::native::attached_monitors(), bench);
-        Self::KEY_NAMES
-            .iter()
-            .find(|&&key| get_key(&ra, key, &attached) != get_key(&rb, key, &attached))
-            .copied()
-            .map(|v| v as _)
+        let changed = |key: &&&'static str| get_key(&ra, key, &attached) != get_key(&rb, key, &attached);
+        Self::KEY_NAMES.iter().filter(changed).copied().collect()
     }
 
     pub fn json(s: &Settings) -> String {

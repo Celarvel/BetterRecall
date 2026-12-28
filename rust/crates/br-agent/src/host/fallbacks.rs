@@ -72,6 +72,22 @@ pub fn set(id: &str, fallback: &str, device: Option<String>, failures: u32) {
     });
 }
 
+pub fn set_once(id: &str, fallback: &str, told: bool) {
+    let known = with(|s| {
+        let known = s.agent.contains_key(id);
+        if !told {
+            s.notified.remove(id);
+        } else if !known {
+            s.notified.insert(id.to_string(), None);
+        }
+        known
+    });
+    if known && !told {
+        clear(id);
+    }
+    set(id, fallback, None, 1);
+}
+
 pub fn clear(id: &str) {
     with(|s| {
         if let Some(f) = s.agent.remove(id) {
@@ -83,6 +99,9 @@ pub fn clear(id: &str) {
 }
 
 pub const SHELL_SURFACE_ID: &str = "shell-surface-stuck";
+
+pub const AMD_OFF_ID: &str = "amd-off";
+pub const AMD_MODEL_ID: &str = "amd-model";
 
 pub const LOCAL_AI_ID: &str = "local-ai";
 static LOCAL_AI_FAILURES: AtomicU32 = AtomicU32::new(0);
@@ -181,6 +200,17 @@ pub fn due_notifications(now: Instant) -> Vec<ActiveFallback> {
     })
 }
 
+fn model_name(model: &str) -> &'static str {
+    match model {
+        "embedder" => "Search",
+        "ocr" => "Text recognition",
+        "nsfw" => "The NSFW filter",
+        "ner" => "Name and address detection",
+        "whisper" => "Speech to text",
+        _ => "An AI model",
+    }
+}
+
 pub fn balloon_text(f: &ActiveFallback) -> (&'static str, String) {
     let body = match f.component.as_str() {
         "ocr-windows" => "BetterRecall OCR keeps failing on the NPU, so Windows OCR reads the screen instead.".to_string(),
@@ -198,15 +228,22 @@ pub fn balloon_text(f: &ActiveFallback) -> (&'static str, String) {
         "isolation-process-dacl" => "BetterRecall could not lock down its process memory, so other programs running as you on this PC may be able to read captured screens from memory.".to_string(),
         "isolation-wer" => "BetterRecall could not opt out of Windows crash reporting, so a crash report could include captured screen data.".to_string(),
         "isolation-replay-lock" => "BetterRecall could not keep recent replay video in RAM only, so recent replay video could be written to disk (the page file).".to_string(),
-        c if c.starts_with("device-") => {
-            let what = match &c["device-".len()..] {
-                "embedder" => "Search",
-                "ocr" => "Text recognition",
-                "nsfw" => "The NSFW filter",
-                "ner" => "Name and address detection",
-                "whisper" => "Speech to text",
-                _ => "An AI model",
+        AMD_OFF_ID => {
+            let body = match f.fallback.as_str() {
+                "wrong" => "A model gave wrong results on the AMD graphics, so BetterRecall uses the processor. It tries again after a driver update.",
+                "crash" => "A model crashed on the AMD graphics, so BetterRecall uses the processor. It tries again after a driver update.",
+                "reset" => "The AMD graphics stopped responding while a model ran, so BetterRecall uses the processor. It tries again after a driver update.",
+                _ => "Several models do not work on the AMD graphics, so BetterRecall uses the processor. It tries again after a driver update.",
             };
+            return ("AMD graphics turned off", body.to_string());
+        }
+        AMD_MODEL_ID => {
+            let names: Vec<&str> = f.fallback.split(',').map(model_name).collect();
+            let body = format!("Not working on the AMD graphics: {}. The processor is used instead. BetterRecall tries again after a driver update.", names.join(", "));
+            return ("Fault on the AMD graphics", body);
+        }
+        c if c.starts_with("device-") => {
+            let what = model_name(&c["device-".len()..]);
             format!("{what} kept failing on a graphics device and now runs on another device.")
         }
         _ => "Part of BetterRecall keeps failing and runs on a fallback.".to_string(),

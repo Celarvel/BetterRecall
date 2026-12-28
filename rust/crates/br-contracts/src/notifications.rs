@@ -74,7 +74,7 @@ impl Notification {
         match component {
             "ocr-windows" => Self::FallbackOcr,
             "whisper-off" => Self::FallbackWhisper,
-            c if c.starts_with("device-") => Self::FallbackDevice,
+            c if c.starts_with("device-") || c.starts_with("amd-") => Self::FallbackDevice,
             _ => Self::FallbackOther,
         }
     }

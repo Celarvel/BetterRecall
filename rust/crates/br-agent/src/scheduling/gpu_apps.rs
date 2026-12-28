@@ -28,6 +28,8 @@ use windows::Win32::System::Performance::{
 };
 use windows::core::PCWSTR;
 
+use br_contracts::placement::auto_placement_on;
+
 use crate::native::{get_process_image_path_and_creation, tick_count64, to_wide_z};
 use crate::util::AgentLog;
 
@@ -41,12 +43,14 @@ struct Known {
 pub(crate) struct GpuCounters {
     pub engines: Vec<(String, f64)>,
     pub memory: Option<Vec<(String, f64)>>,
+    pub cards: Vec<(String, f64)>,
 }
 
 struct CounterQuery {
     query: PDH_HQUERY,
     engines: PDH_HCOUNTER,
     memory: Option<PDH_HCOUNTER>,
+    cards: Option<PDH_HCOUNTER>,
     read_at: Instant,
     last: Option<Arc<GpuCounters>>,
     broken_since: Option<Instant>,
@@ -189,6 +193,14 @@ pub(crate) fn memory_per_card(memory: &[(String, f64)], own_pids: &[u32]) -> Has
         }
     }
     cards
+}
+
+pub(crate) fn no_more_than_in_use(memory: &mut HashMap<u64, (f64, f64)>, in_use: &[(String, f64)]) {
+    for (name, bytes) in in_use {
+        if let Some((own, others)) = parse_luid(name).and_then(|luid| memory.get_mut(&luid)) {
+            *others = others.min((bytes.max(0.0) / 1_048_576.0 - *own).max(0.0));
+        }
+    }
 }
 
 fn cards_used_by(counters: &GpuCounters, pids: &[u32]) -> HashSet<u64> {
@@ -345,6 +357,7 @@ impl CounterQuery {
         };
         let engines = add(r"\GPU Engine(*)\Utilization Percentage");
         let memory = add(r"\GPU Process Memory(*)\Dedicated Usage");
+        let cards = auto_placement_on().then(|| add(r"\GPU Adapter Memory(*)\Dedicated Usage")).flatten();
         // SAFETY: q is a valid open PDH query.
         let Some(engines) = engines.filter(|_| unsafe { PdhCollectQueryData(q) } == 0) else {
             // SAFETY: q was opened by PdhOpenQueryW above and is closed once on this error path.
@@ -357,6 +370,7 @@ impl CounterQuery {
             query: q,
             engines,
             memory,
+            cards,
             read_at: Instant::now(),
             last: None,
             broken_since: memory.is_none().then(Instant::now),
@@ -386,6 +400,7 @@ impl CounterQuery {
         let counters = Arc::new(GpuCounters {
             engines: read_array(self.engines),
             memory: self.memory.map(read_array),
+            cards: self.cards.map(read_array).unwrap_or_default(),
         });
         self.last = Some(counters.clone());
         GpuRead::Ready(counters)
@@ -526,6 +541,16 @@ fn ai_runtime_of_process(pid: u32) -> Result<Option<&'static str>, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_in_many_programs_does_not_fill_the_card() {
+        let _why = br_testwhy::why!("hardware order, step G: on the card of the screen the sum over all programs was 5408 MB with 2175 MB in use, because Windows counts shared windows for each program, so text recognition was never moved there; the use of the whole card is the upper limit");
+        let mb = 1_048_576.0;
+        let of = |pid: u32, used: f64| (format!("pid_{pid}_luid_0x00000000_0x00018e44_phys_0"), used * mb);
+        let mut memory = memory_per_card(&[of(1, 500.0), of(2, 2_400.0), of(3, 3_008.0)], &[1]);
+        no_more_than_in_use(&mut memory, &[("luid_0x00000000_0x00018e44_phys_0".to_string(), 2_175.0 * mb)]);
+        assert_eq!(memory.values().copied().collect::<Vec<_>>(), [(500.0, 1_675.0)]);
+    }
 
     #[test]
     fn full_screen_program_counts_as_a_game_once_it_uses_the_gpu() {

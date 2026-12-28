@@ -615,7 +615,7 @@ impl CommandProcessor {
     pub const ERR_BYPASS_END_NOT_SAVED: &'static str =
         "Bypass permissions is off, but this could not be saved. BetterRecall keeps trying.";
     pub const ERR_NO_METHOD: &'static str = "This needs Windows Hello or an unlock password.";
-    pub const USAGE_NOTICE: &'static str = "Usage: notice dismiss <code>";
+    pub const USAGE_NOTICE: &'static str = "Usage: notice dismiss <code> | notice retry amd";
     pub const USAGE_CAPTURE: &'static str = "Usage: capture recheck";
     pub const USAGE_OCR: &'static str = "Usage: ocr retry";
     pub const USAGE_REINDEX: &'static str = "Usage: reindex start|stop";
@@ -2364,11 +2364,24 @@ impl CommandProcessor {
     }
 
     fn notice_verb(&self, args: &[&str]) -> Reply {
+        if args.len() == 2 && args[0].eq_ignore_ascii_case("retry") && args[1] == "amd" {
+            return match self.d.agent.retry_amd() {
+                Ok(()) => {
+                    self.d.agent.on_warnings_changed();
+                    Reply::ok("null".to_string())
+                }
+                Err(AgentError::InvalidOperation(msg)) => Reply::err(&msg),
+                Err(_) => Reply::err("Not supported."),
+            };
+        }
         if args.len() != 2 || !args[0].eq_ignore_ascii_case("dismiss") {
             return Reply::err(Self::USAGE_NOTICE);
         }
         if args[1] == "key-protection-dpapi" {
             self.d.keys.dismiss_dpapi_fallback_notice();
+            self.d.agent.on_warnings_changed();
+        } else if matches!(args[1], "amd-off" | "amd-model") {
+            self.d.agent.dismiss_amd_notice();
             self.d.agent.on_warnings_changed();
         } else if args[1] == "privacy-restored" {
             self.d.agent.dismiss_privacy_restored_notice();

@@ -474,7 +474,6 @@ impl WorkerClient {
 
     pub fn bench(&self, ct: &CancelToken) -> Result<BenchResult, WorkerError> {
         let header = self.run_bench("bench", ct);
-        self.supervisor.placement().learn_again();
         let header = header?;
         self.supervisor.note_embedder(&header);
         header

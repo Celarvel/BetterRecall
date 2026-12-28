@@ -140,6 +140,13 @@ pub enum Outcome {
     TooLong,
     Stopped(NotNow),
     Broken(String),
+    Crashed(Option<ModelSetup>, i32),
+}
+
+pub fn is_crash(code: i32) -> bool {
+    const ENDED_BY_WINDOWS: [u32; 3] = [0xC000_013A, 0xC000_0142, 0xC000_026B];
+    let code = code as u32;
+    code >= 0xC000_0000 && !ENDED_BY_WINDOWS.contains(&code)
 }
 
 impl std::fmt::Display for Outcome {
@@ -159,6 +166,7 @@ impl std::fmt::Display for Outcome {
             Self::TooLong => f.write_str("took too long"),
             Self::Stopped(why) => write!(f, "stopped ({why:?})"),
             Self::Broken(why) => f.write_str(why),
+            Self::Crashed(_, code) => write!(f, "the check crashed ({code:#x})"),
         }
     }
 }
@@ -177,6 +185,7 @@ impl Outcome {
                     CheckVerdict::Failed => (r.setup.clone(), format!("does not run: {detail}"), day),
                 }
             }
+            Self::Crashed(setup, _) => (setup.clone(), "the check crashed".to_string(), day),
             Self::TooLong | Self::Stopped(_) | Self::Broken(_) => return None,
         };
         Some((setup?, Block { reason, until }))
@@ -235,6 +244,7 @@ pub fn run_check(
     let failed = answer.as_ref().is_none_or(|a| a.verdict == CheckVerdict::Failed);
     let outcome = match answer {
         a if hit && failed => Outcome::TooLarge(a.and_then(|a| a.setup)),
+        a if failed && code.is_some_and(is_crash) => Outcome::Crashed(a.and_then(|a| a.setup), code.unwrap_or(0)),
         Some(a) => Outcome::Answered(a),
         None => Outcome::Broken(format!("ended with {code:?} and no answer")),
     };

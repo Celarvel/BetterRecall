@@ -5,12 +5,14 @@
 //! and where it really runs (the last report). Sends nothing unless automatic placement is on.
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+use br_contracts::crash_trace::Active;
+use br_contracts::model_pick::{KIND_EMBEDDER, KIND_NER, KIND_NSFW, KIND_OCR, KIND_WHISPER};
 use br_contracts::placement::auto_placement_on;
 use br_contracts::{
-    DeviceId, ModelMove, ModelPlacement, ModelRuns, Placement, PlacementReport, PlannedMove, RunTotals, RunningModel,
+    DeviceId, DeviceTrouble, ModelMove, ModelPlacement, ModelRuns, Placement, PlacementReport, PlannedMove, RunTotals, RunningModel,
     SelfTest,
 };
 
@@ -42,6 +44,43 @@ pub struct EndedMove {
     pub report: Option<ModelMove>,
 }
 
+#[derive(Debug, Clone)]
+pub struct BadEnd {
+    pub model: String,
+    pub device: DeviceId,
+    pub loading: bool,
+    pub hung: bool,
+    pub others: bool,
+}
+
+fn processor() -> ModelPlacement {
+    ModelPlacement { device: DeviceId::cpu(), precision: None, runtime: None }
+}
+
+enum Forget {
+    Device(&'static [&'static str]),
+    Precision(&'static [&'static str]),
+    Version,
+    Nothing,
+}
+
+fn forget_after(why: &str) -> Forget {
+    match why {
+        "inference.device" | "inference.gpuAdapter" | "inference.runtime" => {
+            Forget::Device(&[KIND_EMBEDDER, KIND_NER, KIND_WHISPER])
+        }
+        "ocr.device" => Forget::Device(&[KIND_OCR, KIND_NER]),
+        "privacy.nsfwDevice" | "privacy.nsfwGpuAdapter" => Forget::Device(&[KIND_NSFW]),
+        "ocr.precision" | "perf.ocrPrecisionBest" => Forget::Precision(&[KIND_OCR]),
+        "privacy.nsfwPrecision" => Forget::Precision(&[KIND_NSFW]),
+        "inference.embeddingPrecision" => Forget::Precision(&[KIND_EMBEDDER]),
+        "inference.nerPrecision" => Forget::Precision(&[KIND_NER]),
+        "models" | "inference.modelDir" | "inference.edition" | "inference.embeddingModel" | "ocr.model"
+        | "inference.imageTokens" | "audio.whisperModel" => Forget::Version,
+        _ => Forget::Nothing,
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct Book {
     enabled: bool,
@@ -58,11 +97,15 @@ struct Book {
     steps: Vec<Step>,
     ended: Vec<EndedMove>,
     closing: bool,
+    troubles_seen: u64,
+    new_troubles: Vec<DeviceTrouble>,
+    bad_ends: Vec<BadEnd>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct PlacementBook {
     book: Mutex<Book>,
+    on_fault: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl PlacementBook {
@@ -76,7 +119,22 @@ impl PlacementBook {
                 enabled,
                 ..Book::default()
             }),
+            on_fault: OnceLock::new(),
         }
+    }
+
+    pub fn call_on_fault(&self, f: impl Fn() + Send + Sync + 'static) {
+        let _ = self.on_fault.set(Box::new(f));
+    }
+
+    fn tell_fault(&self) {
+        if let Some(f) = self.on_fault.get() {
+            f();
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.lock().enabled
     }
 
     fn lock(&self) -> MutexGuard<'_, Book> {
@@ -100,8 +158,9 @@ impl PlacementBook {
         b.tests.clear();
         b.restarting = false;
         b.closing = false;
-        b.changed = b.enabled
-            && !(b.want.models.is_empty() && b.want.paused.is_none() && b.want.memory_limit_mb.is_none());
+        b.troubles_seen = 0;
+        let something = !b.want.models.is_empty() || b.want.paused.is_some() || b.want.memory_limit_mb.is_some() || b.want.amd;
+        b.changed = b.enabled && something;
         (b.worker, b.changed.then(|| b.want.clone()))
     }
 
@@ -117,6 +176,66 @@ impl PlacementBook {
 
     pub fn worker_closing(&self) {
         self.lock().closing = true;
+    }
+
+    pub fn restore(&self, models: BTreeMap<String, ModelPlacement>) {
+        let mut b = self.lock();
+        if b.want.models.is_empty() && !models.is_empty() {
+            b.decide(models);
+        }
+    }
+
+    pub fn allow_amd(&self, allowed: bool) -> Vec<String> {
+        let mut b = self.lock();
+        if b.want.amd == allowed || !b.enabled {
+            return Vec::new();
+        }
+        b.want.amd = allowed;
+        let mut models = b.want.models.clone();
+        let mut left = Vec::new();
+        for (name, m) in models.iter_mut().filter(|(_, m)| !allowed && m.device.is_amd_card()) {
+            *m = processor();
+            left.push(name.clone());
+        }
+        b.steps.retain(|s| allowed || !s.to.device.is_amd_card());
+        for s in &mut b.steps {
+            if !allowed && s.back.device.is_amd_card() {
+                s.back = processor();
+            }
+        }
+        b.decide(models);
+        left
+    }
+
+    pub fn note_bad_end(&self, active: &[Active], hung: bool) {
+        let mut b = self.lock();
+        let running = b.seen.models.clone();
+        let mut models = b.want.models.clone();
+        for a in active {
+            let places = models.get(&a.model).map(|m| &m.device);
+            let place = places.into_iter().chain(running.get(&a.model).map(|r| &r.device)).find(|d| a.is_on(d)).cloned();
+            let Some(device) = place else { continue };
+            let elsewhere = |d: &DeviceId| *d != DeviceId::cpu() && !d.same_device(&device);
+            let others = running.values().any(|r| elsewhere(&r.device));
+            models.insert(a.model.clone(), processor());
+            b.bad_ends.push(BadEnd { model: a.model.clone(), device, loading: a.loading, hung, others });
+        }
+        if models != b.want.models {
+            b.decide(models);
+        }
+        let any = !b.bad_ends.is_empty();
+        drop(b);
+        if any {
+            self.tell_fault();
+        }
+    }
+
+    pub fn take_bad_ends(&self) -> Vec<BadEnd> {
+        std::mem::take(&mut self.lock().bad_ends)
+    }
+
+    pub fn take_troubles(&self) -> Vec<DeviceTrouble> {
+        std::mem::take(&mut self.lock().new_troubles)
     }
 
     pub fn start_move(&self, planned: PlannedMove, to: ModelPlacement, back: Option<ModelPlacement>, now: Instant) -> bool {
@@ -197,9 +316,19 @@ impl PlacementBook {
             }
         }
         b.tests.clone_from(&report.tests);
+        let seen = b.troubles_seen;
+        if b.enabled {
+            b.new_troubles.extend(report.troubles.iter().filter(|t| t.number > seen).cloned());
+            b.troubles_seen = report.troubles.iter().map(|t| t.number).max().unwrap_or(0).max(seen);
+        }
         b.seen = report.clone();
         b.follow_steps();
         b.learn();
+        let any = !b.new_troubles.is_empty() || b.new_tests.iter().any(|t| t.wrong.is_some());
+        drop(b);
+        if any {
+            self.tell_fault();
+        }
     }
 
     pub fn take_tests(&self) -> Vec<SelfTest> {
@@ -214,8 +343,7 @@ impl PlacementBook {
         let mut models = b.want.models.clone();
         let was_there = models.get(model).is_some_and(|m| m.device.same_device(bad));
         if was_there {
-            let processor = ModelPlacement { device: DeviceId::cpu(), precision: None, runtime: None };
-            models.insert(model.to_string(), processor);
+            models.insert(model.to_string(), processor());
             b.decide(models);
         }
         was_there
@@ -241,17 +369,27 @@ impl PlacementBook {
         }
     }
 
-    pub fn forget_for_restart(&self) {
+    pub fn forget_for_restart(&self, why: &str) {
         let mut b = self.lock();
         b.restarting = true;
-        b.steps.clear();
-        b.decide(BTreeMap::new());
+        b.forget(why);
     }
 
-    pub fn learn_again(&self) {
+    pub fn forget_after_change(&self, keys: &[&str]) {
         let mut b = self.lock();
-        b.steps.clear();
-        b.decide(BTreeMap::new());
+        for key in keys {
+            b.forget(key);
+        }
+    }
+
+    pub fn forget_models(&self, which: &[&str]) {
+        let mut b = self.lock();
+        let mut models = b.want.models.clone();
+        models.retain(|k, _| !which.contains(&k.as_str()));
+        b.steps.retain(|s| !which.contains(&s.planned.model.as_str()));
+        if models != b.want.models {
+            b.decide(models);
+        }
     }
 
     pub fn to_ask(&self) -> Option<(u64, Placement)> {
@@ -266,6 +404,31 @@ impl PlacementBook {
 }
 
 impl Book {
+    fn forget(&mut self, why: &str) {
+        let mut models = self.want.models.clone();
+        match forget_after(why) {
+            Forget::Nothing => return,
+            Forget::Device(which) => models.retain(|k, _| !which.contains(&k.as_str())),
+            Forget::Precision(which) => {
+                models.retain(|k, m| !(which.contains(&k.as_str()) && m.device.is_amd_card()));
+                for (_, m) in models.iter_mut().filter(|(k, _)| which.contains(&k.as_str())) {
+                    m.precision = None;
+                }
+            }
+            Forget::Version => {
+                models.retain(|_, m| !m.device.is_amd_card());
+                for m in models.values_mut() {
+                    m.precision = None;
+                }
+            }
+        }
+        if models != self.want.models {
+            let kept = models.clone();
+            self.steps.retain(|s| kept.get(&s.planned.model) == Some(&s.to));
+            self.decide(models);
+        }
+    }
+
     fn end_steps(&mut self, which: impl Fn(&Step) -> bool, why: &str, stuck: bool) {
         let (over, on): (Vec<Step>, Vec<Step>) = std::mem::take(&mut self.steps).into_iter().partition(which);
         self.steps = on;
@@ -371,6 +534,7 @@ mod tests {
             runs: None,
             tests: Vec::new(),
             moves: Vec::new(),
+            troubles: Vec::new(),
         }
     }
 
@@ -400,10 +564,35 @@ mod tests {
         assert_eq!(first, Some(sent));
         book.note_report(old, &report(9, 0));
         assert!(book.running().is_empty());
-        book.forget_for_restart();
+        book.forget_for_restart("ocr.device");
         assert!(book.to_send().is_none());
         assert!(book.worker_started().1.is_none());
         assert_ne!(new, old);
+    }
+
+    #[test]
+    fn a_change_of_settings_forgets_only_the_places_it_is_about() {
+        let _why = br_testwhy::why!("verified behavior (hardware order, step G): every change of settings that restarts the worker forgot all places, so all models began on the processor again; only the changed device forgets its models");
+        let book = PlacementBook::new(true);
+        let models = [KIND_OCR, KIND_NER, KIND_EMBEDDER, KIND_NSFW];
+        book.set(models.iter().map(|m| (m.to_string(), on(DeviceId::npu()))).collect());
+        book.forget_for_restart("log.level");
+        assert_eq!(book.wanted().models.len(), 4);
+        book.forget_after_change(&["log.level", "ocr.device"]);
+        let left: Vec<String> = book.wanted().models.into_keys().collect();
+        assert_eq!(left, [KIND_EMBEDDER, KIND_NSFW]);
+    }
+
+    #[test]
+    fn amd_that_is_turned_off_leaves_no_model_there() {
+        let _why = br_testwhy::why!("verified behavior (hardware order, step G): when AMD is turned off every model on the card goes to the processor in one step, and models on other devices stay");
+        let card = DeviceId::card(false, r"PCI\VEN_1002&DEV_73FF\1");
+        let book = PlacementBook::new(true);
+        book.allow_amd(true);
+        book.set(BTreeMap::from([(KIND_NSFW.to_string(), on(card.clone())), (KIND_OCR.to_string(), on(DeviceId::npu()))]));
+        assert_eq!(book.allow_amd(false), [KIND_NSFW]);
+        let want = book.wanted();
+        assert!(!want.amd && want.models[KIND_NSFW].device == DeviceId::cpu() && want.models[KIND_OCR].device == DeviceId::npu());
     }
 
     #[test]

@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use crate::model_pick::{KIND_EMBEDDER, KIND_NER, KIND_NSFW, KIND_OCR, KIND_WHISPER};
 use serde::{Deserialize, Serialize};
 
 use crate::model_check::SelfTest;
@@ -17,6 +18,19 @@ pub const AUTO_PLACEMENT_ENV: &str = "BR_AUTO_PLACEMENT";
 
 pub fn auto_placement_on() -> bool {
     std::env::var_os(AUTO_PLACEMENT_ENV).is_some_and(|v| v == "1")
+}
+
+pub fn models_set_by_hand(text: &str, search: &str, filter: &str) -> Vec<&'static str> {
+    let own = |device: &str| !matches!(device.trim(), "" | "auto");
+    let (text, search, filter) = (own(text), own(search), own(filter));
+    let models = [
+        (KIND_OCR, text),
+        (KIND_NER, text || search),
+        (KIND_EMBEDDER, search),
+        (KIND_WHISPER, search),
+        (KIND_NSFW, filter),
+    ];
+    models.iter().filter(|m| m.1).map(|m| m.0).collect()
 }
 
 const CPU: &str = "cpu";
@@ -52,6 +66,10 @@ impl DeviceId {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    pub fn is_amd_card(&self) -> bool {
+        self.0.contains(r"VEN_1002&")
     }
 
     pub fn class(&self) -> Option<DeviceClass> {
@@ -107,6 +125,28 @@ pub struct Placement {
     pub paused: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_limit_mb: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub amd: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Trouble {
+    DoesNotLoad,
+    DoesNotRun,
+    DeviceReset,
+    NotANumber,
+    CardMemory,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceTrouble {
+    pub number: u64,
+    pub model: String,
+    pub device: DeviceId,
+    pub what: Trouble,
+    pub detail: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +200,8 @@ pub struct PlacementReport {
     pub tests: Vec<SelfTest>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub moves: Vec<ModelMove>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub troubles: Vec<DeviceTrouble>,
 }
 
 impl PlacementReport {

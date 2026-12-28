@@ -8,10 +8,11 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use br_contracts::{CheckCosts, DeviceId, ModelRuns, ModelSetup, RunTimes, SelfTest, atomic_file};
+use br_contracts::{CheckCosts, DeviceId, ModelPlacement, ModelRuns, ModelSetup, RunTimes, SelfTest, atomic_file};
 use serde::{Deserialize, Serialize};
 
 use crate::util::AgentLog;
+use crate::worker::amd_gate::AmdRecord;
 
 const FORMAT: u32 = 1;
 const MAX_BYTES: usize = 64 * 1024;
@@ -19,6 +20,7 @@ const MAX_ROWS: usize = 120;
 const WRITE_EVERY: Duration = Duration::from_secs(60 * 60);
 const KEEP_RUNS: u64 = 400;
 const HINT_RUNS: u64 = 5;
+const MEMORY_RULE: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -178,12 +180,19 @@ pub struct Doubtful {
     pub until: i64,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Saved {
     format: u32,
+    #[serde(default)]
+    memory_rule: u32,
     rows: Vec<Figure>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     doubtful: Vec<Doubtful>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    amd: Option<AmdRecord>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    places: BTreeMap<String, ModelPlacement>,
 }
 
 #[derive(Debug)]
@@ -191,29 +200,84 @@ pub struct RunFigures {
     path: PathBuf,
     rows: Vec<Figure>,
     doubtful: Vec<Doubtful>,
+    amd: Option<AmdRecord>,
+    amd_copy: Option<PathBuf>,
+    places: BTreeMap<String, ModelPlacement>,
     written: Vec<Figure>,
     written_at: Instant,
 }
 
 impl RunFigures {
     pub fn load(path: PathBuf, now: Instant) -> Self {
-        let (rows, doubtful) = match std::fs::metadata(&path) {
+        let mut saved = match std::fs::metadata(&path) {
             Err(_) => Default::default(),
             Ok(m) => Self::read(&path, m.len()).unwrap_or_else(|why| {
                 AgentLog::warn(&format!("run times of the models: {why}; started again"));
                 Default::default()
             }),
         };
+        if saved.memory_rule < MEMORY_RULE {
+            for r in &mut saved.rows {
+                (r.checked, r.tested) = (None, None);
+            }
+        }
         Self {
             path,
-            doubtful,
-            written: rows.clone(),
-            rows,
+            doubtful: saved.doubtful,
+            amd: saved.amd,
+            amd_copy: None,
+            places: saved.places,
+            written: saved.rows.clone(),
+            rows: saved.rows,
             written_at: now,
         }
     }
 
-    fn read(path: &std::path::Path, len: u64) -> Result<(Vec<Figure>, Vec<Doubtful>), &'static str> {
+    pub fn with_amd_copy(mut self, copy: PathBuf) -> Self {
+        if self.amd.is_none() {
+            let bytes = std::fs::read(&copy).ok().filter(|b| b.len() <= MAX_BYTES);
+            self.amd = bytes.and_then(|b| serde_json::from_slice(&b).ok());
+        }
+        self.amd_copy = Some(copy);
+        self
+    }
+
+    pub fn amd(&self) -> AmdRecord {
+        self.amd.clone().unwrap_or_default()
+    }
+
+    pub fn set_amd(&mut self, record: &AmdRecord, now: Instant) {
+        if self.amd.as_ref() == Some(record) {
+            return;
+        }
+        self.amd = Some(record.clone());
+        self.write(true, now);
+        if let (Some(copy), Ok(bytes)) = (&self.amd_copy, serde_json::to_vec(record))
+            && let Err(e) = atomic_file::write(copy, &bytes)
+        {
+            AgentLog::warn_err("record of the AMD faults not written", &e.to_string());
+        }
+    }
+
+    pub fn places(&self) -> &BTreeMap<String, ModelPlacement> {
+        &self.places
+    }
+
+    pub fn set_places(&mut self, places: BTreeMap<String, ModelPlacement>, now: Instant) {
+        if self.places != places {
+            self.places = places;
+            self.write(false, now);
+        }
+    }
+
+    pub fn start_amd_cards_again(&mut self, now: Instant) {
+        for r in self.rows.iter_mut().filter(|r| r.setup.device.is_amd_card()) {
+            (r.blocked, r.tested, r.checked) = (None, None, None);
+        }
+        self.write(true, now);
+    }
+
+    fn read(path: &std::path::Path, len: u64) -> Result<Saved, &'static str> {
         if len > MAX_BYTES as u64 {
             return Err("the file is too large");
         }
@@ -222,8 +286,7 @@ impl RunFigures {
         if v["format"] != FORMAT {
             return Err("the file has another format");
         }
-        let saved: Saved = serde_json::from_value(v).map_err(|_| "the file is damaged")?;
-        Ok((saved.rows, saved.doubtful))
+        serde_json::from_value(v).map_err(|_| "the file is damaged")
     }
 
     pub fn rows(&self) -> &[Figure] {
@@ -339,6 +402,9 @@ impl RunFigures {
         let bytes = loop {
             let saved = Saved {
                 format: FORMAT,
+                memory_rule: MEMORY_RULE,
+                amd: self.amd.clone(),
+                places: self.places.clone(),
                 rows: self.rows.clone(),
                 doubtful: self.doubtful.clone(),
             };
@@ -405,6 +471,25 @@ mod tests {
         let path = dir.join(format!("br-figures-{name}-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&path);
         path
+    }
+
+    #[test]
+    fn old_memory_figures_are_checked_again() {
+        let _why = br_testwhy::why!("verified behavior (hardware order, step G): files of step F and older counted private memory only, so a model looked smaller than it is; without the new mark the checks are done again and the run times stay");
+        let path = file("memory-rule");
+        let now = Instant::now();
+        let ocr = setup("ocr", DeviceId::npu(), "1", "1");
+        let mut f = RunFigures::load(path.clone(), now);
+        f.add(&runs(&ocr, 800.0, 20), false, 7);
+        f.checked(&ocr, 8, 900, Checked { median_ms: 800, costs: CheckCosts::default() });
+        f.write_if_due(now, true);
+        assert!(RunFigures::load(path.clone(), now).rows()[0].checked.is_some());
+        let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        v.as_object_mut().unwrap().remove("memoryRule");
+        std::fs::write(&path, v.to_string()).unwrap();
+        let old = RunFigures::load(path.clone(), now);
+        assert!(old.rows()[0].checked.is_none() && old.rows()[0].tested.is_none() && old.rows()[0].median_ms > 0);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

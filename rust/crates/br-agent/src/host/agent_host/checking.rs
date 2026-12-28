@@ -9,6 +9,7 @@ use br_contracts::{CheckRequest, CheckVerdict, DeviceId, ModelSetup};
 
 use super::measuring::Measuring;
 use super::*;
+use crate::worker::amd_gate::{Answer, Fault};
 use crate::worker::device_check::{NotNow, Outcome, Situation, is_about, limit_mb, next_to_check, run_check};
 use crate::worker::measure::Load;
 use crate::worker::planner::is_allowed;
@@ -51,6 +52,11 @@ impl Checks {
     pub fn is_running(&self) -> bool {
         let t = self.thread.lock().unwrap_or_else(|e| e.into_inner());
         t.as_ref().is_some_and(|t| !t.is_finished())
+    }
+
+    pub fn ask_again_on_amd(&self) {
+        self.asked.lock().unwrap_or_else(|e| e.into_inner()).retain(|r| !r.on.device.is_amd_card());
+        self.not_before.lock().unwrap_or_else(|e| e.into_inner()).retain(|(r, _)| !r.on.device.is_amd_card());
     }
 
     fn try_later(&self, req: &CheckRequest) {
@@ -103,6 +109,9 @@ impl AgentHost {
                     "{} on {} gave a wrong answer in the built-in test ({how}); it runs on the processor now",
                     t.setup.model, t.setup.device
                 ));
+                if t.setup.device.is_amd_card() {
+                    self.device_fault(m, Fault::WrongAnswer, &t.setup.model, &t.setup.device, false, how);
+                }
             }
         }
     }
@@ -111,13 +120,14 @@ impl AgentHost {
         let asked = m.checks.asked.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(list) = asked_by_hand() {
             let known = m.measure.rows();
+            let list: Vec<CheckRequest> = list.into_iter().filter(|r| m.may_use(&r.model, &r.on.device)).collect();
             return next_to_check(&list, &known, &asked, Utc::now().timestamp()).into_iter().collect();
         }
         let mut list = m.planner().checks().to_vec();
         let (rows, now) = (m.measure.rows_of_this_version(), Utc::now().timestamp());
         list.retain(|r| {
             let done = |f: &Figure| is_allowed(f) && is_about(f, r) && f.was_checked(now);
-            !asked.contains(r) && !rows.iter().any(done)
+            !asked.contains(r) && m.may_use(&r.model, &r.on.device) && !rows.iter().any(done)
         });
         list
     }
@@ -218,6 +228,10 @@ impl AgentHost {
         c.helper.store(0, Ordering::Release);
         let now = Utc::now().timestamp();
         AgentLog::info(&format!("check of {} on {}: {outcome}, peak {peak} MB", req.model, req.on.device));
+        if self.note_amd_check(m, &req.model, &req.on.device, &outcome) == Some(Answer::Wait) {
+            c.try_later(req);
+            return;
+        }
         let in_use = m.measure.in_use(&req.model);
         if let Some((setup, block)) = outcome.block(limit, now)
             && let Some(setup) = with_version(setup, in_use.as_ref())

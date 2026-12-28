@@ -9,7 +9,6 @@ use std::collections::HashSet;
 use std::sync::atomic::AtomicUsize;
 
 use br_contracts::model_pick::{KIND_EMBEDDER, KIND_NER, KIND_NSFW, KIND_OCR};
-use br_contracts::usage::has_npu;
 use br_contracts::{DeviceId, ModelPlacement, PlannedMove};
 use br_core::store::encrypted_store::redo::{REDO_CHECK, REDO_READ};
 
@@ -17,7 +16,7 @@ use super::measuring::Measuring;
 use super::*;
 use crate::worker::placement_book::EndedMove;
 use crate::worker::planner::{Facts, is_graphics};
-use crate::worker::run_figures::{Block, Doubtful};
+use crate::worker::run_figures::{Block, Doubtful, Figure};
 
 const BLOCK_SECONDS: i64 = 6 * 60 * 60;
 const CARD_WAIT: Duration = Duration::from_secs(30);
@@ -46,6 +45,12 @@ impl Default for Moving {
             forgot: Mutex::default(),
             held: AtomicBool::new(false),
         }
+    }
+}
+
+impl Moving {
+    pub fn is_off_cards(&self) -> bool {
+        !self.left.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 }
 
@@ -168,7 +173,12 @@ impl AgentHost {
             if self.gpu_yield.is_requested() { HashSet::new() } else { taken.clone() }
         };
         let is_used = |d: &DeviceId| is_graphics(d) && (used.is_empty() || m.is_taken(d, &used));
-        let facts = Facts { rows: m.measure.rows_of_this_version(), unix: Utc::now().timestamp(), ..Facts::default() };
+        let facts = Facts {
+            rows: m.measure.rows_of_this_version(),
+            unix: Utc::now().timestamp(),
+            barred: m.gate().barred(),
+            ..Facts::default()
+        };
         let placement = self.supervisor.placement();
         let on_used = || {
             let mut all = placement.running();
@@ -181,7 +191,7 @@ impl AgentHost {
             if placement.is_moving(Some(&model)) {
                 continue;
             }
-            let npu = facts.place(&model, &DeviceId::npu()).filter(|_| has_npu() && !m.is_taken(&DeviceId::npu(), &used));
+            let npu = facts.place(&model, &DeviceId::npu()).filter(|_| m.has_npu() && !m.is_taken(&DeviceId::npu(), &used));
             let to = npu.unwrap_or_else(|| processor.clone());
             let step = planned(&model, &r.device, &to.device, YIELD_REASON);
             AgentLog::info(&format!("moving {model} from {} to {} ({YIELD_REASON})", r.device, to.device));
@@ -207,7 +217,13 @@ impl AgentHost {
         m.moving.taken.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let left = std::mem::take(&mut *m.moving.left.lock().unwrap_or_else(|e| e.into_inner()));
         let placement = self.supervisor.placement();
+        let now = Utc::now().timestamp();
         for (model, back) in left {
+            let blocked = |f: &Figure| f.is_blocked(now) && (back.precision.is_none() || f.setup.precision == back.precision);
+            if !m.may_use(&model, &back.device) || m.measure.rows_on(&model, &back.device).iter().any(blocked) {
+                AgentLog::info(&format!("{model} does not go back to {}", back.device));
+                continue;
+            }
             if let Some(r) = placement.running().get(&model) {
                 let step = planned(&model, &r.device, &back.device, "the graphics card is free again");
                 placement.start_move(step, back, None, Instant::now());
@@ -215,6 +231,9 @@ impl AgentHost {
         }
         self.supervisor.send_placement_if_changed();
         if self.started_off_cards.swap(false, Ordering::AcqRel) {
+            let hand = super::measuring::set_by_hand(&self.core.settings().effective());
+            let hand: Vec<&str> = hand.iter().map(String::as_str).collect();
+            placement.forget_models(&hand);
             self.supervisor.request_restart_in_place("gpu-yield");
         }
     }

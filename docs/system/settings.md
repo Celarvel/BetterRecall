@@ -140,6 +140,8 @@ The settings are in `settings.json` in the data folder. Most users change them o
 | `inference.embeddingModel` | `auto` | `auto`, `betterrecall`, `siglip2` or `text` |  | [Text recognition and models](text-recognition-and-models.md) |
 | `inference.nerPrecision` | `auto` | Name model: `auto`, `full` or `int8` |  | [Text recognition and models](text-recognition-and-models.md) |
 | `inference.residencyEnabled` | off | Unload models that were not used for long |  | [Agent and worker](agent-and-worker.md) |
+| `inference.amdMode` | auto | AMD graphics: `auto`, `on` or `off`. In development: has an effect only with `BR_AUTO_PLACEMENT=1` |  | [Agent and worker](agent-and-worker.md) |
+| `inference.amdPackages` | off | Allow the AMD packages of Windows ML and their download, together with `inference.amdMode` = `on`. In development, as above |  | [Agent and worker](agent-and-worker.md) |
 | `inference.amdExperimental` | off | Try AMD accelerators and graphics cards. Experimental |  | [Text recognition and models](text-recognition-and-models.md) |
 
 ### Background work

@@ -343,6 +343,8 @@ pub const PAGE_KEYS: &[(&str, &str)] = &[
 
 #[cfg(test)]
 pub const HIDDEN_KEYS: &[&str] = &[
+    "inference.amdMode",
+    "inference.amdPackages",
     "ui.onboarded",
     "ui.donateShown",
     "ui.whatsNewSeen",

@@ -32,6 +32,12 @@ impl TestBook {
         self.bad.iter().any(|(k, d)| *k == kind && d.same_device(device))
     }
 
+    pub fn set_bad(&mut self, kind: &'static str, device: DeviceId) {
+        if !self.is_bad(kind, &device) {
+            self.bad.push((kind, device));
+        }
+    }
+
     pub fn allow_again(&mut self, kind: &str) {
         self.bad.retain(|(k, _)| *k != kind);
     }
@@ -160,6 +166,7 @@ impl RealState {
         if self.placement.paused.as_deref() == Some(kind) {
             return Err(WorkerError::Loading(format!("{kind} (memory is needed for a check)")));
         }
+        let _working = card_watch::working(kind, true);
         let was_loaded = self.loaded_model(slot).is_some();
         load(self)?;
         if self.tests.helper || self.placed(kind).is_none() {
@@ -285,6 +292,7 @@ impl RealState {
     }
 
     pub(super) fn load_for_check(&mut self, kind: &str) -> Result<(), WorkerError> {
+        let _working = card_watch::working(if kind == KIND_EMBEDDER { KIND_EMBEDDER } else { "" }, true);
         match kind {
             KIND_OCR => self.ensure_ocr(),
             KIND_NSFW => self.ensure_nsfw(),
@@ -354,6 +362,7 @@ impl RealState {
     fn check(&mut self, req: &CheckRequest, before_load: impl FnOnce(&CheckResult)) -> CheckResult {
         let kind = req.model.as_str();
         self.tests.helper = true;
+        self.set_amd_cards(req.on.device.is_amd_card());
         self.placement = Placement { generation: 1, models: [(req.model.clone(), req.on.clone())].into(), ..Placement::default() };
         proof::watch();
         let started = Instant::now();
