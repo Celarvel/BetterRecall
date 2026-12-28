@@ -17,7 +17,7 @@ State on 2026-12-26:
 | Version | State |
 |---|---|
 | 0.7.0-beta | Newest release (2026-12-27) |
-| 0.7.1 | Finished, frozen since 2026-12-25, in hand checks, not released |
+| 0.7.1 | Released 2026-12-28 |
 | 0.8.0 | In development on `v080`, unreleased until at least 2027-01-08 |
 
 Only the maintainer pushes to these branches, tags, and publishes.
