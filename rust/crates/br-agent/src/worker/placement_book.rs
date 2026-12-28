@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
 use br_contracts::placement::auto_placement_on;
-use br_contracts::{ModelPlacement, ModelRuns, Placement, PlacementReport, RunTotals, RunningModel};
+use br_contracts::{
+    DeviceId, ModelPlacement, ModelRuns, Placement, PlacementReport, RunTotals, RunningModel, SelfTest,
+};
 
 use crate::util::AgentLog;
 
@@ -21,6 +23,8 @@ struct Book {
     restarting: bool,
     worker: u64,
     seen: PlacementReport,
+    tests: Vec<SelfTest>,
+    new_tests: Vec<SelfTest>,
     totals: Vec<ModelRuns>,
     new_runs: Vec<ModelRuns>,
 }
@@ -62,8 +66,9 @@ impl PlacementBook {
         b.sent = 0;
         b.seen = PlacementReport::default();
         b.totals.clear();
+        b.tests.clear();
         b.restarting = false;
-        b.changed = b.enabled && !b.want.models.is_empty();
+        b.changed = b.enabled && !(b.want.models.is_empty() && b.want.paused.is_none());
         (b.worker, b.changed.then(|| b.want.clone()))
     }
 
@@ -103,8 +108,37 @@ impl PlacementBook {
         } else {
             AgentLog::debug(&line);
         }
+        for t in &report.tests {
+            if b.enabled && !b.tests.contains(t) {
+                b.new_tests.push(t.clone());
+            }
+        }
+        b.tests.clone_from(&report.tests);
         b.seen = report.clone();
         b.learn();
+    }
+
+    pub fn take_tests(&self) -> Vec<SelfTest> {
+        std::mem::take(&mut self.lock().new_tests)
+    }
+
+    pub fn move_off(&self, model: &str, bad: &DeviceId) {
+        let mut b = self.lock();
+        let mut models = b.want.models.clone();
+        if models.get(model).is_some_and(|m| m.device.same_device(bad)) {
+            let processor = ModelPlacement { device: DeviceId::cpu(), precision: None, runtime: None };
+            models.insert(model.to_string(), processor);
+            b.decide(models);
+        }
+    }
+
+    pub fn pause(&self, model: Option<&str>) {
+        let mut b = self.lock();
+        if b.want.paused.as_deref() != model {
+            let models = b.want.models.clone();
+            b.want.paused = model.map(str::to_string);
+            b.decide(models);
+        }
     }
 
     pub fn take_runs(&self) -> Vec<ModelRuns> {
@@ -179,7 +213,6 @@ impl Book {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use br_contracts::DeviceId;
 
     fn report(sequence: u64, generation: u64) -> PlacementReport {
         let model = RunningModel {
@@ -195,6 +228,7 @@ mod tests {
             generation,
             models: BTreeMap::from([("ocr".to_string(), model)]),
             runs: None,
+            tests: Vec::new(),
         }
     }
 
@@ -228,5 +262,40 @@ mod tests {
         assert!(book.to_send().is_none());
         assert!(book.worker_started().1.is_none());
         assert_ne!(new, old);
+    }
+
+    #[test]
+    fn a_wrong_answer_moves_the_model_to_the_processor() {
+        let _why = br_testwhy::why!("verified behavior (hardware order, step D): after a wrong answer in the built-in test only that model on that device goes to the processor, and the agent hears of each test once");
+        let book = PlacementBook::new(true);
+        let (worker, _) = book.worker_started();
+        let on = |device: DeviceId| ModelPlacement { device, precision: None, runtime: None };
+        book.set(BTreeMap::from([("ocr".to_string(), on(DeviceId::npu())), ("ner".to_string(), on(DeviceId::npu()))]));
+        let setup = br_contracts::ModelSetup {
+            model: "ocr".into(),
+            variant: None,
+            model_hash: "aa".into(),
+            device: DeviceId::npu(),
+            precision: None,
+            runtime: "OpenVINO".into(),
+            runtime_version: "1".into(),
+            driver: "1".into(),
+        };
+        let test = SelfTest { setup, at: 50, last_good: Some(10), wrong: Some("12 % other characters".into()) };
+        for sequence in 1..3 {
+            book.note_report(worker, &PlacementReport { tests: vec![test.clone()], ..report(sequence, 1) });
+        }
+        assert_eq!(book.take_tests(), [test]);
+        assert!(book.take_tests().is_empty());
+
+        book.move_off("ocr", &DeviceId::npu());
+        let want = book.wanted();
+        assert_eq!(want.models["ocr"].device, DeviceId::cpu());
+        assert_eq!(want.models["ner"].device, DeviceId::npu());
+
+        book.pause(Some("embedder"));
+        assert_eq!(book.to_send().and_then(|(_, p)| p.paused).as_deref(), Some("embedder"));
+        book.pause(None);
+        assert_eq!(book.wanted().paused, None);
     }
 }

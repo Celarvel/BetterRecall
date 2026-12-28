@@ -5,6 +5,7 @@
 use br_contracts::usage::{ProcMem, cpu_ms, is_npu_adapter};
 use br_contracts::{DataPaths, DeviceId, GraphicsCard, ModelMeasurements};
 
+use super::checking::Checks;
 use super::*;
 use crate::scheduling::SystemProbe;
 use crate::scheduling::gpu_apps::{GpuRead, gpu_counters, load_per_card};
@@ -12,7 +13,8 @@ use crate::worker::measure::{Load, Look, Measure, Work};
 use crate::worker::run_figures::RunFigures;
 
 pub(super) struct Measuring {
-    measure: Measure,
+    pub(super) measure: Measure,
+    pub(super) checks: Checks,
     counters: Mutex<Counters>,
 }
 
@@ -23,8 +25,9 @@ struct Counters {
 }
 
 impl Measuring {
-    pub fn new(home: &Path) -> Self {
+    pub fn new(home: &Path, launcher: Arc<ProcessWorkerLauncher>) -> Self {
         Self {
+            checks: Checks::new(launcher),
             measure: Measure::new(RunFigures::load(DataPaths::run_figures(home), Instant::now())),
             counters: Mutex::new(Counters {
                 cpu: SystemProbe::new(),
@@ -89,9 +92,13 @@ impl AgentHost {
         let loads = worker.map_or_else(BTreeMap::new, |pid| {
             let mut own = vec![std::process::id(), pid];
             own.extend(self.memory_report_ui_pids());
+            own.extend(m.checks.helper_pid());
             let mut c = m.counters.lock().unwrap_or_else(|e| e.into_inner());
             c.read(&m.measure, pid, own)
         });
+        m.checks.note_loads(&loads);
+        self.act_on_tests(m);
+        self.start_check_if_due(m);
         let look = Look {
             worker_running: worker.is_some(),
             other_program: self.gpu_yield.sees_programs(),

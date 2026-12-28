@@ -126,6 +126,8 @@ struct OvApi {
     ov_const_port_get_shape: unsafe extern "C" fn(*mut c_void, *mut OvShape) -> c_int,
     ov_port_get_element_type: unsafe extern "C" fn(*mut c_void, *mut c_int) -> c_int,
     ov_output_const_port_free: unsafe extern "C" fn(*mut c_void),
+    ov_compiled_model_get_property:
+        Option<unsafe extern "C" fn(*const c_void, *const c_char, *mut *mut c_char) -> c_int>,
     ov_compiled_model_free: unsafe extern "C" fn(*mut c_void),
     ov_compiled_model_create_infer_request:
         unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> c_int,
@@ -206,6 +208,7 @@ impl OvApi {
             ov_const_port_get_shape: load_sym!(lib, b"ov_const_port_get_shape\0"),
             ov_port_get_element_type: load_sym!(lib, b"ov_port_get_element_type\0"),
             ov_output_const_port_free: load_sym!(lib, b"ov_output_const_port_free\0"),
+            ov_compiled_model_get_property: load_opt!(lib, b"ov_compiled_model_get_property\0"),
             ov_compiled_model_free: load_sym!(lib, b"ov_compiled_model_free\0"),
             ov_compiled_model_create_infer_request: load_sym!(
                 lib,
@@ -765,6 +768,7 @@ impl IInferenceBackend for OpenVinoBackend {
             unsafe { (api.ov_compiled_model_free)(compiled_ptr) };
             return Err(WorkerError::DeviceFailed(format!("{} {e}", device.label())));
         }
+        note_devices(api, compiled_ptr, device);
 
         Ok(Box::new(OvSession {
             device: device.clone(),
@@ -821,6 +825,7 @@ impl OpenVinoBackend {
             },
             "infer request",
         )?;
+        note_devices(api, compiled_guard.ptr, device);
         let compiled = compiled_guard.disarm();
         Log::info(&format!(
             "import {graph} on {}: {} ms",
@@ -1426,6 +1431,20 @@ fn get_prop(api: &OvApi, core: *mut c_void, device: &str, key: &str) -> Option<S
         Some(unsafe { api.take_string(val_ptr) })
     } else {
         None
+    }
+}
+
+fn note_devices(api: &OvApi, compiled: *const c_void, device: &DeviceInfo) {
+    let Some(get) = api.ov_compiled_model_get_property.filter(|_| super::proof::watching()) else {
+        return;
+    };
+    let mut value: *mut c_char = std::ptr::null_mut();
+    // SAFETY: compiled is a live compiled model, the key is NUL-terminated and value is freed via take_string.
+    if unsafe { get(compiled, c"EXECUTION_DEVICES".as_ptr(), &mut value) } == OV_OK {
+        // SAFETY: the call succeeded and allocated value via OpenVINO.
+        let names = unsafe { api.take_string(value) };
+        let parts = names.split_whitespace().map(|n| (n.trim_matches(['(', ')']).to_string(), 1)).collect();
+        super::proof::note(device, parts);
     }
 }
 

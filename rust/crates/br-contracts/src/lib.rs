@@ -29,6 +29,7 @@ pub mod logfiles;
 pub mod mcp_prompt;
 pub mod mcp_tools;
 pub mod notices;
+pub mod model_check;
 pub mod model_files;
 pub mod model_pick;
 pub mod models;
@@ -69,6 +70,7 @@ pub use json::{
 pub use laptop_power::{
     LAPTOP_MODES, LaptopMode, PowerPlan, PowerState,
 };
+pub use model_check::{CHECK_FLAG, CheckRequest, CheckResult, CheckVerdict, SelfTest};
 pub use placement::{DeviceClass, DeviceId, ModelPlacement, Placement, PlacementReport, RunningModel};
 pub use run_times::{
     MeasuredDevice, MeasuredModel, ModelMeasurements, ModelRuns, ModelSetup, RunTimes, RunTotals,

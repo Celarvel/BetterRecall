@@ -5,6 +5,7 @@
 
 pub mod args;
 pub mod audio;
+pub mod checks;
 pub mod engine;
 pub mod hosting;
 pub mod inference;
@@ -20,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use br_contracts::atomic_file::{RETRIES, with_suffix, write_with};
-use br_contracts::{BenchResult, DataPaths, PREPARE_MODELS_FLAG};
+use br_contracts::{BenchResult, CHECK_FLAG, DataPaths, PREPARE_MODELS_FLAG};
 
 use crate::args::WorkerArgs;
 use crate::engine::{EngineFactory, IWorkerEngine};
@@ -170,6 +171,7 @@ pub fn parse_prepare_models<S: AsRef<str>>(args: &[S]) -> Option<PathBuf> {
 }
 
 fn prepare_models(args: &[String]) -> i32 {
+    let (args, task) = args.split_at(args.len().min(2));
     let Some(home) = parse_prepare_models(args) else {
         return 2;
     };
@@ -198,6 +200,11 @@ fn prepare_models(args: &[String]) -> i32 {
     }
     let started = std::time::Instant::now();
     let engine = start_engine_with_mta(|| crate::engine::real::RealEngine::new(settings, home));
+    if !task.is_empty() {
+        let done = answer_task(&engine, task);
+        std::mem::forget(engine);
+        return done.unwrap_or(2);
+    }
     let res = engine.prepare_models();
     crate::memory::log_step("prepare_models");
     match res {
@@ -210,6 +217,27 @@ fn prepare_models(args: &[String]) -> i32 {
             6
         }
     }
+}
+
+fn answer_task(engine: &crate::engine::real::RealEngine, task: &[String]) -> Option<i32> {
+    let json = match task {
+        [flag, request] if flag == CHECK_FLAG => {
+            let request: br_contracts::CheckRequest = serde_json::from_str(request).ok()?;
+            let result = engine.check_model(&request, |early| {
+                println!("{}", serde_json::to_string(early).unwrap_or_default());
+            });
+            Log::info(&format!("check: {} {:?}: {}", request.model, result.verdict, result.detail.as_deref().unwrap_or("-")));
+            serde_json::to_string(&result).ok()?
+        }
+        #[cfg(debug_assertions)]
+        [flag] if flag == "--make-check-results" => {
+            let rows = engine.known_answers().map_err(|e| Log::error(&format!("check results: {e}"))).ok()?;
+            serde_json::to_string(&rows).ok()?
+        }
+        _ => return None,
+    };
+    println!("{json}");
+    Some(0)
 }
 
 pub const BENCH_ONCE_FLAG: &str = "--bench-once";

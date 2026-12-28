@@ -159,10 +159,14 @@ impl RealState {
     }
 
     // PRIVACY: the processor always stays in the list, so a model whose placed device is gone or broken still checks the screen, and with no processor either the load fails and the screen stays hidden.
-    pub(super) fn placed_order(&mut self, want: &ModelPlacement, pool: &[DeviceInfo]) -> Vec<DeviceInfo> {
+    pub(super) fn placed_order(&mut self, kind: &str, want: &ModelPlacement, pool: &[DeviceInfo]) -> Vec<DeviceInfo> {
         self.cards = None;
-        let placed = self.find_placed(want, pool);
-        if placed.is_none() {
+        let bad = self.tests.is_bad(kind, &want.device);
+        let placed = self.find_placed(want, pool).filter(|_| !bad);
+        if self.tests.helper {
+            return placed.into_iter().collect();
+        }
+        if placed.is_none() && !bad {
             Log::warn(&format!("placed device {} is not here; the processor is used", want.device));
         }
         let cpu = pool.iter().find(|d| d.kind == DeviceKind::Cpu).cloned();
@@ -222,7 +226,7 @@ impl RealState {
                 .map(|d| (d.clone(), Arc::clone(&cpu_ort))),
         );
         let devices: Vec<DeviceInfo> = pool.iter().map(|(d, _)| d.clone()).collect();
-        let order = self.placed_order(want, &devices);
+        let order = self.placed_order(tag, want, &devices);
         let names: Vec<String> = order.iter().map(|d| format!("{} {}", d.ep, d.id)).collect();
         Log::info(&format!("{tag} placed on {}: {}", want.device, names.join(", ")));
         let mut list = Vec::new();
@@ -279,9 +283,10 @@ impl RealState {
                 pool.push(d);
             }
         }
-        let order = self.placed_order(&want, &pool);
+        let order = self.placed_order(KIND_EMBEDDER, &want, &pool);
         let cpu = order
             .iter()
+            .chain(pool.iter().filter(|_| self.tests.helper))
             .find(|d| d.kind == DeviceKind::Cpu)
             .cloned()
             .ok_or_else(|| WorkerError::DeviceFailed("no CPU device".to_string()))?;
@@ -313,6 +318,7 @@ impl RealState {
             }
             self.run_failures.remove(kind);
             self.allow_again(want);
+            self.tests.allow_again(kind);
             let Some(now) = self.running.get(kind) else {
                 continue;
             };
@@ -322,6 +328,10 @@ impl RealState {
                 continue;
             }
             Log::info(&format!("placement {}: {kind} leaves {}", p.generation, now.device));
+            self.give_up(slot);
+        }
+        if let Some((kind, slot)) = KINDS.into_iter().find(|k| p.paused.as_deref() == Some(k.0)) {
+            Log::info(&format!("placement {}: {kind} is paused and leaves the memory", p.generation));
             self.give_up(slot);
         }
         self.sync_device_fallbacks();
@@ -346,7 +356,7 @@ impl RealState {
         }
     }
 
-    fn give_up(&mut self, slot: Slot) {
+    pub(super) fn give_up(&mut self, slot: Slot) {
         if self.out.contains(&slot) {
             if !self.drop_on_return.contains(&slot) {
                 self.drop_on_return.push(slot);
@@ -397,7 +407,7 @@ impl RealState {
         }
     }
 
-    fn loaded_model(&mut self, slot: Slot) -> Option<RunningModel> {
+    pub(super) fn loaded_model(&mut self, slot: Slot) -> Option<RunningModel> {
         let (device, precision, text) = match slot {
             Slot::Ocr => (self.ocr.as_ref()?.device.clone(), self.ocr_precision_loaded.map(str::to_string), None),
             Slot::TextTower => {
@@ -495,7 +505,7 @@ impl RealState {
         Some(i)
     }
 
-    fn model_setup(&mut self, kind: &str) -> Option<ModelSetup> {
+    pub(super) fn model_setup(&mut self, kind: &str) -> Option<ModelSetup> {
         let text = kind == RUNS_SEARCH_TEXT;
         let slot = KINDS.iter().find(|k| k.0 == kind).map_or(Slot::TextTower, |k| k.1);
         let mut running = self.loaded_model(slot)?;
@@ -548,6 +558,7 @@ impl RealState {
             generation: self.placement.generation,
             models: self.running.clone(),
             runs,
+            tests: self.tests.results(),
         }
     }
 }
@@ -570,7 +581,7 @@ mod tests {
         ];
         let mut order = |device: DeviceId| {
             let want = ModelPlacement { device, precision: None, runtime: None };
-            st.placed_order(&want, &pool).into_iter().map(|d| d.id).collect::<Vec<_>>()
+            st.placed_order(KIND_OCR, &want, &pool).into_iter().map(|d| d.id).collect::<Vec<_>>()
         };
         assert_eq!(order(DeviceId::npu()), ["NPU", "CPU"]);
         assert_eq!(order(DeviceId::card(false, r"PCI\VEN_FFFF&DEV_0001\X")), ["CPU"]);

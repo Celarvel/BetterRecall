@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use br_contracts::{DeviceId, ModelRuns, ModelSetup, RunTimes, atomic_file};
+use br_contracts::{DeviceId, ModelRuns, ModelSetup, RunTimes, SelfTest, atomic_file};
 use serde::{Deserialize, Serialize};
 
 use crate::util::AgentLog;
@@ -40,13 +40,17 @@ pub struct Figure {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ms_per_audio_second: Option<f64>,
     pub last_good: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tested: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_mb: Option<u32>,
     pub failures: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<Block>,
 }
 
 impl Figure {
-    fn new(setup: ModelSetup) -> Self {
+    pub(crate) fn new(setup: ModelSetup) -> Self {
         Self {
             setup,
             runs: 0,
@@ -56,9 +60,15 @@ impl Figure {
             next_to_game: RunTimes::default(),
             ms_per_audio_second: None,
             last_good: 0,
+            tested: None,
+            peak_mb: None,
             failures: 0,
             blocked: None,
         }
+    }
+
+    pub fn is_blocked(&self, now: i64) -> bool {
+        self.blocked.as_ref().is_some_and(|b| b.until.is_none_or(|until| now < until))
     }
 
     pub fn game_factor(&self) -> Option<f64> {
@@ -100,6 +110,7 @@ impl Figure {
         Self {
             setup,
             next_to_game: RunTimes::default(),
+            tested: None,
             failures: 0,
             blocked: None,
             ..self
@@ -113,42 +124,58 @@ impl Figure {
             || moved(self.game_factor().unwrap_or(1.0), old.game_factor().unwrap_or(1.0))
             || moved(self.ms_per_audio_second.unwrap_or(0.0), old.ms_per_audio_second.unwrap_or(0.0))
             || (self.failures > 0) != (old.failures > 0)
+            || self.tested != old.tested
+            || self.peak_mb != old.peak_mb
             || self.blocked != old.blocked
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Doubtful {
+    pub model: String,
+    pub device: DeviceId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
+    pub until: i64,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Saved {
     format: u32,
     rows: Vec<Figure>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    doubtful: Vec<Doubtful>,
 }
 
 #[derive(Debug)]
 pub struct RunFigures {
     path: PathBuf,
     rows: Vec<Figure>,
+    doubtful: Vec<Doubtful>,
     written: Vec<Figure>,
     written_at: Instant,
 }
 
 impl RunFigures {
     pub fn load(path: PathBuf, now: Instant) -> Self {
-        let rows = match std::fs::metadata(&path) {
-            Err(_) => Vec::new(),
+        let (rows, doubtful) = match std::fs::metadata(&path) {
+            Err(_) => Default::default(),
             Ok(m) => Self::read(&path, m.len()).unwrap_or_else(|why| {
                 AgentLog::warn(&format!("run times of the models: {why}; started again"));
-                Vec::new()
+                Default::default()
             }),
         };
         Self {
             path,
+            doubtful,
             written: rows.clone(),
             rows,
             written_at: now,
         }
     }
 
-    fn read(path: &std::path::Path, len: u64) -> Result<Vec<Figure>, &'static str> {
+    fn read(path: &std::path::Path, len: u64) -> Result<(Vec<Figure>, Vec<Doubtful>), &'static str> {
         if len > MAX_BYTES as u64 {
             return Err("the file is too large");
         }
@@ -158,7 +185,7 @@ impl RunFigures {
             return Err("the file has another format");
         }
         let saved: Saved = serde_json::from_value(v).map_err(|_| "the file is damaged")?;
-        Ok(saved.rows)
+        Ok((saved.rows, saved.doubtful))
     }
 
     pub fn rows(&self) -> &[Figure] {
@@ -181,6 +208,28 @@ impl RunFigures {
         let i = self.row_of(setup);
         self.rows[i].blocked = block;
         self.write(true, now);
+    }
+
+    pub fn passed(&mut self, setup: &ModelSetup, at: i64, peak_mb: Option<u32>) {
+        let i = self.row_of(setup);
+        self.rows[i].tested = Some(at);
+        self.rows[i].blocked = None;
+        self.rows[i].peak_mb = peak_mb.or(self.rows[i].peak_mb);
+    }
+
+    pub fn failed_in_use(&mut self, t: &SelfTest, block: Block, now: Instant) {
+        let i = self.row_of(&t.setup);
+        self.doubtful.push(Doubtful {
+            model: t.setup.model.clone(),
+            device: t.setup.device.clone(),
+            since: t.last_good.max(self.rows[i].tested),
+            until: t.at,
+        });
+        self.block(&t.setup, Some(block), now);
+    }
+
+    pub fn doubtful(&self) -> &[Doubtful] {
+        &self.doubtful
     }
 
     fn row_of(&mut self, setup: &ModelSetup) -> usize {
@@ -239,6 +288,7 @@ impl RunFigures {
             let saved = Saved {
                 format: FORMAT,
                 rows: self.rows.clone(),
+                doubtful: self.doubtful.clone(),
             };
             let Ok(bytes) = serde_json::to_vec(&saved) else {
                 return;
@@ -392,6 +442,25 @@ mod tests {
         assert!(std::fs::metadata(&path).unwrap().len() <= MAX_BYTES as u64);
         assert!(f.rows()[0].blocked.is_some());
         assert_eq!(f.rows().last().unwrap().last_good, 149);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_wrong_answer_in_use_keeps_the_time_since_the_last_good_test() {
+        let _why = br_testwhy::why!("verified behavior (hardware order, step D): a wrong answer in use blocks the device without an end and writes at once which time is in doubt, else the screens read by a broken device are never done again");
+        let path = file("doubt");
+        let now = Instant::now();
+        let mut f = RunFigures::load(path.clone(), now);
+        let npu = setup("ocr", DeviceId::npu(), "1", "2026.4");
+        f.passed(&npu, 1_000, Some(500));
+        let test = SelfTest { setup: npu.clone(), at: 9_000, last_good: None, wrong: Some("x".into()) };
+        f.failed_in_use(&test, Block { reason: "wrong".into(), until: None }, now);
+
+        let f = RunFigures::load(path.clone(), now);
+        assert_eq!(f.doubtful().len(), 1);
+        assert_eq!((f.doubtful()[0].since, f.doubtful()[0].until), (Some(1_000), 9_000));
+        assert!(f.rows()[0].is_blocked(i64::MAX));
+        assert_eq!(f.rows()[0].peak_mb, Some(500));
         let _ = std::fs::remove_file(&path);
     }
 }

@@ -554,11 +554,11 @@ fn collect_dxgi_adapters(map: &mut HashMap<u64, AdapterKind>) {
     }
 }
 
-fn sample_gpu_npu_ms(pid: u32) -> (f64, f64) {
+pub fn engine_ms_per_adapter(pid: u32) -> Vec<(u64, f64)> {
     let mut query = PDH_HQUERY::default();
     // SAFETY: query is a valid stack out-pointer; opened query is closed by PdhQueryGuard.
     if unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) } != 0 {
-        return (0.0, 0.0);
+        return Vec::new();
     }
     let _guard = PdhQueryGuard(query);
 
@@ -567,29 +567,32 @@ fn sample_gpu_npu_ms(pid: u32) -> (f64, f64) {
     let mut counter = PDH_HCOUNTER::default();
     // SAFETY: query is open, wide is NUL-terminated UTF-16, and counter is a valid stack out-pointer.
     if unsafe { PdhAddEnglishCounterW(query, PCWSTR(wide.as_ptr()), 0, &mut counter) } != 0 {
-        return (0.0, 0.0);
+        return Vec::new();
     }
     // SAFETY: query is a live PDH query handle with the counter attached.
     if unsafe { PdhCollectQueryData(query) } != 0 {
-        return (0.0, 0.0);
+        return Vec::new();
     }
 
-    let kinds = adapter_kinds();
-    let mut gpu_ms = 0.0f64;
-    let mut npu_ms = 0.0f64;
-
+    let mut out: Vec<(u64, f64)> = Vec::new();
     for (name, ticks) in pdh_items(counter) {
+        let luid = parse_luid(&name).unwrap_or(0);
         let ms = (ticks as f64) / 10_000.0;
-        let kind = parse_luid(&name)
-            .and_then(|luid| kinds.get(&luid).copied())
-            .unwrap_or(AdapterKind::Gpu);
-        match kind {
-            AdapterKind::Npu => npu_ms += ms,
-            AdapterKind::Gpu => gpu_ms += ms,
+        match out.iter_mut().find(|o| o.0 == luid) {
+            Some(o) => o.1 += ms,
+            None => out.push((luid, ms)),
         }
     }
+    out
+}
 
-    (gpu_ms, npu_ms)
+fn sample_gpu_npu_ms(pid: u32) -> (f64, f64) {
+    let kinds = adapter_kinds();
+    let (npu, gpu): (Vec<_>, Vec<_>) = engine_ms_per_adapter(pid)
+        .into_iter()
+        .partition(|(luid, _)| kinds.get(luid) == Some(&AdapterKind::Npu));
+    let sum = |list: Vec<(u64, f64)>| list.into_iter().map(|(_, ms)| ms).sum();
+    (sum(gpu), sum(npu))
 }
 
 #[cfg(test)]

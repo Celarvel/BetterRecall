@@ -2,6 +2,7 @@
 // Copyright (c) Celarvel
 
 mod bench;
+mod checks;
 mod devices;
 mod loading;
 mod placed;
@@ -205,6 +206,7 @@ struct RealState {
     reported_generation: u64,
     cards: Option<Vec<br_contracts::GraphicsCard>>,
     runs: placed::RunBook,
+    tests: checks::TestBook,
 }
 
 type ImageVector = (crate::ZeroOnDrop<Vec<f32>>, i32);
@@ -805,6 +807,7 @@ impl RealState {
             reported_generation: 0,
             cards: None,
             runs: placed::RunBook::default(),
+            tests: checks::TestBook::default(),
         }
     }
 
@@ -827,11 +830,15 @@ impl RealState {
         s.power = Arc::clone(&self.power);
         s.whisper_loading = Arc::clone(&self.whisper_loading);
         s.placement = self.placement.clone();
+        s.tests = self.tests.clone();
         s
     }
 
     fn absorb(&mut self, o: &mut Self) {
         let mut absorbed: Option<Slot> = None;
+        if self.tests.absorb(std::mem::take(&mut o.tests)) {
+            self.report_seq += 1;
+        }
         o.drop_moved_models(&self.placement);
         if self.main.is_none() {
             self.main = o.main.take();
@@ -1408,7 +1415,7 @@ impl RealState {
         crate::memory::trim_working_set(&format!("unload {label}"));
     }
 
-    fn ensure_embedder(&mut self) -> Result<(), WorkerError> {
+    fn load_embedder(&mut self) -> Result<(), WorkerError> {
         if self.embedder.is_none() {
             let (_, p0) = crate::memory::process_memory_mb();
             if self.s.residency_enabled {

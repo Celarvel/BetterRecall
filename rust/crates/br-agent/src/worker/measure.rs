@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use br_contracts::model_pick::{KIND_EMBEDDER, KIND_NER, KIND_NSFW, KIND_OCR, KIND_WHISPER};
 use br_contracts::run_times::RUNS_SEARCH_TEXT;
 use br_contracts::usage::ProcMem;
-use br_contracts::{DeviceId, MeasuredDevice, MeasuredModel, ModelMeasurements, ModelRuns, ModelSetup};
+use br_contracts::{DeviceId, MeasuredDevice, MeasuredModel, ModelMeasurements, ModelRuns, ModelSetup, RunTotals, SelfTest};
 
 use crate::worker::run_figures::{Block, Figure, RunFigures};
 
@@ -132,6 +132,23 @@ impl Measure {
 
     pub fn block(&self, setup: &ModelSetup, block: Option<Block>, now: Instant) {
         self.figures().block(setup, block, now);
+    }
+
+    pub fn note_test(&self, t: &SelfTest, now: Instant) {
+        match &t.wrong {
+            None => self.figures().passed(&t.setup, t.at, None),
+            Some(how) => {
+                let reason = format!("wrong answer in the built-in test: {how}");
+                self.figures().failed_in_use(t, Block { reason, until: None }, now);
+            }
+        }
+    }
+
+    pub fn note_check(&self, setup: &ModelSetup, totals: &RunTotals, peak_mb: u32, unix: i64, now: Instant) {
+        let mut f = self.figures();
+        f.add(&ModelRuns { setup: setup.clone(), totals: totals.clone() }, false, unix);
+        f.passed(setup, unix, Some(peak_mb));
+        f.write_if_due(now, true);
     }
 
     pub fn driver_is(&self, device: &DeviceId, driver: &str) {
@@ -270,7 +287,6 @@ impl Measure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use br_contracts::RunTotals;
 
     fn ocr_runs(ms: f64, n: usize) -> ModelRuns {
         let setup = ModelSetup {

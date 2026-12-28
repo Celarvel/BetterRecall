@@ -2,10 +2,12 @@
 // Copyright (c) Celarvel
 //! Loading of text recognition, names, sound and the filter.
 
+use br_contracts::model_pick::KIND_WHISPER;
+
 use super::*;
 
 impl RealState {
-    pub(super) fn ensure_nsfw(&mut self) -> Result<(), WorkerError> {
+    pub(super) fn load_nsfw(&mut self) -> Result<(), WorkerError> {
         if self.nsfw.is_some() {
             return Ok(());
         }
@@ -296,7 +298,7 @@ impl RealState {
         Ok(())
     }
 
-    pub(super) fn ensure_ocr(&mut self) -> Result<(), WorkerError> {
+    pub(super) fn load_ocr(&mut self) -> Result<(), WorkerError> {
         if self.ocr.is_some() {
             return Ok(());
         }
@@ -612,7 +614,7 @@ impl RealState {
         }
     }
 
-    pub(super) fn ensure_ner(&mut self) -> Result<(), WorkerError> {
+    pub(super) fn load_ner(&mut self) -> Result<(), WorkerError> {
         if self.ner.is_some() {
             return Ok(());
         }
@@ -757,7 +759,7 @@ impl RealState {
         }))
     }
 
-    pub(super) fn load_whisper(&mut self) -> Result<(), WorkerError> {
+    pub(super) fn load_whisper_model(&mut self) -> Result<(), WorkerError> {
         if self.whisper.is_some() {
             return Ok(());
         }
@@ -790,7 +792,7 @@ impl RealState {
         let pick = self.whisper_pick(&installed);
         let placed = self.placed(br_contracts::model_pick::KIND_WHISPER);
         if let Some(p) = &placed {
-            devices = self.placed_order(p, &ov_devs);
+            devices = self.placed_order(KIND_WHISPER, p, &ov_devs);
         }
         let (model, pick_dev, source) =
             br_contracts::whisper_models::apply_pick(&self.s.whisper_model, self.s.whisper_cap, pick.as_ref());

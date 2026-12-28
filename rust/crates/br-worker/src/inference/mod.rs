@@ -10,6 +10,7 @@ pub mod nsfw_plan;
 pub mod nsfw_precision;
 pub mod onnx;
 pub mod openvino;
+pub mod proof;
 pub mod winml_catalog;
 
 use std::collections::HashMap;

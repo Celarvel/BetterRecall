@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use br_contracts::embedding_models::is_own_model;
 use br_contracts::placement::PLACEMENT_OP;
-use br_contracts::{DataPaths, PREPARE_MODELS_FLAG, PipeNames, Placement, WorkerHello, WorkerRequest, WorkerResponse};
+use br_contracts::{CHECK_FLAG, CheckRequest, DataPaths, PREPARE_MODELS_FLAG, PipeNames, Placement, WorkerHello, WorkerRequest, WorkerResponse};
 use br_core::{CancelSource, CancelToken, PipeStream, win32 as core_win32};
 use windows::Win32::Foundation::{HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree};
 use windows::Win32::Security::Authorization::{
@@ -39,7 +39,7 @@ const KILLED_EXIT_WAIT: Duration = Duration::from_secs(5);
 use crate::native::{liveness_now_ms, tick_count64, to_wide_z};
 use crate::scheduling::Governance;
 use crate::util::AgentLog;
-use crate::worker::kill_on_close_job::KillOnCloseJob;
+use crate::worker::kill_on_close_job::{KillOnCloseJob, MemoryLimitedJob};
 use crate::worker::placement_book::PlacementBook;
 use crate::worker::prepare_helper::PrepareRequest;
 use crate::worker::vc_runtime::VcRuntime;
@@ -110,6 +110,19 @@ impl ProcessWorkerLauncher {
             .clone()
     }
 
+    pub fn start_check(&self, request: &CheckRequest, home: &Path, job: &MemoryLimitedJob) -> io::Result<Child> {
+        let args = [
+            PREPARE_MODELS_FLAG.to_string(),
+            "--home".to_string(),
+            home.to_string_lossy().into_owned(),
+            CHECK_FLAG.to_string(),
+            serde_json::to_string(request).map_err(io::Error::other)?,
+        ];
+        let settings = self.settings_json.as_ref().map_or_else(|| "{}".to_string(), |f| f());
+        let eco_qos = (self.eco_qos)();
+        spawn_worker_exe(&self.worker_exe, &args, home, Some(settings.as_bytes()), eco_qos, Some(job))
+    }
+
     fn helper_gone(&self, pid: u32) -> bool {
         let mut helpers = self.helpers.lock().unwrap_or_else(|e| e.into_inner());
         if helpers.get(&pid).is_some_and(|h| !h.is_finished()) {
@@ -126,13 +139,14 @@ fn spawn_worker_exe(
     home: &Path,
     settings: Option<&[u8]>,
     eco_qos: bool,
+    check: Option<&MemoryLimitedJob>,
 ) -> io::Result<Child> {
     let mut cmd = Command::new(exe);
     cmd.args(args)
         .creation_flags(CREATE_NO_WINDOW.0)
         .current_dir(worker_work_dir(home))
         .stdin(if settings.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::null())
+        .stdout(if check.is_some() { Stdio::piped() } else { Stdio::null() })
         .stderr(Stdio::null());
     let mut child = cmd.spawn()?;
     let raw_handle = HANDLE(child.as_raw_handle());
@@ -143,6 +157,12 @@ fn spawn_worker_exe(
         && !unsafe { job.assign(raw_handle) }
     {
         AgentLog::warn("worker not in the job object: it could outlive the agent");
+    }
+    // SAFETY: raw_handle is the live process handle of child, which waits for its settings and has loaded nothing yet.
+    if check.is_some_and(|job| !unsafe { job.assign(raw_handle) }) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(io::Error::other("no memory limit"));
     }
     if eco_qos {
         // SAFETY: raw_handle is a valid live process handle owned by child for the duration of the call.
@@ -221,7 +241,7 @@ impl WorkerLauncher for ProcessWorkerLauncher {
             .and_then(|_| PrepareRequest::create(pipe_name));
 
         let eco_qos = (self.eco_qos)();
-        let child = spawn_worker_exe(&self.worker_exe, &args, home, settings_bytes.as_deref(), eco_qos)
+        let child = spawn_worker_exe(&self.worker_exe, &args, home, settings_bytes.as_deref(), eco_qos, None)
             .map_err(|e| {
                 WorkerError::Transport(if e.kind() == io::ErrorKind::BrokenPipe {
                     "Worker did not take its settings.".to_string()
@@ -243,7 +263,7 @@ impl WorkerLauncher for ProcessWorkerLauncher {
             ];
             let watch = request.watch(
                 worker,
-                Arc::new(move || spawn_worker_exe(&exe, &helper_args, &home, Some(&bytes), eco_qos)),
+                Arc::new(move || spawn_worker_exe(&exe, &helper_args, &home, Some(&bytes), eco_qos, None)),
             );
             if let Some(thread) = watch {
                 let mut helpers = self.helpers.lock().unwrap_or_else(|e| e.into_inner());

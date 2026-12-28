@@ -9,6 +9,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::model_check::SelfTest;
 use crate::run_times::ModelRuns;
 
 pub const PLACEMENT_OP: &str = "placement";
@@ -102,6 +103,8 @@ pub struct ModelPlacement {
 pub struct Placement {
     pub generation: u64,
     pub models: BTreeMap<String, ModelPlacement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +139,8 @@ pub struct PlacementReport {
     pub models: BTreeMap<String, RunningModel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs: Option<Vec<ModelRuns>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tests: Vec<SelfTest>,
 }
 
 impl PlacementReport {

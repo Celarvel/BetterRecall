@@ -4,6 +4,7 @@
 //! Composition root and `br_core::AgentControl` implementation (`AgentHost.cs`).
 
 mod audio;
+mod checking;
 mod control;
 mod gate_link;
 mod measuring;
@@ -598,7 +599,6 @@ impl AgentHost {
         let settings_for_eco = settings_store.clone();
         let settings_for_json = settings_store.clone();
         let gpu_yield = Arc::new(crate::host::gpu_yield::GpuYield::new(&opt.install_dir));
-        let measuring = br_contracts::placement::auto_placement_on().then(|| measuring::Measuring::new(&opt.home));
         let gpu_yield_for_json = gpu_yield.clone();
         let last_bench = Arc::new(Mutex::new(core.load_bench_report()));
         let last_bench_for_json = last_bench.clone();
@@ -615,6 +615,8 @@ impl AgentHost {
                 )
             })),
         ));
+        let measuring = br_contracts::placement::auto_placement_on()
+            .then(|| measuring::Measuring::new(&opt.home, launcher.clone()));
         let settings_for_idle = settings_store.clone();
         let supervisor = WorkerSupervisor::new(launcher, opt.home.clone(), move || {
             settings_for_idle.effective().inference.idle_exit_s
@@ -3904,6 +3906,7 @@ impl AgentHost {
         }
         self.stop_session_writers();
         self.stop_audio();
+        self.end_checks();
         self.supervisor.dispose();
         self.save_measurements();
         if let Some(g) = self.guard.lock().unwrap_or_else(|e| e.into_inner()).take() {

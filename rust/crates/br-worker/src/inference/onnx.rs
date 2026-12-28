@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use half::f16;
 use ort::environment::Environment;
+use ort::AsPointer;
 use ort::ep;
 use ort::memory::DeviceType;
 use ort::session::builder::GraphOptimizationLevel;
@@ -20,7 +21,7 @@ use crate::hosting::{CpuTopology, Log};
 use crate::inference::winml_catalog::{self, CatalogProvider, ReadyState};
 use crate::inference::{
     DeviceInfo, DeviceKind, EXPERIMENTAL_SUFFIX, HostTensor, IInferenceBackend, IInferenceSession,
-    PLUGIN_EP_PREFIX, TensorSpec, TensorType, find_native_dll, load_native_library,
+    PLUGIN_EP_PREFIX, TensorSpec, TensorType, find_native_dll, load_native_library, proof,
 };
 use crate::protocol::WorkerError;
 
@@ -358,6 +359,11 @@ impl IInferenceBackend for OnnxBackend {
             .map_err(|e| ort_err(device, e))?
             .with_config_entry("session.intra_op.allow_spinning", "0")
             .map_err(|e| ort_err(device, e))?;
+        if proof::watching() {
+            builder = builder
+                .with_config_entry("session.record_ep_graph_assignment_info", "1")
+                .map_err(|e| ort_err(device, e))?;
+        }
 
         match device.ep.as_str() {
             "QNN" => {
@@ -443,6 +449,10 @@ impl IInferenceBackend for OnnxBackend {
             }
         };
 
+        if proof::watching() {
+            proof::note(device, nodes_per_provider(&session));
+        }
+
         let inputs = session
             .inputs()
             .iter()
@@ -461,6 +471,44 @@ impl IInferenceBackend for OnnxBackend {
             outputs,
         }))
     }
+}
+
+fn nodes_per_provider(session: &Session) -> Vec<(String, usize)> {
+    let api = ort::api();
+    let done = |s: ort::sys::OrtStatusPtr| {
+        if s.0.is_null() {
+            return true;
+        }
+        // SAFETY: s.0 is a non-null OrtStatus returned by the call before and released once here.
+        unsafe { (api.ReleaseStatus)(s.0) };
+        false
+    };
+    let mut parts: Vec<(String, usize)> = Vec::new();
+    let mut graphs = core::ptr::null();
+    let mut count = 0usize;
+    // SAFETY: the session is live and was built with the assignment record on; both out-pointers are valid stack slots.
+    if !done(unsafe { (api.Session_GetEpGraphAssignmentInfo)(session.ptr(), &mut graphs, &mut count) }) {
+        return parts;
+    }
+    for i in 0..count {
+        // SAFETY: the call above filled `graphs` with `count` pointers owned by the session, which outlives this loop.
+        let graph = unsafe { *graphs.add(i) };
+        let (mut name, mut nodes, mut n) = (core::ptr::null(), core::ptr::null(), 0usize);
+        // SAFETY: graph is one of the pointers above and the out-pointers are valid stack slots.
+        let named = done(unsafe { (api.EpAssignedSubgraph_GetEpName)(graph, &mut name) })
+            // SAFETY: as above.
+            && done(unsafe { (api.EpAssignedSubgraph_GetNodes)(graph, &mut nodes, &mut n) });
+        if !named || name.is_null() {
+            continue;
+        }
+        // SAFETY: name is a NUL-terminated string owned by the session.
+        let name = unsafe { CStr::from_ptr(name) }.to_string_lossy();
+        match parts.iter_mut().find(|p| p.0 == name) {
+            Some(p) => p.1 += n,
+            None => parts.push((name.into_owned(), n)),
+        }
+    }
+    parts
 }
 
 fn ort_err<R>(device: &DeviceInfo, e: ort::Error<R>) -> WorkerError {

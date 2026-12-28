@@ -2,6 +2,7 @@
 // Copyright (c) Celarvel
 
 pub mod compiled_copies;
+pub mod device_check;
 pub mod kill_on_close_job;
 pub mod measure;
 pub mod placement_book;

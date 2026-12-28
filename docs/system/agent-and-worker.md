@@ -35,6 +35,20 @@ The agent starts with Windows and shows an icon in the tray. It captures, stores
 
 The figures are kept in `cache\live-hw.json`. The file has at most 64 KB and holds no user content, window titles or program names. It is written after a change of 10 % or more, at most once an hour, and when the agent ends normally. A new graphics driver removes the figures of that card. A new runtime version keeps the times as a weak starting point. Nothing is moved to another device yet.
 
+**Checks of a model on a device (in development, off).** With `BR_AUTO_PLACEMENT=1` the agent can ask whether a model works correctly on a device and how fast it is. The helper program that prepares models does the work, so the worker does not restart. It compiles the model, runs it on built-in test pages and compares the answer with the one made on the processor when the version was built. It never gets a real screen. The result also says which device the runtime used, so a silent switch to the processor counts as an error.
+
+| Model | Counts as correct | Measured on good devices |
+|---|---|---|
+| Text recognition | at most 2 % other characters | up to 0.26 % |
+| Filter | same decision, score at most 0.05 off | up to 0.0023, and 0.011 for the filter part of the search model |
+| Names | the same places marked | the same |
+| Search | similarity of at least 0.999 | 0.9997 or better |
+| Speech | at most 10 % wrong in a known sentence | 6.7 % on every device |
+
+A check has a memory limit: the measured need of that model and device plus 20 %. It starts only if that much memory is free, the PC is not on battery, no game, graphics program or full-screen program runs, and other programs use little of the processor and the device. It stops at once when that changes, and after 10 minutes at the latest. If only the memory is missing, search on the processor is unloaded for that time. Running out of memory means "too large" and is never held against the device. A wrong answer blocks the device for that model. A model that does not run is tried again after a day. Which models are checked is not decided yet, so nothing is checked by itself.
+
+The worker also runs the test page of a model after each load on a device the agent chose, and again after 2 hours of use. After a wrong answer the same request is done again on the processor, and the device is out for that model. The agent notes the time of the last good test, so the screens since then can be read again later. That second reading does not exist yet.
+
 **Editions.** Full needs Windows 11. Lite runs on weaker PCs and on Windows 10 from build 19041. Lite has no replays, no speech, no image search, no name redaction and no image tools for AI clients. The worker may use about 2,200 MB for models in Full and 600 MB in Lite.
 
 **Stop.** Quitting is limited to about 10 seconds. At sign-out the agent has less time and saves only what is needed. The panic, lock and pause keys work until the end.
@@ -67,6 +81,7 @@ The figures are kept in `cache\live-hw.json`. The file has at most 64 KB and hol
 | Resource governance | `rust/crates/br-agent/src/scheduling/governance.rs`, `Governance::decide` | Background work waits on battery, in full screen and above the limits `governance.deferCpuPercent` and `governance.deferGpuPercent`. |
 | GPU load probe | `rust/crates/br-agent/src/scheduling/governance.rs`, `busiest_engine_percent` | Reads the busiest graphics engine of all cards without BetterRecall's own load. |
 | Model run times | `rust/crates/br-agent/src/worker/measure.rs`, `Measure::calculate` | Off without `BR_AUTO_PLACEMENT=1`. The file is handled by `rust/crates/br-agent/src/worker/run_figures.rs`, `RunFigures`. |
+| Checks of a model on a device | `rust/crates/br-agent/src/worker/device_check.rs`, `run_check` | Off without `BR_AUTO_PLACEMENT=1`. Started by `rust/crates/br-agent/src/host/agent_host/checking.rs`. The test pages and the comparison are in `rust/crates/br-worker/src/checks.rs`, the test after a load is `load_tested` in `rust/crates/br-worker/src/engine/real/checks.rs`. |
 | External GPU AI & game scanner | `rust/crates/br-agent/src/scheduling/gpu_apps.rs`, `GpuApps::scan` | Finds other AI programs and games that use the graphics card. |
 | GPU yield coordinator | `rust/crates/br-agent/src/host/gpu_yield.rs`, `GpuYield::tick` | `governance.gpuYield`: moves the models off the graphics card or pauses indexing while another program needs it. See [add-ons](addons.md). |
 | Worker supervisor & liveness | `rust/crates/br-agent/src/worker/worker_supervisor.rs`, `WorkerSupervisor::ensure` | Starts one worker, watches it (90 seconds without a sign of life ends it) and waits longer after each crash. A damaged file (exit code 86) stops new starts. |
