@@ -2084,6 +2084,7 @@
  "Some values are not valid in: {0}.": "Algunos valores no son válidos en: {0}.",
  "Some values are not valid. Fix the highlighted settings.": "Algunos valores no son válidos. Corrige los ajustes resaltados.",
  "Someone may be able to open your BetterRecall data": "Alguien podría abrir tus datos de BetterRecall",
+ "Something was deleted at the last moment, so the restored history stays. Go back again to delete it in the earlier history too.": "Se eliminó algo en el último momento, así que conservas el historial restaurado. Vuelve atrás otra vez para eliminarlo también del historial anterior.",
  "Something went wrong in the agent.": "Algo salió mal en el agente.",
  "Something went wrong. The log has the details.": "Algo ha fallado. Puedes ver los detalles en el registro.",
  "Sound from {0}": "Sonido de {0}",

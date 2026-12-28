@@ -450,6 +450,7 @@ mod tests {
     #[test]
     #[ignore = "Scripts/meaning.py runs it: writes the texts to the file named in BR_MEANING_TEXTS"]
     fn write_texts() {
+        let _why = br_testwhy::why!("tool: Scripts/meaning.py gets the texts for the search by meaning from it");
         let rows: Vec<_> = rows()
             .into_iter()
             .map(|r| serde_json::json!({ "hash": format!("{:016x}", hash(&r.text)), "text": r.text, "target": format!("{:?}", r.target) }))

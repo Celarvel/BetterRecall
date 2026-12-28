@@ -459,6 +459,7 @@
  "Some images are damaged and are not in the last backup.": "Some images are damaged, so they are not in the last backup.",
  "Some images were damaged when the backup was made and are not in it.": "Some images were already damaged when the backup was made, so they are not in it.",
  "Some rules never run in BetterRecall Lite; they are marked below.": "Some rules never run in BetterRecall Lite. We marked them below.",
+ "Something was deleted at the last moment, so the restored history stays. Go back again to delete it in the earlier history too.": "Something was deleted at the last moment, so you keep the restored history. Go back again to delete it in the earlier history too.",
  "Something went wrong. The log has the details.": "Something went wrong. You can find the details in the log.",
  "Speech from apps, calls and videos becomes searchable text.": "What people say in apps, calls and videos becomes text you can search.",
  "Start BetterRecall to resume capturing and searching.": "Start BetterRecall to capture and search again.",

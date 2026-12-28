@@ -395,6 +395,7 @@ fn a_restored_history_that_does_not_open_gives_the_earlier_one_back() {
 #[test]
 #[ignore = "measurement"]
 fn measure_backup_and_restore() {
+    let _why = br_testwhy::why!("tool: measures the time of a backup and a restore");
     let mb: i64 = std::env::var("BR_BACKUP_MB").ok().and_then(|v| v.parse().ok()).unwrap_or(2048);
     let t = std::time::Instant::now();
     let _ = MasterKey::new(PASSWORD).unwrap();
@@ -1663,6 +1664,7 @@ fn unreadable_notes_after_a_deletion_that_was_cut_off_keep_the_restored_history(
 #[test]
 #[ignore = "makes a backup of a made-up history for a second PC, run by Scripts/backup_gate.py"]
 fn make_a_backup_for_another_pc() {
+    let _why = br_testwhy::why!("tool: Scripts/backup_gate.py makes a backup for a second PC with it");
     let from = PathBuf::from(std::env::var_os("BR_GATE_IN").expect("BR_GATE_IN"));
     let to = PathBuf::from(std::env::var_os("BR_GATE_OUT").expect("BR_GATE_OUT"));
     let a = history(1, "none.exe", 0);
@@ -1973,6 +1975,24 @@ fn a_delete_after_a_restore_reaches_the_earlier_history_s24_c2() {
     let s = open(&home, 2);
     s.purge(&app("own.exe")).unwrap();
     s.close();
+    ask_undo(&home).unwrap();
+    restore::apply_at_start(&home, Some(&on_pc(2))).unwrap();
+    assert!(!home.join("restore").exists());
+    assert_eq!(open(&home, 2).stats().unwrap().rows, 0);
+}
+
+#[test]
+fn a_late_delete_that_cannot_reach_the_earlier_history_keeps_the_restored_one_s25_a2() {
+    let _why = br_testwhy::why!("sweep 25 A2: something deleted between 'Go back' and the restart was shown again when the earlier history could not be opened at the start, for example because of its passphrase; now the restored history stays and the delete is kept");
+    let app = br_contracts::PurgeScope { kind: "app".into(), from: None, to: None, app: Some("own.exe".into()), site: None, id: None };
+    let (_f, _b, home) = restored_over("s25-late", |_| {});
+    ask_undo(&home).unwrap();
+    let s = open(&home, 2);
+    s.purge(&app).unwrap();
+    s.close();
+    restore::apply_at_start(&home, Some(&on_pc(3))).unwrap();
+    assert_eq!(RestorePhase::Restored, restore::state(&home).unwrap().phase);
+    assert!(home.join("restore").join("deletes.bin").exists());
     ask_undo(&home).unwrap();
     restore::apply_at_start(&home, Some(&on_pc(2))).unwrap();
     assert!(!home.join("restore").exists());

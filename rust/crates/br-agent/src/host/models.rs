@@ -214,14 +214,18 @@ pub const NOT_NEEDED: &str = "not-needed";
 
 fn left_to_fetch(models_dir: &Path, comp: &Component, selection: &br_fetch::Selection) -> u64 {
     let by_length = remaining_bytes_with(models_dir, comp, selection, false);
-    if by_length > 0 || !models_dir.join(&comp.id).join("manifest.json").is_file() {
+    let dir = models_dir.join(&comp.id);
+    if !dir.join("manifest.json").is_file() {
         return by_length;
     }
     let outdated = br_fetch::outdated_files(models_dir, comp);
     if !outdated.contains(&"manifest.json") {
-        return 0;
+        return by_length;
     }
-    comp.files.iter().filter(|f| outdated.contains(&f.path.as_str())).map(|f| f.size).sum()
+    // A new version of a file can have the length of the old one.
+    let same_length = |f: &&br_fetch::CatalogFile| std::fs::metadata(dir.join(&f.path)).is_ok_and(|m| m.len() == f.size);
+    let changed: u64 = comp.files.iter().filter(|f| outdated.contains(&f.path.as_str())).filter(same_length).map(|f| f.size).sum();
+    by_length + changed
 }
 
 pub fn set_bytes(

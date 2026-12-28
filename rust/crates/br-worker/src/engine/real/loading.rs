@@ -360,7 +360,7 @@ impl RealState {
                 .precisions()
                 .iter()
                 .map(|&p| chosen.file(p))
-                .find(|f| m.has_file(f))
+                .find(|f| m.has_file(f) && !m.is_absent(&r.dict))
             {
                 r.file = f.to_string();
             } else {
@@ -370,7 +370,7 @@ impl RealState {
                         .precisions()
                         .iter()
                         .map(|&p| fb.file(p))
-                        .find(|f| m.has_file(f))?;
+                        .find(|f| m.has_file(f) && !m.is_absent(&spec_fb.dict))?;
                     Some((fb, spec_fb, file))
                 });
                 if let Some((fb, spec_fb, file)) = fb_rec {

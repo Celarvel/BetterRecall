@@ -2086,6 +2086,7 @@
  "Some values are not valid in: {0}.": "Неверные значения в: {0}.",
  "Some values are not valid. Fix the highlighted settings.": "Некоторые значения неверны. Исправьте выделенные поля.",
  "Someone may be able to open your BetterRecall data": "Кто-то может получить доступ к вашим данным BetterRecall",
+ "Something was deleted at the last moment, so the restored history stays. Go back again to delete it in the earlier history too.": "В последний момент что-то было удалено, поэтому остаётся восстановленная история. Вернитесь ещё раз, чтобы удалить это и из прежней истории.",
  "Something went wrong in the agent.": "Произошёл сбой в фоновом агенте.",
  "Something went wrong. The log has the details.": "Что-то пошло не так. Подробности можно найти в журнале.",
  "Sound from {0}": "Звук из {0}",

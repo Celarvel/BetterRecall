@@ -1641,6 +1641,7 @@ impl RealState {
             picked = Some(i);
         }
         if self.s.ocr_model.trim() == "auto" {
+            let best = picked;
             picked = br_contracts::ocr_models::ask_before_lite(
                 &mut rows,
                 picked,
@@ -1648,6 +1649,20 @@ impl RealState {
                 target_ms,
                 br_contracts::model_pick::worker_share_mb(self.s.lite_edition),
             );
+            // The other models share the PC with the model that runs, not with the one the user is still asked about.
+            if picked != best {
+                let full: Vec<_> = ocr_cands
+                    .iter()
+                    .filter(|(_, c)| c.class == br_contracts::ocr_models::OcrModel::Medium.as_str())
+                    .cloned()
+                    .collect();
+                if let Some(i) = self.balance_measured(br_contracts::model_pick::KIND_OCR, &full, 1.0) {
+                    for (k, r) in rows.iter_mut().enumerate() {
+                        r.picked = k == i;
+                    }
+                    picked = Some(i);
+                }
+            }
         }
         if let Some(m) = manifest.clone() {
             let pick_files = picked.and_then(|i| {

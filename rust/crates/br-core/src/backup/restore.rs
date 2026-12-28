@@ -43,6 +43,7 @@ const UNLOCK_FILE: &str = "keys/unlock.bin";
 const RECOVERY_FILE: &str = "keys/recovery.bin";
 pub const CHANGED: &str = "Settings, rules or the unlock password were changed after the backup was read, so nothing was replaced. Restore the backup again.";
 pub const CHANGED_SINCE: &str = "Settings, rules or the unlock password were changed at the last moment, so the restored history stays. Go back again.";
+pub const DELETED_SINCE: &str = "Something was deleted at the last moment, so the restored history stays. Go back again to delete it in the earlier history too.";
 pub const NOT_BACK: &str = "The earlier history could not be brought back, so the restored history stays.";
 pub const EARLIER_BROKEN: &str = "The earlier history cannot be opened, so the restored history stays.";
 pub const PASSPHRASE_FIRST: &str = "The earlier history is not protected by a passphrase. Turn the passphrase off first, then go back.";
@@ -648,10 +649,12 @@ pub fn apply_at_start(home: &Path, prepare: Option<&dyn Fn(&KeyVault)>) -> io::R
             stay(home, s, CHANGED_SINCE)
         }
         RestorePhase::Undo | RestorePhase::Undoing => {
+            // PRIVACY: a delete made after going back was asked for has to reach the earlier history, or it shows what was deleted. One with a passphrase opens only when the user asks again.
             if s.phase == RestorePhase::Undo
-                && let Err(e) = delete_in_earlier(home, prepare)
+                && let Err(e) = delete_late(home, prepare, true)
             {
-                Log::error_err("restore: a late delete did not reach the earlier history", &e.to_string());
+                Log::error_err("restore: a late delete did not reach the earlier history, so the restored one stays", &e.to_string());
+                return stay(home, s, DELETED_SINCE);
             }
             s.phase = RestorePhase::Undoing;
             save_state(home, &s)?;
@@ -887,13 +890,17 @@ fn delete_in(home: &Path, store: &EncryptedStore, last: bool) -> Result<(), Stor
 }
 
 pub fn delete_in_earlier(home: &Path, prepare: Option<&dyn Fn(&KeyVault)>) -> Result<(), BackupError> {
+    delete_late(home, prepare, false)
+}
+
+fn delete_late(home: &Path, prepare: Option<&dyn Fn(&KeyVault)>, last: bool) -> Result<(), BackupError> {
     let whole = || earlier_kept(home) && DataPaths::key_file(&old_dir(home)).exists();
     let settled = matches!(read_state(home)?, Some(s) if matches!(s.phase, RestorePhase::Restored | RestorePhase::Undo) && !s.closed);
     if !deletes_file(home).exists() || !settled || !whole() {
         return Ok(());
     }
     let (_, _, store) = open_earlier(home, None, prepare)?;
-    let res = delete_in(home, &store, false);
+    let res = delete_in(home, &store, last);
     store.close();
     Ok(res?)
 }

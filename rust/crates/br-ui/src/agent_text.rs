@@ -19,6 +19,7 @@ const AGENT_TEXTS: &[&str] = &[
     "BetterRecall could not read its notes about a restore, so it started with the history that is complete. Nothing is recorded until you close this message.",
     "Enter the passphrase of the earlier history.",
     "The passphrase of the earlier history is wrong.",
+    "Something was deleted at the last moment, so the restored history stays. Go back again to delete it in the earlier history too.",
     "The earlier history could not be brought back, so the restored history stays.",
     "The earlier history cannot be opened, so the restored history stays.",
     "The earlier history is not protected by a passphrase. Turn the passphrase off first, then go back.",

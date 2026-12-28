@@ -5796,5 +5796,6 @@ fn cancelling_setup_keeps_models_that_the_app_already_loaded_s24_d4() {
     let v3 = env.build_installer("v3", b"MZ-STUB-V3", "0.5.0", &[(InstallLayout::AGENT_EXE, b"agent-v3")]);
     let res = install_with_progress(&env.ctx, &v3, &opts, available_disk_space, &CancelAtModels(AtomicBool::new(false)));
     assert!(matches!(res, Err(InstallError::Cancelled)), "{res:?}");
-    assert!(br_fetch::staged_plan(&models).is_some(), "the models of the app went");
+    let (plan, _) = br_fetch::staged_plan(&models).expect("the models of the app went");
+    assert_eq!("0.4.0", plan.version, "s25 A6: a cancelled Setup had put its own plan in their place");
 }

@@ -2084,6 +2084,7 @@
  "Some values are not valid in: {0}.": "Có giá trị không hợp lệ trong: {0}.",
  "Some values are not valid. Fix the highlighted settings.": "Một số giá trị không hợp lệ. Hãy sửa các mục được đánh dấu.",
  "Someone may be able to open your BetterRecall data": "Ai đó có thể mở được dữ liệu BetterRecall của bạn",
+ "Something was deleted at the last moment, so the restored history stays. Go back again to delete it in the earlier history too.": "Có mục bị xóa vào phút cuối, nên bạn vẫn giữ lịch sử được khôi phục. Hãy quay lại lần nữa để xóa mục đó trong cả lịch sử trước đó.",
  "Something went wrong in the agent.": "Đã xảy ra lỗi trong tác vụ nền.",
  "Something went wrong. The log has the details.": "Đã xảy ra lỗi. Bạn có thể xem chi tiết trong nhật ký.",
  "Sound from {0}": "Âm thanh từ {0}",

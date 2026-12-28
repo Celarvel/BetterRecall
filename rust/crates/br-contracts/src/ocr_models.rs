@@ -317,9 +317,10 @@ pub fn advised_lite(rows: &[crate::OcrBenchRow]) -> Option<(&crate::OcrBenchRow,
     Some((full, lite))
 }
 
-fn picked_row(rows: &[crate::OcrBenchRow], target_ms: f64) -> Option<&crate::OcrBenchRow> {
+/// Moving away from BetterRecall OCR waits for the answer about Lite; moving to it counts only the model that will run.
+fn picked_row<'a>(rows: &'a [crate::OcrBenchRow], target_ms: f64, current_engine: &str) -> Option<&'a crate::OcrBenchRow> {
     rows.iter()
-        .find(|r| r.advised)
+        .find(|r| r.advised && current_engine != "windows")
         .or_else(|| rows.iter().find(|r| r.picked && r.ok && r.engine == crate::OCR_BENCH_BR))
         .or_else(|| bench_pick(rows, target_ms).map(|i| &rows[i]))
 }
@@ -330,7 +331,7 @@ pub fn engine_choice(
     current_engine: &str,
 ) -> Option<(&'static str, f64, Option<f64>)> {
     let target = crate::model_pick::duty_target_ms(crate::model_pick::OCR_DUTY, keyframes_per_second);
-    let br = picked_row(rows, target)?;
+    let br = picked_row(rows, target, current_engine)?;
     let win = rows
         .iter()
         .find(|r| r.engine == crate::OCR_BENCH_WINDOWS)
@@ -511,6 +512,32 @@ mod tests {
         assert_eq!(OcrPrecision::Int8, OcrPrecision::resolve("int8", DirectMl, false));
         assert!(OcrPrecision::Int8.cpu_only());
         assert!(!OcrPrecision::Fp16.cpu_only());
+    }
+
+    #[test]
+    fn the_engine_choice_counts_the_model_that_will_run_s25_a3() {
+        let _why = br_testwhy::why!("sweep 25 A3: with Windows text recognition on, the benchmark suggested BetterRecall OCR with the time of Lite, although Lite was only offered and the slow full model would have run");
+        let row = |engine: &str, model: &str, ms: f64, picked: bool, advised: bool| crate::OcrBenchRow {
+            engine: engine.to_string(),
+            model: Some(model.to_string()),
+            precision: None,
+            device: "cpu".to_string(),
+            ms,
+            mem_mb: None,
+            ok: true,
+            error: None,
+            languages_covered: true,
+            meets_target: false,
+            picked,
+            advised,
+        };
+        let rows = [
+            row(crate::OCR_BENCH_BR, "medium", 5_000.0, true, false),
+            row(crate::OCR_BENCH_BR, "lite", 100.0, false, true),
+            row(crate::OCR_BENCH_WINDOWS, "", 300.0, false, false),
+        ];
+        assert_eq!(None, engine_choice(&rows, 0.1, "windows"));
+        assert_eq!(None, engine_choice(&rows, 0.1, "onnx"), "the question about Lite comes first");
     }
 
     #[test]

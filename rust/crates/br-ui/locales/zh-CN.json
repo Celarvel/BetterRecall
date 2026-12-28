@@ -2084,6 +2084,7 @@
  "Some values are not valid in: {0}.": "{0} 中存在无效值。",
  "Some values are not valid. Fix the highlighted settings.": "部分值无效，请修正高亮显示的设置。",
  "Someone may be able to open your BetterRecall data": "其他人可能可以打开你的 BetterRecall 数据",
+ "Something was deleted at the last moment, so the restored history stays. Go back again to delete it in the earlier history too.": "最后一刻有内容被删除，因此保留已恢复的历史记录。请再次返回，以便在之前的历史记录中也将其删除。",
  "Something went wrong in the agent.": "代理服务出错。",
  "Something went wrong. The log has the details.": "发生错误，你可以在日志中查看详细信息。",
  "Sound from {0}": "来自 {0} 的声音",

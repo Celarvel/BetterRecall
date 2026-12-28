@@ -759,6 +759,7 @@ mod tests {
     #[test]
     #[ignore = "window process of the screen reader tests, started by them"]
     fn child_window() {
+        let _why = br_testwhy::why!("tool: the screen reader tests start it as the process with the window");
         let Ok(kind) = std::env::var(CHILD) else {
             return;
         };

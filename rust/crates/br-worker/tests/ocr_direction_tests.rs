@@ -6,6 +6,13 @@
 use br_worker::models::ocr::direction::reading_order;
 
 #[test]
+fn a_number_with_hyphens_keeps_its_order_beside_brackets_s25_a1() {
+    let _why = br_testwhy::why!("sweep 25 A1: brackets are mirrored in right-to-left text, but the check of the order compared them unmirrored, so a line with brackets kept its card number backwards and the number was not hidden");
+    let r = reading_order("0366-1283-0151-4532 :(\u{627}\u{632}\u{64a}\u{641}) \u{629}\u{642}\u{627}\u{637}\u{628}").unwrap();
+    assert_eq!("\u{628}\u{637}\u{627}\u{642}\u{629} (\u{641}\u{64a}\u{632}\u{627}): 4532-0151-1283-0366", r.text);
+}
+
+#[test]
 fn lines_come_back_in_the_order_they_are_read() {
     let _why = br_testwhy::why!("0.8.0 OCR 2.0: the model returns Arabic, Persian and Urdu from left to right as drawn; the line is put into reading order with numbers, addresses and brackets intact, checked on 3,680 drawn lines");
     for (screen, read) in [

@@ -327,6 +327,10 @@ pub fn stage(
     if let Some(c) = plan.components.iter().find(|c| is_link(&models_dir.join(&c.id))) {
         return Err(FetchError::Catalog(format!("the folder of model '{}' is a link", c.id)));
     }
+    // LOCK: claiming the folder ends the plan of another version, so a stop that was asked for before leaves that one whole.
+    if cancel() && read_plan(&staged_dir(models_dir)).is_some_and(|p| p.version != plan.version) {
+        return Err(FetchError::Cancelled);
+    }
     let dir = claim_dir(models_dir, plan, lock)?;
     let mut pending = Vec::new();
     let (mut total, mut to_fetch) = (0u64, 0u64);

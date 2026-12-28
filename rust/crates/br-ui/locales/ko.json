@@ -2084,6 +2084,7 @@
  "Some values are not valid in: {0}.": "{0}에 올바르지 않은 값이 있습니다.",
  "Some values are not valid. Fix the highlighted settings.": "일부 값이 올바르지 않습니다. 강조 표시된 설정을 수정하세요.",
  "Someone may be able to open your BetterRecall data": "다른 사람이 내 BetterRecall 데이터를 열 수 있습니다",
+ "Something was deleted at the last moment, so the restored history stays. Go back again to delete it in the earlier history too.": "마지막 순간에 삭제한 항목이 있어 복원된 기록이 유지됩니다. 이전 기록에서도 삭제하려면 다시 되돌리세요.",
  "Something went wrong in the agent.": "에이전트에서 오류가 발생했습니다.",
  "Something went wrong. The log has the details.": "문제가 발생했습니다. 자세한 내용은 로그에서 확인할 수 있습니다.",
  "Sound from {0}": "{0}의 소리",

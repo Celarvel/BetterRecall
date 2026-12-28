@@ -36,11 +36,7 @@ fn mirror(c: char) -> char {
 fn on_screen(text: &str) -> Option<String> {
     let base = text.chars().find(|&c| is_rtl(c) || is_ltr(c));
     let level = if base.is_some_and(is_ltr) { Level::ltr() } else { Level::rtl() };
-    let info = BidiInfo::new(text, Some(level));
-    let [para] = info.paragraphs.as_slice() else {
-        return None;
-    };
-    Some(info.reorder_line(para, para.range.clone()).into_owned())
+    by_levels(text, level).map(|r| r.text)
 }
 
 fn by_levels(visual: &str, base: Level) -> Option<Reordered> {

@@ -2084,6 +2084,7 @@
  "Some values are not valid in: {0}.": "{0} に無効な値があります。",
  "Some values are not valid. Fix the highlighted settings.": "無効な値があります。強調表示された設定を修正してください。",
  "Someone may be able to open your BetterRecall data": "第三者があなたの BetterRecall データを開ける可能性があります",
+ "Something was deleted at the last moment, so the restored history stays. Go back again to delete it in the earlier history too.": "直前に削除が行われたため、復元した履歴をそのまま使います。以前の履歴からも削除するには、もう一度元に戻してください。",
  "Something went wrong in the agent.": "エージェントで問題が発生しました。",
  "Something went wrong. The log has the details.": "問題が発生しました。詳細はログにあります。",
  "Sound from {0}": "{0} の音声",

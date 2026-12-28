@@ -201,6 +201,8 @@ fn web_pages_cannot_lock_the_local_api_and_its_calls_are_audited() {
     let mine = format!("Authorization: Bearer {token}\r\n");
     let reply = ask("/status", &mine);
     assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    f.set_settings(json!({ "ipc": { "workWhileLocked": false } }));
+    f.agent.unlocked.store(false, std::sync::atomic::Ordering::SeqCst);
     *f.agent.pipes_unlocked.lock().unwrap() = Some(false);
     let _ = ask("/search?q=test", &mine);
     let verbs: Vec<String> = f.store.read_audit(50).unwrap().into_iter().map(|a| a.verb).collect();
