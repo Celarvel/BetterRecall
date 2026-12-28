@@ -2,7 +2,7 @@
 
 The small and fast text recogniser. Published on 2026-12-04 as [Celarvel/BetterRecall-OCR-1.0-Lite](https://huggingface.co/Celarvel/BetterRecall-OCR-1.0-Lite), used since 0.4.5-beta.part2, in the Lite and the Full edition.
 
-There is no Lite 2.0, and Lite will not get the new scripts of [OCR 2.0](2.0.md).
+The next version is [2.0 Lite](ocr-2.0-lite.md). It reads the same languages. The new scripts are only in [OCR 2.0](ocr-2.0.md).
 
 - **Goal, data and licences:** the same as [OCR 1.0](1.0.md).
 - **Base:** PaddleOCR PP-OCRv6 small (Apache-2.0).
