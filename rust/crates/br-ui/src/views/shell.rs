@@ -3629,6 +3629,16 @@ pub fn fake_inference_banner_visible(
 }
 
 fn update_bar_texts(offer: &br_contracts::UpdateOffer) -> (InfoBarSeverity, &'static str, String) {
+    if offer.put_back {
+        return (
+            InfoBarSeverity::Warning,
+            tr("Update failed"),
+            trf(
+                "BetterRecall {0} did not start, so the previous version was put back. The new version is not installed again by itself.",
+                &[&offer.version],
+            ),
+        );
+    }
     let Some(urgent) = &offer.urgent else {
         return (
             InfoBarSeverity::Informational,

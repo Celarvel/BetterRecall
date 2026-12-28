@@ -380,6 +380,7 @@
  "BetterRecall windows are hidden from screenshots, recordings and screen sharing; they show as empty.": "Cửa sổ BetterRecall được ẩn khỏi ảnh chụp màn hình, bản ghi hình và chia sẻ màn hình. Thứ duy nhất hiện ra ở đó là một cửa sổ trống.",
  "BetterRecall won't look for updates, so it can't tell you about security fixes, even critical ones.": "BetterRecall sẽ không tìm bản cập nhật. Điều đó nghĩa là ứng dụng không thể báo cho bạn về các bản vá bảo mật, kể cả lỗi nghiêm trọng.",
  "BetterRecall writes a normal MP4 to the place you choose next. That copy is not encrypted: anyone who can open the folder can watch it. It stays until you delete it.": "BetterRecall sẽ lưu một tệp MP4 thông thường vào nơi bạn chọn tiếp theo. Bản sao này không được mã hóa: bất kỳ ai mở được thư mục đó đều xem được. Tệp sẽ ở đó cho đến khi bạn xóa.",
+ "BetterRecall {0} did not start, so the previous version was put back. The new version is not installed again by itself.": "BetterRecall {0} không khởi động nên phiên bản trước đã được khôi phục. Phiên bản mới sẽ không tự cài lại.",
  "BetterRecall {0} is available.": "Đã có BetterRecall {0}.",
  "BetterRecall {0} repairs a critical problem and is installed by itself. Reason: {1}": "BetterRecall {0} sửa một lỗi nghiêm trọng nên được tự động cài đặt. Lý do: {1}",
  "BetterRecall {0} repairs a critical problem but is not installed yet. BetterRecall tries again. {1}": "BetterRecall {0} sửa một lỗi nghiêm trọng nhưng chưa được cài. BetterRecall sẽ thử lại. {1}",

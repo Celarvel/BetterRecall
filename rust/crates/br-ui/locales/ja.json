@@ -380,6 +380,7 @@
  "BetterRecall windows are hidden from screenshots, recordings and screen sharing; they show as empty.": "BetterRecall のウィンドウはスクリーンショット、録画、画面共有に表示されず、空白になります。",
  "BetterRecall won't look for updates, so it can't tell you about security fixes, even critical ones.": "BetterRecall は更新プログラムを確認しないため、重大なものも含めてセキュリティ修正をお知らせできません。",
  "BetterRecall writes a normal MP4 to the place you choose next. That copy is not encrypted: anyone who can open the folder can watch it. It stays until you delete it.": "BetterRecall は、次に選ぶ場所に通常の MP4 を書き出します。そのコピーは暗号化されないため、フォルダーを開ける人なら誰でも視聴できます。削除するまで残ります。",
+ "BetterRecall {0} did not start, so the previous version was put back. The new version is not installed again by itself.": "BetterRecall {0} が起動しなかったため、前のバージョンに戻しました。新しいバージョンが自動で再インストールされることはありません。",
  "BetterRecall {0} is available.": "BetterRecall {0} を利用できます。",
  "BetterRecall {0} repairs a critical problem and is installed by itself. Reason: {1}": "BetterRecall {0} は重大な問題を修正する更新で、自動的にインストールされます。理由: {1}",
  "BetterRecall {0} repairs a critical problem but is not installed yet. BetterRecall tries again. {1}": "BetterRecall {0} は重大な問題を修正しますが、まだインストールされていません。BetterRecall が再試行します。{1}",

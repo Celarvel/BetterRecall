@@ -15,7 +15,7 @@
  "BetterRecall is still in use: {0}": "BetterRecall vẫn đang được sử dụng: {0}",
  "BetterRecall needs Windows 10 version 2004 (build {0}) or later. This PC runs build {1}.": "BetterRecall cần Windows 10 phiên bản 2004 (bản dựng {0}) trở lên. PC này đang chạy bản dựng {1}.",
  "BetterRecall {0} did not start, so {1} was put back. It does not start either and records nothing. Restart the PC or run Setup again.": "BetterRecall {0} không khởi động nên {1} đã được khôi phục. Phiên bản này cũng không khởi động và không ghi lại gì. Hãy khởi động lại PC hoặc chạy lại trình cài đặt.",
- "BetterRecall {0} did not start, so {1} was put back. It is recording again.": "BetterRecall {0} không khởi động nên {1} đã được khôi phục. Ứng dụng đang ghi lại trở lại.",
+ "BetterRecall {0} did not start, so {1} was put back. It is recording again.": "BetterRecall {0} không khởi động nên {1} đã được khôi phục. Ứng dụng đã ghi trở lại.",
  "BetterRecall {0} did not start, so {1} was put back. Recording is off or paused, as before.": "BetterRecall {0} không khởi động nên {1} đã được khôi phục. Việc ghi lại vẫn tắt hoặc tạm dừng như trước.",
  "BetterRecall {0} is already installed, which is newer than this installer ({1}). Use the newer installer, or uninstall BetterRecall first (your data is kept).": "BetterRecall {0} đã được cài, mới hơn trình cài đặt này ({1}). Hãy dùng trình cài đặt mới hơn, hoặc gỡ cài đặt BetterRecall trước (dữ liệu của bạn vẫn được giữ).",
  "BetterRecall {0} is installed, which is newer than this Setup ({1}).": "BetterRecall {0} đang được cài, mới hơn trình cài đặt này ({1}).",

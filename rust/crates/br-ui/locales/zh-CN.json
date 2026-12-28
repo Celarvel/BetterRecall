@@ -380,6 +380,7 @@
  "BetterRecall windows are hidden from screenshots, recordings and screen sharing; they show as empty.": "BetterRecall 窗口在截图、录制和屏幕共享中会自动隐藏，在其中只会显示为空白窗口。",
  "BetterRecall won't look for updates, so it can't tell you about security fixes, even critical ones.": "BetterRecall 将不再检查更新，因此无法通知你任何安全修复，包括严重问题的修复。",
  "BetterRecall writes a normal MP4 to the place you choose next. That copy is not encrypted: anyone who can open the folder can watch it. It stays until you delete it.": "BetterRecall 会在你接下来选择的位置保存一个普通的 MP4 文件。该副本未加密，任何能打开该文件夹的人都可观看，且在你删除前会一直保留。",
+ "BetterRecall {0} did not start, so the previous version was put back. The new version is not installed again by itself.": "BetterRecall {0} 无法启动，因此已恢复之前的版本。新版本不会再次自动安装。",
  "BetterRecall {0} is available.": "BetterRecall {0} 已可用。",
  "BetterRecall {0} repairs a critical problem and is installed by itself. Reason: {1}": "BetterRecall {0} 修复了一个严重问题，将自动安装。原因：{1}",
  "BetterRecall {0} repairs a critical problem but is not installed yet. BetterRecall tries again. {1}": "BetterRecall {0} 修复了一个严重问题，但尚未安装。BetterRecall 会继续重试。{1}",

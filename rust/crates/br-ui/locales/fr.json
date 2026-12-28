@@ -380,6 +380,7 @@
  "BetterRecall windows are hidden from screenshots, recordings and screen sharing; they show as empty.": "Les fenêtres BetterRecall sont masquées dans les captures d'écran, les enregistrements et les partages d'écran. On n'y voit qu'une fenêtre vide.",
  "BetterRecall won't look for updates, so it can't tell you about security fixes, even critical ones.": "BetterRecall ne recherchera pas de mises à jour. Il ne pourra donc pas vous signaler les correctifs de sécurité, même critiques.",
  "BetterRecall writes a normal MP4 to the place you choose next. That copy is not encrypted: anyone who can open the folder can watch it. It stays until you delete it.": "BetterRecall enregistre un MP4 normal à l'emplacement choisi ensuite. Cette copie n'est pas chiffrée : quiconque ouvre le dossier peut la voir. Elle reste jusqu'à sa suppression.",
+ "BetterRecall {0} did not start, so the previous version was put back. The new version is not installed again by itself.": "BetterRecall {0} n'a pas démarré, la version précédente a donc été rétablie. La nouvelle version ne sera pas réinstallée automatiquement.",
  "BetterRecall {0} is available.": "BetterRecall {0} est disponible.",
  "BetterRecall {0} repairs a critical problem and is installed by itself. Reason: {1}": "BetterRecall {0} corrige un problème critique et s'installe donc tout seul. Raison : {1}",
  "BetterRecall {0} repairs a critical problem but is not installed yet. BetterRecall tries again. {1}": "BetterRecall {0} corrige un problème critique, mais n'est pas encore installé. BetterRecall réessaiera. {1}",

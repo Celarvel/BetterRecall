@@ -382,6 +382,7 @@
  "BetterRecall windows are hidden from screenshots, recordings and screen sharing; they show as empty.": "Окна BetterRecall скрыты от снимков экрана, записей и демонстрации экрана. Вместо них видно только пустое окно.",
  "BetterRecall won't look for updates, so it can't tell you about security fixes, even critical ones.": "BetterRecall не будет искать обновления, поэтому не сможет сообщить об исправлениях безопасности, даже критических.",
  "BetterRecall writes a normal MP4 to the place you choose next. That copy is not encrypted: anyone who can open the folder can watch it. It stays until you delete it.": "BetterRecall сохранит обычный MP4 в выбранную далее папку. Эта копия не зашифрована: её сможет посмотреть любой, у кого есть доступ к папке. Она останется там, пока вы её не удалите.",
+ "BetterRecall {0} did not start, so the previous version was put back. The new version is not installed again by itself.": "BetterRecall {0} не запустился, поэтому возвращена предыдущая версия. Новая версия не будет снова установлена автоматически.",
  "BetterRecall {0} is available.": "Доступна версия BetterRecall {0}.",
  "BetterRecall {0} repairs a critical problem and is installed by itself. Reason: {1}": "BetterRecall {0} исправляет критическую проблему и устанавливается сам. Причина: {1}",
  "BetterRecall {0} repairs a critical problem but is not installed yet. BetterRecall tries again. {1}": "BetterRecall {0} исправляет критическую проблему, но ещё не установлен. BetterRecall попробует снова. {1}",

@@ -495,6 +495,8 @@ pub struct UpdateOffer {
     pub version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub urgent: Option<UrgentUpdate>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub put_back: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

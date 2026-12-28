@@ -866,7 +866,7 @@ impl UpdateManager {
                 rt.error.clone().filter(|_| rt.state == "error")
             },
         });
-        is_newer.then_some(UpdateOffer { version: latest, urgent })
+        is_newer.then_some(UpdateOffer { version: latest, urgent, put_back: is_put_back })
     }
 
     pub fn urgent_install_to_tell(&self) -> Option<UrgentInstall> {
