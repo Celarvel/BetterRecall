@@ -13,7 +13,7 @@ use half::f16;
 use libloading::Library;
 use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, HANDLE};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, GetFileSizeEx, OPEN_EXISTING,
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ, GetFileSizeEx, OPEN_EXISTING,
 };
 use windows::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, PAGE_READONLY,
@@ -561,19 +561,26 @@ impl IInferenceBackend for OpenVinoBackend {
     ) -> Result<Box<dyn IInferenceSession>, WorkerError> {
         let api = &self.core.api;
         let graph = CompileCache::graph_label(model_path, static_shapes);
+        let tag = CompileCache::device_tag(
+            &device.id,
+            &device.name,
+            &Self::properties_for(device.kind, None),
+        );
         let use_own_blob = cache_dir.is_some()
             && api.supports_own_blob()
             && std::env::var_os("BR_OV_IMPORT").is_none_or(|v| v != "0");
 
         if use_own_blob && let Some(cd) = cache_dir {
-            let blob = CompileCache::blob(cd, model_path, &device.id, static_shapes);
+            let blob = CompileCache::blob(cd, model_path, &tag, static_shapes);
             if blob.is_file() {
+                CompileCache::mark_used(&blob);
                 match self.try_import_blob(&blob, device, &graph) {
                     Ok(session) => return Ok(session),
                     Err(why) => {
                         let _ = fs::remove_file(&blob);
+                        let n = CompileCache::note_refused(&blob);
                         Log::warn(&format!(
-                            "import {graph} on {} failed ({why}); recompiling",
+                            "import {graph} on {} failed ({why}), {n} time(s); recompiling",
                             device.id
                         ));
                     }
@@ -676,7 +683,7 @@ impl IInferenceBackend for OpenVinoBackend {
             WorkerError::DeviceFailed(format!("{} invalid device id", device.label()))
         })?;
         let marker =
-            cache_dir.map(|d| CompileCache::marker(d, model_path, &device.id, static_shapes));
+            cache_dir.map(|d| CompileCache::marker(d, model_path, &tag, static_shapes));
         let marker_existed = marker.as_ref().is_some_and(|m| m.exists());
         let mut compiled_ptr: *mut c_void = std::ptr::null_mut();
         let started = Instant::now();
@@ -729,11 +736,13 @@ impl IInferenceBackend for OpenVinoBackend {
             _ => {}
         }
 
-        if use_own_blob && let Some(cd) = cache_dir {
-            let blob = CompileCache::blob(cd, model_path, &device.id, static_shapes);
-            if let Err(why) = export_blob(api, compiled_ptr, &blob) {
-                Log::warn(&format!("export blob {} failed: {why}", blob.display()));
-            }
+        if use_own_blob
+            && let Some(cd) = cache_dir
+            && let blob = CompileCache::blob(cd, model_path, &tag, static_shapes)
+            && CompileCache::refused_count(&blob) < CompileCache::MAX_REFUSED
+            && let Err(why) = export_blob(api, compiled_ptr, &blob)
+        {
+            Log::warn(&format!("export blob {} failed: {why}", blob.display()));
         }
 
         let mut req_ptr: *mut c_void = std::ptr::null_mut();
@@ -826,7 +835,7 @@ fn export_blob(api: &OvApi, compiled_ptr: *mut c_void, blob_path: &Path) -> Resu
     let export_fn = api
         .ov_compiled_model_export_model
         .ok_or_else(|| "ov_compiled_model_export_model unavailable".to_string())?;
-    let tmp = blob_path.with_extension("blob.tmp");
+    let tmp = blob_path.with_extension(format!("{}.tmp", std::process::id()));
     let _ = fs::remove_file(&tmp);
     let utf8 = tmp
         .to_str()
@@ -859,7 +868,7 @@ impl MappedBlob {
             CreateFileW(
                 PCWSTR(wide.as_ptr()),
                 GENERIC_READ.0,
-                FILE_SHARE_READ,
+                FILE_SHARE_READ | FILE_SHARE_DELETE,
                 None,
                 OPEN_EXISTING,
                 FILE_ATTRIBUTE_NORMAL,

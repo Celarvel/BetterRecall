@@ -43,7 +43,7 @@ impl DeviceCacheKey {
 
     pub fn compiled_id(&self) -> String {
         sha256_hex_16(&format!(
-            "{}|{}|{}|{}",
+            "v2|{}|{}|{}|{}",
             self.runtime, self.runtime_version, self.npu_driver, self.model_hash
         ))
     }

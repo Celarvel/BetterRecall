@@ -424,7 +424,7 @@ impl RealEngine {
             .wait_timeout_while(st, Self::SLOT_BACK_WAIT, |s| s.out.contains(&slot))
             .unwrap_or_else(|e| e.into_inner());
         if waited.timed_out() {
-            Log::warn(&format!("{} model still checked out after 60 s; loading another copy", slot.label()));
+            Log::warn(&format!("{} model still checked out after 60 s", slot.label()));
         }
         st
     }
@@ -1713,6 +1713,10 @@ impl RealEngine {
         mut st: MutexGuard<'g, RealState>,
         rgb: &RgbImage,
     ) -> (MutexGuard<'g, RealState>, Result<Vec<OcrLine>, WorkerError>) {
+        st = self.wait_slot_back(st, Slot::Ocr);
+        if st.out.contains(&Slot::Ocr) {
+            return (st, Err(WorkerError::Loading(ModelCatalog::OCR.to_string())));
+        }
         if let Err(e) = st.ensure_ocr() {
             return (st, Err(e));
         }
@@ -1730,6 +1734,7 @@ impl RealEngine {
         };
         let mut st = self.state.lock().expect("real engine lock");
         st.out.retain(|s| *s != Slot::Ocr);
+        self.slot_back.notify_all();
         if st.ocr.is_none() {
             st.ocr = Some(ocr);
         }

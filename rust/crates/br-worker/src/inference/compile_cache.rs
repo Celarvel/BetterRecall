@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
+use crate::hosting::Log;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompileCacheUse {
     First,
@@ -34,6 +36,8 @@ impl CompileCache {
     pub const SLOW_REUSE: Duration = Duration::from_secs(20);
     pub const MARKER_EXT: &'static str = "compiled";
     pub const BLOB_EXT: &'static str = "blob";
+    pub const REFUSED_EXT: &'static str = "refused";
+    pub const MAX_REFUSED: u32 = 2;
 
     fn cache_stem(
         model_path: &Path,
@@ -77,6 +81,43 @@ impl CompileCache {
         name.push('.');
         name.push_str(Self::BLOB_EXT);
         cache_dir.join(name)
+    }
+
+    pub fn device_tag(device_id: &str, device_name: &str, props: &[(&'static str, String)]) -> String {
+        let mut parts = vec![device_name.trim().to_string()];
+        parts.extend(
+            props
+                .iter()
+                .filter(|(k, _)| *k == "INFERENCE_PRECISION_HINT")
+                .map(|(k, v)| format!("{k}={v}")),
+        );
+        let d = Sha256::digest(parts.join("|").as_bytes());
+        let mut tag = format!("{device_id}-");
+        for b in &d[..4] {
+            tag.push_str(&format!("{b:02x}"));
+        }
+        tag
+    }
+
+    pub fn refused_count(blob: &Path) -> u32 {
+        std::fs::read_to_string(blob.with_extension(Self::REFUSED_EXT))
+            .ok()
+            .and_then(|t| t.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    pub fn note_refused(blob: &Path) -> u32 {
+        let n = Self::refused_count(blob).saturating_add(1);
+        if let Err(e) = std::fs::write(blob.with_extension(Self::REFUSED_EXT), n.to_string()) {
+            Log::warn(&format!("refused copy not noted: {}", e.kind()));
+        }
+        n
+    }
+
+    pub fn mark_used(blob: &Path) {
+        if let Ok(f) = std::fs::File::options().write(true).open(blob) {
+            let _ = f.set_modified(std::time::SystemTime::now());
+        }
     }
 
     pub fn shape_key(static_shapes: Option<&HashMap<String, Vec<i64>>>) -> Option<String> {
@@ -173,5 +214,29 @@ mod tests {
         assert_eq!(Some("blob"), b1.extension().and_then(|e| e.to_str()));
         let marker = CompileCache::marker(dir, model, "NPU", Some(&s64));
         assert_eq!(marker.with_extension("blob"), b1);
+    }
+
+    #[test]
+    fn a_copy_belongs_to_one_card_and_precision() {
+        let _why = br_testwhy::why!("0.8.0 step A: a compiled copy was named only by GPU.0, so another card in its place or another precision would have read the wrong copy");
+        let p = |v: &str| vec![("INFERENCE_PRECISION_HINT", v.to_string()), ("INFERENCE_NUM_THREADS", "4".to_string())];
+        let a = CompileCache::device_tag("GPU.0", "Intel UHD 770", &p("f32"));
+        assert_ne!(a, CompileCache::device_tag("GPU.0", "Radeon RX 6600", &p("f32")));
+        assert_ne!(a, CompileCache::device_tag("GPU.0", "Intel UHD 770", &p("f16")));
+        assert_eq!(a, CompileCache::device_tag("GPU.0", "Intel UHD 770", &p("f32")[..1]));
+    }
+
+    #[test]
+    fn a_refused_copy_is_counted() {
+        let _why = br_testwhy::why!("0.8.0 step A: a copy the driver refuses was written again at every worker start; after two refusals it is not saved any more");
+        let dir = std::env::var_os("BR_TEST_TMP").map_or_else(std::env::temp_dir, PathBuf::from).join(format!("br-copies-refused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let blob = dir.join("vision-GPU_0.blob");
+        assert_eq!(0, CompileCache::refused_count(&blob));
+        assert_eq!(1, CompileCache::note_refused(&blob));
+        assert_eq!(2, CompileCache::note_refused(&blob));
+        assert!(CompileCache::refused_count(&blob) >= CompileCache::MAX_REFUSED);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1118,6 +1118,10 @@ impl AgentHost {
             self.finish_model_updates();
         }
         self.prune_stale_models();
+        crate::worker::compiled_copies::trim(
+            &DataPaths::compiled_cache(&self.opt.home),
+            br_contracts::Edition::parse(&s.inference.edition) == br_contracts::Edition::Lite,
+        );
         if s.security.memory_isolation && !self.early_isolation_done.swap(true, Ordering::AcqRel) {
             MemoryIsolation::apply_early(&self.opt.install_dir);
         }

@@ -63,7 +63,7 @@ At the same time the last minutes of the screen are kept as video in memory. See
 | `replays\` | Saved replays, encrypted |
 | `keys\` | The protected data key, the check value of the unlock password, stored secrets |
 | `models\` | AI models |
-| `cache\` | Compiled models, benchmark results, downloaded updates |
+| `cache\` | Compiled models (at most 3 GB, Lite 1 GB; one used in the last week stays), benchmark results, downloaded updates |
 | `gate\` | Recall Gate rules |
 | `restore\` | A restore in progress and the earlier history, new in 0.8.0 |
 | `app\bin\` | MCP relay and `betterrecall.cmd` |

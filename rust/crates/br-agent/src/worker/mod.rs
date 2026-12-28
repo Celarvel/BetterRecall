@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
+pub mod compiled_copies;
 pub mod kill_on_close_job;
 pub mod prepare_helper;
 pub mod vc_runtime;
