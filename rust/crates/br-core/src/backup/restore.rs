@@ -812,10 +812,19 @@ fn deletes_file(home: &Path) -> DpapiFile {
 static DELETES: Mutex<()> = Mutex::new(());
 
 fn deletes(home: &Path) -> Vec<Value> {
-    deletes_file(home)
-        .read()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    let file = deletes_file(home);
+    // PRIVACY: a scanner can hold the file for a moment. An empty list here would write over deletes that still have to be done.
+    for wait in [0, 50, 200, 500] {
+        std::thread::sleep(Duration::from_millis(wait));
+        if !file.exists() {
+            return Vec::new();
+        }
+        if let Some(all) = file.read().and_then(|b| serde_json::from_slice(&b).ok()) {
+            return all;
+        }
+    }
+    Log::error("restore: the list of deletes for the earlier history cannot be read");
+    Vec::new()
 }
 
 // PRIVACY: what the user deletes after a restore goes in the earlier history too, or going back would show it again. The names in it are personal, so the note is encrypted.
@@ -862,6 +871,7 @@ fn delete_in(home: &Path, store: &EncryptedStore, last: bool) -> Result<(), Stor
         match store.purge(&scope_of(&note)) {
             Ok(_) => done.push(note),
             Err(StoreError::ImagesLeft { .. } | StoreError::PurgePending) if last => done.push(note),
+            Err(StoreError::InvalidArgument(_)) => done.push(note),
             Err(e) => {
                 res = Err(e);
                 break;

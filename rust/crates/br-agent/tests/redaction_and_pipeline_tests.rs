@@ -6170,3 +6170,22 @@ fn a_number_in_an_arabic_line_is_covered_where_it_stands() {
     let b = Redactor::span_box(&l, 3, 7);
     assert!(b.x <= 10 && b.x + b.w >= 100, "{b:?}");
 }
+
+#[test]
+fn numbers_in_other_digits_are_hidden_like_0_to_9_s25() {
+    let _why = br_testwhy::why!("S25-O1: the rules for cards, phones and dates counted only 0-9, so the same number in Arabic, Persian, Hindi, Thai or full-width digits stayed readable; digits are compared as 0-9, one character for one");
+    let all = RedactionOptions { cards: true, phones: true, ..Default::default() };
+    let swap = |t: &str, zero: u32| -> String {
+        t.chars().map(|c| c.to_digit(10).and_then(|d| char::from_u32(zero + d)).unwrap_or(c)).collect()
+    };
+    for text in ["card 4111 1111 1111 1111 x", "tel +84 901 234 567 x"] {
+        let want = Redactor::string_spans(text, all);
+        assert!(!want.is_empty(), "{text}");
+        for zero in [0x0660, 0x06F0, 0x0966, 0x0E50, 0xFF10] {
+            assert_eq!(want, Redactor::string_spans(&swap(text, zero), all), "{text} with digits from {zero:x}");
+        }
+    }
+    let parts: Vec<String> = ["4111", "1111", "1111", "1111"].iter().map(|p| swap(p, 0x06F0)).collect();
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+    assert!(br_core::text_redaction::split_card(&parts));
+}

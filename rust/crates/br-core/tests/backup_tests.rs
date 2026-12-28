@@ -1942,6 +1942,20 @@ fn restored_over(tag: &str, with: impl Fn(&Path)) -> (Folder, History, PathBuf) 
 }
 
 #[test]
+fn a_refused_delete_does_not_block_the_ones_after_it_s25() {
+    let _why = br_testwhy::why!("sweep 25 O2: a delete the history refuses, like an app without a name, stayed first in the list for the earlier history, so no later delete reached it and going back failed; it is dropped");
+    let app = |name: &str| br_contracts::PurgeScope { kind: "app".into(), from: None, to: None, app: Some(name.into()), site: None, id: None };
+    let (_f, _b, home) = restored_over("s25-refused", |_| {});
+    let s = open(&home, 2);
+    assert!(s.purge(&app(" ")).is_err());
+    s.purge(&app("own.exe")).unwrap();
+    restore::delete_in_earlier(&home, Some(&on_pc(2))).unwrap();
+    assert_eq!(open(&home.join("restore").join("earlier"), 2).stats().unwrap().rows, 0);
+    assert!(!home.join("restore").join("deletes.bin").exists());
+    s.close();
+}
+
+#[test]
 fn a_delete_after_a_restore_reaches_the_earlier_history_s24_c2() {
     let _why = br_testwhy::why!("sweep 24 C2: what was deleted after a restore stayed in the history kept aside, and going back showed it again; each delete goes there too");
     let app = |name: &str| br_contracts::PurgeScope { kind: "app".into(), from: None, to: None, app: Some(name.into()), site: None, id: None };

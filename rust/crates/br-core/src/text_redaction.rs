@@ -105,7 +105,20 @@ fn is_year_range(v: &str) -> bool {
     })
 }
 
+// PRIVACY: the rules look for 0-9; the same number in Arabic, Persian, Hindi, Thai or full-width digits is compared as if it had those. One character stays one character.
+pub fn ascii_digits(t: &str) -> std::borrow::Cow<'_, str> {
+    const ZEROS: [u32; 14] = [
+        0x0660, 0x06F0, 0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6, 0x0D66, 0x0E50, 0x0ED0, 0xFF10,
+    ];
+    let digit = |c: char| ZEROS.iter().find_map(|z| (c as u32).checked_sub(*z).filter(|d| *d < 10));
+    if t.is_ascii() || !t.chars().any(|c| digit(c).is_some()) {
+        return t.into();
+    }
+    t.chars().map(|c| digit(c).and_then(|d| char::from_digit(d, 10)).unwrap_or(c)).collect::<String>().into()
+}
+
 pub fn string_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
+    let t = &*ascii_digits(t);
     if t.is_empty() {
         return Vec::new();
     }
@@ -344,6 +357,7 @@ impl LabelHits {
     }
 
     pub fn next_spans(&self, next: &str) -> Vec<(usize, usize)> {
+        let next = &*ascii_digits(next);
         let mut out = Vec::new();
         if self.next_all {
             out.push((0, next.chars().count()));
@@ -364,6 +378,7 @@ impl LabelHits {
 pub const MIN_VALUE_CHARS: usize = 3;
 
 pub fn value_spans(t: &str, value: &str) -> Vec<(usize, usize)> {
+    let t = &*ascii_digits(t);
     let value = value.trim();
     if value.chars().count() < MIN_VALUE_CHARS {
         return Vec::new();
@@ -384,6 +399,7 @@ pub fn has_birth_label(t: &str) -> bool {
 }
 
 pub fn label_spans(t: &str, o: RedactionOptions) -> LabelHits {
+    let t = &*ascii_digits(t);
     let mut hits = LabelHits::default();
     if !may_have_label(t) {
         return hits;
@@ -445,6 +461,7 @@ pub fn label_spans(t: &str, o: RedactionOptions) -> LabelHits {
 }
 
 pub fn transcript_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
+    let t = &*ascii_digits(t);
     let mut spans = string_spans(t, o);
     if t.is_empty() {
         return spans;
@@ -528,6 +545,7 @@ pub fn remove(text: &str, spans: &[(usize, usize)]) -> String {
 }
 
 pub fn card_span(candidate: &str) -> Option<(usize, usize)> {
+    let candidate = &*ascii_digits(candidate);
     if is_card(candidate) {
         return Some((0, candidate.chars().count()));
     }
@@ -569,6 +587,7 @@ pub fn card_span(candidate: &str) -> Option<(usize, usize)> {
 }
 
 pub fn card_spans(candidate: &str) -> Vec<(usize, usize)> {
+    let candidate = &*ascii_digits(candidate);
     let chars: Vec<char> = candidate.chars().collect();
     if chars.first().is_some_and(char::is_ascii_digit)
         && chars.last().is_some_and(char::is_ascii_digit)
@@ -704,6 +723,7 @@ fn id_values_from(t: &str, from_char: usize) -> Vec<(usize, usize)> {
 }
 
 pub fn dates(t: &str, from_char: usize) -> Vec<(usize, usize)> {
+    let t = &*ascii_digits(t);
     let pat = patterns();
     let c2b = char_byte_map(t);
     let mut out = Vec::new();
@@ -768,6 +788,7 @@ fn is_card(s: &str) -> bool {
 }
 
 pub fn card_part(t: &str) -> Option<usize> {
+    let t = &*ascii_digits(t);
     let t = t.trim();
     let n = count_digits(t);
     (n >= 3 && t.chars().all(|c| c.is_ascii_digit() || matches!(c, ' ' | '-'))).then_some(n)
@@ -785,7 +806,7 @@ pub fn split_card(parts: &[&str]) -> bool {
             [4, 4, 4, 4] | [4, 4, 4, 4, 3] | [4, 6, 5] | [8, 8] | [4, 6, 4] | [6, 13]
         )
     });
-    let digits: String = parts.concat().chars().filter(char::is_ascii_digit).collect();
+    let digits: String = ascii_digits(&parts.concat()).chars().filter(char::is_ascii_digit).collect();
     grouped && is_card(&digits) && !digits.starts_with("20") && !digits.starts_with("21")
 }
 
