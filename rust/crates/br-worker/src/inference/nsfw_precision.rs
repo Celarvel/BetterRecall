@@ -16,12 +16,10 @@ pub const NSFW_BUDGET_MS: f64 = 60.0;
 pub const NSFW_MAX_RUN_MS: f64 = 5000.0;
 
 pub fn order(setting: &str, kind: DeviceKind) -> Vec<&'static str> {
-    // PRIVACY: int8 answers about 0 for every picture on the NPU, so no setting or stored choice may use it there
+    // PRIVACY: int8 answers about 0 for every picture on the NPU. Until that is understood only fp16 runs there,
+    //  whatever a setting or a stored choice says; without its file the filter runs on another device.
     if kind == DeviceKind::Npu {
-        return match setting.trim().to_ascii_lowercase().as_str() {
-            "fp32" => vec!["fp32", "fp16"],
-            _ => vec!["fp16", "fp32"],
-        };
+        return vec![br_contracts::nsfw::NPU_PRECISION];
     }
     match setting.trim().to_ascii_lowercase().as_str() {
         "fp32" => vec!["fp32", "fp16", "int8"],
@@ -307,10 +305,10 @@ mod tests {
     }
 
     #[test]
-    fn int8_never_runs_on_the_npu() {
-        let _why = br_testwhy::why!("2026-12-29: the int8 filter scored about 0 on the NPU for pictures the CPU blocks, and the check with the pattern picture let it pass; int8 is no longer offered there");
+    fn only_fp16_runs_on_the_npu() {
+        let _why = br_testwhy::why!("2026-12-29: the int8 filter scored about 0 on the NPU for pictures the CPU blocks, and the check with the pattern picture let it pass; only fp16 is offered there");
         for setting in ["auto", "int8", "fp16", "fp32"] {
-            assert!(!order(setting, DeviceKind::Npu).contains(&"int8"), "{setting}");
+            assert_eq!(vec!["fp16"], order(setting, DeviceKind::Npu), "{setting}");
         }
     }
 

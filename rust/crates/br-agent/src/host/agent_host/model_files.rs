@@ -477,6 +477,7 @@ impl AgentHost {
                         continue;
                     }
                     let picked = crate::host::models::nsfw_pick_file(home);
+                    let for_npu = br_contracts::nsfw::filter_file(br_contracts::nsfw::NPU_PRECISION);
                     let drop: Vec<String> = comp
                         .files
                         .iter()
@@ -489,6 +490,7 @@ impl AgentHost {
                             fname.starts_with("model.")
                                 && p.ends_with(".onnx")
                                 && !files.contains(p)
+                                && fname != for_npu
                                 && picked.as_deref() != Some(fname)
                                 && picked.as_deref() != Some(p.as_str())
                         })
@@ -503,6 +505,7 @@ impl AgentHost {
             AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
             return;
         }
+        self.record_settings_needs(&self.core.settings().effective());
         self.tidy_models(models_dir, catalog);
     }
 

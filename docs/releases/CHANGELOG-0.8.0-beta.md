@@ -185,6 +185,7 @@ Collected in `docs\v0.8.0-plan.md` section 4.
 
 ### Privacy and data
 
+- **Image filter on the NPU** `e63a0bf9`: int8 scored about 0 for every picture on the NPU (0 of 7 test pictures blocked, fp16 7 of 7). Only fp16 runs there now, also with a setting or a remembered choice of another version. The clean-up of model files keeps the fp16 file, and a PC with an NPU asks for it when it is missing. The cause of the int8 result is open. Also in 0.5.0 to 0.7.1.
 - **A5** `3d3b3f82`: A replay is silent until a new sound session is known.
 - **A4** `900c6cc9`: The video of an unplugged monitor stays for the replay length.
 - **C6** `0ecf12ca`: An export waits for a running delete before it ends. **Review ST-8** `7e2f9399`: It can be cancelled while it waits.

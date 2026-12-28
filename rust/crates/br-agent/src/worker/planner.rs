@@ -122,7 +122,8 @@ pub fn is_graphics(d: &DeviceId) -> bool {
 
 // PRIVACY: the same rule as in the worker (nsfw_precision::order), also for old rows of the figures file.
 pub fn is_allowed(r: &Figure) -> bool {
-    r.setup.model != KIND_NSFW || r.setup.device != DeviceId::npu() || r.setup.precision.as_deref() != Some("int8")
+    let only = br_contracts::nsfw::NPU_PRECISION;
+    r.setup.model != KIND_NSFW || r.setup.device != DeviceId::npu() || r.setup.precision.as_deref().is_none_or(|p| p == only)
 }
 
 fn is_good(r: &Figure, unix: i64) -> bool {

@@ -462,7 +462,8 @@ impl AgentHost {
     pub(super) fn settings_needs_now(&self, s: &Settings) -> Option<br_contracts::ModelFileList> {
         let (catalog, _) = self.effective_catalog().ok()?;
         let models_dir = DataPaths::models_dir(&self.opt.home, s);
-        let (intel_npu, intel_gpu) = if s.ocr.enabled && s.ocr.model.trim() != "auto" {
+        let for_text = s.ocr.enabled && s.ocr.model.trim() != "auto";
+        let (intel_npu, intel_gpu) = if for_text || br_contracts::nsfw::filter_model_wanted(s) {
             Self::intel_npu_gpu()
         } else {
             (false, false)

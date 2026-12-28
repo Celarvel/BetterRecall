@@ -17,6 +17,8 @@ pub const THRESHOLD_MAX: f64 = 0.95;
 
 pub const FILTER_COMPONENT: &str = "nsfw-filter";
 
+pub const NPU_PRECISION: &str = "fp16";
+
 pub fn level_rank(level: &str) -> u8 {
     match level {
         "strongest" => 3,
