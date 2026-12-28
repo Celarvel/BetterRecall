@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::placement::DeviceId;
+use crate::placement_plan::PlacementPlan;
 use crate::usage::ProcMem;
 
 pub const RUNS_SEARCH_TEXT: &str = "embedderText";
@@ -178,6 +179,8 @@ pub struct ModelMeasurements {
     pub waiting_speech_seconds: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_memory: Option<ProcMem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<PlacementPlan>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -187,6 +190,7 @@ pub struct MeasuredModel {
     pub runs: u64,
     pub median_ms: f64,
     pub slow_ms: f64,
+    pub average_ms: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ms_per_audio_second: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

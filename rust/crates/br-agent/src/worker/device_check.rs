@@ -23,7 +23,7 @@ use crate::worker::run_figures::{Block, Figure};
 pub const LOOK_WHILE_RUNNING: Duration = Duration::from_secs(1);
 const MEMORY_RESERVE_MB: u32 = 1024;
 const MAX_FOREIGN_PROCESSOR: f64 = 50.0;
-const MAX_FOREIGN_CARD: f64 = 30.0;
+pub const MAX_FOREIGN_CARD: f64 = 30.0;
 const SEARCH_ON_PROCESSOR_MB: u32 = 1200;
 const FAILED_FOR_SECONDS: i64 = 24 * 60 * 60;
 const MAX_ANSWER: u64 = 64 * 1024;
@@ -94,7 +94,7 @@ impl Situation {
     }
 }
 
-fn is_about(row: &Figure, req: &CheckRequest) -> bool {
+pub fn is_about(row: &Figure, req: &CheckRequest) -> bool {
     row.setup.model == req.model
         && row.setup.device.same_device(&req.on.device)
         && (req.on.precision.is_none() || req.on.precision == row.setup.precision)

@@ -4,7 +4,7 @@
 //! Joint pick of device, precision and model variant for every AI model at once, balancing
 //! CPU, GPUs, NPU and memory against what this PC has.
 
-use crate::model_pick::{HEADROOM_MIN_MB, HEADROOM_SHARE, precision_rank};
+use crate::model_pick::{HEADROOM_MIN_MB, HEADROOM_SHARE, WORKER_SHARE_LITE_MB, precision_rank};
 use crate::performance::PerfMode;
 
 pub const RAM_RESERVE_MB: f64 = 6144.0;
@@ -115,6 +115,17 @@ pub fn ram_budget_now_mb(total_mb: f64, available_mb: f64, worker_mb: f64) -> f6
     let headroom = HEADROOM_MIN_MB.max(total_mb * HEADROOM_SHARE);
     let room = worker_mb.max(0.0) + available_mb - headroom;
     steady.min(room).max(RAM_FLOOR_MB)
+}
+
+pub fn plan_memory_limit_mb(mode: PerfMode, lite: bool, total_mb: f64, available_mb: f64, worker_mb: f64) -> f64 {
+    let of_preset = match mode {
+        PerfMode::Throttled | PerfMode::Low => 3072.0,
+        PerfMode::Normal => 4096.0,
+        PerfMode::High => 5120.0,
+        PerfMode::Highest | PerfMode::FullSteam => 6144.0,
+    };
+    let ceiling = if lite { WORKER_SHARE_LITE_MB.min(of_preset) } else { of_preset };
+    ram_budget_now_mb(total_mb, available_mb, worker_mb).min(ceiling)
 }
 
 #[derive(Debug, Clone, PartialEq)]

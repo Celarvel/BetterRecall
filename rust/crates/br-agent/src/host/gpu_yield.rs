@@ -4,6 +4,7 @@
 //! 0.4.5 `governance.gpuYield` in the agent: every few seconds it asks [`GpuApps`] which other
 //! programs run AI work on a GPU.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,10 +21,11 @@ pub struct YieldChange {
 }
 
 pub struct GpuYield {
-    // LOCK: Never nest apps, hold, programs, or requested; apps.scan() runs without holding the other locks.
+    // LOCK: Never nest apps, hold, programs, cards, or requested; apps.scan() runs without holding the other locks.
     apps: Mutex<GpuApps>,
     hold: Mutex<YieldHold>,
     programs: Mutex<Vec<GpuProgram>>,
+    cards: Mutex<HashSet<u64>>,
     requested: Mutex<Option<(DateTime<Utc>, String)>>,
     active: AtomicBool,
     pausing: AtomicBool,
@@ -37,6 +39,7 @@ impl GpuYield {
             apps: Mutex::new(GpuApps::new(install_dir)),
             hold: Mutex::new(YieldHold::default()),
             programs: Mutex::new(Vec::new()),
+            cards: Mutex::default(),
             requested: Mutex::new(None),
             active: AtomicBool::new(false),
             pausing: AtomicBool::new(false),
@@ -55,6 +58,10 @@ impl GpuYield {
         !self.programs.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 
+    pub fn cards_in_use(&self) -> HashSet<u64> {
+        self.cards.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     pub fn tick(
         &self,
         s: &Settings,
@@ -62,13 +69,11 @@ impl GpuYield {
         fullscreen_pid: Option<u32>,
     ) -> Option<YieldChange> {
         let mode = GpuYieldMode::parse(&s.governance.gpu_yield);
-        let found = if mode == GpuYieldMode::Off {
-            Vec::new()
+        let (found, cards) = if mode == GpuYieldMode::Off {
+            Default::default()
         } else {
-            self.apps
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .scan(fullscreen_pid)
+            let mut apps = self.apps.lock().unwrap_or_else(|e| e.into_inner());
+            (apps.scan(fullscreen_pid), apps.cards())
         };
         let requested = {
             let mut r = self.requested.lock().unwrap_or_else(|e| e.into_inner());
@@ -79,6 +84,7 @@ impl GpuYield {
         };
         let seen = !found.is_empty() || requested;
         *self.programs.lock().unwrap_or_else(|e| e.into_inner()) = found;
+        *self.cards.lock().unwrap_or_else(|e| e.into_inner()) = cards;
         let active = {
             let mut h = self.hold.lock().unwrap_or_else(|e| e.into_inner());
             h.sample(tick_count64(), seen);

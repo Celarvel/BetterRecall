@@ -6,6 +6,7 @@ pub mod device_check;
 pub mod kill_on_close_job;
 pub mod measure;
 pub mod placement_book;
+pub mod planner;
 pub mod prepare_helper;
 pub mod run_figures;
 pub mod vc_runtime;

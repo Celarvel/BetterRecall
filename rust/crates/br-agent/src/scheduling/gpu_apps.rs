@@ -3,7 +3,7 @@
 
 //! 0.4.5 GPU yield probe: which other programs run AI work on a graphics card now.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::Path;
@@ -175,8 +175,33 @@ fn is_3d_or_npu(engtype: &str) -> bool {
     t.starts_with("3d") || t.starts_with("neural")
 }
 
+pub(crate) fn memory_per_card(memory: &[(String, f64)], own_pids: &[u32]) -> HashMap<u64, (f64, f64)> {
+    let mut cards: HashMap<u64, (f64, f64)> = HashMap::new();
+    for (name, bytes) in memory {
+        if let (Some(luid), Some(pid)) = (parse_luid(name), pdh_instance_pid(name)) {
+            let c = cards.entry(luid).or_default();
+            let mb = bytes.max(0.0) / 1_048_576.0;
+            if own_pids.contains(&pid) {
+                c.0 += mb;
+            } else {
+                c.1 += mb;
+            }
+        }
+    }
+    cards
+}
+
+fn cards_used_by(counters: &GpuCounters, pids: &[u32]) -> HashSet<u64> {
+    let load = load_per_card(&counters.engines, pids);
+    let memory = memory_per_card(counters.memory.as_deref().unwrap_or(&[]), pids);
+    let busy = load.iter().filter(|(_, l)| l.0 >= GAME_3D_MIN_PERCENT).map(|(c, _)| *c);
+    let full = memory.iter().filter(|(_, m)| m.0 >= GAME_VRAM_MIN_MB as f64).map(|(c, _)| *c);
+    busy.chain(full).collect()
+}
+
 pub struct GpuApps {
     own_dir: String,
+    cards: HashSet<u64>,
     known: HashMap<(u32, u64), Known>,
 }
 
@@ -190,11 +215,17 @@ impl GpuApps {
         }
         Self {
             own_dir,
+            cards: HashSet::new(),
             known: HashMap::new(),
         }
     }
 
+    pub fn cards(&self) -> HashSet<u64> {
+        self.cards.clone()
+    }
+
     pub fn scan(&mut self, fullscreen_pid: Option<u32>) -> Vec<GpuProgram> {
+        self.cards.clear();
         let GpuRead::Ready(counters) = gpu_counters() else {
             return Vec::new();
         };
@@ -293,6 +324,8 @@ impl GpuApps {
             }
         }
         self.known.retain(|k, _| alive.contains(k));
+        let pids: Vec<u32> = out.iter().map(|p| p.pid).collect();
+        self.cards = cards_used_by(&counters, &pids);
         out
     }
 }

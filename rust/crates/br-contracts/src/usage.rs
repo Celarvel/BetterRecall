@@ -371,6 +371,10 @@ pub fn cpu_ms(pid: u32) -> f64 {
     sample_mem_and_cpu(pid).2
 }
 
+pub fn has_npu() -> bool {
+    adapter_kinds().values().any(|k| *k == AdapterKind::Npu)
+}
+
 pub fn is_npu_adapter(luid: u64) -> bool {
     adapter_kinds().get(&luid) == Some(&AdapterKind::Npu)
 }

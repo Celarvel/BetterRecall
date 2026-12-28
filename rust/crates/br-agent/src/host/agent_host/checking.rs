@@ -5,12 +5,14 @@
 //! tests found.
 
 use br_contracts::model_pick::KIND_EMBEDDER;
-use br_contracts::{CheckRequest, CheckVerdict, DeviceId};
+use br_contracts::{CheckRequest, CheckVerdict, DeviceId, ModelSetup};
 
 use super::measuring::Measuring;
 use super::*;
-use crate::worker::device_check::{NotNow, Outcome, Situation, limit_mb, next_to_check, run_check};
+use crate::worker::device_check::{NotNow, Outcome, Situation, is_about, limit_mb, next_to_check, run_check};
 use crate::worker::measure::Load;
+use crate::worker::planner::is_allowed;
+use crate::worker::run_figures::Figure;
 
 const TRY_AGAIN: Duration = Duration::from_secs(600);
 const UNLOAD_WAIT: Duration = Duration::from_secs(60);
@@ -18,10 +20,10 @@ const UNLOAD_WAIT: Duration = Duration::from_secs(60);
 pub(super) struct Checks {
     launcher: Arc<ProcessWorkerLauncher>,
     asked: Mutex<Vec<CheckRequest>>,
-    not_before: Mutex<Option<Instant>>,
+    not_before: Mutex<Vec<(CheckRequest, Instant)>>,
     thread: Mutex<Option<JoinHandle<()>>>,
     helper: AtomicU32,
-    waiting_for: Mutex<Option<NotNow>>,
+    waiting_for: Mutex<Vec<(CheckRequest, NotNow)>>,
     loads: Mutex<BTreeMap<DeviceId, Load>>,
 }
 
@@ -46,17 +48,44 @@ impl Checks {
         self.loads.lock().unwrap_or_else(|e| e.into_inner()).clone_from(loads);
     }
 
-    fn try_later(&self) {
-        *self.not_before.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + TRY_AGAIN);
+    pub fn is_running(&self) -> bool {
+        let t = self.thread.lock().unwrap_or_else(|e| e.into_inner());
+        t.as_ref().is_some_and(|t| !t.is_finished())
+    }
+
+    fn try_later(&self, req: &CheckRequest) {
+        let mut list = self.not_before.lock().unwrap_or_else(|e| e.into_inner());
+        list.retain(|(r, _)| r != req);
+        list.push((req.clone(), Instant::now() + TRY_AGAIN));
+    }
+
+    fn is_early(&self, req: &CheckRequest) -> bool {
+        let list = self.not_before.lock().unwrap_or_else(|e| e.into_inner());
+        list.iter().any(|(r, at)| r == req && Instant::now() < *at)
+    }
+
+    fn waits(&self, req: &CheckRequest, why: NotNow) {
+        let mut list = self.waiting_for.lock().unwrap_or_else(|e| e.into_inner());
+        if !list.contains(&(req.clone(), why)) {
+            list.retain(|(r, _)| r != req);
+            list.push((req.clone(), why));
+            AgentLog::info(&format!("check of {} on {} waits: {why:?}", req.model, req.on.device));
+        }
     }
 }
 
-fn wanted_checks() -> Vec<CheckRequest> {
+fn asked_by_hand() -> Option<Vec<CheckRequest>> {
     if !cfg!(debug_assertions) {
-        return Vec::new();
+        return None;
     }
-    let list = std::env::var("BR_CHECK_MODELS").unwrap_or_default();
-    serde_json::from_str(&list).unwrap_or_default()
+    serde_json::from_str(&std::env::var("BR_CHECK_MODELS").ok()?).ok()
+}
+
+fn with_version(setup: ModelSetup, in_use: Option<&ModelSetup>) -> Option<ModelSetup> {
+    if !setup.model_hash.is_empty() {
+        return Some(setup);
+    }
+    Some(ModelSetup { model_hash: in_use?.model_hash.clone(), ..setup })
 }
 
 impl AgentHost {
@@ -74,14 +103,30 @@ impl AgentHost {
         }
     }
 
-    fn check_situation(&self, checks: &Checks, device: &DeviceId) -> Situation {
+    fn wanted_checks(&self, m: &Measuring) -> Vec<CheckRequest> {
+        let asked = m.checks.asked.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(list) = asked_by_hand() {
+            let known = m.measure.rows();
+            return next_to_check(&list, &known, &asked, Utc::now().timestamp()).into_iter().collect();
+        }
+        let mut list = m.planner().checks().to_vec();
+        let (rows, now) = (m.measure.rows_of_this_version(), Utc::now().timestamp());
+        list.retain(|r| {
+            let done = |f: &Figure| is_allowed(f) && is_about(f, r) && f.was_checked(now);
+            !asked.contains(r) && !rows.iter().any(done)
+        });
+        list
+    }
+
+    fn check_situation(&self, m: &Measuring, device: &DeviceId) -> Situation {
+        let checks = &m.checks;
         let loads = checks.loads.lock().unwrap_or_else(|e| e.into_inner());
         let others = |d: &DeviceId| loads.get(d).map_or(0.0, |l| l.others);
         let (free_memory_mb, free_commit_mb) = Situation::memory();
         Situation {
             closing: self.cts.is_cancelled(),
             on_battery: self.core.settings().perf_context().on_battery,
-            other_program: self.gpu_yield.sees_programs(),
+            other_program: m.is_taken(device, &self.gpu_yield.cards_in_use()),
             full_screen: crate::scheduling::fullscreen::foreground_fullscreen_pid().is_some(),
             others_processor: others(&DeviceId::cpu()),
             others_device: others(device),
@@ -92,38 +137,39 @@ impl AgentHost {
 
     pub(super) fn start_check_if_due(self: &Arc<Self>, m: &Measuring) {
         let c = &m.checks;
-        let mut running = c.thread.lock().unwrap_or_else(|e| e.into_inner());
-        let early = c.not_before.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| Instant::now() < t);
-        if early || running.as_ref().is_some_and(|t| !t.is_finished()) {
+        if c.is_running() {
             return;
         }
         let rows = m.measure.rows();
-        let asked = c.asked.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let Some(req) = next_to_check(&wanted_checks(), &rows, &asked, Utc::now().timestamp()) else {
-            return;
-        };
-        let limit = limit_mb(&req, &rows);
-        let now = self.check_situation(c, &req.on.device);
         let search_in_the_way = || {
             let running = self.supervisor.placement().running();
             running.get(KIND_EMBEDDER).is_some_and(|r| r.device == DeviceId::cpu())
         };
-        let without_search = match now.may_start(limit) {
-            Ok(()) => false,
-            Err(NotNow::Memory) if now.enough_without_search(limit) && search_in_the_way() => true,
-            Err(why) => {
-                let before = c.waiting_for.lock().unwrap_or_else(|e| e.into_inner()).replace(why);
-                if before != Some(why) {
-                    AgentLog::info(&format!("check of {} on {} waits: {why:?}", req.model, req.on.device));
+        let mut next = None;
+        for req in self.wanted_checks(m).into_iter().filter(|r| !c.is_early(r)) {
+            let limit = limit_mb(&req, &rows);
+            let now = self.check_situation(m, &req.on.device);
+            match now.may_start(limit) {
+                Ok(()) => next = Some((req, limit, false)),
+                Err(NotNow::Memory) if now.enough_without_search(limit) && search_in_the_way() => {
+                    next = Some((req, limit, true));
                 }
-                return;
+                Err(why) => {
+                    c.waits(&req, why);
+                    continue;
+                }
             }
+            break;
+        }
+        let Some((req, limit, without_search)) = next else {
+            return;
         };
+        c.waiting_for.lock().unwrap_or_else(|e| e.into_inner()).retain(|(r, _)| *r != req);
         let host = self.clone();
         let spawned = thread::Builder::new()
             .name("BetterRecall.DeviceCheck".to_string())
             .spawn(move || host.check_on_thread(&req, limit, without_search));
-        *running = spawned.ok();
+        *c.thread.lock().unwrap_or_else(|e| e.into_inner()) = spawned.ok();
     }
 
     fn check_on_thread(&self, req: &CheckRequest, limit: u32, without_search: bool) {
@@ -132,20 +178,20 @@ impl AgentHost {
         if without_search {
             placement.pause(Some(KIND_EMBEDDER));
         }
-        if !without_search || self.wait_for_memory(&m.checks, req, limit) {
+        if !without_search || self.wait_for_memory(m, req, limit) {
             self.check_one(m, req, limit);
         } else {
-            m.checks.try_later();
+            m.checks.try_later(req);
         }
         if without_search {
             placement.pause(None);
         }
     }
 
-    fn wait_for_memory(&self, c: &Checks, req: &CheckRequest, limit: u32) -> bool {
+    fn wait_for_memory(&self, m: &Measuring, req: &CheckRequest, limit: u32) -> bool {
         let until = Instant::now() + UNLOAD_WAIT;
         while Instant::now() < until && !self.cts.is_cancelled() {
-            if self.check_situation(c, &req.on.device).may_start(limit).is_ok() {
+            if self.check_situation(m, &req.on.device).may_start(limit).is_ok() {
                 return true;
             }
             thread::sleep(Duration::from_secs(1));
@@ -163,22 +209,23 @@ impl AgentHost {
                 Ok(child)
             },
             limit,
-            || self.check_situation(c, &req.on.device).quiet(),
+            || self.check_situation(m, &req.on.device).quiet(),
         );
         c.helper.store(0, Ordering::Release);
         let now = Utc::now().timestamp();
         AgentLog::info(&format!("check of {} on {}: {outcome}, peak {peak} MB", req.model, req.on.device));
-        if let Some((setup, block)) = outcome.block(limit, now) {
+        let in_use = m.measure.in_use(&req.model);
+        if let Some((setup, block)) = outcome.block(limit, now)
+            && let Some(setup) = with_version(setup, in_use.as_ref())
+        {
             m.measure.block(&setup, Some(block), Instant::now());
             return;
         }
         match outcome {
             Outcome::Answered(r) if r.verdict == CheckVerdict::Correct && r.setup.is_some() => {
-                if let Some(setup) = &r.setup {
-                    m.measure.note_check(setup, &r.totals, peak, now, Instant::now());
-                }
+                m.measure.note_check(&r, peak, now, Instant::now());
             }
-            Outcome::Stopped(_) => c.try_later(),
+            Outcome::Stopped(_) => c.try_later(req),
             _ => c.asked.lock().unwrap_or_else(|e| e.into_inner()).push(req.clone()),
         }
     }

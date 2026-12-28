@@ -4,7 +4,7 @@
 //! and as a full check with times in the helper process.
 
 use br_contracts::model_pick::KIND_WHISPER;
-use br_contracts::{CheckRequest, CheckResult, CheckVerdict, DeviceId, ModelSetup, Placement, RunTotals, SelfTest};
+use br_contracts::{CheckCosts, CheckRequest, CheckResult, CheckVerdict, DeviceId, ModelSetup, Placement, RunTotals, SelfTest};
 
 use super::*;
 use crate::audio::bench_clip::bench_clip;
@@ -310,12 +310,12 @@ impl RealState {
 
     fn setup_before_load(&mut self, req: &CheckRequest) -> ModelSetup {
         let name = match req.model.as_str() {
-            KIND_OCR => ModelCatalog::OCR,
-            KIND_NSFW => ModelCatalog::NSFW_FILTER,
-            KIND_NER => ModelCatalog::NER,
-            _ => ModelCatalog::EMBEDDING_GEMMA,
+            KIND_OCR => Some(ModelCatalog::OCR),
+            KIND_NSFW => Some(ModelCatalog::NSFW_FILTER),
+            KIND_NER => Some(ModelCatalog::NER),
+            _ => None,
         };
-        let hash = ModelCatalog::load(&self.s.model_dir, name).map(|m| m.hash).unwrap_or_default();
+        let hash = name.and_then(|n| ModelCatalog::load(&self.s.model_dir, n)).map(|m| m.hash).unwrap_or_default();
         let driver = if req.on.device == DeviceId::npu() {
             self.main_backend().map(|b| b.npu_driver_version().to_string()).ok()
         } else {
@@ -339,6 +339,8 @@ impl RealState {
         self.placement = Placement { generation: 1, models: [(req.model.clone(), req.on.clone())].into(), paused: None };
         proof::watch();
         let started = Instant::now();
+        let me = std::process::id();
+        let memory_before = br_contracts::usage::sample_memory(me).1;
         let planned = Some(self.setup_before_load(req));
         let failed = |e: WorkerError| CheckResult {
             setup: planned.clone(),
@@ -356,7 +358,7 @@ impl RealState {
         };
         let luid = br_contracts::graphics_cards().iter().find(|c| c.id == setup.device).map(|c| c.luid);
         let engine_ms = || -> f64 {
-            br_contracts::usage::engine_ms_per_adapter(std::process::id())
+            br_contracts::usage::engine_ms_per_adapter(me)
                 .iter()
                 .filter(|(l, _)| luid.map_or_else(|| br_contracts::usage::is_npu_adapter(*l), |want| *l == want))
                 .map(|e| e.1)
@@ -378,13 +380,26 @@ impl RealState {
             Ok((a, _)) => spoiled(kind, a),
             Err(e) => return failed(e),
         };
+        let (device_before, processor_before) = (engine_ms(), br_contracts::usage::cpu_ms(me));
+        let mut timed_ms = 0.0;
         for _ in 0..TIMED_RUNS {
             match run(self, &one, false) {
-                Ok((_, ms)) => out.slowest_ms = out.slowest_ms.max(ms.round() as u64),
+                Ok((_, ms)) => {
+                    timed_ms += ms;
+                    out.slowest_ms = out.slowest_ms.max(ms.round() as u64);
+                }
                 Err(e) => return failed(e),
             }
         }
         out.totals = totals;
+        let cores = std::thread::available_parallelism().map_or(1.0, |n| n.get() as f64);
+        let percent = |ms: f64| (100.0 * ms / timed_ms.max(1.0)).round().clamp(0.0, 100.0) as u32;
+        out.costs = Some(CheckCosts {
+            device_percent: percent(engine_ms() - device_before),
+            processor_percent: percent((br_contracts::usage::cpu_ms(me) - processor_before) / cores),
+            memory_mb: (br_contracts::usage::sample_memory(me).1 - memory_before).max(0) as u32,
+            card_mb: br_contracts::usage::sample_gpu_memory(me).gpu_dedicated_mb.max(0) as u32,
+        });
         let used = engine_ms() - engine_before;
         let loaded = proof::on_devices();
         out.ran_on = loaded.iter().map(proof::Loaded::line).collect();

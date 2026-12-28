@@ -28,6 +28,15 @@ pub enum CheckVerdict {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckCosts {
+    pub device_percent: u32,
+    pub processor_percent: u32,
+    pub memory_mb: u32,
+    pub card_mb: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckResult {
@@ -44,6 +53,8 @@ pub struct CheckResult {
     pub slowest_ms: u64,
     #[serde(default)]
     pub totals: RunTotals,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub costs: Option<CheckCosts>,
 }
 
 impl CheckResult {
@@ -56,6 +67,7 @@ impl CheckResult {
             load_ms: 0,
             slowest_ms: 0,
             totals: RunTotals::default(),
+            costs: None,
         }
     }
 }

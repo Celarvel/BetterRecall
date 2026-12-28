@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use br_contracts::model_pick::{KIND_EMBEDDER, KIND_NER, KIND_NSFW, KIND_OCR, KIND_WHISPER};
 use br_contracts::run_times::RUNS_SEARCH_TEXT;
 use br_contracts::usage::ProcMem;
-use br_contracts::{DeviceId, MeasuredDevice, MeasuredModel, ModelMeasurements, ModelRuns, ModelSetup, RunTotals, SelfTest};
+use br_contracts::{CheckResult, DeviceId, MeasuredDevice, MeasuredModel, ModelMeasurements, ModelRuns, ModelSetup, SelfTest};
 
-use crate::worker::run_figures::{Block, Figure, RunFigures};
+use crate::worker::run_figures::{Block, Checked, Figure, RunFigures};
 
 pub const LOOK_EVERY: Duration = Duration::from_secs(30);
 const SLEPT: Duration = Duration::from_secs(90);
@@ -130,6 +130,15 @@ impl Measure {
         self.figures().rows().to_vec()
     }
 
+    pub fn in_use(&self, model: &str) -> Option<ModelSetup> {
+        self.state().models.get(model).cloned()
+    }
+
+    pub fn rows_of_this_version(&self) -> Vec<Figure> {
+        let s = self.state();
+        self.figures().rows().iter().filter(|r| r.is_of_version(&s.models)).cloned().collect()
+    }
+
     pub fn block(&self, setup: &ModelSetup, block: Option<Block>, now: Instant) {
         self.figures().block(setup, block, now);
     }
@@ -144,10 +153,13 @@ impl Measure {
         }
     }
 
-    pub fn note_check(&self, setup: &ModelSetup, totals: &RunTotals, peak_mb: u32, unix: i64, now: Instant) {
+    pub fn note_check(&self, r: &CheckResult, peak_mb: u32, unix: i64, now: Instant) {
+        let (Some(setup), Some(median)) = (&r.setup, r.totals.times.median()) else {
+            return;
+        };
+        let checked = Checked { median_ms: median.round() as u32, costs: r.costs.unwrap_or_default() };
         let mut f = self.figures();
-        f.add(&ModelRuns { setup: setup.clone(), totals: totals.clone() }, false, unix);
-        f.passed(setup, unix, Some(peak_mb));
+        f.checked(setup, unix, peak_mb, checked);
         f.write_if_due(now, true);
     }
 
@@ -224,6 +236,7 @@ impl Measure {
                 runs: row.runs,
                 median_ms: f64::from(row.median_ms),
                 slow_ms: f64::from(row.slow_ms),
+                average_ms: each,
                 ms_per_audio_second: row.ms_per_audio_second,
                 other_program_factor: row.game_factor(),
                 done_per_minute: done * 60.0 / secs,
@@ -270,6 +283,7 @@ impl Measure {
             waiting_screens: work.index_waiting,
             waiting_speech_seconds: work.speech_waiting_ms as f64 / 1000.0,
             worker_memory: s.memory,
+            plan: None,
         };
         Some(s.now.summary())
     }
@@ -287,6 +301,7 @@ impl Measure {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use br_contracts::RunTotals;
 
     fn ocr_runs(ms: f64, n: usize) -> ModelRuns {
         let setup = ModelSetup {

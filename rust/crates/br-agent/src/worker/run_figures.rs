@@ -4,10 +4,11 @@
 //! The small file of model run times per device (`cache\live-hw.json`): kept across restarts, written
 //! rarely, started again when it is damaged or from a newer version.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use br_contracts::{DeviceId, ModelRuns, ModelSetup, RunTimes, SelfTest, atomic_file};
+use br_contracts::{CheckCosts, DeviceId, ModelRuns, ModelSetup, RunTimes, SelfTest, atomic_file};
 use serde::{Deserialize, Serialize};
 
 use crate::util::AgentLog;
@@ -27,6 +28,14 @@ pub struct Block {
     pub until: Option<i64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Checked {
+    pub median_ms: u32,
+    #[serde(flatten)]
+    pub costs: CheckCosts,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Figure {
@@ -44,6 +53,8 @@ pub struct Figure {
     pub tested: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peak_mb: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked: Option<Checked>,
     pub failures: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<Block>,
@@ -62,6 +73,7 @@ impl Figure {
             last_good: 0,
             tested: None,
             peak_mb: None,
+            checked: None,
             failures: 0,
             blocked: None,
         }
@@ -69,6 +81,30 @@ impl Figure {
 
     pub fn is_blocked(&self, now: i64) -> bool {
         self.blocked.as_ref().is_some_and(|b| b.until.is_none_or(|until| now < until))
+    }
+
+    pub fn was_checked(&self, now: i64) -> bool {
+        self.checked.is_some() || self.is_blocked(now)
+    }
+
+    pub fn real_runs(&self) -> u64 {
+        self.times.count() + self.next_to_game.count()
+    }
+
+    pub fn is_of_version(&self, in_use: &BTreeMap<String, ModelSetup>) -> bool {
+        let r = &self.setup;
+        let Some(now) = in_use.get(&r.model) else {
+            return false;
+        };
+        r.model_hash == now.model_hash
+            && (r.variant.is_none() || r.variant == now.variant)
+            && in_use.values().all(|s| {
+                let other_runtime = s.runtime == r.runtime
+                    && !r.runtime_version.is_empty()
+                    && s.runtime_version != r.runtime_version;
+                let other_driver = s.device.same_device(&r.device) && !r.driver.is_empty() && s.driver != r.driver;
+                !other_runtime && !other_driver
+            })
     }
 
     pub fn game_factor(&self) -> Option<f64> {
@@ -111,6 +147,7 @@ impl Figure {
             setup,
             next_to_game: RunTimes::default(),
             tested: None,
+            checked: None,
             failures: 0,
             blocked: None,
             ..self
@@ -126,6 +163,7 @@ impl Figure {
             || (self.failures > 0) != (old.failures > 0)
             || self.tested != old.tested
             || self.peak_mb != old.peak_mb
+            || self.checked != old.checked
             || self.blocked != old.blocked
     }
 }
@@ -215,6 +253,13 @@ impl RunFigures {
         self.rows[i].tested = Some(at);
         self.rows[i].blocked = None;
         self.rows[i].peak_mb = peak_mb.or(self.rows[i].peak_mb);
+    }
+
+    pub fn checked(&mut self, setup: &ModelSetup, at: i64, peak_mb: u32, checked: Checked) {
+        self.passed(setup, at, Some(peak_mb));
+        let i = self.row_of(setup);
+        self.rows[i].checked = Some(checked);
+        self.rows[i].last_good = at;
     }
 
     pub fn failed_in_use(&mut self, t: &SelfTest, block: Block, now: Instant) {

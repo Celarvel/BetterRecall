@@ -38,6 +38,7 @@ pub struct GraphicsCard {
     pub vendor_id: u32,
     pub device_id: u32,
     pub integrated: bool,
+    pub memory_mb: u32,
     pub driver: String,
 }
 
@@ -138,6 +139,7 @@ pub fn graphics_cards() -> Vec<GraphicsCard> {
             vendor_id: desc.VendorId,
             device_id: desc.DeviceId,
             integrated,
+            memory_mb: (desc.DedicatedVideoMemory >> 20) as u32,
             driver,
         });
     }

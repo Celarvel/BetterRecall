@@ -41,6 +41,7 @@ pub mod ocr_models;
 pub mod performance;
 pub mod pipe_open;
 pub mod placement;
+pub mod placement_plan;
 pub mod privacy_guard;
 pub mod process_args;
 pub mod replay_folders;
@@ -70,8 +71,9 @@ pub use json::{
 pub use laptop_power::{
     LAPTOP_MODES, LaptopMode, PowerPlan, PowerState,
 };
-pub use model_check::{CHECK_FLAG, CheckRequest, CheckResult, CheckVerdict, SelfTest};
+pub use model_check::{CHECK_FLAG, CheckCosts, CheckRequest, CheckResult, CheckVerdict, SelfTest};
 pub use placement::{DeviceClass, DeviceId, ModelPlacement, Placement, PlacementReport, RunningModel};
+pub use placement_plan::{PlacementPlan, PlanState, PlannedCheck, PlannedMove, PlannedPlace, PlannedShare};
 pub use run_times::{
     MeasuredDevice, MeasuredModel, ModelMeasurements, ModelRuns, ModelSetup, RunTimes, RunTotals,
 };
