@@ -29,6 +29,8 @@ Bug sweep 25 ran on 2026-12-28 against 0.8.0 (`v080` at `7a597ef8`). It had four
 | O1 | Medium (privacy) | 0.7.1, 0.8.0 | Card, phone and other private numbers in Arabic, Persian or Indic digits were not hidden. | The rules knew only 0 to 9. | Digits of all scripts are read as 0 to 9 (`text_redaction.rs::ascii_digits`). `0287a3c1` |
 | O2 | Medium (privacy) | 0.8.0 | After a restore, one refused delete kept all later ones from the earlier history, and going back failed. | It stayed first in the list for good. A list that could not be read for a moment was also written over. | It is dropped, and reading is tried again. `0287a3c1` |
 
+The commits: `0287a3c1` (O1, O2), `30730c58` (A1 to A9 and the tests), `37b02ffc` (split), `69ea2285` (unused and duplicate code), `23c1a1a9` (docs).
+
 A7 and A8 have no test of their own: they need the real models. A5 and A9 have none either.
 
 ## Structure
