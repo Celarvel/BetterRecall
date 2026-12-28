@@ -54,7 +54,7 @@ type BuiltIn = (&'static str, Option<&'static str>, &'static str, Option<Banner>
 
 const BUILT_IN: &[BuiltIn] = &[
     ("0.8.0-beta", None, include_str!("../../../../../docs/releases/v0.8.0-beta-release-notes.md"), None),
-    ("0.7.1-beta", None, include_str!("../../../../../docs/releases/v0.7.1-beta-release-notes.md"), None),
+    ("0.7.1-beta", Some("2026-12-28T02:58:58Z"), include_str!("../../../../../docs/releases/v0.7.1-beta-release-notes.md"), None),
     ("0.7.0-beta", Some("2026-12-27T05:59:12Z"), include_str!("../../../../../docs/releases/v0.7.0-beta-release-notes.md"), Some(BANNER_070)),
     ("0.6.1-beta", Some("2026-12-20T07:49:54Z"), include_str!("../../../../../docs/releases/v0.6.1-beta-release-notes.md"), None),
     ("0.6.0-beta", Some("2026-12-19T23:49:16Z"), include_str!("../../../../../docs/releases/v0.6.0-beta-release-notes.md"), None),

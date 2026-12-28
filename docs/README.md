@@ -27,6 +27,6 @@ The program or the release scripts read these files, so they can't move without 
 
 ## Which version the pages describe
 
-The released version is 0.7.0. Version 0.7.1 is finished and in its last checks, 0.8.0 is in development. `system` and `userguide` describe 0.8.0 and mark what is newer.
+The released version is 0.7.1. Version 0.8.0 is in development. `system` and `userguide` describe 0.8.0 and mark what is newer.
 
 When you change something, [docs-upkeep.md](procedures/docs-upkeep.md) says which pages must change with it.

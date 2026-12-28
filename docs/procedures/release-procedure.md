@@ -2,7 +2,7 @@
 
 How a BetterRecall release is built, checked and published. Only the maintainer signs, tags and publishes; everybody else can use sections 1 to 3 to check a build.
 
-Parts marked "0.7.1" or "0.8.0" need scripts that are on the branches `v071` and `v080` and not on `main` yet. On 2026-12-27 the newest release is 0.7.0-beta; 0.7.1 is finished and in hand checks, 0.8.0 is in development.
+Parts marked "0.8.0" need scripts that are on the branch `v080` and not on `main` yet. On 2026-12-28 the newest release is 0.7.1-beta; 0.8.0 is in development.
 
 Related pages: [release-signing.md](release-signing.md) (Windows signature), [ci-release-pipeline.md](ci-release-pipeline.md) (the build on GitHub), [key-trust.md](../system/key-trust.md) (release keys), [hand-checks.md](hand-checks.md) (the hand test in detail).
 
