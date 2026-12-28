@@ -4,7 +4,7 @@ The agent is the background program that does all the work, and the worker is it
 
 ## What it does
 
-The agent starts with Windows and shows an icon in the tray. It captures, stores and answers searches. The worker starts when a model is needed and ends when there is nothing to do, so its memory is free again. The user can choose a performance mode, and another one for battery. A benchmark finds good settings for the PC. When another program needs the graphics card, BetterRecall can step aside.
+The agent starts with Windows and shows an icon in the tray. It captures, stores and answers searches. The worker starts when a model is needed and ends when there is nothing to do, so its memory is free again. The user can choose a preset under Performance and Quality Limit, and another one for battery. A benchmark finds good settings for the PC. When another program needs the graphics card, BetterRecall can step aside.
 
 ## How it works
 
@@ -27,7 +27,7 @@ The agent starts with Windows and shows an icon in the tray. It captures, stores
 
 **Worker link.** The agent creates a pipe, starts the worker and gives it the settings through standard input. Requests carry an urgency, so a search never waits behind the backlog. The worker runs three lanes side by side: text recognition, search and filter models, and speech. A worker that gives no sign of life for 90 seconds is ended. After a crash the wait before the next start doubles from 1 to 60 seconds. If a job crashed the worker three times, it is given up.
 
-**Performance modes.** The six modes set 18 setting keys and internal limits, for example the share of processor time for image encoding. A key that the user changes by hand is listed in `performance.custom` and keeps its value in every mode.
+**Performance and Quality Limit.** Called "Performance mode" before 0.8.0. The six presets (modes in the code) set 18 setting keys and internal limits, for example the share of processor time for image encoding. A key that the user changes by hand is listed in `performance.custom` and keeps its value in every preset, until the user resets it or chooses a preset.
 
 **Background work waits** on battery, in full screen, and while the processor or graphics card is busier than the limits. The mode `fullSteam` does not wait.
 
@@ -54,7 +54,7 @@ The agent starts with Windows and shows an icon in the tray. It captures, stores
 | Restart at end of quit | `rust/crates/br-agent/src/lib.rs`, `LastStep` | New in 0.8.0. The new agent waits up to 15 seconds for the old one and takes over the panic, lock and pause keys early. |
 | Logoff shutdown | `rust/crates/br-agent/src/host/agent_host/stop.rs`, `AgentHost::end_session_shutdown` | At sign-out the agent stops the writers side by side, saves transcripts that wait, and writes the database log back, within the time Windows gives. |
 | Hardware capability probe | `rust/crates/br-agent/src/host/hardware_probe.rs`, `HardwareProbe::collect` | Finds the processor, memory, battery, graphics cards, AI accelerator and screens. |
-| Laptop power mode switch | `rust/crates/br-agent/src/host/laptop_power.rs`, `LaptopPower::tick` | Chooses the performance mode and the allowed accelerators when the power source changes. |
+| Laptop power mode switch | `rust/crates/br-agent/src/host/laptop_power.rs`, `LaptopPower::tick` | Chooses the preset and the allowed accelerators when the power source changes. |
 
 ### Scheduling and link to the worker
 
@@ -112,7 +112,7 @@ The agent starts with Windows and shows an icon in the tray. It captures, stores
 | Worker exec lanes | `rust/crates/br-contracts/src/worker_lanes.rs`, `ExecLane::of` | Says which jobs may run side by side. |
 | Side window flags & process command line | `rust/crates/br-contracts/src/process_args.rs`, `is_side_window` | New in 0.8.0. The list of start options of side windows. |
 | Worker fallback contract | `rust/crates/br-contracts/src/models.rs`, `WorkerFallbacks` | The form in which the worker reports fallbacks. |
-| Performance modes | `rust/crates/br-contracts/src/performance.rs`, `apply` | Six modes set 18 keys and the internal limits. `performance.batteryMode` applies on battery. |
+| Presets of Performance and Quality Limit | `rust/crates/br-contracts/src/performance.rs`, `apply` | Six modes set 18 keys and the internal limits. `performance.batteryMode` applies on battery. |
 | Editions | `rust/crates/br-contracts/src/edition.rs`, `effective_settings` | `inference.edition`: Full or Lite. Lite has no replay, no speech, no image search, no name redaction and no image tools. |
 | Performance.mode | `rust/crates/br-contracts/src/settings.rs`, `PerformanceSettings.mode` | `throttled`, `low`, `normal`, `high`, `highest`, `fullSteam`. |
 | Inference.residencyEnabled | `rust/crates/br-contracts/src/settings.rs`, `InferenceSettings.residency_enabled` | Off by default. |

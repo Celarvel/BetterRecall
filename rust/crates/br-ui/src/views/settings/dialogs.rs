@@ -153,7 +153,10 @@ impl SettingsShellView {
         Some(crate::fluent::controls::render_popup_layer(
             "settings-combo-backdrop",
             anchor,
-            crate::fluent::controls::below_anchor(anchor, COMBO_POPUP_GAP, popup),
+            match anchor.filter(|_| self.active_group == "performance") {
+                Some(at) => crate::fluent::controls::below_anchor_end(at, COMBO_POPUP_GAP, popup),
+                None => crate::fluent::controls::below_anchor(anchor, COMBO_POPUP_GAP, popup),
+            },
             cx.listener(|this, _, _, cx| {
                 this.open_dropdown = None;
                 cx.notify();

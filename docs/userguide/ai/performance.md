@@ -1,14 +1,16 @@
 ---
 about: modes, devices, battery, load
-full: 35595bee308a
+full: 828e92d8f1c2
 ---
 Settings > Inference & Performance.
 
-## Performance mode
-Throttled, Low, Normal, High, Highest, Full Steam Ahead. Sets many values: capture rate, quality, when to wait.
+## Performance and Quality Limit
+Was "Performance mode" before 0.8.0. Presets: Throttled, Low, Normal, High, Highest, Full Steam Ahead. Sets many values: capture rate, quality, when to wait.
 - `performance.mode` plugged in: default `normal`.
 - `performance.batteryMode` on battery: default `low`.
-- `performance.custom`: values you changed, default empty; they win over the mode, page offers reset.
+- `performance.custom`: values you changed, default empty; they win over the preset; page says "Preset: Custom". Row "Reset", "Reset to ..." or choosing a preset clears them.
+- "Quality" on the page: `capture.intervalMs`, `capture.maxWidth`, `keyframes.quality`, `replay.fps`, `replay.scalePercent`.
+- No battery in the PC: battery settings are hidden, their keys stay.
 
 Never changes privacy settings.
 

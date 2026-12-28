@@ -140,7 +140,7 @@ impl SettingsShellView {
             let mut other_groups: Vec<&'static str> = Vec::new();
             for key in self.editor.errors.keys() {
                 if let Some(d) = find_descriptor(key)
-                    && d.group != self.active_group
+                    && !crate::views::settings_schema::on_page(d, &self.active_group)
                 {
                     let label = group_label(d.group);
                     if !other_groups.contains(&label) {
@@ -328,7 +328,7 @@ impl SettingsShellView {
                 self.save_locked = is_store_locked(&err);
                 if let Some(bad) = self.editor.note_agent_error(&err.message) {
                     let msg = match find_descriptor(bad) {
-                        Some(d) if d.group != self.active_group => {
+                        Some(d) if !crate::views::settings_schema::on_page(d, &self.active_group) => {
                             trf("Some values are not valid in: {0}.", &[&group_label(d.group)])
                         }
                         _ => tr("Some values are not valid. Fix the highlighted settings.").to_string(),

@@ -227,6 +227,7 @@ impl LaunchArgs {
             capture_border: self.mock_capture_border.clone(),
             reindex: self.mock_reindex,
             index_queue: self.mock_index_queue,
+            battery: false,
             bench_running: self.mock_bench_running,
             gate_rejected: self.mock_gate_rejected,
             gate_callers: self.mock_gate_callers,

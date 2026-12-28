@@ -490,6 +490,8 @@ pub struct SettingsShellView {
     effective: Option<crate::mock::EffectiveSettingsReply>,
     perf_estimate: Option<crate::mock::PerformanceEstimateReply>,
     perf_error: Option<String>,
+    perf_side: Option<bool>,
+    perf_preview: Option<crate::mock::Settings>,
     suppressing_input_sync: bool,
     focus_handle: FocusHandle,
     last_lang: &'static str,
@@ -660,6 +662,8 @@ impl SettingsShellView {
             effective: None,
             perf_estimate: None,
             perf_error: None,
+            perf_side: None,
+            perf_preview: None,
             suppressing_input_sync: false,
             focus_handle,
             last_lang: crate::i18n::current(),
@@ -838,6 +842,8 @@ impl SettingsShellView {
         let to = to.opened();
         let changed = self.route != to;
         if self.route.sub() != to.sub() {
+            self.perf_side = None;
+            self.perf_preview = None;
             self.cancel_page_presence(window, cx);
         }
         self.route = to;
@@ -936,6 +942,7 @@ impl SettingsShellView {
             self.backup_view.update(cx, |v, cx| v.reload(cx));
         } else if self.active_group == "performance" {
             self.rebase_on(self.agent.settings(), window, cx);
+            self.ensure_group_inputs(window, cx);
             self.load_perf_state(window, cx);
         } else if crate::views::settings_schema::page_of_group(&self.active_group).is_none() {
             self.rebase_on(self.agent.settings(), window, cx);
@@ -1341,7 +1348,10 @@ impl SettingsShellView {
 
     fn ensure_group_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let group = self.active_group.clone();
-        let descs: Vec<&'static SettingDescriptor> = descriptors_in_group(&group).collect();
+        let descs: Vec<&'static SettingDescriptor> = crate::views::settings_schema::ALL_SETTINGS
+            .iter()
+            .filter(|d| crate::views::settings_schema::on_page(d, &group))
+            .collect();
         for d in descs {
             match d.kind {
                 SettingKind::Int
@@ -1540,7 +1550,7 @@ impl SettingsShellView {
 
     fn mode_settings(&self, key: &str) -> Option<&crate::mock::Settings> {
         let eff = self.effective.as_ref().filter(|_| br_contracts::performance::MODE_KEYS.contains(&key))?;
-        eff.sources.get(key).is_some_and(|s| s.starts_with("mode:")).then_some(&eff.settings)
+        eff.sources.get(key).is_some_and(|s| s.starts_with("mode:")).then_some(self.perf_preview.as_ref().unwrap_or(&eff.settings))
     }
 
     fn displayed_settings(&self, key: &str) -> &crate::mock::Settings {
@@ -1563,10 +1573,32 @@ impl SettingsShellView {
         }
     }
 
+    fn on_battery_now(&self) -> bool {
+        crate::views::settings_schema::has_battery() && self.effective.as_ref().is_some_and(|e| e.on_battery)
+    }
+
+    fn shown_battery_side(&self) -> bool {
+        crate::views::settings_schema::has_battery() && self.perf_side.unwrap_or_else(|| self.on_battery_now())
+    }
+
+    fn perf_state_came(&mut self) {
+        if let Some(eff) = &self.effective {
+            crate::views::settings_schema::note_battery(eff.has_battery);
+        }
+        let side = self.shown_battery_side();
+        self.perf_preview = self.effective.as_ref().filter(|_| side != self.on_battery_now()).map(|eff| {
+            let ctx = br_contracts::performance::PerfContext { has_battery: true, on_battery: side, ..Default::default() };
+            let mut shown = eff.settings.clone();
+            br_contracts::performance::apply(&mut shown, &ctx);
+            shown
+        });
+    }
+
     fn load_perf_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.agent.is_live() {
             self.effective = self.agent.settings_effective().ok();
             self.perf_estimate = self.agent.performance_estimate().ok();
+            self.perf_state_came();
             self.sync_non_dirty_mode_inputs(window, cx);
             return;
         }
@@ -1580,6 +1612,7 @@ impl SettingsShellView {
             let _ = weak.update_in(cx, |this, window, cx| {
                 this.effective = eff;
                 this.perf_estimate = est;
+                this.perf_state_came();
                 this.sync_non_dirty_mode_inputs(window, cx);
                 cx.notify();
             });

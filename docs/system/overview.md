@@ -93,7 +93,7 @@ At the same time the last minutes of the screen are kept as video in memory. See
 
 | Page | Content |
 |---|---|
-| [Agent and worker](agent-and-worker.md) | Start, stop, threads, worker, performance modes, benchmark |
+| [Agent and worker](agent-and-worker.md) | Start, stop, threads, worker, presets for performance and quality, benchmark |
 | [Capture](capture.md) | From the screen to a stored image |
 | [Text recognition and models](text-recognition-and-models.md) | Models, devices, downloads |
 | [Privacy and exclusions](privacy-and-exclusions.md) | What is never saved, redaction, protected settings |

@@ -20,6 +20,8 @@ mod presence;
 mod prompt_guard;
 #[cfg(test)]
 mod prompt_sheet_tests;
+#[cfg(test)]
+mod perf_page_tests;
 mod program_ask;
 mod short_search;
 mod shot_prompt;

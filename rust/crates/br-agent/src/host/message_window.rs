@@ -962,9 +962,9 @@ fn show_menu(inner: &WindowInner) {
             }
         }
         let sub_title = if state.has_battery && state.on_battery {
-            "Performance mode (on battery)"
+            "Performance and Quality Limit (on battery)"
         } else {
-            "Performance mode"
+            "Performance and Quality Limit"
         };
         let wide_title = to_wide_z(sub_title);
         // SAFETY: menu and sub are valid HMENUs, wide_title is NUL-terminated UTF-16, and MF_POPUP transfers sub ownership to menu.

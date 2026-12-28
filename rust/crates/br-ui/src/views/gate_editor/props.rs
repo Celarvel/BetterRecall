@@ -761,6 +761,9 @@ impl GateEditor {
                 let mut chips = h_flex().flex_wrap().gap(px(4.0));
                 for (i, src) in TRIGGER_SOURCES.iter().enumerate() {
                     let src: &'static str = src;
+                    if current != Some(src) && !super::trigger_offered(src) {
+                        continue;
+                    }
                     let mut b = FluentButton::new(("gate-trig-src", i)).label(tr(trigger_label(Some(src))));
                     if current == Some(src) {
                         b = b.accent();

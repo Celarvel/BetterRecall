@@ -565,6 +565,15 @@ pub fn bounds_probe(cell: &Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement
     canvas(move |b, _, _| cell.set(Some(b)), |_, _, _, _| {}).absolute().inset_0()
 }
 
+pub fn below_anchor_end(anchor: Bounds<Pixels>, gap: f32, popup: impl IntoElement) -> AnyElement {
+    anchored()
+        .anchor(gpui::Anchor::TopRight)
+        .position(point(anchor.right(), anchor.bottom()))
+        .offset(point(px(0.0), px(gap)))
+        .child(div().occlude().child(popup))
+        .into_any_element()
+}
+
 pub fn below_anchor(anchor: Option<Bounds<Pixels>>, gap: f32, popup: impl IntoElement) -> AnyElement {
     let popup = div().occlude().child(popup);
     match anchor {

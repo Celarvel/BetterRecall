@@ -1216,11 +1216,9 @@ impl Render for BenchView {
                     .text_color(t.text_primary)
                     .into_any_element(),
             );
-            lines.push(
-                body(if hw.has_battery { tr("Battery") } else { tr("No battery") })
-                    .text_color(t.text_primary)
-                    .into_any_element(),
-            );
+            if hw.has_battery {
+                lines.push(body(tr("Battery")).text_color(t.text_primary).into_any_element());
+            }
             lines.push(
                 body(match &hw.npu {
                     Some(npu) => trf("NPU: {0}", &[&npu.name]),

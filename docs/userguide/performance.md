@@ -3,16 +3,20 @@ title: Speed and power
 group: Speed and models
 order: 510
 summary: How much of the PC BetterRecall may use.
-asks: #if-the-pc-gets-slow why is my PC so slow | my games stutter since I use it | the laptop gets hot | #power-and-load it drains my battery | it eats all my memory
+asks: #performance-and-quality-limit where is performance mode | why does it say Preset: Custom | how do I get sharper pictures | #if-the-pc-gets-slow why is my PC so slow | my games stutter since I use it | the laptop gets hot | #power-and-load it drains my battery | it eats all my memory
 settings: performance, inference, governance
 keys: performance.mode, performance.batteryMode, performance.custom, inference.device, inference.gpuAdapter, inference.laptopMode, inference.amdExperimental, inference.modelDir, inference.imageTokens, inference.cpuThreads, inference.idleExitS, governance.ecoQos, governance.deferCpuPercent, governance.deferGpuPercent, governance.gpuYield, governance.pauseOnBattery
 related: benchmark, models, editions, troubleshooting
 ---
-## Performance mode
+## Performance and Quality Limit
 
-A mode sets many values at once, for example how often a picture is taken, its quality, and when BetterRecall waits for other programs. There are six: Throttled, Low, Normal, High, Highest and Full Steam Ahead. You choose one for "Plugged in" and one for "On battery". The defaults are Normal and Low.
+This page was called "Performance mode" before 0.8.0. A preset sets many values at once, for example how often a picture is taken, its quality, and when BetterRecall waits for other programs. There are six: Throttled, Low, Normal, High, Highest and Full Steam Ahead.
 
-If you change a value that belongs to the mode, your value wins, and the page offers to reset it. A mode never changes your privacy settings.
+On a laptop, choose one preset for "Plugged in" and one for "On battery". The defaults are Normal and Low. A PC without a battery shows no battery settings.
+
+Under "Quality" you can change single values: the time between captures, the largest capture width, the picture quality, and the frame rate and size of replays. Press "Save" to keep them. The page then says "Preset: Custom", and your values count for every preset, plugged in and on battery. "Reset" next to a value brings back the value of the preset. "Reset to ..." or choosing a preset replaces all your values.
+
+A preset never changes your privacy settings.
 
 ## Processor and graphics
 

@@ -52,7 +52,14 @@ pub fn reindex_prompt_message(rx: &ReindexStatus) -> String {
             "{0} older captures can be updated for search.",
         ));
     }
-    parts.push(tr("It runs in the background and waits while the PC is busy or on battery.").to_string());
+    parts.push(
+        if crate::views::settings_schema::has_battery() {
+            tr("It runs in the background and waits while the PC is busy or on battery.")
+        } else {
+            tr("This works quietly in the background and waits while your PC is busy.")
+        }
+        .to_string(),
+    );
     parts.join(" ")
 }
 

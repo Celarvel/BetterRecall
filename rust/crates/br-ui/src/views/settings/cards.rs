@@ -3,6 +3,7 @@
 //! The card of a setting and the cards for speed and protection.
 
 use super::*;
+use crate::views::settings_schema::choice_label;
 
 impl SettingsShellView {
     pub(super) fn render_setting_card(
@@ -87,7 +88,7 @@ impl SettingsShellView {
                 col.child(caption(err).text_color(t.system_critical))
             });
 
-        let control = self.render_setting_control(d, enabled, t, window, cx);
+        let control = self.render_setting_control(d, enabled, 160.0, t, window, cx);
 
         let mut card = fluent_card(t);
         if self
@@ -129,6 +130,7 @@ impl SettingsShellView {
         &self,
         d: &'static SettingDescriptor,
         enabled: bool,
+        control_w: f32,
         t: &FluentTheme,
         window: &Window,
         cx: &mut Context<Self>,
@@ -211,7 +213,7 @@ impl SettingsShellView {
                         d.key,
                         ent,
                         !enabled,
-                        160.0,
+                        control_w,
                         window,
                         cx,
                         cx.listener(move |this, _, window, cx| {
@@ -247,7 +249,7 @@ impl SettingsShellView {
                         .choices
                         .iter()
                         .find(|c| c.value == cur_val)
-                        .map(|c| self.shown_label(d.key, c))
+                        .map(|c| if control_w < 160.0 { choice_label(d.key, c).to_string() } else { self.shown_label(d.key, c) })
                         .unwrap_or_else(|| cur_val.clone());
                     let ctx = self.offer_ctx();
                     let choices = d
@@ -266,8 +268,8 @@ impl SettingsShellView {
                     .relative()
                     .child(
                         FluentDropdownButton::new(key_id("set-combo", key), cur_label)
-                            .min_w(px(160.0))
-                            .max_w(px(crate::fluent::controls::COMBO_MAX_W))
+                            .min_w(px(control_w))
+                            .max_w(px(if control_w < 160.0 { control_w } else { crate::fluent::controls::COMBO_MAX_W }))
                             .fit_choices(fit_choices)
                             .disabled(!enabled)
                             .open(is_open)

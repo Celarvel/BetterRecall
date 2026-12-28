@@ -23,6 +23,7 @@ pub type CrumbHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub const BREADCRUMB_H: f32 = 38.0;
 pub const BREADCRUMB_MB: f32 = 12.0;
+const PARENT_SHRINK: f32 = 1_000_000.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CrumbKind {
@@ -116,7 +117,7 @@ impl RenderOnce for FluentBreadcrumb {
                     .max_w_full()
                     .text_color(t.text_primary)
                     .when_some(self.heading_focus.clone(), |d, h| d.track_focus(&h)),
-                CrumbKind::Text => item.flex_shrink(1000.0).min_w(px(28.0)).text_color(t.text_secondary),
+                CrumbKind::Text => item.flex_shrink(PARENT_SHRINK).min_w(px(28.0)).text_color(t.text_secondary),
                 CrumbKind::Link => {
                     let focus = window
                         .use_keyed_state(
@@ -131,7 +132,7 @@ impl RenderOnce for FluentBreadcrumb {
                     let cb_mouse = on_click.clone();
                     let cb_key = on_click;
                     item.role(Role::Link)
-                        .flex_shrink(1000.0)
+                        .flex_shrink(PARENT_SHRINK)
                         .min_w(px(28.0))
                         .text_color(t.text_secondary)
                         .cursor_pointer()

@@ -164,7 +164,7 @@ Exit codes of `ipc`: 0 success, 1 the agent refused, 2 the agent does not run, 3
 | `panic` | `rust/crates/br-core/src/ipc/command_processor.rs`, `panic` | Window only. Since 0.8.0 the first call locks and a second within 10 seconds deletes. |
 | `bench` | `rust/crates/br-core/src/ipc/command_processor/tasks.rs`, `bench` | Window only. Benchmarks and their last report. |
 | `settings` | `rust/crates/br-core/src/ipc/command_processor.rs`, `settings` | Window only. Read, change and reset the settings. |
-| `performance` | `rust/crates/br-core/src/ipc/command_processor.rs`, `performance` | Window only. Estimate of the daily use per performance mode. |
+| `performance` | `rust/crates/br-core/src/ipc/command_processor.rs`, `performance` | Window only. Estimate of the daily use per preset. |
 | `timeline` | `rust/crates/br-core/src/ipc/command_processor/reading.rs`, `timeline` | Window only. Captures of a time range. Since 0.8.0 also the number per day. |
 | `pauses` | `rust/crates/br-core/src/ipc/command_processor/reading.rs`, `pauses` | Window and public. When capture was paused. |
 | `keyframe` | `rust/crates/br-core/src/ipc/command_processor/reading.rs`, `keyframe` | Window only. One image in full size. |

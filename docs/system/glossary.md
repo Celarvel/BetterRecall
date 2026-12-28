@@ -37,7 +37,7 @@ This page explains the words that the pages in this folder use.
 | OCR, text recognition | Reading text from an image |
 | OS Integrity | Checks for changes in Windows itself |
 | Panic key | Shortcut that locks at once and deletes the last minutes with a second press |
-| Performance mode | One of six sets of limits for processor and graphics use |
+| Performance and Quality Limit | Six presets that limit processor and graphics use and set the capture quality. Called "Performance mode" before 0.8.0 |
 | Pipe | Connection between two programs on the same PC |
 | Powerful rule | A Recall Gate rule that can run programs, write files or send data. Needs an identity check |
 | Purge | Delete captures |

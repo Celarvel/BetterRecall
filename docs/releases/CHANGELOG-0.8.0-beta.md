@@ -446,6 +446,7 @@ Decisions of the user D-51 to D-79. Each part had a review, and the faults it fo
 
 ### Window
 
+- "Performance mode" is now "Performance and Quality Limit": presets as tiles, one grid for plugged in and battery, quality values on the page, "Preset: Custom" with a reset per row, no battery settings on a PC without a battery.
 - `40b4b16e`: Page Up, Page Down, Home and End scroll the settings pages, and Tab brings the focused control into view.
 - `5bbc8d0a`: The open Backup page loads again when a restore notice goes away.
 - `bf5eb79e`: Screen readers get the text of the backup dialogs.

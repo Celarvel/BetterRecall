@@ -9,7 +9,8 @@ The settings are in `settings.json` in the data folder. Most users change them o
 ## How it works
 
 - Changes in the app work at once. Settings of the models restart the worker.
-- The [performance mode](agent-and-worker.md) sets 18 keys. They are marked with **M**. A key in `performance.custom` keeps the value of the user.
+- The preset under [Performance and Quality Limit](agent-and-worker.md) (before 0.8.0: performance mode) sets 18 keys. They are marked with **M**. A key in `performance.custom` keeps the value of the user.
+- On a PC without a battery, the window does not show `performance.batteryMode`, `governance.pauseOnBattery` and `inference.laptopMode`. The saved values stay.
 - Keys marked with **P** are protected. A change that lowers privacy needs Windows Hello or the password. If another program does it in the file, BetterRecall takes the change back. See [privacy and exclusions](privacy-and-exclusions.md).
 - The edition can switch functions off without changing the stored value. Lite has no replays, for example.
 - While the history is locked, most privacy and security settings cannot be changed.
@@ -282,9 +283,9 @@ The settings are in `settings.json` in the data folder. Most users change them o
 
 | Key | Default | What it does | Marks | Page |
 |---|---|---|---|---|
-| `performance.mode` | `normal` | Performance mode on mains power |  | [Agent and worker](agent-and-worker.md) |
-| `performance.batteryMode` | `low` | Performance mode on battery |  | [Agent and worker](agent-and-worker.md) |
-| `performance.custom` | empty | Keys that keep the user's value in every mode |  | [Agent and worker](agent-and-worker.md) |
+| `performance.mode` | `normal` | Preset on mains power |  | [Agent and worker](agent-and-worker.md) |
+| `performance.batteryMode` | `low` | Preset on battery |  | [Agent and worker](agent-and-worker.md) |
+| `performance.custom` | empty | Keys that keep the user's value in every preset; choosing a preset empties it |  | [Agent and worker](agent-and-worker.md) |
 
 ### Recall Gate
 

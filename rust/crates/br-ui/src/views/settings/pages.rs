@@ -3,6 +3,9 @@
 //! The performance page, the groups and the footer.
 
 use super::*;
+use crate::fluent::icons::CHECKMARK_GLYPH;
+
+const QUALITY_CONTROL_W: f32 = 112.0;
 
 impl SettingsShellView {
     pub(super) fn apply_perf_mode(
@@ -22,7 +25,31 @@ impl SettingsShellView {
         } else {
             next.performance.mode = mode.to_string();
         }
-        self.apply_perf_settings(next, window, cx);
+        next.performance.custom.clear();
+        self.apply_perf_settings(next, None, window, cx);
+    }
+
+    pub(super) fn show_power_side(&mut self, battery: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.perf_side = Some(battery);
+        self.perf_state_came();
+        self.sync_non_dirty_mode_inputs(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn reset_quality_row(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent_busy {
+            return;
+        }
+        self.perf_error = None;
+        let mut next = self.agent.settings();
+        if next.performance.custom.iter().any(|c| c == key) {
+            next.performance.custom.retain(|c| c != key);
+            self.apply_perf_settings(next, Some(key), window, cx);
+        } else {
+            self.editor.forget_mode_edits(Some(key));
+            self.sync_non_dirty_mode_inputs(window, cx);
+            cx.notify();
+        }
     }
 
     pub(super) fn reset_perf_custom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -32,20 +59,22 @@ impl SettingsShellView {
         self.perf_error = None;
         let mut next = self.agent.settings();
         next.performance.custom.clear();
-        self.apply_perf_settings(next, window, cx);
+        self.apply_perf_settings(next, None, window, cx);
     }
 
     pub(super) fn apply_perf_settings(
         &mut self,
         next: crate::mock::Settings,
+        only: Option<&'static str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.run_agent_call(
             move |agent| agent.apply_settings(next),
-            |this, res, window, cx| {
+            move |this, res, window, cx| {
                 match res {
                     Ok(saved) => {
+                        this.editor.forget_mode_edits(only);
                         this.rebase_on(saved, window, cx);
                         this.load_perf_state(window, cx);
                         (this.on_settings_changed)(window, cx);
@@ -61,105 +90,153 @@ impl SettingsShellView {
         );
     }
 
-    pub(super) fn render_perf_selector_bar(
+    fn choice_tile(
         &self,
-        id_prefix: &'static str,
-        selected_mode: &str,
-        battery: bool,
+        (id, ix): (&'static str, usize),
+        name: SharedString,
+        line: Option<&'static str>,
+        selected: bool,
         t: &FluentTheme,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        use br_contracts::performance::PerfMode;
-        let selected = PerfMode::parse(selected_mode);
-        let hover_bg = t.subtle_fill_secondary;
-        let active_bg = t.subtle_fill_tertiary;
-        let hover = t.fill(hover_bg, t.text_primary);
-        let items = PerfMode::ALL.into_iter().enumerate().map(|(ix, m)| {
-            let is_sel = m == selected;
-            let code = m.as_str();
-            let weak = cx.entity().downgrade();
-            let label = crate::views::settings_schema::perf_mode_label(m);
-            keyboard_target(
-                div().id((id_prefix, ix)),
-                &self.row_focus(id_prefix, ix, cx),
-                gpui::Role::RadioButton,
-                label,
-                t,
-            )
-                .aria_toggled(if is_sel { gpui::Toggled::True } else { gpui::Toggled::False })
-                .flex_1()
-                .min_w(px(88.0))
-                .relative()
-                .px(px(10.0))
-                .py(px(7.0))
-                .rounded(px(3.0))
-                .cursor_pointer()
-                .transitions(crate::motion::brushes)
-                .painted(t.fill(if is_sel { active_bg } else { crate::motion::clear_of(hover_bg) }, t.text_primary))
-                .when(is_sel, |d| {
-                    d.border_1().border_color(t.control_stroke_default)
-                })
-                .when(!is_sel, |d| d.hover(move |s| s.painted(hover)))
-                .on_click(move |_, window, cx| {
-                    let _ = weak.update(cx, |this, cx| {
-                        this.apply_perf_mode(battery, code, window, cx);
-                    });
-                })
-                .child(
-                    h_flex()
-                        .w_full()
-                        .justify_center()
-                        .items_center()
-                        .child(if is_sel {
-                            body_strong(crate::views::settings_schema::perf_mode_label(m))
-                                .text_in_fill(t, t.text_primary)
-                        } else {
-                            body(crate::views::settings_schema::perf_mode_label(m))
-                                .text_in_fill(t, t.text_secondary)
-                        }),
-                )
-                .when(is_sel, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .bottom(px(0.0))
-                            .left(px(8.0))
-                            .right(px(8.0))
-                            .h(px(2.0))
-                            .rounded(px(1.0))
-                            .bg(t.accent_fill_default),
-                    )
-                })
-                .into_any_element()
-        });
-        h_flex()
-            .w_full()
-            .flex_wrap()
-            .gap(px(2.0))
-            .p(px(3.0))
+    ) -> gpui::Stateful<Div> {
+        let hover = t.fill(t.subtle_fill_secondary, t.text_primary);
+        let filled = if t.is_high_contrast() { t.accent_fill_default } else { gpui::ColorExt::opacity(&t.accent_fill_default, 0.16) };
+        let spoken = line.map_or_else(|| name.clone(), |line| format!("{name}. {line}").into());
+        keyboard_target(div().id((id, ix)), &self.row_focus(id, ix, cx), gpui::Role::RadioButton, spoken, t)
+            .aria_toggled(if selected { gpui::Toggled::True } else { gpui::Toggled::False })
+            .min_w_0()
+            .px(px(12.0))
+            .py(px(if line.is_some() { 10.0 } else { 5.0 }))
             .rounded(px(4.0))
             .border_1()
-            .border_color(t.control_stroke_default)
-            .bg(t.card_bg_default)
-            .children(items)
+            .cursor_pointer()
+            .transitions(crate::motion::brushes)
+            .map(|tile| {
+                if selected {
+                    tile.painted(t.fill(filled, t.text_primary)).border_color(t.accent_fill_default)
+                } else {
+                    tile.painted(t.fill(crate::motion::clear_of(t.subtle_fill_secondary), t.text_primary))
+                        .border_color(t.control_stroke_default)
+                        .hover(move |s| s.painted(hover))
+                }
+            })
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .items_start()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.0))
+                            .child(if selected { body_strong(name) } else { body(name) }.text_in_fill(t, t.text_primary))
+                            .children(line.map(|line| caption(line).text_in_fill(t, t.text_secondary))),
+                    )
+                    .child(
+                        div().flex_shrink_0().w(px(16.0)).h(px(20.0)).flex().items_center().when(selected, |d| {
+                            d.child(glyph_icon(CHECKMARK_GLYPH, 14.0).text_in_fill(t, t.accent_text_primary))
+                        }),
+                    ),
+            )
+    }
+
+    fn render_power_switch(&self, battery: bool, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let on_battery = self.on_battery_now();
+        let sides = [(false, tr("Plugged in")), (true, tr("On battery"))].into_iter().enumerate().map(|(ix, (side, name))| {
+            let name = if side == on_battery { trf("{0} (now)", &[&name]) } else { name.to_string() };
+            self.choice_tile(("perf-side", ix), name.into(), None, side == battery, t, cx)
+                .on_click(cx.listener(move |this, _, window, cx| this.show_power_side(side, window, cx)))
+        });
+        h_flex()
+            .id("perf-sides")
+            .role(gpui::Role::RadioGroup)
+            .aria_label(tr("Power source"))
+            .w_full()
+            .flex_wrap()
+            .gap(px(8.0))
+            .children(sides)
+            .into_any_element()
+    }
+
+    fn render_quality_card(&self, t: &FluentTheme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        use crate::views::settings_schema::{QUALITY_KEYS, quality_label};
+        let working = &self.editor.working;
+        let rows: Vec<AnyElement> = QUALITY_KEYS
+            .into_iter()
+            .enumerate()
+            .filter_map(|(ix, key)| Some((ix, find_descriptor(key)?)))
+            .map(|(ix, d)| {
+                let label = quality_label(d.key);
+                let enabled = d.is_enabled(working);
+                let own = working.performance.custom.iter().any(|c| c == d.key);
+                let why = crate::views::edition::key_reason(d.key, working).or_else(|| {
+                    (!enabled && d.key == "replay.scalePercent")
+                        .then(|| tr("Used when Resolution is Scale by percent.").to_string())
+                });
+                h_flex()
+                    .w_full()
+                    .gap(px(12.0))
+                    .items_center()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(body(label).text_color(if enabled { t.text_primary } else { t.text_disabled }))
+                            .when(own, |col| col.child(caption(tr("Set by you")).text_color(t.text_secondary)))
+                            .children(why.map(|why| caption(why).text_color(t.text_secondary)))
+                            .children(self.editor.errors.get(d.key).map(|e| caption(e.clone()).text_color(t.system_critical))),
+                    )
+                    .when(own, |row| {
+                        row.child(
+                            FluentButton::new(("perf-quality-reset", ix))
+                                .label(tr("Reset"))
+                                .accessible_name(trf("Reset {0}", &[&label]))
+                                .subtle()
+                                .disabled(self.agent_busy)
+                                .on_click(cx.listener(move |this, _, window, cx| this.reset_quality_row(d.key, window, cx))),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .w(px(QUALITY_CONTROL_W))
+                            .child(self.render_setting_control(d, enabled, QUALITY_CONTROL_W, t, window, cx)),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        fluent_card(t)
+            .px(px(16.0))
+            .py(px(12.0))
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(10.0))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap(px(2.0))
+                            .child(body_strong(tr("Quality")).text_color(t.text_primary))
+                            .child(caption(tr("Set by the preset or by you.")).text_color(t.text_secondary)),
+                    )
+                    .children(rows),
+            )
             .into_any_element()
     }
 
     pub(super) fn render_performance_page(
         &self,
         t: &FluentTheme,
-        _window: &Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         use br_contracts::performance::PerfMode;
+        use crate::views::settings_schema::{has_battery, perf_mode_label, perf_mode_line};
         let perf = &self.editor.working.performance;
-        let has_battery = self.effective.as_ref().is_some_and(|e| e.has_battery);
-        let on_battery = self.effective.as_ref().is_some_and(|e| e.on_battery);
-        let active_str = self
-            .effective
-            .as_ref()
-            .map_or(perf.mode.as_str(), |e| e.active_mode.as_str());
-        let active = PerfMode::parse(active_str);
+        let battery = self.shown_battery_side();
+        let preset = PerfMode::parse(if battery { &perf.battery_mode } else { &perf.mode });
+        let custom = !perf.custom.is_empty();
 
         let mut cards: Vec<AnyElement> = Vec::new();
         if let Some(err) = &self.perf_error {
@@ -174,100 +251,85 @@ impl SettingsShellView {
             );
         }
 
-        if has_battery {
-            let ac_title = if !on_battery {
-                trf("{0} (now)", &[&tr("Plugged in")])
-            } else {
-                tr("Plugged in").to_string()
-            };
-            cards.push(
-                fluent_card(t)
-                    .px(px(16.0))
-                    .py(px(12.0))
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .gap(px(8.0))
-                            .child(body(ac_title).text_color(t.text_primary))
-                            .child(self.render_perf_selector_bar(
-                                "perf-ac",
-                                &perf.mode,
-                                false,
-                                t,
-                                cx,
-                            )),
-                    )
-                    .into_any_element(),
-            );
-            let bat_title = if on_battery {
-                trf("{0} (now)", &[&tr("On battery")])
-            } else {
-                tr("On battery").to_string()
-            };
-            cards.push(
-                fluent_card(t)
-                    .px(px(16.0))
-                    .py(px(12.0))
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .gap(px(8.0))
-                            .child(body(bat_title).text_color(t.text_primary))
-                            .child(self.render_perf_selector_bar(
-                                "perf-bat",
-                                &perf.battery_mode,
-                                true,
-                                t,
-                                cx,
-                            )),
-                    )
-                    .into_any_element(),
-            );
-        } else {
-            cards.push(
-                fluent_card(t)
-                    .px(px(16.0))
-                    .py(px(12.0))
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .gap(px(8.0))
-                            .child(body(tr("Performance mode")).text_color(t.text_primary))
-                            .child(
-                                caption(tr("Choose how much processor, graphics, and storage BetterRecall uses"))
-                                    .text_color(t.text_secondary),
-                            )
-                            .child(self.render_perf_selector_bar(
-                                "perf-ac",
-                                &perf.mode,
-                                false,
-                                t,
-                                cx,
-                            )),
-                    )
-                    .into_any_element(),
-            );
-        }
+        let page_w = row_width(settings_page_width(f32::from(window.viewport_size().width).max(360.0)));
+        let id = if battery { "perf-bat" } else { "perf-ac" };
+        let tiles: Vec<_> = PerfMode::ALL.into_iter().enumerate().map(|(ix, m)| {
+            let selected = !custom && m == preset;
+            self.choice_tile((id, ix), perf_mode_label(m).into(), Some(perf_mode_line(m)), selected, t, cx).on_click(
+                cx.listener(move |this, _, window, cx| this.apply_perf_mode(battery, m.as_str(), window, cx)),
+            )
+        }).collect();
+        let name = if custom { tr("Custom") } else { perf_mode_label(preset) };
+        cards.push(
+            fluent_card(t)
+                .px(px(16.0))
+                .py(px(12.0))
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap(px(12.0))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .gap(px(12.0))
+                                .items_center()
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(px(2.0))
+                                        .child(body_strong(trf("Preset: {0}", &[&name])).text_color(t.text_primary))
+                                        .when(custom, |col| {
+                                            col.child(
+                                                caption(tr("You changed settings by hand. Choosing a preset replaces them."))
+                                                    .text_color(t.text_secondary),
+                                            )
+                                        }),
+                                )
+                                .when(custom, |row| {
+                                    row.child(
+                                        FluentButton::new("perf-reset-custom")
+                                            .label(trf("Reset to {0}", &[&perf_mode_label(preset)]))
+                                            .disabled(self.agent_busy)
+                                            .on_click(cx.listener(|this, _, window, cx| this.reset_perf_custom(window, cx))),
+                                    )
+                                }),
+                        )
+                        .when(has_battery(), |col| col.child(self.render_power_switch(battery, t, cx)))
+                        .child(
+                            div()
+                                .id("perf-tiles")
+                                .role(gpui::Role::RadioGroup)
+                                .aria_label(tr("Performance mode"))
+                                .w_full()
+                                .grid()
+                                .grid_cols(if page_w < 640.0 { 2 } else { 3 })
+                                .gap(px(8.0))
+                                .children(tiles),
+                        ),
+                )
+                .into_any_element(),
+        );
 
         let est_bytes = self
             .perf_estimate
             .as_ref()
             .filter(|e| e.hours >= 1.0)
-            .and_then(|e| e.per_mode.get(active.as_str()).copied());
+            .and_then(|e| e.per_mode.get(preset.as_str()).copied());
         let weak_pc = self
             .perf_estimate
             .as_ref()
             .is_some_and(|e| e.hwcheck_weak || e.bench_duty.is_some_and(|d| d > 0.20));
         let est_gb = est_bytes.and_then(crate::views::settings_schema::day_estimate_gb);
 
-        let notice = match active {
+        let notice = match preset {
             PerfMode::Throttled => Some((
                 InfoBarSeverity::Informational,
                 tr("Throttled: BetterRecall uses as little of this PC as it can. It captures less often and search takes longer to catch up.").to_string(),
             )),
             PerfMode::Low | PerfMode::Normal => None,
             PerfMode::High | PerfMode::Highest => {
-                let mode_name = crate::views::settings_schema::perf_mode_label(active);
+                let mode_name = crate::views::settings_schema::perf_mode_label(preset);
                 let mut msg = match &est_gb {
                     Some(gb) => trf(
                         "{0} uses more processor, graphics and memory than Normal. Other apps may feel slower, and captures use more disk space (about {1} GB a day here).",
@@ -292,7 +354,7 @@ impl SettingsShellView {
                     ),
                     None => tr("Full Steam Ahead uses as much of this PC as BetterRecall can. Expect higher power use, heat and fan noise. Privacy protection is unchanged.").to_string(),
                 };
-                if on_battery {
+                if battery {
                     msg.push(' ');
                     msg.push_str(tr("On battery, this drains the battery fast."));
                 }
@@ -324,43 +386,7 @@ impl SettingsShellView {
                 .into_any_element(),
         );
 
-        if !perf.custom.is_empty() {
-            let active_label = crate::views::settings_schema::perf_mode_label(active);
-            cards.push(
-                fluent_card(t)
-                    .px(px(16.0))
-                    .py(px(12.0))
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .gap(px(12.0))
-                            .items_center()
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap(px(2.0))
-                                    .child(
-                                        body(trf("{0} (custom)", &[&active_label]))
-                                            .text_color(t.text_primary),
-                                    )
-                                    .child(
-                                        caption(tr("You changed settings covered by this mode. Your values take precedence."))
-                                            .text_color(t.text_secondary),
-                                    ),
-                            )
-                            .child(
-                                FluentButton::new("perf-reset-custom")
-                                    .label(trf("Reset to {0}", &[&active_label]))
-                                    .disabled(self.agent_busy)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.reset_perf_custom(window, cx);
-                                    })),
-                            ),
-                    )
-                    .into_any_element(),
-            );
-        }
+        cards.push(self.render_quality_card(t, window, cx));
 
         self.render_page_scroll(cards, t, cx)
     }
@@ -650,6 +676,9 @@ impl SettingsShellView {
         let head_missing = self.agent.status().nsfw_engine.and_then(|e| e.head) == Some(false);
         let scroll_key = scroll_key.map(|k| crate::views::settings_schema::shown_row(k, &self.editor.working));
         for d in descriptors_in_group(group) {
+            if d.needs_battery && !crate::views::settings_schema::has_battery() {
+                continue;
+            }
             if !crate::views::settings_schema::nsfw_row_shown(d.key, &self.editor.working) {
                 continue;
             }
@@ -942,7 +971,7 @@ impl SettingsShellView {
             });
         if let Some(s) = sub {
             if label.is_none() {
-                card = card.description(crate::views::edition::category_text(s.id, s.description, &self.editor.working));
+                card = card.description(crate::views::edition::category_text(s.id, crate::views::settings_schema::shown_description(s.id, s.description), &self.editor.working));
             }
             if matches!(s.target, SubTarget::MainPage(_)) {
                 card = card.action_glyph(OPEN_IN_NEW);

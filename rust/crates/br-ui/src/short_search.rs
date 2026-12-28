@@ -91,7 +91,7 @@ impl Typed {
         if text.chars().any(is_cjk) {
             return text.chars().nth(1).is_some() || text.chars().any(is_ideograph);
         }
-        let targets = settings_schema::search_targets();
+        let targets = settings_schema::shown_targets();
         let texts: Vec<&str> = targets.iter().flat_map(|t| [t.label, t.description, t.words]).collect();
         let whole = |word: &str| {
             if word.chars().nth(1).is_none() {

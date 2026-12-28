@@ -543,9 +543,13 @@ pub(crate) const TEMPLATE_KINDS: &[(&str, &str)] = &[
     ("manual", "Manual"),
 ];
 
+pub(crate) fn trigger_offered(source: &str) -> bool {
+    source != "power" || crate::views::settings_schema::has_battery()
+}
+
 fn insert_items(menu: InsertMenu) -> Vec<(&'static str, &'static str)> {
     match menu {
-        InsertMenu::Rule => TEMPLATE_KINDS.to_vec(),
+        InsertMenu::Rule => TEMPLATE_KINDS.iter().copied().filter(|(kind, _)| trigger_offered(kind)).collect(),
         InsertMenu::Action => graph::ACTION_KINDS.iter().map(|k| (*k, canvas::step_label(k))).collect(),
     }
 }

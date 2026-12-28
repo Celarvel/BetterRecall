@@ -47,14 +47,18 @@ fn today_late() -> chrono::DateTime<chrono::Utc> {
     late.and_local_timezone(chrono::Local).earliest().expect("local time").to_utc()
 }
 
-struct Stage {
+pub(crate) struct Stage {
     shell: Entity<MainShell>,
-    win: AnyWindowHandle,
-    cx: HeadlessAppContext,
+    pub(crate) win: AnyWindowHandle,
+    pub(crate) cx: HeadlessAppContext,
 }
 
 impl Stage {
     fn new(w: f32, h: f32) -> Self {
+        Self::on(Arc::new(MockAgent::with_now(MockOptions::default(), today_late())), w, h)
+    }
+
+    pub(crate) fn on(agent: Arc<dyn AgentApi>, w: f32, h: f32) -> Self {
         keep_com();
         let text = gpui_ce_windows::headless::text_system().expect("text system");
         let mut cx = HeadlessAppContext::with_platform(text, Arc::new(()), gpui_ce_windows::headless::renderer);
@@ -67,7 +71,6 @@ impl Stage {
         let mut shell = None;
         let win = cx
             .open_window(size(px(w), px(h)), |window, cx| {
-                let agent: Arc<dyn AgentApi> = Arc::new(MockAgent::with_now(MockOptions::default(), today_late()));
                 let s = cx.new(|cx| {
                     MainShell::new(agent, &args, true, None, Rc::new(|_, _| {}), Rc::new(|_, _| {}), window, cx)
                 });
@@ -81,7 +84,7 @@ impl Stage {
         stage
     }
 
-    fn settle(&mut self, frames: usize) {
+    pub(crate) fn settle(&mut self, frames: usize) {
         for _ in 0..frames {
             self.cx.run_until_parked();
             self.cx.advance_clock(Duration::from_millis(16));
@@ -91,7 +94,7 @@ impl Stage {
         self.cx.run_until_parked();
     }
 
-    fn go(&mut self, spec: &str, frames: usize) {
+    pub(crate) fn go(&mut self, spec: &str, frames: usize) {
         let (page, sub) = Page::parse_spec(spec);
         let shell = self.shell.clone();
         self.cx
@@ -113,7 +116,7 @@ impl Stage {
         self.cx.update_window(self.win, |_, w, _| modal_shown(w)).expect("window")
     }
 
-    fn picture(&mut self) -> image::RgbaImage {
+    pub(crate) fn picture(&mut self) -> image::RgbaImage {
         self.settle(45);
         self.cx.capture_screenshot(self.win).expect("picture")
     }
@@ -216,7 +219,7 @@ fn walk(specs: &[&str], w: f32, h: f32) -> (Vec<String>, Vec<String>) {
     (bad, none)
 }
 
-fn click(s: &mut Stage, x: f32, y: f32, click_count: usize) {
+pub(crate) fn click(s: &mut Stage, x: f32, y: f32, click_count: usize) {
     let at = gpui::point(px(x), px(y));
     s.cx
         .update_window(s.win, |_, w, cx| {

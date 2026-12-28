@@ -34,6 +34,7 @@ pub struct MockOptions {
     pub capture_border: Option<String>,
     pub reindex: bool,
     pub index_queue: bool,
+    pub battery: bool,
     pub bench_running: bool,
     pub gate_rejected: bool,
     pub gate_callers: bool,
@@ -61,6 +62,7 @@ impl Default for MockOptions {
             capture_border: None,
             reindex: false,
             index_queue: false,
+            battery: false,
             bench_running: false,
             gate_rejected: false,
             gate_callers: false,
@@ -299,6 +301,7 @@ struct MockState {
     reindex: Option<ReindexStatus>,
     reindex_ocr_target: i64,
     reindex_started_at: Option<Instant>,
+    battery: bool,
     index_queue: bool,
     developer_mode_used: bool,
     dev_machine_flag: bool,
@@ -880,6 +883,7 @@ impl MockAgent {
                 }),
                 reindex_ocr_target: if options.reindex { 12_345 } else { 0 },
                 index_queue: options.index_queue,
+                battery: options.battery,
                 reindex_started_at: None,
                 developer_mode_used: false,
                 dev_machine_flag: false,
@@ -1244,7 +1248,7 @@ impl AgentApi for MockAgent {
 
     fn settings_effective(&self) -> Result<EffectiveSettingsReply, AgentError> {
         let st = self.state.lock().unwrap();
-        let ctx = br_contracts::performance::PerfContext::default();
+        let ctx = br_contracts::performance::PerfContext { has_battery: st.battery, ..Default::default() };
         let mut eff_c = br_contracts::edition::effective_settings(&st.settings, 26_100);
         br_contracts::performance::apply(&mut eff_c, &ctx);
         let active = br_contracts::performance::active_mode(&st.settings.performance, &ctx);
@@ -1263,7 +1267,7 @@ impl AgentApi for MockAgent {
 
     fn performance_estimate(&self) -> Result<PerformanceEstimateReply, AgentError> {
         let st = self.state.lock().unwrap();
-        let ctx = br_contracts::performance::PerfContext::default();
+        let ctx = br_contracts::performance::PerfContext { has_battery: st.battery, ..Default::default() };
         let mut eff_c = br_contracts::edition::effective_settings(&st.settings, 26_100);
         br_contracts::performance::apply(&mut eff_c, &ctx);
         let recent = br_contracts::performance::RecentUse {

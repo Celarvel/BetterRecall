@@ -266,6 +266,59 @@ pub fn perf_mode_label(mode: br_contracts::performance::PerfMode) -> &'static st
     }
 }
 
+pub fn perf_mode_line(mode: br_contracts::performance::PerfMode) -> &'static str {
+    use br_contracts::performance::PerfMode;
+    match mode {
+        PerfMode::Throttled => tr("As little as possible"),
+        PerfMode::Low => tr("Quiet and light"),
+        PerfMode::Normal => tr("Right for most PCs"),
+        PerfMode::High => tr("Catches up faster"),
+        PerfMode::Highest => tr("For strong PCs"),
+        PerfMode::FullSteam => tr("Nearly everything. Hot and loud"),
+    }
+}
+
+pub const QUALITY_KEYS: [&str; 5] =
+    ["capture.intervalMs", "capture.maxWidth", "keyframes.quality", "replay.fps", "replay.scalePercent"];
+
+pub fn quality_label(key: &str) -> &'static str {
+    match key {
+        "capture.intervalMs" => tr("Time between captures (ms)"),
+        "capture.maxWidth" => tr("Largest capture width (px)"),
+        "keyframes.quality" => tr("Picture quality (of 100)"),
+        "replay.fps" => tr("Replay frame rate"),
+        _ => tr("Replay size (%)"),
+    }
+}
+
+pub fn on_page(d: &SettingDescriptor, group: &str) -> bool {
+    d.group == group || (group == "performance" && QUALITY_KEYS.contains(&d.key))
+}
+
+#[cfg(not(test))]
+static NO_BATTERY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+thread_local! {
+    static NO_BATTERY: std::sync::atomic::AtomicBool = const { std::sync::atomic::AtomicBool::new(false) };
+}
+
+pub fn note_battery(has: bool) {
+    let set = |none: &std::sync::atomic::AtomicBool| none.store(!has, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(test))]
+    set(&NO_BATTERY);
+    #[cfg(test)]
+    NO_BATTERY.with(set);
+}
+
+pub fn has_battery() -> bool {
+    let get = |none: &std::sync::atomic::AtomicBool| !none.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(test))]
+    return get(&NO_BATTERY);
+    #[cfg(test)]
+    NO_BATTERY.with(get)
+}
+
 pub const PAGE_KEYS: &[(&str, &str)] = &[
     ("performance.", "performance"),
     ("hotkeys.", "shortcuts"),
@@ -500,7 +553,7 @@ pub const PAGE_SEARCH: &[(&str, &str)] = &[
     ("mcpTools", "MCP tools, approvals, full images"),
     ("security", "bypass permissions, without asking, approval"),
     ("ipc", "programs that may read your history, blocked programs, approval"),
-    ("performance", "slow, fast, lag, hot, fan"),
+    ("performance", "performance mode, slow, fast, lag, hot, fan"),
     ("governance", "slow, hot, fan, background"),
     ("audio", "sound, voice, talk, calls"),
 ];
@@ -566,7 +619,7 @@ pub fn search_settings(query: &str, max: usize) -> Vec<SearchHit> {
 
 pub fn search_whole_word(word: &str) -> Vec<SearchHit> {
     let word = word.to_lowercase();
-    let targets = search_targets();
+    let targets = shown_targets();
     let named = |hit: &SearchHit| {
         targets.iter().any(|t| t.route == hit.route && [tr(t.label), tr(t.words)].iter().any(|text| is_whole_word(text, &word)))
     };
@@ -619,6 +672,30 @@ pub fn search_targets() -> Vec<SearchTarget> {
     out
 }
 
+pub fn shown_description(sub: &str, description: &'static str) -> &'static str {
+    if sub == "governance" && !has_battery() {
+        "Background priority, giving the GPU to other programs"
+    } else {
+        description
+    }
+}
+
+pub fn shown_targets() -> Vec<SearchTarget> {
+    let mut out = search_targets();
+    if !has_battery() {
+        out.retain(|t| match t.route {
+            SettingsRoute::Setting { key, .. } => find_descriptor(key).is_none_or(|d| !d.needs_battery),
+            _ => true,
+        });
+        for t in &mut out {
+            if let SettingsRoute::Sub(sub) = t.route {
+                t.description = shown_description(sub, t.description);
+            }
+        }
+    }
+    out
+}
+
 pub fn search_path(route: SettingsRoute, tr: &dyn Fn(&'static str) -> &'static str) -> String {
     let own = route.category();
     let category = tr(own.label);
@@ -635,7 +712,7 @@ pub fn search_path(route: SettingsRoute, tr: &dyn Fn(&'static str) -> &'static s
 }
 
 pub fn hit_of(route: SettingsRoute) -> Option<SearchHit> {
-    let t = search_targets().into_iter().find(|t| t.route == route)?;
+    let t = shown_targets().into_iter().find(|t| t.route == route)?;
     Some(SearchHit { route, label: tr(t.label).to_string(), path: search_path(route, &|en| tr(en)), score: 0 })
 }
 
@@ -681,7 +758,7 @@ pub(crate) fn search_settings_in(
     if q.is_empty() || max == 0 {
         return Vec::new();
     }
-    let mut hits: Vec<SearchHit> = search_targets()
+    let mut hits: Vec<SearchHit> = shown_targets()
         .into_iter()
         .filter_map(|t| {
             let page = matches!(t.route, SettingsRoute::Sub(_));
@@ -790,6 +867,7 @@ pub struct SettingDescriptor {
     pub choices: &'static [SettingChoice],
     pub warning: Option<&'static str>,
     pub enabled_when: Option<(&'static str, &'static str)>,
+    pub needs_battery: bool,
 }
 
 impl SettingDescriptor {
@@ -1142,186 +1220,186 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         key: "ui.language", group: "appearance", kind: SettingKind::Choice,
         label: "Language",
         description: Some("Language of the BetterRecall windows. Dates, times and numbers follow the Windows Regional Format."),
-        min: None, max: None, choices: CHOICES_LANGUAGE, warning: None, enabled_when: None,
+        min: None, max: None, choices: CHOICES_LANGUAGE, warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "ui.theme", group: "appearance", kind: SettingKind::Choice,
         label: "Theme",
         description: Some("Windows light or dark, or a Catppuccin flavor, for the BetterRecall windows. The tray icon follows the taskbar."),
-        min: None, max: None, choices: CHOICES_THEME, warning: None, enabled_when: None,
+        min: None, max: None, choices: CHOICES_THEME, warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "ui.catppuccinAccent", group: "appearance", kind: SettingKind::Choice,
         label: "Catppuccin accent",
         description: Some("Accent color for the Catppuccin themes. The Windows themes use the system accent."),
         min: None, max: None, choices: CHOICES_CATPPUCCIN_ACCENT, warning: None,
-        enabled_when: Some(("ui.theme", "catppuccin-*")),
+        enabled_when: Some(("ui.theme", "catppuccin-*")), needs_battery: false,
     },
     SettingDescriptor {
         key: "ui.motion", group: "appearance", kind: SettingKind::Choice,
         label: "Animations",
         description: Some("Reduced keeps changes instant. Follow Windows uses Settings > Accessibility > Visual effects > Animation effects."),
-        min: None, max: None, choices: CHOICES_MOTION, warning: None, enabled_when: None,
+        min: None, max: None, choices: CHOICES_MOTION, warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "ui.searchAlwaysOnTop", group: "appearance", kind: SettingKind::Bool,
         label: "Search window on top",
         description: Some("Keep the search window above other windows while it is open."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "ui.startMinimized", group: "appearance", kind: SettingKind::Bool,
         label: "Start minimized",
         description: Some("When BetterRecall starts, show only the tray icon. Off opens Home."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
 
     SettingDescriptor {
         key: "capture.consented", group: "capture", kind: SettingKind::ReadOnlyBool,
         label: "Consent given",
         description: Some("Set when you agree on the first-run page."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "capture.enabled", group: "capture", kind: SettingKind::Bool,
         label: "Capture keyframes",
         description: Some("Turn off to stop taking screen images. Instant replay has its own switch."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "capture.intervalMs", group: "capture", kind: SettingKind::Int,
         label: "Keyframe interval (ms)",
         description: Some("Time between keyframes while the screen changes."),
-        min: Some(500.0), max: Some(60000.0), choices: &[], warning: None, enabled_when: None,
+        min: Some(500.0), max: Some(60000.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "capture.monitors", group: "capture", kind: SettingKind::IntList,
         label: "Monitors",
         description: Some("Monitor numbers to capture, separated by commas. Empty captures all."),
-        min: Some(0.0), max: Some(63.0), choices: &[], warning: None, enabled_when: None,
+        min: Some(0.0), max: Some(63.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "capture.maxWidth", group: "capture", kind: SettingKind::Int,
         label: "Keyframe width (px)",
         description: Some("Keyframes are scaled down to this width."),
-        min: Some(640.0), max: Some(3840.0), choices: &[], warning: None, enabled_when: None,
+        min: Some(640.0), max: Some(3840.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "capture.dhashThreshold", group: "capture", kind: SettingKind::Int,
         label: "Change threshold",
         description: Some("A frame whose overall layout changed this much (0 to 32) is kept even below the minimum change. 0 turns this test off."),
-        min: Some(0.0), max: Some(32.0), choices: &[], warning: None, enabled_when: None,
+        min: Some(0.0), max: Some(32.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "capture.dirtyMinPercent", group: "capture", kind: SettingKind::Double,
         label: "Minimum change (%)",
         description: Some("A timed capture is kept when this much of the screen changed since the last stored one; changed text counts five times. Window switches, typing pauses and scroll stops are always captured."),
-        min: Some(0.0), max: Some(100.0), choices: &[], warning: None, enabled_when: None,
+        min: Some(0.0), max: Some(100.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "capture.eventTriggers", group: "capture", kind: SettingKind::Bool,
         label: "Capture on events",
         description: Some("Also take a keyframe on app switch, scroll stop and typing pause."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "capture.pauseOnFullscreen", group: "capture", kind: SettingKind::Bool,
         label: "Pause in full-screen apps",
         description: Some("Stops keyframes and inference while a game or presentation is full screen."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
 
     SettingDescriptor {
         key: "keyframes.enabled", group: "keyframes", kind: SettingKind::Bool,
         label: "Keep keyframe images",
         description: Some("When off, images are deleted after indexing, and older results show only time, app and title."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "keyframes.format", group: "keyframes", kind: SettingKind::Choice,
         label: "Image format",
         description: Some("New keyframes only; stored images keep their format. AVIF is about 30% smaller than WebP for the same look."),
-        min: None, max: None, choices: CHOICES_KF_FORMAT, warning: None, enabled_when: None,
+        min: None, max: None, choices: CHOICES_KF_FORMAT, warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "keyframes.quality", group: "keyframes", kind: SettingKind::Int,
         label: "Image quality",
         description: None,
-        min: Some(30.0), max: Some(95.0), choices: &[], warning: None, enabled_when: None,
+        min: Some(30.0), max: Some(95.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "keyframes.thumbCacheMb", group: "keyframes", kind: SettingKind::Int,
         label: "Preview cache (MB)",
         description: Some("Memory the agent uses for previews. Never written to disk."),
-        min: Some(8.0), max: Some(1024.0), choices: &[], warning: None, enabled_when: None,
+        min: Some(8.0), max: Some(1024.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
 
     SettingDescriptor {
         key: "replay.enabled", group: "replay", kind: SettingKind::Bool,
         label: "Instant replay",
         description: Some("Keep the last minutes of screen and desktop audio in memory."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "replay.seconds", group: "replay", kind: SettingKind::Int,
         label: "Length (seconds)",
         description: None,
-        min: Some(15.0), max: Some(600.0), choices: &[], warning: None, enabled_when: None,
+        min: Some(15.0), max: Some(600.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "replay.fps", group: "replay", kind: SettingKind::IntChoice,
         label: "Frame rate",
         description: None,
-        min: None, max: None, choices: CHOICES_REPLAY_FPS, warning: None, enabled_when: None,
+        min: None, max: None, choices: CHOICES_REPLAY_FPS, warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "replay.layout", group: "replay", kind: SettingKind::Choice,
         label: "Layout",
         description: Some("Composited records all monitors as one video with one encoder: least CPU and memory. Per monitor records one video per monitor at full quality, with one encoder each, so it uses more CPU and memory."),
-        min: None, max: None, choices: CHOICES_REPLAY_LAYOUT, warning: None, enabled_when: None,
+        min: None, max: None, choices: CHOICES_REPLAY_LAYOUT, warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "replay.resolution", group: "replay", kind: SettingKind::Choice,
         label: "Resolution",
         description: Some("Height of each encoded video. The aspect ratio is kept and video is never scaled up."),
-        min: None, max: None, choices: CHOICES_REPLAY_RES, warning: None, enabled_when: None,
+        min: None, max: None, choices: CHOICES_REPLAY_RES, warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "replay.scalePercent", group: "replay", kind: SettingKind::Int,
         label: "Scale (%)",
         description: Some("Used when Resolution is Scale by percent."),
         min: Some(25.0), max: Some(100.0), choices: &[], warning: None,
-        enabled_when: Some(("replay.resolution", "scale")),
+        enabled_when: Some(("replay.resolution", "scale")), needs_battery: false,
     },
     SettingDescriptor {
         key: "replay.encoder", group: "replay", kind: SettingKind::Choice,
         label: "Encoder",
         description: Some("Hardware video codec. Automatic tries AV1, then HEVC, then H.264."),
-        min: None, max: None, choices: CHOICES_REPLAY_ENC, warning: None, enabled_when: None,
+        min: None, max: None, choices: CHOICES_REPLAY_ENC, warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "replay.encoderAdapter", group: "replay", kind: SettingKind::Adapter,
         label: "Encoder graphics adapter",
         description: Some("Automatic uses the GPU your monitors are connected to. Or pick an adapter, or type part of its name."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "replay.bitrateKbps", group: "replay", kind: SettingKind::Int,
         label: "Bitrate per encoded video (kbps)",
         description: Some("For the whole canvas in Composited layout, or for each monitor in Per monitor layout. Higher uses more memory."),
-        min: Some(500.0), max: Some(50000.0), choices: &[], warning: None, enabled_when: None,
+        min: Some(500.0), max: Some(50000.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "replay.audio", group: "replay", kind: SettingKind::Bool,
         label: "Include desktop audio",
         description: None,
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "replay.duringFullscreen", group: "replay", kind: SettingKind::Bool,
         label: "Keep recording in full-screen apps",
         description: None,
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "replay.encryptExports", group: "replay", kind: SettingKind::Bool,
@@ -1329,241 +1407,241 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         description: Some("Saved replays are encrypted on disk."),
         min: None, max: None, choices: &[],
         warning: Some("When off, saved replays are written as plain MP4 files that anyone with access to the folder can watch."),
-        enabled_when: None,
+        enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "replay.exportDir", group: "replay", kind: SettingKind::Path,
         label: "Folder for unencrypted replays",
         description: Some("Used only when saved replays are not encrypted. Empty uses the BetterRecall data folder."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "replay.searchable", group: "replay", kind: SettingKind::Bool,
         label: "Search saved replays",
         description: Some("When a replay is saved, a frame every few seconds is added to search as a Replay match that opens the replay at that moment."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "replay.sampleSeconds", group: "replay", kind: SettingKind::Int,
         label: "Seconds between replay frames",
         description: Some("Smaller finds more moments and uses more space."),
         min: Some(2.0), max: Some(60.0), choices: &[], warning: None,
-        enabled_when: Some(("replay.searchable", "true")),
+        enabled_when: Some(("replay.searchable", "true")), needs_battery: false,
     },
 
     SettingDescriptor {
         key: "audio.system", group: "audio", kind: SettingKind::Bool,
         label: "Transcribe system audio",
         description: Some("Speech from apps, calls and videos becomes searchable text."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "audio.mic", group: "audio", kind: SettingKind::Bool,
         label: "Transcribe microphone",
         description: Some("Your own speech becomes searchable text."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "audio.language", group: "audio", kind: SettingKind::Text,
         label: "Language",
         description: Some("auto, or a language code such as en, vi or ja."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "audio.maxSegmentS", group: "audio", kind: SettingKind::Int,
         label: "Maximum segment (seconds)",
         description: None,
-        min: Some(5.0), max: Some(30.0), choices: &[], warning: None, enabled_when: None,
+        min: Some(5.0), max: Some(30.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "audio.whisperModel", group: "audio", kind: SettingKind::Choice,
         label: "Speech model",
         description: Some("Automatic picks from the benchmark. A model that is not installed downloads after Save."),
-        min: None, max: None, choices: CHOICES_WHISPER, warning: None, enabled_when: None,
+        min: None, max: None, choices: CHOICES_WHISPER, warning: None, enabled_when: None, needs_battery: false,
     },
 
     SettingDescriptor {
         key: "privacy.denyProcesses", group: "privacy", kind: SettingKind::StringList,
         label: "Never capture these apps",
         description: Some("Process names, such as KeePass.exe. Screen and speech are not captured while one of these apps is in front. Its sound is left out of transcripts and muted in replays, also in the background."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "privacy.denyPathPrefixes", group: "privacy", kind: SettingKind::StringList,
         label: "Never capture apps in these folders",
         description: Some("Full folder paths. Screen and speech are not captured while an app started from inside them is in front. Its sound is left out of transcripts and muted in replays, also in the background."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "privacy.denyTitlePatterns", group: "privacy", kind: SettingKind::StringList,
         label: "Never capture windows whose title contains",
         description: Some("Text such as InPrivate. Screen and speech are not captured while such a window is in front; its background sound can still be captured by system audio."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "privacy.browserBadgeDetection", group: "privacy", kind: SettingKind::Bool,
         label: "Detect private browser windows",
         description: Some("Looks for the private-mode badge in Chrome, Edge and Brave. A failed check drops the frame."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "privacy.honorDisplayAffinity", group: "privacy", kind: SettingKind::Bool,
         label: "Respect apps that hide from capture",
         description: Some("Skip the keyframe while any visible window asks not to be captured."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "privacy.pauseOnLock", group: "privacy", kind: SettingKind::Bool,
         label: "Pause when the PC is locked",
         description: None,
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "privacy.nsfwFilter", group: "nsfw", kind: SettingKind::Bool,
         label: engine_choice::NSFW_FILTER_LABEL,
         description: Some("Explicit frames are deleted and never indexed."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "privacy.nsfwLevel", group: "nsfw", kind: SettingKind::Choice,
         label: engine_choice::NSFW_FILTER_LABEL,
         description: Some(engine_choice::NSFW_LEVEL_DESC),
-        min: None, max: None, choices: engine_choice::CHOICES_NSFW_LEVEL, warning: None, enabled_when: None,
+        min: None, max: None, choices: engine_choice::CHOICES_NSFW_LEVEL, warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "privacy.nsfwThreshold", group: "nsfw", kind: SettingKind::Double,
         label: engine_choice::NSFW_THRESHOLD_LABEL,
         description: Some(engine_choice::NSFW_THRESHOLD_DESC),
-        min: Some(br_contracts::nsfw::THRESHOLD_MIN), max: Some(br_contracts::nsfw::THRESHOLD_MAX), choices: &[], warning: None, enabled_when: None,
+        min: Some(br_contracts::nsfw::THRESHOLD_MIN), max: Some(br_contracts::nsfw::THRESHOLD_MAX), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "privacy.nsfwPrecision", group: "nsfw", kind: SettingKind::Choice,
         label: engine_choice::NSFW_PRECISION_LABEL,
         description: Some("A build that is not installed downloads after Save."),
-        min: None, max: None, choices: engine_choice::CHOICES_NSFW_PRECISION, warning: None, enabled_when: None,
+        min: None, max: None, choices: engine_choice::CHOICES_NSFW_PRECISION, warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "privacy.nsfwDevice", group: "nsfw", kind: SettingKind::Choice,
         label: "Filter device",
         description: Some("Where the filter runs. If the chosen device fails, the CPU is used."),
-        min: None, max: None, choices: CHOICES_NSFW_DEV, warning: None, enabled_when: None,
+        min: None, max: None, choices: CHOICES_NSFW_DEV, warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "privacy.nsfwGpuAdapter", group: "nsfw", kind: SettingKind::Adapter,
         label: "Graphics card for the filter",
         description: Some("Automatic picks the first graphics card that is not integrated. Or pick one, or type part of its name."),
         min: None, max: None, choices: &[], warning: None,
-        enabled_when: Some(("privacy.nsfwDevice", "gpu")),
+        enabled_when: Some(("privacy.nsfwDevice", "gpu")), needs_battery: false,
     },
     SettingDescriptor {
         key: "privacy.panicPurgeMinutes", group: "privacy", kind: SettingKind::Int,
         label: "Panic purge (minutes)",
         description: Some("Panic locks your history at once. Used again within 10 seconds, it also deletes this many recent minutes. 0 keeps stored data."),
-        min: Some(0.0), max: Some(1440.0), choices: &[], warning: None, enabled_when: None,
+        min: Some(0.0), max: Some(1440.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "privacy.recordSite", group: "privacy", kind: SettingKind::Bool,
         label: "Record the website",
         description: Some("Store the site of browser captures (host name only, like github.com), read from the address bar of Chromium browsers. Used by the website filter."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "privacy.searchHistory", group: "privacy", kind: SettingKind::Bool,
         label: "Search history",
         description: Some("Keep your searches in the encrypted store and show them as recent searches. Turning it off deletes them."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "privacy.searchHistoryMax", group: "privacy", kind: SettingKind::Int,
         label: "Searches to keep",
         description: Some("Older searches are forgotten."),
         min: Some(10.0), max: Some(1000.0), choices: &[], warning: None,
-        enabled_when: Some(("privacy.searchHistory", "true")),
+        enabled_when: Some(("privacy.searchHistory", "true")), needs_battery: false,
     },
     SettingDescriptor {
         key: "privacy.requireTextRecognition", group: "redaction", kind: SettingKind::Bool,
         label: "Save only with text recognition",
         description: Some("While text recognition is not installed, private text cannot be hidden, so new screens are not saved and replays stay black. When off, they are saved without text redaction."),
         min: None, max: None, choices: &[], warning: None,
-        enabled_when: Some(("ocr.enabled", "true")),
+        enabled_when: Some(("ocr.enabled", "true")), needs_battery: false,
     },
     SettingDescriptor {
         key: "privacy.redactPasswords", group: "redaction", kind: SettingKind::Bool,
         label: "Hide passwords",
         description: Some("Black out password boxes in the active window and text after labels such as \"Password:\" in everything BetterRecall saves."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "privacy.redactCards", group: "redaction", kind: SettingKind::Bool,
         label: "Hide card numbers",
         description: Some("Black out payment card numbers that pass the Luhn check."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "privacy.redactIds", group: "redaction", kind: SettingKind::Bool,
         label: "Hide IBANs and ID numbers",
         description: Some("Black out IBANs, US social security numbers and numbers after labels such as \"ID\", \"passport\" or \"tax number\"."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "privacy.redactBirthDates", group: "redaction", kind: SettingKind::Bool,
         label: "Hide birth dates",
         description: Some("Black out dates after labels such as \"Date of birth\"."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "privacy.redactEmails", group: "redaction", kind: SettingKind::Bool,
         label: "Hide email addresses",
         description: Some("Black out email addresses. Search no longer finds them."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "privacy.redactPhones", group: "redaction", kind: SettingKind::Bool,
         label: "Hide phone numbers",
         description: Some("Black out phone numbers."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "privacy.redactNames", group: "redaction", kind: SettingKind::Bool,
         label: "Hide people's names",
         description: Some("Black out names found by the name detector model. Needs text recognition. Can miss names and hide ordinary words."),
         min: None, max: None, choices: &[], warning: None,
-        enabled_when: Some(("ocr.enabled", "true")),
+        enabled_when: Some(("ocr.enabled", "true")), needs_battery: false,
     },
     SettingDescriptor {
         key: "privacy.redactAddresses", group: "redaction", kind: SettingKind::Bool,
         label: "Hide street addresses",
         description: Some("Black out street addresses, postcodes and cities found by the name detector model. Needs text recognition."),
         min: None, max: None, choices: &[], warning: None,
-        enabled_when: Some(("ocr.enabled", "true")),
+        enabled_when: Some(("ocr.enabled", "true")), needs_battery: false,
     },
 
     SettingDescriptor {
         key: "ocr.enabled", group: "ocr", kind: SettingKind::Bool,
         label: "Read text in screenshots",
         description: Some("Each kept screenshot is read on this PC. The text is stored encrypted and found by text search. When off, only window titles are searched and only password boxes are hidden."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "ocr.engine", group: "ocr", kind: SettingKind::Choice,
         label: "Engine",
         description: Some("BetterRecall OCR runs on this PC. The full model reads 41 languages in Latin, Chinese, Japanese, Korean, Cyrillic, Greek, Arabic, Thai, Hindi, Tamil and Telugu script. Lite reads Latin script, Chinese and Japanese. Windows uses the text recognition languages installed in Windows. It can miss lines, such as some card numbers. What it misses is not hidden."),
         min: None, max: None, choices: CHOICES_OCR_ENGINE, warning: None,
-        enabled_when: Some(("ocr.enabled", "true")),
+        enabled_when: Some(("ocr.enabled", "true")), needs_battery: false,
     },
     SettingDescriptor {
         key: "ocr.languages", group: "ocr", kind: SettingKind::Text,
         label: "Languages",
         description: Some("\"auto\" uses your Windows display languages. Or list codes separated by commas, like \"en, ja, ru\"."),
         min: None, max: None, choices: &[], warning: None,
-        enabled_when: Some(("ocr.enabled", "true")),
+        enabled_when: Some(("ocr.enabled", "true")), needs_battery: false,
     },
     SettingDescriptor {
         key: "ocr.device", group: "ocr", kind: SettingKind::Choice,
         label: "Device",
         description: Some("Where the text recognition model runs. Automatic keeps it off the CPU and your graphics cards when it can. If the chosen device fails, the CPU is used."),
         min: None, max: None, choices: CHOICES_OCR_DEV, warning: None,
-        enabled_when: Some(("ocr.engine", "onnx")),
+        enabled_when: Some(("ocr.engine", "onnx")), needs_battery: false,
     },
 
     SettingDescriptor {
@@ -1571,14 +1649,14 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         label: "Search model",
         description: Some("Switching to or from SigLIP 2 indexes your whole history again. A model that is not installed downloads after Save."),
         min: None, max: None, choices: engine_choice::CHOICES_EMBEDDING_MODEL, warning: None,
-        enabled_when: None,
+        enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "inference.runtime", group: "index", kind: SettingKind::Choice,
         label: "Runtime and device",
         description: Some("Where the search model runs. Automatic follows Device in Settings > Inference & Performance > Processor and graphics. A choice that does not work on this PC falls back to Automatic."),
         min: None, max: None, choices: engine_choice::CHOICES_RUNTIME, warning: None,
-        enabled_when: None,
+        enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "index.dim", group: "index", kind: SettingKind::IntChoice,
@@ -1586,101 +1664,101 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         description: Some("Smaller vectors use less disk and search faster, with lower accuracy."),
         min: None, max: None, choices: CHOICES_INDEX_DIM,
         warning: Some("Lowering this shrinks stored vectors in place. Raising it applies to new captures only: older captures cannot be re-embedded unless keyframes are kept."),
-        enabled_when: None,
+        enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "index.weakMatchBelow", group: "index", kind: SettingKind::Double,
         label: "Label results below this score as weak matches (0 turns it off)",
         description: None,
-        min: Some(0.0), max: Some(1.0), choices: &[], warning: None, enabled_when: None,
+        min: Some(0.0), max: Some(1.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
 
     SettingDescriptor {
         key: "inference.device", group: "inference", kind: SettingKind::Choice,
         label: "Device",
         description: Some("Automatic uses the NPU, then the CPU. A GPU is used only when you pick it or there is no NPU."),
-        min: None, max: None, choices: CHOICES_INF_DEV, warning: None, enabled_when: None,
+        min: None, max: None, choices: CHOICES_INF_DEV, warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "inference.gpuAdapter", group: "inference", kind: SettingKind::Adapter,
         label: "Graphics card",
         description: Some("Which GPU to use when Device is GPU. Automatic uses the integrated GPU through OpenVINO when there is one, else the first graphics card. OpenVINO runs only on Intel graphics, so another graphics card is used only by DirectML runtimes."),
         min: None, max: None, choices: &[], warning: None,
-        enabled_when: Some(("inference.device", "gpu")),
+        enabled_when: Some(("inference.device", "gpu")), needs_battery: false,
     },
     SettingDescriptor {
         key: "inference.laptopMode", group: "inference", kind: SettingKind::Choice,
         label: "Laptop without a graphics card",
         description: Some("Battery laptops with no graphics card. Chooses when background models use the iGPU; \"NPU, Windows OCR\" without an NPU indexes screens by text only."),
-        min: None, max: None, choices: CHOICES_LAPTOP_MODE, warning: None, enabled_when: None,
+        min: None, max: None, choices: CHOICES_LAPTOP_MODE, warning: None, enabled_when: None, needs_battery: true,
     },
     SettingDescriptor {
         key: AMD_EXPERIMENTAL_KEY, group: "inference", kind: SettingKind::Bool,
         label: "AMD NPU and GPU (Experimental)",
         description: Some("Runs AI models on an AMD NPU or GPU through Windows ML on Windows 11 24H2 or later. Not yet tested on AMD hardware. Windows may download AMD packages from Microsoft."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "inference.modelDir", group: "inference", kind: SettingKind::Path,
         label: "Model folder",
         description: Some("Empty uses the BetterRecall data folder."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "inference.imageTokens", group: "inference", kind: SettingKind::IntChoice,
         label: "Image detail",
         description: Some("Tokens per image. Fewer is faster. Automatic uses the benchmark's pick for this PC."),
-        min: None, max: None, choices: CHOICES_INF_TOKENS, warning: None, enabled_when: None,
+        min: None, max: None, choices: CHOICES_INF_TOKENS, warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "inference.cpuThreads", group: "inference", kind: SettingKind::IntChoice,
         label: "CPU threads for background AI",
         description: Some("Auto uses the efficiency cores where the CPU has them, else the benchmark's pick, else a quarter of the logical processors."),
-        min: None, max: None, choices: CHOICES_CPU_THREADS, warning: None, enabled_when: None,
+        min: None, max: None, choices: CHOICES_CPU_THREADS, warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "inference.idleExitS", group: "inference", kind: SettingKind::Int,
         label: "Stop the model process after idle (seconds)",
         description: None,
-        min: Some(10.0), max: Some(3600.0), choices: &[], warning: None, enabled_when: None,
+        min: Some(10.0), max: Some(3600.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
 
     SettingDescriptor {
         key: "governance.ecoQos", group: "governance", kind: SettingKind::Bool,
         label: "Efficiency mode",
         description: Some("Run at low priority in Windows efficiency mode."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "governance.deferCpuPercent", group: "governance", kind: SettingKind::Int,
         label: "Wait while CPU load is above (%)",
         description: None,
-        min: Some(10.0), max: Some(100.0), choices: &[], warning: None, enabled_when: None,
+        min: Some(10.0), max: Some(100.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "governance.deferGpuPercent", group: "governance", kind: SettingKind::Int,
         label: "Wait while GPU load is above (%)",
         description: None,
-        min: Some(10.0), max: Some(100.0), choices: &[], warning: None, enabled_when: None,
+        min: Some(10.0), max: Some(100.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "governance.gpuYield", group: "governance", kind: SettingKind::Choice,
         label: "When another program uses the GPU for AI or a game",
         description: Some("Programs that load CUDA, DirectML, OpenVINO or similar and use the graphics card (ComfyUI, Stable Diffusion, local LLMs), and full-screen games that use it, get it first: BetterRecall's models move off the GPU and come back a few minutes after the program stops."),
-        min: None, max: None, choices: CHOICES_GPU_YIELD, warning: None, enabled_when: None,
+        min: None, max: None, choices: CHOICES_GPU_YIELD, warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "governance.pauseOnBattery", group: "governance", kind: SettingKind::Bool,
         label: "Pause indexing on battery",
         description: None,
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: true,
     },
 
     SettingDescriptor {
         key: "security.excludeOwnWindows", group: "security", kind: SettingKind::Bool,
         label: "Hide BetterRecall windows from capture",
         description: Some("Screenshots, recordings and screen sharing show these windows as empty."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "security.requireUnlock", group: "security", kind: SettingKind::Bool,
@@ -1688,44 +1766,44 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         description: None,
         min: None, max: None, choices: &[],
         warning: Some("When off, anyone using your signed-in session can search your history without unlocking it."),
-        enabled_when: None,
+        enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "security.foregroundRelockMin", group: "security", kind: SettingKind::IntChoice,
         label: "Relock while open after",
         description: Some("Time with no mouse or keyboard input while a BetterRecall window is open, even behind other programs."),
-        min: None, max: None, choices: CHOICES_FG_RELOCK, warning: None, enabled_when: None,
+        min: None, max: None, choices: CHOICES_FG_RELOCK, warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "security.backgroundRelockMin", group: "security", kind: SettingKind::IntChoice,
         label: "Relock after closing or minimizing",
         description: Some("Time after BetterRecall is closed to the tray or minimized. Instant locks as soon as you close or minimize it. AI apps and scripts can go on reading while \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on."),
-        min: None, max: None, choices: CHOICES_BG_RELOCK, warning: None, enabled_when: None,
+        min: None, max: None, choices: CHOICES_BG_RELOCK, warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "security.unlockTimeoutMin", group: "security", kind: SettingKind::Int,
         label: "MCP and command line stay unlocked for (minutes)",
         description: Some("While \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on, this time does not stop AI apps and scripts: they can read your history until you press Lock or the panic key. Its end still stops running requests and ends \"Allow for 15 minutes\". While it is off, they can read it this long after each unlock."),
         min: Some(1.0), max: Some(1440.0), choices: &[], warning: None,
-        enabled_when: Some(("ipc.workWhileLocked", "false")),
+        enabled_when: Some(("ipc.workWhileLocked", "false")), needs_battery: false,
     },
     SettingDescriptor {
         key: "security.lockOnSessionLock", group: "security", kind: SettingKind::Bool,
         label: "Lock when the PC is locked",
         description: None,
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "security.memoryIsolation", group: "security", kind: SettingKind::Bool,
         label: "Memory isolation",
         description: Some("Makes it harder for other programs to read BetterRecall's memory and keeps it out of crash dumps. Programs with administrator rights are not stopped."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "security.keyProtection", group: "security", kind: SettingKind::Choice,
         label: "Key protection",
         description: Some("How the encryption key is protected. Automatic picks the TPM when there is one. Without a TPM there is no security guarantee; a passphrase is the strongest choice then."),
-        min: None, max: None, choices: CHOICES_KEY_PROT, warning: None, enabled_when: None,
+        min: None, max: None, choices: CHOICES_KEY_PROT, warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "security.unlockMethod", group: "security", kind: SettingKind::Choice,
@@ -1733,7 +1811,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         description: Some("How you open your history. A password works when Windows Hello is not set up."),
         min: None, max: None, choices: CHOICES_UNLOCK_METHOD,
         warning: Some("A password is less secure than Windows Hello. Set the password below before choosing it."),
-        enabled_when: None,
+        enabled_when: None, needs_battery: false,
     },
 
     SettingDescriptor {
@@ -1742,7 +1820,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         description: Some("Opens a local pipe for betterrecall.exe and other programs running as you."),
         min: None, max: None, choices: &[],
         warning: Some(crate::views::settings::IPC_WARNING),
-        enabled_when: None,
+        enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "mcp.enabled", group: "ipc", kind: SettingKind::Bool,
@@ -1750,305 +1828,305 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         description: Some("Lets betterrecall-mcp.exe search your history for an assistant such as Claude Desktop."),
         min: None, max: None, choices: &[],
         warning: Some(crate::views::settings::MCP_WARNING),
-        enabled_when: None,
+        enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "ipc.pipeName", group: "ipc", kind: SettingKind::Text,
         label: "Pipe name",
         description: Some("Letters, digits, dot, dash and underscore. Your user SID is added."),
         min: None, max: None, choices: &[], warning: None,
-        enabled_when: Some(("ipc.enabled", "true")),
+        enabled_when: Some(("ipc.enabled", "true")), needs_battery: false,
     },
     SettingDescriptor {
         key: "ipc.allowClients", group: "ipc", kind: SettingKind::StringList,
         label: "Allowed programs",
         description: Some("Full paths of the programs that may connect. Empty lets any program running as you connect. BetterRecall still asks before a program reads your history."),
         min: None, max: None, choices: &[], warning: None,
-        enabled_when: Some(("ipc.enabled", "true")),
+        enabled_when: Some(("ipc.enabled", "true")), needs_battery: false,
     },
     SettingDescriptor {
         key: "ipc.allowControl", group: "ipc", kind: SettingKind::Bool,
         label: "Allow control",
         description: Some("Scripts may pause, resume, save a replay and free the graphics card."),
         min: None, max: None, choices: &[], warning: None,
-        enabled_when: Some(("ipc.enabled", "true")),
+        enabled_when: Some(("ipc.enabled", "true")), needs_battery: false,
     },
     SettingDescriptor {
         key: "ipc.allowPurge", group: "ipc", kind: SettingKind::Bool,
         label: "Allow deleting",
         description: Some("Needs Allow control."),
         min: None, max: None, choices: &[], warning: None,
-        enabled_when: Some(("ipc.allowControl", "true")),
+        enabled_when: Some(("ipc.allowControl", "true")), needs_battery: false,
     },
     SettingDescriptor {
         key: "ipc.maxPauseS", group: "ipc", kind: SettingKind::Int,
         label: "Longest pause (seconds)",
         description: None,
         min: Some(60.0), max: Some(604800.0), choices: &[], warning: None,
-        enabled_when: Some(("ipc.allowControl", "true")),
+        enabled_when: Some(("ipc.allowControl", "true")), needs_battery: false,
     },
     SettingDescriptor {
         key: "ipc.allowThumbnails", group: "ipc", kind: SettingKind::Bool,
         label: "Allow previews",
         description: Some("Scripts get screenshots up to 1280 pixels wide."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "ipc.workWhileLocked", group: "ipc", kind: SettingKind::Bool,
         label: "Keep scripts, MCP and Recall Gate working while BetterRecall locks itself",
         description: Some("Pressing Lock or the panic key still stops them."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "ipc.maxResults", group: "ipc", kind: SettingKind::Int,
         label: "Maximum results",
         description: None,
-        min: Some(1.0), max: Some(200.0), choices: &[], warning: None, enabled_when: None,
+        min: Some(1.0), max: Some(200.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "ipc.defaultResults", group: "ipc", kind: SettingKind::Int,
         label: "Default results",
         description: None,
-        min: Some(1.0), max: Some(200.0), choices: &[], warning: None, enabled_when: None,
+        min: Some(1.0), max: Some(200.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "ipc.maxResponseBytes", group: "ipc", kind: SettingKind::Int,
         label: "Maximum response size (bytes)",
         description: None,
-        min: Some(4096.0), max: Some(1048576.0), choices: &[], warning: None, enabled_when: None,
+        min: Some(4096.0), max: Some(1048576.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "ipc.maxSearchPerMinute", group: "ipc", kind: SettingKind::Int,
         label: "Searches per minute",
         description: Some("Per connection."),
-        min: Some(1.0), max: Some(600.0), choices: &[], warning: None, enabled_when: None,
+        min: Some(1.0), max: Some(600.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "ipc.idleTimeoutS", group: "ipc", kind: SettingKind::Int,
         label: "Idle timeout (seconds)",
         description: None,
-        min: Some(10.0), max: Some(3600.0), choices: &[], warning: None, enabled_when: None,
+        min: Some(10.0), max: Some(3600.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
 
     SettingDescriptor {
         key: "gate.enabled", group: "gate", kind: SettingKind::Bool,
         label: "Recall Gate",
         description: Some("Runs your rules. When off, no rule runs and no trigger fires."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "gate.protectSystem", group: "gate", kind: SettingKind::Bool,
         label: "Block system changes",
         description: Some("Rules can't change the registry, Windows or device settings, or BetterRecall settings. PowerShell and programs run with low rights. Rules that try are refused when you save or import them, and blocked with a notification when they run."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "notifications.quietFullscreen", group: "notifications", kind: SettingKind::Bool,
         label: "Quiet during full screen",
         description: Some("No Windows notifications while a full-screen app, game or presentation is in front. Afterwards one notification says how many were held. Windows Do not disturb and Focus silence notifications on their own."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "notifications.show.capturePaused", group: "notifications", kind: SettingKind::Bool,
         label: "Capture paused",
         description: Some("Capture paused because the disk is almost full or the storage limit was reached."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "notifications.show.captureStalled", group: "notifications", kind: SettingKind::Bool,
         label: "Screen capture stopped",
         description: Some("Windows stopped giving BetterRecall screen images."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "notifications.show.replaySaved", group: "notifications", kind: SettingKind::Bool,
         label: "Replay saved",
         description: Some("An instant replay was saved. Clicking it opens the replay list."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "notifications.show.replayFailed", group: "notifications", kind: SettingKind::Bool,
         label: "Replay not saved",
         description: Some("An instant replay could not be saved."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "notifications.show.privacy", group: "notifications", kind: SettingKind::Bool,
         label: "Privacy restored or changed",
         description: Some("Privacy settings were changed outside BetterRecall and restored, or privacy protection was lowered."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "notifications.show.ocrDropped", group: "notifications", kind: SettingKind::Bool,
         label: "New screens dropped",
         description: Some("Text recognition keeps failing, so new screens are not saved."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "notifications.show.fallbackOcr", group: "notifications", kind: SettingKind::Bool,
         label: "Fallback: text recognition",
         description: Some("Windows OCR stands in for BetterRecall OCR."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "notifications.show.fallbackWhisper", group: "notifications", kind: SettingKind::Bool,
         label: "Fallback: speech to text",
         description: Some("The speech model won't load, so audio is not turned into text."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "notifications.show.fallbackDevice", group: "notifications", kind: SettingKind::Bool,
         label: "Fallback: graphics device",
         description: Some("An AI model kept failing on a device and now runs on another one."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "notifications.show.fallbackOther", group: "notifications", kind: SettingKind::Bool,
         label: "Fallback: other",
         description: Some("Another part of BetterRecall keeps failing and runs on a fallback."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "notifications.show.recallGate", group: "notifications", kind: SettingKind::Bool,
         label: "Recall Gate",
         description: Some("Rule notify steps, rules restored or set aside, blocked steps and rules waiting for unlock."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "notifications.show.bypassHint", group: "notifications", kind: SettingKind::Bool,
         label: "A program asks often",
         description: Some("You approved the same program 5 times in a minute. A click opens the choice to block it or to allow it for 5 minutes."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "notifications.show.panic", group: "notifications", kind: SettingKind::Bool,
         label: "Panic",
         description: Some("What Panic did, and how to delete recent minutes."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "notifications.show.developerMode", group: "notifications", kind: SettingKind::Bool,
         label: "Developer Mode",
         description: Some("Developer Mode was turned on or off."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "notifications.show.securityUpdate", group: "notifications", kind: SettingKind::Bool,
         label: "Security update",
         description: Some("An update that replaces a withdrawn signing key is downloading on a metered connection."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "notifications.show.modelUpdate", group: "notifications", kind: SettingKind::Bool,
         label: "New AI models",
         description: Some("An automatic update downloads new AI models. They replace the old ones."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "notifications.show.updateAvailable", group: "notifications", kind: SettingKind::Bool,
         label: "Update available",
         description: Some("A new version of BetterRecall is available. Shown once after each start."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "notifications.show.updateInstalled", group: "notifications", kind: SettingKind::Bool,
         label: "Update installed",
         description: Some("A new version was installed and is recording again."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "notifications.show.updateFailed", group: "notifications", kind: SettingKind::Bool,
         label: "Update failed",
         description: Some("A new version could not be installed, or it does not record. Shown once for each version. The About page always shows the last result."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "integrations.http", group: "integrations", kind: SettingKind::Bool,
         label: "HTTP to other hosts",
         description: Some("Lets http steps reach the hosts in Recall Gate's allowed hosts list: your home network or the internet. Steps to this PC (localhost) work without it. Internet hosts need https."),
-        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee while a host is allowed."), enabled_when: None,
+        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee while a host is allowed."), enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "integrations.webhooks", group: "integrations", kind: SettingKind::Bool,
         label: "Webhooks",
         description: Some("Lets webhook steps send signed JSON to this PC or to hosts in the allowed hosts list. Internet hosts need https."),
-        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee while a host is allowed."), enabled_when: None,
+        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee while a host is allowed."), enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "integrations.homeAssistant", group: "integrations", kind: SettingKind::Bool,
         label: "Home Assistant",
         description: Some("Lets home_assistant steps call services on your Home Assistant. The access token is kept encrypted by Windows, never in rules or exports."),
-        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee while an address is set."), enabled_when: None,
+        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee while an address is set."), enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "integrations.homeAssistantUrl", group: "integrations", kind: SettingKind::Text,
         label: "Home Assistant URL",
         description: Some("For example http://homeassistant.local:8123. Internet addresses need https."),
         min: None, max: None, choices: &[], warning: None,
-        enabled_when: Some(("integrations.homeAssistant", "true")),
+        enabled_when: Some(("integrations.homeAssistant", "true")), needs_battery: false,
     },
     SettingDescriptor {
         key: "integrations.localApi", group: "integrations", kind: SettingKind::Bool,
         label: "Localhost API",
         description: Some("Lets scripts and tools on this PC call BetterRecall over HTTP on 127.0.0.1, with an API token: status, search and Recall Gate. Needs Recall Gate on."),
-        min: None, max: None, choices: &[], warning: Some("Any program on this PC that has the token can search your history and run rules that allow outside calls."), enabled_when: Some(("gate.enabled", "true")),
+        min: None, max: None, choices: &[], warning: Some("Any program on this PC that has the token can search your history and run rules that allow outside calls."), enabled_when: Some(("gate.enabled", "true")), needs_battery: false,
     },
     SettingDescriptor {
         key: "integrations.localApiPort", group: "integrations", kind: SettingKind::Int,
         label: "Localhost API port",
         description: Some("0 picks a free port the first time the API starts. Otherwise 1024 to 65535."),
         min: Some(0.0), max: Some(65535.0), choices: &[], warning: None,
-        enabled_when: Some(("integrations.localApi", "true")),
+        enabled_when: Some(("integrations.localApi", "true")), needs_battery: false,
     },
     SettingDescriptor {
         key: "gate.allowOutsideTrigger", group: "gate", kind: SettingKind::Bool,
         label: "Let other programs run rules",
         description: Some("Lets allowed scripts and the BetterRecall CLI start a rule with gate run."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "gate.writeFolders", group: "gate", kind: SettingKind::StringList,
         label: "Folders rules can write to",
         description: Some("For steps that write files. Programs and scripts that a rule runs are not limited by this list."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "gate.watchFolders", group: "gate", kind: SettingKind::StringList,
         label: "Folders rules can watch",
         description: Some("For file triggers. They can also watch folders rules can write to. Programs and scripts that a rule runs are not limited by this list."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "gate.allowHosts", group: "gate", kind: SettingKind::StringList,
         label: "Websites rules can call",
         description: Some("For steps that call a web address. localhost always works. Programs and scripts that a rule runs are not limited by this list."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "gate.screenshotsOut", group: "gate", kind: SettingKind::Bool,
         label: "Let rules send screenshots",
         description: Some("Lets screenshot steps take a screenshot and send it to a file, a local or allowed host, a pipe, or the program that ran the rule. Excluded apps, private windows and explicit images are never sent."),
-        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee while rules can reach other hosts."), enabled_when: None,
+        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee while rules can reach other hosts."), enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "gate.screenshotsOutConfirm", group: "gate", kind: SettingKind::Bool,
         label: "Ask before each screenshot is sent",
         description: Some("Shows the exact image and where it goes, with Send and Block. No answer in 60 seconds blocks it. Turning this off needs Windows Hello or your password."),
         min: None, max: None, choices: &[], warning: None,
-        enabled_when: Some(("gate.screenshotsOut", "true")),
+        enabled_when: Some(("gate.screenshotsOut", "true")), needs_battery: false,
     },
 
     SettingDescriptor {
         key: "storage.minFreeGb", group: "storage", kind: SettingKind::Int,
         label: "Keep free on the data drive (GB)",
         description: Some("Below this, capture pauses, or the oldest captures are deleted when overwrite is on. 0 turns this off; capture then pauses only below 100 MB."),
-        min: Some(0.0), max: Some(10000.0), choices: &[], warning: None, enabled_when: None,
+        min: Some(0.0), max: Some(10000.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "storage.maxGb", group: "storage", kind: SettingKind::Int,
         label: "Maximum size (GB)",
         description: Some("Stored captures (database and keyframes). Above this, capture pauses, or the oldest captures are deleted when overwrite is on. Saved replays do not count and stay until you delete them."),
-        min: Some(1.0), max: Some(20000.0), choices: &[], warning: None, enabled_when: None,
+        min: Some(1.0), max: Some(20000.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "storage.overwrite", group: "storage", kind: SettingKind::Bool,
@@ -2056,33 +2134,33 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         description: Some("Instead of pausing, delete the oldest captures until there is room: in each day the smallest changes first, window and app switches last."),
         min: None, max: None, choices: &[],
         warning: Some("Old captures are deleted automatically to make room. They cannot be recovered."),
-        enabled_when: None,
+        enabled_when: None, needs_battery: false,
     },
 
     SettingDescriptor {
         key: "retention.days", group: "storage", kind: SettingKind::Int,
         label: "Keep captures for (days)",
         description: Some("Saved replays stay until you delete them."),
-        min: Some(1.0), max: Some(3650.0), choices: &[], warning: None, enabled_when: None,
+        min: Some(1.0), max: Some(3650.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "retention.progressiveAfterDays", group: "storage", kind: SettingKind::Int,
         label: "Start thinning after (days)",
         description: Some("From this age, captures with the smallest change are deleted first, a little more each day. Window and app switches are kept. 0 turns thinning off."),
-        min: Some(0.0), max: Some(3650.0), choices: &[], warning: None, enabled_when: None,
+        min: Some(0.0), max: Some(3650.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "retention.progressiveOverDays", group: "storage", kind: SettingKind::Int,
         label: "Thin over (days)",
         description: Some("After this many more days only window and app switches are left, until the retention limit deletes them."),
-        min: Some(1.0), max: Some(3650.0), choices: &[], warning: None, enabled_when: None,
+        min: Some(1.0), max: Some(3650.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
 
     SettingDescriptor {
         key: "log.level", group: "log", kind: SettingKind::Choice,
         label: "Log level",
         description: None,
-        min: None, max: None, choices: CHOICES_LOG_LEVEL, warning: None, enabled_when: None,
+        min: None, max: None, choices: CHOICES_LOG_LEVEL, warning: None, enabled_when: None, needs_battery: false,
     },
 
     SettingDescriptor {
@@ -2091,112 +2169,112 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         description: Some("Turns on AI Ask, AI Rule Assist and the Describe button for captures with an image."),
         min: None, max: None, choices: &[],
         warning: Some("With a cloud provider, turning this on ends BetterRecall's no-network guarantee: BetterRecall can then send your questions, captures and rules to the AI provider. Local AI keeps the guarantee, unless its model runs in the cloud."),
-        enabled_when: None,
+        enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
         key: "ai.askEnabled", group: "ai", kind: SettingKind::Bool,
         label: "AI Ask",
         description: Some("Ask questions about your captures with the AI provider set up below."),
         min: None, max: None, choices: &[], warning: None,
-        enabled_when: Some(("ai.enabled", "true")),
+        enabled_when: Some(("ai.enabled", "true")), needs_battery: false,
     },
     SettingDescriptor {
         key: "ai.ruleAssist", group: "ai", kind: SettingKind::Bool,
         label: "AI Rule Assist",
         description: Some("Lets the AI provider write or change Recall Gate rules in the editor. Nothing is saved until you review the change and press Save."),
         min: None, max: None, choices: &[], warning: None,
-        enabled_when: Some(("ai.enabled", "true")),
+        enabled_when: Some(("ai.enabled", "true")), needs_battery: false,
     },
     SettingDescriptor {
         key: "ai.provider", group: "ai", kind: SettingKind::Choice,
         label: "Provider",
         description: Some("Which AI provider Describe, AI Ask and AI Rule Assist send to."),
         min: None, max: None, choices: CHOICES_AI_PROVIDER, warning: None,
-        enabled_when: Some(("ai.enabled", "true")),
+        enabled_when: Some(("ai.enabled", "true")), needs_battery: false,
     },
     SettingDescriptor {
         key: "ai.model", group: "ai", kind: SettingKind::Text,
         label: "Model",
         description: Some("Model id. Empty uses the provider default (gemini-3.8-flash, gpt-6-luna, claude-opus-5-5). Local AI needs the name of a model your server has loaded."),
         min: None, max: None, choices: &[], warning: None,
-        enabled_when: Some(("ai.enabled", "true")),
+        enabled_when: Some(("ai.enabled", "true")), needs_battery: false,
     },
     SettingDescriptor {
         key: "ai.endpoint", group: "ai", kind: SettingKind::Text,
         label: "Endpoint",
         description: Some("Empty uses the official endpoint. Must start with https://, or http:// on localhost for a local server. Local AI only accepts this PC (127.0.0.1, ::1 or localhost); empty uses Ollama on port 11434. Other common ports: LM Studio 1234, llama.cpp 8080."),
         min: None, max: None, choices: &[], warning: None,
-        enabled_when: Some(("ai.enabled", "true")),
+        enabled_when: Some(("ai.enabled", "true")), needs_battery: false,
     },
     SettingDescriptor {
         key: "ai.localApi", group: "ai", kind: SettingKind::Choice,
         label: "Local server API",
         description: Some("Local AI only. Which API BetterRecall talks to on your local server. Check connection below sets it from what answered."),
         min: None, max: None, choices: CHOICES_AI_LOCAL_API, warning: None,
-        enabled_when: Some(("ai.provider", "local")),
+        enabled_when: Some(("ai.provider", "local")), needs_battery: false,
     },
     SettingDescriptor {
         key: "ai.localVision", group: "ai", kind: SettingKind::Bool,
         label: "Local model can read images",
         description: Some("Local AI only. Turn on when your local model accepts images, so Describe and AI Ask may send screenshots to it. Off sends text only."),
         min: None, max: None, choices: &[], warning: None,
-        enabled_when: Some(("ai.provider", "local")),
+        enabled_when: Some(("ai.provider", "local")), needs_battery: false,
     },
     SettingDescriptor {
         key: "ai.rulePlaceholders", group: "ai", kind: SettingKind::Bool,
         label: "Hide secrets in rules sent to Local AI",
         description: Some("AI Rule Assist replaces tokens, header values, web address details and match patterns with placeholders before sending. Cloud providers, and models that are not confirmed to run on this PC, always get placeholders."),
         min: None, max: None, choices: &[], warning: None,
-        enabled_when: Some(("ai.provider", "local")),
+        enabled_when: Some(("ai.provider", "local")), needs_battery: false,
     },
     SettingDescriptor {
         key: "ai.share", group: "ai", kind: SettingKind::Choice,
         label: "Capture details to share",
         description: Some("What a chat may send about a capture. Sensitive details are redacted; an image is sent only after on-screen text reading has checked it."),
         min: None, max: None, choices: CHOICES_AI_SHARE, warning: None,
-        enabled_when: Some(("ai.enabled", "true")),
+        enabled_when: Some(("ai.enabled", "true")), needs_battery: false,
     },
     SettingDescriptor {
         key: "ai.chatMaxHits", group: "ai", kind: SettingKind::Int,
         label: "Maximum captures per search",
         description: Some("Captures the chat may share per search call (1 to 20)."),
         min: Some(1.0), max: Some(20.0), choices: &[], warning: None,
-        enabled_when: Some(("ai.enabled", "true")),
+        enabled_when: Some(("ai.enabled", "true")), needs_battery: false,
     },
     SettingDescriptor {
         key: "ai.chatMaxImages", group: "ai", kind: SettingKind::Int,
         label: "Maximum images per search",
         description: Some("Images the chat may share per search call (0 to 8)."),
         min: Some(0.0), max: Some(8.0), choices: &[], warning: None,
-        enabled_when: Some(("ai.enabled", "true")),
+        enabled_when: Some(("ai.enabled", "true")), needs_battery: false,
     },
     SettingDescriptor {
         key: "ai.dailyRequests", group: "ai", kind: SettingKind::Int,
         label: "Daily request limit",
         description: Some("0 means no limit; BetterRecall warns at 80% and stops at 100%."),
         min: Some(0.0), max: Some(100000.0), choices: &[], warning: None,
-        enabled_when: Some(("ai.enabled", "true")),
+        enabled_when: Some(("ai.enabled", "true")), needs_battery: false,
     },
     SettingDescriptor {
         key: "ai.dailyTokens", group: "ai", kind: SettingKind::Int,
         label: "Daily token limit",
         description: Some("0 means no limit; BetterRecall warns at 80% and stops at 100%."),
         min: Some(0.0), max: Some(1000000000.0), choices: &[], warning: None,
-        enabled_when: Some(("ai.enabled", "true")),
+        enabled_when: Some(("ai.enabled", "true")), needs_battery: false,
     },
     SettingDescriptor {
         key: "ai.chatHistory", group: "ai", kind: SettingKind::Bool,
         label: "Save chat history",
         description: Some("Keep chats in the encrypted store. Turning it off deletes saved chats."),
         min: None, max: None, choices: &[], warning: None,
-        enabled_when: Some(("ai.enabled", "true")),
+        enabled_when: Some(("ai.enabled", "true")), needs_battery: false,
     },
     SettingDescriptor {
         key: "ai.fullImages", group: "ai", kind: SettingKind::Bool,
         label: "Full-size images",
         description: Some("Send the stored screenshot, up to 2048 px, instead of a 768 px one. It may show more of the screen and costs more tokens; the daily token limit still applies. Redaction still applies."),
         min: None, max: None, choices: &[], warning: None,
-        enabled_when: Some(("ai.enabled", "true")),
+        enabled_when: Some(("ai.enabled", "true")), needs_battery: false,
     },
 ];
 
@@ -2927,6 +3005,20 @@ impl SettingsEditor {
         }
         if !self.working.performance.custom.iter().any(|c| c == key) {
             self.working.performance.custom.push(key.to_string());
+        }
+    }
+
+    pub fn forget_mode_edits(&mut self, only: Option<&str>) {
+        for &key in br_contracts::performance::MODE_KEYS {
+            let Some(d) = find_descriptor(key).filter(|_| only.is_none_or(|o| o == key)) else {
+                continue;
+            };
+            copy_setting(&self.original, &mut self.working, d);
+            self.raw_inputs.remove(key);
+            self.errors.remove(key);
+            self.pinned.retain(|k| *k != key);
+            let saved = self.original.performance.custom.iter().any(|c| c == key);
+            self.working.performance.custom.retain(|c| saved || c != key);
         }
     }
 
@@ -3677,6 +3769,35 @@ mod tests {
         let mut mode = Settings::default();
         mode.capture.enabled = false;
         assert_eq!(Some("Off"), state_text(route, &full, |_| Some(mode.clone()), false).as_deref(), "the value the mode sets is in force");
+    }
+
+    #[test]
+    fn a_pc_without_a_battery_never_reads_about_one() {
+        let _why = br_testwhy::why!("0.8.0 Performance and Quality Limit: a PC without a battery shows and finds no battery settings and no Power trigger for new rules; before the agent answers, the PC counts as having one");
+        let found = |q: &str| search_settings_in(q, usize::MAX, &|en| en).iter().map(|h| h.route).collect::<Vec<_>>();
+        let hidden = ["governance.pauseOnBattery", "inference.laptopMode"];
+        let route = |key: &str| resolve_route(Some(key));
+        assert!(hidden.iter().all(|k| hit_of(route(k)).is_some()), "unknown counts as having a battery");
+        assert!(crate::views::gate_editor::trigger_offered("power"));
+        note_battery(false);
+        assert_eq!(Vec::<SettingsRoute>::new(), found("battery"));
+        assert_eq!(Vec::<SettingsRoute>::new(), found("laptop"));
+        assert!(hidden.iter().all(|k| hit_of(route(k)).is_none()));
+        assert!(!crate::views::gate_editor::trigger_offered("power"));
+        note_battery(true);
+        assert!(found("battery").contains(&route(hidden[0])), "a battery that appears brings them back");
+    }
+
+    #[test]
+    fn the_old_name_performance_mode_still_finds_the_page() {
+        let _why = br_testwhy::why!("0.8.0 Performance and Quality Limit: the page was called Performance mode, and people still type that");
+        for (code, old) in [("en", "performance mode"), ("de", "Leistungsmodus"), ("fr", "mode de performance"), ("vi", "ch\u{1EBF} \u{0111}\u{1ED9} hi\u{1EC7}u n\u{0103}ng")] {
+            let text = std::fs::read_to_string(format!("{}/locales/{code}.json", env!("CARGO_MANIFEST_DIR"))).expect("catalog");
+            let names: HashMap<String, String> = serde_json::from_str(&text).expect("catalog");
+            let names: &'static HashMap<String, String> = Box::leak(Box::new(names));
+            let hits = search_settings_in(old, 1, &|en| names.get(en).map_or(en, String::as_str));
+            assert_eq!(Some(SettingsRoute::Sub("performance")), hits.first().map(|h| h.route), "{code}");
+        }
     }
 
     #[test]
