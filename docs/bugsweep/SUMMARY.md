@@ -2,7 +2,6 @@
 
 A bug sweep is a planned search for faults through the whole code or a part of it. Each report lists every finding with its cause, fix and commit. How a sweep is done: [bug-sweep.md](../procedures/bug-sweep.md).
 
-
 | Sweep | What it was |
 |---|---|
 | [1](sweep-01.md) | Bug sweep 1 ran on 2026-11-12 and 2026-11-13 against the pre-0.2.1-dev C# codebase, searching across the agent, core, worker, UI, and tests for privacy, data-loss, isolation, reliability, and hardening faults; no standalone sweep report exists, so this page is reconstructed from the commits. |
@@ -29,6 +28,7 @@ A bug sweep is a planned search for faults through the whole code or a part of i
 | [22](sweep-22.md) | Bug sweep 22 ran on 2026-12-23 against the whole codebase (checked across unreleased branches `v080`, `v071`, and `v070`) by nine read-only agents covering areas A through I (capture/replay/audio, agent host/updater, store/search/keys, Recall Gate, pipes/MCP/AI/CLI, worker/fetch, UI part 1, UI part  |
 | [23](sweep-23.md) | Bug sweep 23 ran on 2026-12-23 against the unreleased 0.8.0 development branch (`v080` at `54dd7ee1`, comparing `git diff v071..v080` after the 0.8.0 optimizations, deduplication merges, and the sweep 22 merges from `v071`), using six read-only agents covering Store (plus merge audit), Worker, Agent |
 | [24](sweep-24.md) | Limited sweep on 2026-12-27 of the commits to 0.8.0 since sweep 23 and their links to other parts (`v080` at `06745926`), by four Claude and two Gemini reviewers. 29 findings: 11 medium, 18 low; all fixed. |
+| [25](sweep-25.md) | Sweep on 2026-12-28 of the commits to 0.8.0 since sweep 24, the structure of the code, the tests and the docs (`v080` at `7a597ef8`). 11 faults in new code (2 high, 5 medium, 4 low), all fixed; the 7 longest files split; 4 missing tests added; 20 statements in docs corrected. |
 
 ## Old numbers
 
