@@ -43,7 +43,7 @@ The settings are in `settings.json` in the data folder. Most users change them o
 |---|---|---|---|---|
 | `replay.enabled` | on | Keep the last seconds in memory |  | [Replays and audio](replays-and-audio.md) |
 | `replay.seconds` | 120 | Length of a replay, 15 to 600 seconds |  | [Replays and audio](replays-and-audio.md) |
-| `replay.fps` | 30 | Pictures per second, 10 to 240, not above the screen's own rate | M | [Replays and audio](replays-and-audio.md) |
+| `replay.fps` | 30 | Pictures per second: 10, 15, 24, 25, 30, 48, 50, 60, 72, 75, 90, 100, 120, 144, 165 or 240, not above the screen's own rate | M | [Replays and audio](replays-and-audio.md) |
 | `replay.bitrateKbps` | 6,000 | Data rate per video, 500 to 50,000 kbit/s | M | [Replays and audio](replays-and-audio.md) |
 | `replay.audio` | on | Sound in the replay |  | [Replays and audio](replays-and-audio.md) |
 | `replay.encoder` | `auto` | `auto`, `av1`, `hevc` or `h264` |  | [Replays and audio](replays-and-audio.md) |
@@ -240,7 +240,7 @@ The settings are in `settings.json` in the data folder. Most users change them o
 | `ocr.engine` | `onnx` | `onnx` (BetterRecall OCR) or `windows` |  | [Text recognition and models](text-recognition-and-models.md) |
 | `ocr.languages` | `auto` | `auto` or a list of language codes |  | [Text recognition and models](text-recognition-and-models.md) |
 | `ocr.device` | `auto` | `auto`, `npu`, `igpu`, `gpu` or `cpu` |  | [Text recognition and models](text-recognition-and-models.md) |
-| `ocr.model` | `auto` | `auto`, `medium`, `lite` or `original` | M | [Text recognition and models](text-recognition-and-models.md) |
+| `ocr.model` | `auto` | `auto`, `medium` or `lite` | M | [Text recognition and models](text-recognition-and-models.md) |
 | `ocr.precision` | `auto` | `auto`, `fp32`, `fp16` or `int8` | M | [Text recognition and models](text-recognition-and-models.md) |
 
 ### AI Features
@@ -270,7 +270,7 @@ The settings are in `settings.json` in the data folder. Most users change them o
 
 | Key | Default | What it does | Marks | Page |
 |---|---|---|---|---|
-| `update.auto` | off | Check for updates and install them | P | [Installer and updates](installer-and-updates.md) |
+| `update.auto` | on | Check for updates and install them | P | [Installer and updates](installer-and-updates.md) |
 
 ### Developer Mode
 
@@ -325,7 +325,7 @@ Removed keys: `ipc.requireUnlocked` (0.6.0, now `ipc.workWhileLocked`), `privacy
 
 | Feature | Code entry point | Notes |
 |---|---|---|
-| Validated settings store | `rust/crates/br-core/src/settings_store.rs`, `SettingsStore::load` | `settings.json` with 22 sections. A wrong value falls back to its default, an unreadable file is kept. Since 0.8.0 a read waits for a save that is half done. |
+| Validated settings store | `rust/crates/br-core/src/settings_store.rs`, `SettingsStore::load` | `settings.json` with 24 sections. A wrong value falls back to its default, an unreadable file is kept. Since 0.8.0 a read waits for a save that is half done. |
 | WorkWhileLocked migration | `rust/crates/br-core/src/settings_store.rs`, `SettingsStore::migrate_ipc_work_while_locked_060` | Replaces the old key `ipc.requireUnlocked` (0.6.0). |
 | Gate.enabled migration | `rust/crates/br-core/src/settings_store.rs`, `SettingsStore::migrate_gate_enabled_070` | Turns Recall Gate on after an upgrade if rules exist (0.7.0). |
 | Old bypass switches migration | `rust/crates/br-core/src/settings_store.rs`, `SettingsStore::migrate_bypass_080` | New in 0.8.0. The two old bypass switches are removed and count as off. |

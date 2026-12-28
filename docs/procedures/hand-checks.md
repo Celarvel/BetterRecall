@@ -29,7 +29,7 @@ If an item needs a script, a changed system setting or special hardware, say so 
 
 Test the program the way users get it: installed with Setup, over the version that is installed now. Not from the build folder and not a development build, because a development build behaves differently.
 
-From 0.7.0 on there is a build type for this: `python Scripts/build_installer.py --handcheck` (on the branches `v070`, `v071` and `v080`, not on `main` yet). It writes to `artifacts/handcheck`.
+From 0.7.0 on there is a build type for this: `python Scripts/build_installer.py --handcheck`. It writes to `artifacts/handcheck`.
 
 - It behaves like the release: same features, defaults, version number and integrity checks.
 - Its signer is shown as "Claude - Evaluation Build Only" in About, in Setup, in `betterrecall --version` and in the list of installed apps of Windows.

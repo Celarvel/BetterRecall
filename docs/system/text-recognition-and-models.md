@@ -101,7 +101,7 @@ Minimal is a download choice in Setup and on the Models page. It is not an editi
 | Hardware load solver | `rust/crates/br-contracts/src/hw_balance.rs`, `solve` | Solves the split of the models over the devices. |
 | Inference.amdExperimental | `rust/crates/br-contracts/src/settings.rs`, `InferenceSettings.amd_experimental` | Experimental AMD devices. |
 | Privacy.nsfwLevel | `rust/crates/br-contracts/src/settings.rs`, `PrivacySettings.nsfw_level` | `fast`, `balanced` or `strongest`. New installs start with `fast`. An older file without the key keeps `strongest`. |
-| Ocr.model | `rust/crates/br-contracts/src/settings.rs`, `OcrSettings.model` | `auto`, `medium`, `lite` or `original`. |
+| Ocr.model | `rust/crates/br-contracts/src/settings.rs`, `OcrSettings.model` | `auto`, `medium` or `lite`. |
 
 ### Window program: pages
 

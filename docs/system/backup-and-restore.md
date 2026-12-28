@@ -68,7 +68,7 @@ The user chooses a password and a folder. BetterRecall writes a backup now, or a
 
 ## Settings
 
-Backup has no keys in `settings.json`. Folder, interval and state are in the encrypted database, so another program cannot change them. The page is Settings > Backup.
+Backup has no keys in `settings.json`. Folder, interval and state are in the encrypted database, so another program cannot change them. The page is Settings > Capture & Search > Backup.
 
 ## Known limits
 

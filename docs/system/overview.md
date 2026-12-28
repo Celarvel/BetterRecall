@@ -87,7 +87,7 @@ At the same time the last minutes of the screen are kept as video in memory. See
 | `rust/vendor/gpui-ce` | User interface library with fixes |
 | `Scripts` | Build, release, tests, models. See [build and tests](build-and-tests.md) |
 | `native` | Image and video libraries |
-| `docs/recall-gate` | Help that is built into the app |
+| `docs/system/recall-gate` | Help that is built into the app |
 
 ## Pages
 

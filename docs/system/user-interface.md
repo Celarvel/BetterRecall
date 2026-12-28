@@ -20,7 +20,7 @@ The search window opens with a shortcut and closes after use. The main window ha
 
 **Dangerous actions.** Allow buttons work only after half a second. Enter never confirms a dangerous choice.
 
-**Test data.** `--mock` starts the window with made-up data and without an agent. The pictures in the README are made this way.
+**Test data.** In development builds, `--mock` starts the window with made-up data and without an agent. A signed release refuses it. The pictures in the README are made this way.
 
 ## Features
 
