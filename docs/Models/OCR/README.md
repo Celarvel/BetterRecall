@@ -10,13 +10,14 @@ Reading has two steps. A detector finds the lines of text. A recogniser turns ea
 |---|---|---|---|
 | [OCR 1.0](1.0.md), called Medium | PP-OCRv6 medium | Published 2026-12-04 | 0.4.5-beta.part2 |
 | [OCR 1.0 Lite](Lite-1.0.md) | PP-OCRv6 small | Published 2026-12-04 | 0.4.5-beta.part2 |
-| [OCR 2.0](2.0.md) | grown from OCR 1.0 Medium | Data ready, training not started (2026-12-26) | none |
+| [OCR 2.0](ocr-2.0.md) | grown from OCR 1.0 Medium | Published 2026-12-27 | none yet, 0.8.0 planned |
+| [OCR 2.0 Lite](ocr-2.0-lite.md) | OCR 1.0 Lite | Published 2026-12-28 | none yet, 0.8.0 planned |
 
-**There is no OCR Lite 2.0.** The new scripts of 2.0 go only into Medium. Lite stays at 1.0.
+The new scripts of 2.0 are only in the larger model. 2.0 Lite reads the same languages as Lite 1.0 and is better on photos.
 
 ## Which languages
 
-OCR 1.0 and Lite read Vietnamese, English and other languages in Latin script, Chinese and Japanese. Korean, Cyrillic, Arabic, Devanagari, Thai, Greek, Tamil and Telugu are read by PaddleOCR's own recognisers (PP-OCRv5 mobile), which BetterRecall did not train. If the models are missing, Windows' own text recognition can be chosen.
+OCR 1.0, Lite 1.0 and 2.0 Lite read Vietnamese, English and other languages in Latin script, Chinese and Japanese. In the app, Korean, Cyrillic, Arabic, Devanagari, Thai, Greek, Tamil and Telugu are read by PaddleOCR's own recognisers (PP-OCRv5 mobile), which BetterRecall did not train. OCR 2.0 reads all of them with one model. If the models are missing, Windows' own text recognition can be chosen.
 
 ## How the app runs it
 
@@ -32,8 +33,10 @@ OCR 1.0 and Lite read Vietnamese, English and other languages in Latin script, C
 |---|---|---|---|
 | Medium, `rec-br.*` | 76.7 MB | 38.4 MB | 19.8 MB |
 | Lite, `rec-br-lite.*` | 21.2 MB | 10.7 MB | 6.3 MB |
+| OCR 2.0, not in the app | 86.4 MB | 43.3 MB | 22.4 MB |
+| 2.0 Lite, not in the app | 21.2 MB | 10.7 MB | 5.7 MB |
 
-Both use the dictionary `dict-vi.txt` with 18,796 characters.
+Medium, Lite and 2.0 Lite use the dictionary `dict-vi.txt` with 18,796 characters. OCR 2.0 has its own `dict.txt` with 31,431.
 
 ## More
 
