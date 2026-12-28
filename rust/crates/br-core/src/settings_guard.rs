@@ -988,6 +988,36 @@ mod tests {
     }
 
     #[test]
+    fn baseline_from_06x_keeps_the_gate_and_http_only_with_signed_hosts() {
+        let _why = br_testwhy::why!("sweep 20 B1 (ac4e868c): a baseline from 0.6.x has no value for the Recall Gate and HTTP, so the first unlock after the update turned both off with a tamper alert; they stay on only when the rules file exists and the signed hosts allow it");
+        for (rules, hosts, gate, http) in [(true, true, true, true), (false, true, false, true), (true, false, true, false)] {
+            let home = temp_home("old_baseline_06x");
+            let kv = vault_with_key(&home);
+            let subkey = kv.derive(GUARD_KEY_LABEL).unwrap();
+            let store = SettingsStore::load(&home);
+            let mut mine = store.current();
+            mine.gate.enabled = true;
+            mine.integrations.http = true;
+            mine.gate.allow_hosts = if hosts { vec!["example.com".into()] } else { Vec::new() };
+            let mut values = extract_guarded_values(&mine);
+            values.remove("gate.enabled");
+            values.remove("integrations.http");
+            write_values(&home, &subkey, None, 1, values).unwrap();
+            mine.gate.allow_hosts = vec!["example.com".into()];
+            store.replace(mine).unwrap();
+            if rules {
+                let file = DataPaths::gate_rules_file(&home);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, "version = 1\n").unwrap();
+            }
+            let outcome = SettingsGuard::check_and_reconcile(&home, &kv, &store, None);
+            let now = store.current();
+            assert_eq!((gate, http), (now.gate.enabled, now.integrations.http), "rules {rules}, signed hosts {hosts}: {outcome:?}");
+            let _ = fs::remove_dir_all(&home);
+        }
+    }
+
+    #[test]
     fn baseline_from_before_071_keeps_the_new_guarded_values_d3() {
         let _why = br_testwhy::why!("D-3: a baseline signed before 0.7.1 has no unlock method, OS Integrity, local vision, placeholder or update value; comparing with the defaults would change what the user chose at the upgrade, and a later edit of the file must be undone");
         let home = temp_home("old_baseline_071");

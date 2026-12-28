@@ -991,8 +991,8 @@ mod tests {
         let mut files = Vec::new();
         sources(&root, &mut files);
         let no_text = [
-            ("controls.rs", "track_bg_hover"),
-            ("controls.rs", "track_bg_pressed"),
+            ("toggle.rs", "track_bg_hover"),
+            ("toggle.rs", "track_bg_pressed"),
             ("controls.rs", "is_high_contrast()"),
             ("canvas.rs", "t.accent_fill_default"),
             ("canvas.rs", "t.text_secondary"),

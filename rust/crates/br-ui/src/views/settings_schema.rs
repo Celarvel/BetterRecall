@@ -3996,7 +3996,7 @@ mod tests {
                 "ipc.readClients" | "ipc.readBlocked" => include_str!("program_access.rs").contains(&format!("\"{label}\"")),
                 "mcp.fullImages" => include_str!("mcp.rs").contains(&format!("\"{label}\"")),
                 "ai.localCloudModel" | "ai.localCheckedModel" => find_descriptor("ai.model").unwrap().label == label,
-                "gate.outsideClients" => include_str!("settings.rs").contains(&format!("\"{label}\"")),
+                "gate.outsideClients" => include_str!("settings/outside.rs").contains(&format!("\"{label}\"")),
                 "developer.mode" => include_str!("about.rs").contains(&format!("\"{label}\"")),
                 "update.auto" => include_str!("update_page.rs").contains(&format!("\"{label}\"")),
                 "inference.edition" => include_str!("models_page.rs").contains(&format!("\"{label}: {{0}}\"")),

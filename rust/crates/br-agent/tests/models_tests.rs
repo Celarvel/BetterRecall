@@ -1527,7 +1527,7 @@ fn ensure_ner_choice_writes_the_cpu_variant_once_and_keeps_other_choices() {
 
 #[test]
 fn component_meta_for_nsfw_filter() {
-    let _why = br_testwhy::why!("X1g (302987b): component_meta(nsfw-filter) returns the documented Models page title 'Celarvel NSFW Filter 1.0' and description (agents.md 3.2)");
+    let _why = br_testwhy::why!("X1g (302987b): component_meta(nsfw-filter) returns the documented Models page title 'Celarvel NSFW Filter 1.1' and description (agents.md 3.2)");
     let (title, desc) = br_agent::host::models::component_meta("nsfw-filter");
     assert_eq!("Celarvel NSFW Filter 1.1", title);
     assert_eq!("Explicit-image filter", desc);

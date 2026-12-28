@@ -272,7 +272,7 @@ fn only_the_sheet_darkens_the_window() {
         }
     }
     uses.sort();
-    assert_eq!(uses, [("controls.rs".to_string(), 1), ("shell.rs".to_string(), 1)]);
+    assert_eq!(uses, [("dialog.rs".to_string(), 1), ("shell.rs".to_string(), 1)]);
 }
 
 #[test]

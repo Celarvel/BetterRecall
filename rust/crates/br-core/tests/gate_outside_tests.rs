@@ -178,3 +178,33 @@ fn localhost_api_answers_without_a_polling_delay_and_stops_at_once_b19() {
     assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
     assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err(), "the port is closed");
 }
+
+#[test]
+fn web_pages_cannot_lock_the_local_api_and_its_calls_are_audited() {
+    let _why = br_testwhy::why!("sweep 20 B3, B5 (ac4e868c): refused requests of a web page counted as failed tokens, so a page could lock out the user's own program for a minute; and /status and a locked /search over HTTP left no line in the audit");
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, TcpStream};
+    let f = PortFixture::new();
+    let token = f.p.local_api().regenerate().unwrap();
+    let server = LocalApiServer::start(0, f.p.clone(), std::sync::Arc::new(|_: Option<&str>| true)).unwrap();
+    let ask = |path: &str, headers: &str| {
+        let mut c = TcpStream::connect((Ipv4Addr::LOCALHOST, server.port())).unwrap();
+        c.write_all(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{headers}\r\n", server.port()).as_bytes()).unwrap();
+        let mut reply = String::new();
+        let _ = c.read_to_string(&mut reply);
+        reply
+    };
+    for _ in 0..12 {
+        let reply = ask("/status", "Origin: https://evil.example\r\n");
+        assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+    }
+    let mine = format!("Authorization: Bearer {token}\r\n");
+    let reply = ask("/status", &mine);
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    *f.agent.pipes_unlocked.lock().unwrap() = Some(false);
+    let _ = ask("/search?q=test", &mine);
+    let verbs: Vec<String> = f.store.read_audit(50).unwrap().into_iter().map(|a| a.verb).collect();
+    assert!(verbs.iter().any(|v| v == "status"), "{verbs:?}");
+    assert!(verbs.iter().any(|v| v.starts_with("search refused")), "{verbs:?}");
+    server.stop();
+}
