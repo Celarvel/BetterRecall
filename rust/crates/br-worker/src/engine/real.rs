@@ -354,6 +354,21 @@ impl RealEngine {
         engine
     }
 
+    pub fn prepare_models(&self) -> Result<(), WorkerError> {
+        let mut st = self.state.lock().expect("real engine lock").scratch();
+        let missing = st.missing();
+        let steps = st.preload_plan(&missing, false, false);
+        if steps.contains(&PreloadStep::Embedder) {
+            st.ensure_embedder()?;
+        }
+        if steps.contains(&PreloadStep::Nsfw)
+            && let Err(e) = st.ensure_nsfw()
+        {
+            Log::warn(&format!("prepare-models: nsfw not prepared: {}", e.wire_message()));
+        }
+        Ok(())
+    }
+
     pub fn with_backends(
         settings: WorkerSettings,
         home: PathBuf,

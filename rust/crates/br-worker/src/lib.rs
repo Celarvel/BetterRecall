@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use br_contracts::atomic_file::{RETRIES, with_suffix, write_with};
-use br_contracts::{BenchResult, DataPaths};
+use br_contracts::{BenchResult, DataPaths, PREPARE_MODELS_FLAG};
 
 use crate::args::WorkerArgs;
 use crate::engine::{EngineFactory, IWorkerEngine};
@@ -47,6 +47,9 @@ pub fn run() -> i32 {
     if raw_args.get(1).map(String::as_str) == Some(BENCH_ONCE_FLAG) {
         return bench_once(&raw_args[2..]);
     }
+    if raw_args.get(1).map(String::as_str) == Some(PREPARE_MODELS_FLAG) {
+        return prepare_models(&raw_args[2..]);
+    }
     let Some(parsed) = WorkerArgs::parse(&raw_args[1..]) else {
         return 2;
     };
@@ -55,20 +58,9 @@ pub fn run() -> i32 {
 
     init_log(DataPaths::logs_dir(&home), "info");
     let settings = if parsed.settings_from_stdin {
-        let mut stdin = std::io::stdin().lock();
-        let from_agent = match WorkerSettings::read_agent_input(&mut stdin) {
-            Ok(s) => s,
-            Err(why) => {
-                Log::error(&format!("settings from the agent: {why}; exiting"));
-                return 2;
-            }
-        };
-        match WorkerSettings::try_from_json(&from_agent, &home) {
-            Ok(s) => s,
-            Err(why) => {
-                Log::error(&format!("settings from the agent unreadable ({why}); exiting"));
-                return 2;
-            }
+        match settings_from_stdin(&home) {
+            Some(s) => s,
+            None => return 2,
         }
     } else {
         WorkerSettings::load(&home)
@@ -139,6 +131,7 @@ pub fn run() -> i32 {
         return 4;
     }
 
+    crate::hosting::prepare::allow_helper(&parsed.pipe);
     let engine = start_engine_with_mta(|| EngineFactory::create(&settings, &home));
     let settings_ref = settings.clone();
     let handler = RequestHandler::new(engine.as_ref(), move || settings_ref.clone());
@@ -154,6 +147,68 @@ pub fn run() -> i32 {
         5
     } else {
         0
+    }
+}
+
+fn settings_from_stdin(home: &Path) -> Option<WorkerSettings> {
+    let mut stdin = std::io::stdin().lock();
+    let from_agent = WorkerSettings::read_agent_input(&mut stdin)
+        .map_err(|why| Log::error(&format!("settings from the agent: {why}; exiting")))
+        .ok()?;
+    WorkerSettings::try_from_json(&from_agent, home)
+        .map_err(|why| Log::error(&format!("settings from the agent unreadable ({why}); exiting")))
+        .ok()
+}
+
+pub fn parse_prepare_models<S: AsRef<str>>(args: &[S]) -> Option<PathBuf> {
+    match args {
+        [flag, home] if flag.as_ref() == "--home" && !home.as_ref().trim().is_empty() => {
+            br_contracts::full_path(Path::new(home.as_ref().trim())).ok()
+        }
+        _ => None,
+    }
+}
+
+fn prepare_models(args: &[String]) -> i32 {
+    let Some(home) = parse_prepare_models(args) else {
+        return 2;
+    };
+    let _ = std::env::set_current_dir(DataPaths::ensure_run_dir(&home));
+    init_log(DataPaths::logs_dir(&home), "info");
+    let Some(settings) = settings_from_stdin(&home) else {
+        return 2;
+    };
+    init_log(DataPaths::logs_dir(&home), &settings.log_level);
+    Log::info("prepare-models: speed test and first compile in a helper process");
+    crate::hosting::CpuTopology::apply_setting_with_rule(
+        settings.cpu_threads,
+        settings.cpu_threads_rule,
+        &home,
+    );
+    ProcessHardening::apply(
+        settings.memory_isolation,
+        settings.worker_eco_qos,
+        settings.worker_priority,
+    );
+    if settings.fake {
+        return 0;
+    }
+    if settings.worker_memory_low {
+        crate::memory::set_low_memory_priority();
+    }
+    let started = std::time::Instant::now();
+    let engine = start_engine_with_mta(|| crate::engine::real::RealEngine::new(settings, home));
+    let res = engine.prepare_models();
+    crate::memory::log_step("prepare_models");
+    match res {
+        Ok(()) => {
+            Log::info(&format!("prepare-models: done in {} ms", started.elapsed().as_millis()));
+            0
+        }
+        Err(e) => {
+            Log::warn(&format!("prepare-models failed: {e}"));
+            6
+        }
     }
 }
 

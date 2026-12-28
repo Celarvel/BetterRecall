@@ -4,6 +4,7 @@
 pub mod cpu_topology;
 pub mod hardening;
 pub mod power;
+pub mod prepare;
 pub mod settings;
 
 pub use br_contracts::log::{Log, LogLevel, LogSink};

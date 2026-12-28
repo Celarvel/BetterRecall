@@ -235,6 +235,14 @@ impl RealState {
             }
         }
 
+        if !force
+            && self.failed_devices.is_empty()
+            && self.replan_model.is_none()
+            && crate::hosting::prepare::run_in_helper()
+        {
+            return self.select_device_inner(force, setup, on_partial);
+        }
+
         let main = self.main_backend()?;
         let main_devices = main.devices().to_vec();
         let main_is_ov = main.is_openvino_backend();

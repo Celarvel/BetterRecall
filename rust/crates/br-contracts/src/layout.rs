@@ -574,6 +574,14 @@ impl PipeNames {
         Self::scoped(&format!("BetterRecall.ui.{sid}"), home)
     }
 
+    pub fn prepare_events(worker_pipe: &str) -> (String, String) {
+        let base = Self::base(worker_pipe);
+        (
+            format!(r"Local\{base}.prepare"),
+            format!(r"Local\{base}.prepared"),
+        )
+    }
+
     pub fn new_worker() -> String {
         let mut bytes = [0u8; 16];
         // SAFETY: bytes is a valid 16-byte writable buffer for the system RNG.

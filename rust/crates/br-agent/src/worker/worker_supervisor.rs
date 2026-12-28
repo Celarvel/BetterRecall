@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, Write};
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsHandle, AsRawHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -16,7 +16,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use br_contracts::embedding_models::is_own_model;
-use br_contracts::{DataPaths, PipeNames, WorkerHello, WorkerRequest, WorkerResponse};
+use br_contracts::{DataPaths, PREPARE_MODELS_FLAG, PipeNames, WorkerHello, WorkerRequest, WorkerResponse};
 use br_core::{CancelSource, CancelToken, PipeStream, win32 as core_win32};
 use windows::Win32::Foundation::{HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree};
 use windows::Win32::Security::Authorization::{
@@ -39,10 +39,12 @@ use crate::native::{liveness_now_ms, tick_count64, to_wide_z};
 use crate::scheduling::Governance;
 use crate::util::AgentLog;
 use crate::worker::kill_on_close_job::KillOnCloseJob;
+use crate::worker::prepare_helper::PrepareRequest;
 use crate::worker::vc_runtime::VcRuntime;
 use crate::worker::worker_connection::{PipeWorkerStream, WorkerConnection, WorkerError};
 
 pub const MODELS_REMOVED_PAUSE: &str = "Worker paused while models are removed.";
+pub const NO_PREPARE_HELPER_ENV: &str = "BR_NO_PREPARE_HELPER";
 pub const RETIRE_WAIT: Duration = Duration::from_secs(5);
 
 pub trait WorkerLauncher: Send + Sync {
@@ -77,6 +79,7 @@ pub struct ProcessWorkerLauncher {
     eco_qos: Arc<dyn Fn() -> bool + Send + Sync>,
     settings_json: Option<SettingsJsonProvider>,
     processes: Mutex<HashMap<u32, Child>>,
+    helpers: Mutex<HashMap<u32, JoinHandle<()>>>,
     last_start_info: Mutex<Option<LastLaunchInfo>>,
 }
 
@@ -93,6 +96,7 @@ impl ProcessWorkerLauncher {
             eco_qos: Arc::new(eco_qos),
             settings_json,
             processes: Mutex::new(HashMap::new()),
+            helpers: Mutex::new(HashMap::new()),
             last_start_info: Mutex::new(None),
         }
     }
@@ -103,6 +107,59 @@ impl ProcessWorkerLauncher {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
+
+    fn helper_gone(&self, pid: u32) -> bool {
+        let mut helpers = self.helpers.lock().unwrap_or_else(|e| e.into_inner());
+        if helpers.get(&pid).is_some_and(|h| !h.is_finished()) {
+            return false;
+        }
+        helpers.remove(&pid);
+        true
+    }
+}
+
+fn spawn_worker_exe(
+    exe: &Path,
+    args: &[String],
+    home: &Path,
+    settings: Option<&[u8]>,
+    eco_qos: bool,
+) -> io::Result<Child> {
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .current_dir(worker_work_dir(home))
+        .stdin(if settings.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn()?;
+    let raw_handle = HANDLE(child.as_raw_handle());
+
+    // SAFETY: child stays alive through this call, so raw_handle is valid and WORKER_JOB outlives the assignment.
+    if let Some(ref job) = *WORKER_JOB
+        // SAFETY: raw_handle is the live process handle of child and WORKER_JOB stays open for the process lifetime.
+        && !unsafe { job.assign(raw_handle) }
+    {
+        AgentLog::warn("worker not in the job object: it could outlive the agent");
+    }
+    if eco_qos {
+        // SAFETY: raw_handle is a valid live process handle owned by child for the duration of the call.
+        unsafe {
+            Governance::apply_eco_qos(raw_handle, false);
+        }
+    }
+    if let Some(bytes) = settings {
+        let write_res = match child.stdin.take() {
+            Some(mut stdin) => stdin.write_all(bytes).and_then(|()| stdin.flush()),
+            None => Err(io::Error::new(io::ErrorKind::BrokenPipe, "no stdin")),
+        };
+        if write_res.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+        }
+    }
+    Ok(child)
 }
 
 impl WorkerLauncher for ProcessWorkerLauncher {
@@ -156,49 +213,40 @@ impl WorkerLauncher for ProcessWorkerLauncher {
             stdin_redirected: settings_bytes.is_some(),
         });
 
-        let mut cmd = Command::new(&self.worker_exe);
-        cmd.args(&args)
-            .creation_flags(CREATE_NO_WINDOW.0)
-            .current_dir(worker_work_dir(home));
-        if settings_bytes.is_some() {
-            cmd.stdin(Stdio::piped());
-        } else {
-            cmd.stdin(Stdio::null());
-        }
-        cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        let prepare = settings_bytes
+            .as_ref()
+            .filter(|_| std::env::var_os(NO_PREPARE_HELPER_ENV).is_none_or(|v| v != "1"))
+            .and_then(|_| PrepareRequest::create(pipe_name));
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|_| WorkerError::Transport("Worker failed to start.".to_string()))?;
+        let eco_qos = (self.eco_qos)();
+        let child = spawn_worker_exe(&self.worker_exe, &args, home, settings_bytes.as_deref(), eco_qos)
+            .map_err(|e| {
+                WorkerError::Transport(if e.kind() == io::ErrorKind::BrokenPipe {
+                    "Worker did not take its settings.".to_string()
+                } else {
+                    "Worker failed to start.".to_string()
+                })
+            })?;
         let pid = child.id();
-        let raw_handle = HANDLE(child.as_raw_handle());
 
-        // SAFETY: child stays alive through this call, so raw_handle is valid and WORKER_JOB outlives the assignment.
-        if let Some(ref job) = *WORKER_JOB
-            // SAFETY: raw_handle is the live process handle of child and WORKER_JOB stays open for the process lifetime.
-            && !unsafe { job.assign(raw_handle) }
+        if let (Some(request), Some(bytes), Ok(worker)) =
+            (prepare, settings_bytes, child.as_handle().try_clone_to_owned())
         {
-            AgentLog::warn("worker not in the job object: it could outlive the agent");
-        }
-        if (self.eco_qos)() {
-            // SAFETY: raw_handle is a valid live process handle owned by child for the duration of the call.
-            unsafe {
-                Governance::apply_eco_qos(raw_handle, false);
-            }
-        }
-
-        if let Some(bytes) = settings_bytes {
-            let write_res = if let Some(mut stdin) = child.stdin.take() {
-                stdin.write_all(&bytes).and_then(|()| stdin.flush())
-            } else {
-                Err(io::Error::new(io::ErrorKind::BrokenPipe, "no stdin"))
-            };
-            if write_res.is_err() {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(WorkerError::Transport(
-                    "Worker did not take its settings.".to_string(),
-                ));
+            let exe = self.worker_exe.clone();
+            let home = home.to_path_buf();
+            let helper_args = vec![
+                PREPARE_MODELS_FLAG.to_string(),
+                "--home".to_string(),
+                home.to_string_lossy().into_owned(),
+            ];
+            let watch = request.watch(
+                worker,
+                Arc::new(move || spawn_worker_exe(&exe, &helper_args, &home, Some(&bytes), eco_qos)),
+            );
+            if let Some(thread) = watch {
+                let mut helpers = self.helpers.lock().unwrap_or_else(|e| e.into_inner());
+                helpers.retain(|_, h| !h.is_finished());
+                helpers.insert(pid, thread);
             }
         }
 
@@ -219,11 +267,14 @@ impl WorkerLauncher for ProcessWorkerLauncher {
     }
 
     fn has_exited(&self, pid: u32) -> bool {
-        let mut procs = self.processes.lock().unwrap_or_else(|e| e.into_inner());
-        match procs.get_mut(&pid) {
-            None => true,
-            Some(child) => matches!(child.try_wait(), Ok(Some(_))),
-        }
+        let exited = {
+            let mut procs = self.processes.lock().unwrap_or_else(|e| e.into_inner());
+            match procs.get_mut(&pid) {
+                None => true,
+                Some(child) => matches!(child.try_wait(), Ok(Some(_))),
+            }
+        };
+        exited && self.helper_gone(pid)
     }
 
     fn exit_code(&self, pid: u32) -> Option<i32> {

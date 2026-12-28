@@ -67,6 +67,8 @@ pub use json::{
 pub use laptop_power::{
     LAPTOP_MODES, LaptopMode, PowerPlan, PowerState,
 };
+pub const PREPARE_MODELS_FLAG: &str = "--prepare-models";
+
 pub use layout::{
     DataPaths, InstallLayout, LEGACY_TPM_KEY_NAME, PipeNames, RELAY_INSTALL_FILE, full_path,
     read_install_record, tpm_key_name_for,
