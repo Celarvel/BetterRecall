@@ -11,7 +11,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, Ordering};
-use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -400,6 +400,7 @@ struct SupervisorInner {
     next_attempt_ticks: AtomicI64,
     disposed: AtomicBool,
     restart_for: Mutex<Option<String>>,
+    only_when_idle: AtomicBool,
     draining: AtomicBool,
     hello: Mutex<Option<WorkerHello>>,
     hello_listeners: Mutex<Vec<(u64, HelloCallback)>>,
@@ -460,6 +461,7 @@ impl WorkerSupervisor {
             next_attempt_ticks: AtomicI64::new(0),
             disposed: AtomicBool::new(false),
             restart_for: Mutex::new(None),
+            only_when_idle: AtomicBool::new(false),
             draining: AtomicBool::new(false),
             hello: Mutex::new(None),
             hello_listeners: Mutex::new(Vec::new()),
@@ -1007,7 +1009,15 @@ impl WorkerSupervisor {
     }
 
     pub fn send_placement_if_changed(self: &Arc<Self>) {
-        let Some((worker_no, p)) = self.inner.placement.to_send() else {
+        self.send_places(self.inner.placement.to_send());
+    }
+
+    pub fn ask_worker_models(self: &Arc<Self>) {
+        self.send_places(self.inner.placement.to_ask());
+    }
+
+    fn send_places(self: &Arc<Self>, places: Option<(u64, Placement)>) {
+        let Some((worker_no, p)) = places else {
             return;
         };
         let Some(conn) = self.connection() else { return };
@@ -1075,6 +1085,7 @@ impl WorkerSupervisor {
 
     fn add_restart_reason(&self, why: &str) {
         self.inner.placement.forget_for_restart();
+        self.inner.only_when_idle.store(false, Ordering::Release);
         let mut slot = self
             .inner
             .restart_for
@@ -1091,6 +1102,41 @@ impl WorkerSupervisor {
         self.check_idle();
     }
 
+    pub fn request_restart_in_place(self: &Arc<Self>, why: &str) {
+        if self.inner.disposed.load(Ordering::Acquire) {
+            return;
+        }
+        let mut slot = self.inner.restart_for.lock().unwrap_or_else(|e| e.into_inner());
+        let first = slot.is_none();
+        if first {
+            self.inner.only_when_idle.store(true, Ordering::Release);
+        }
+        *slot = Some(merge_reasons(slot.take(), why));
+        drop(slot);
+        self.check_idle();
+        if first {
+            let sup = Arc::downgrade(self);
+            let _ = thread::Builder::new()
+                .name("BetterRecall.WorkerIdleWait".to_string())
+                .spawn(move || Self::restart_in_a_gap(&sup));
+        }
+    }
+
+    // LOCK: this only looks for a moment without requests and never holds one back, so no screen waits for it.
+    fn restart_in_a_gap(sup: &Weak<Self>) {
+        while let Some(s) = sup.upgrade() {
+            let waits = s.restart_pending() && s.inner.only_when_idle.load(Ordering::Acquire);
+            if !waits || s.inner.disposed.load(Ordering::Acquire) {
+                return;
+            }
+            if s.connection().is_none_or(|c| c.pending() == 0) {
+                s.check_idle();
+            }
+            drop(s);
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     pub fn request_restart_drain(self: &Arc<Self>, why: &str) {
         if self.inner.disposed.load(Ordering::Acquire) {
             return;
@@ -1105,7 +1151,7 @@ impl WorkerSupervisor {
 
     // LOCK: the drain takes the pending restart, so a read that finds one starts at most one drain, and `ensure` holds the next read until the new worker runs.
     pub fn drain_if_pending(self: &Arc<Self>) -> bool {
-        let pending = self.restart_pending();
+        let pending = self.restart_pending() && !self.inner.only_when_idle.load(Ordering::Acquire);
         if pending && !self.inner.disposed.load(Ordering::Acquire) {
             self.start_drain();
         }
@@ -1168,6 +1214,13 @@ impl WorkerSupervisor {
             return;
         }
         self.inner.placement.forget_for_restart();
+        self.restart_in_place_now(why);
+    }
+
+    pub fn restart_in_place_now(self: &Arc<Self>, why: &str) {
+        if self.inner.disposed.load(Ordering::Acquire) {
+            return;
+        }
         *self
             .inner
             .restart_for
@@ -1474,6 +1527,7 @@ impl WorkerSupervisor {
             self.retire(st.pid);
             (conn, st.pid)
         };
+        self.inner.placement.worker_closing();
         c.set_shutting_down(true);
         let _ = wait_with_timeout(Duration::from_secs(2), &CancelToken::none(), |t| {
             c.send(

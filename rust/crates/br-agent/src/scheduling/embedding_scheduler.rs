@@ -51,6 +51,15 @@ pub trait EmbeddingStore: Send + Sync {
         before: Option<(i64, i64)>,
         max: usize,
     ) -> Result<Vec<SetAsideRow>, StoreError>;
+    fn needs_recheck(&self, _id: &str) -> bool {
+        false
+    }
+    fn recheck_done(&self, _id: &str) -> Result<(), StoreError> {
+        Ok(())
+    }
+    fn recheck_flagged(&self, _id: &str) -> Result<(), StoreError> {
+        Ok(())
+    }
 }
 
 impl EmbeddingStore for EncryptedStore {
@@ -109,6 +118,18 @@ impl EmbeddingStore for EncryptedStore {
         max: usize,
     ) -> Result<Vec<SetAsideRow>, StoreError> {
         self.requeue_set_aside(before, max)
+    }
+
+    fn needs_recheck(&self, id: &str) -> bool {
+        self.needs_recheck(id)
+    }
+
+    fn recheck_done(&self, id: &str) -> Result<(), StoreError> {
+        self.redo_done(id, br_core::store::encrypted_store::redo::REDO_CHECK)
+    }
+
+    fn recheck_flagged(&self, id: &str) -> Result<(), StoreError> {
+        self.recheck_flagged(id)
     }
 }
 
@@ -785,9 +806,13 @@ impl EmbeddingScheduler {
             .contains(id)
     }
 
-    // PRIVACY: only a hidden screen is checked. One the user can already see gets a new vector without the filter, so another edition, model or start never deletes history; a hidden one never gets visible without its check.
+    // PRIVACY: only a hidden screen is checked. One the user can already see gets a new vector without the filter, so another edition, model or start never deletes history; a hidden one never gets visible without its check. A visible one is checked again only when the device that checked it answered wrong, and then it stays where it is.
     fn needs_check(&self, job: &PendingJob, s: &Settings) -> bool {
-        s.privacy.nsfw_filter && job.kind != CaptureKind::Audio && self.is_hidden(job)
+        s.privacy.nsfw_filter && job.kind != CaptureKind::Audio && (self.is_hidden(job) || self.rechecks(job))
+    }
+
+    fn rechecks(&self, job: &PendingJob) -> bool {
+        (self.inner.store)().is_some_and(|st| st.needs_recheck(&job.id))
     }
 
     // PRIVACY: a screen is checked only before it gets visible, so a filter turned on or made stricter while the worker had it counts for it too.
@@ -1069,7 +1094,11 @@ impl EmbeddingScheduler {
             }
 
             let s = (self.inner.settings)();
-            let outcome = self.process_job(&store, &job, &s, ct);
+            let recheck = self.rechecks(&job);
+            let mut outcome = self.process_job(&store, &job, &s, ct);
+            if recheck && outcome.is_ok() {
+                outcome = store.recheck_done(&job.id).map_err(JobErr::store);
+            }
             match outcome {
                 Ok(()) => {
                     self.aside_worked(&job.id);
@@ -1303,7 +1332,12 @@ impl EmbeddingScheduler {
     }
 
     // PRIVACY: Drop the capture from the store immediately when the NSFW filter rejects it; if the store refuses, the job stays queued there and the filter sees it again.
-    fn drop_nsfw(&self, store: &Arc<dyn EmbeddingStore>, job: &PendingJob) -> Result<(), JobErr> {
+    fn drop_nsfw(&self, store: &Arc<dyn EmbeddingStore>, job: &PendingJob) -> Result<bool, JobErr> {
+        if !self.is_hidden(job) {
+            store.recheck_flagged(&job.id).map_err(JobErr::store)?;
+            AgentLog::info("the new sensitive-image check would have dropped a visible screen; it stays, and connected apps do not get it");
+            return Ok(false);
+        }
         store
             .drop_capture(&job.id, "nsfw")
             .map_err(|e| JobErr::Store(e.to_string()))?;
@@ -1311,7 +1345,7 @@ impl EmbeddingScheduler {
             crate::host::gate_signals::nsfw_flagged();
         }
         self.inner.store_failures.store(0, Ordering::Release);
-        Ok(())
+        Ok(true)
     }
 
     fn filter_drops(
@@ -1332,8 +1366,7 @@ impl EmbeddingScheduler {
             };
         };
         let v = self.check_nsfw_only(img, mime, s.privacy.nsfw_threshold, Self::lane_for(job), ct)?;
-        if v.dropped {
-            self.drop_nsfw(store, job)?;
+        if v.dropped && self.drop_nsfw(store, job)? {
             AgentLog::info(&nsfw_drop_line(v.scores.as_ref(), self.applied_nsfw_level().as_deref(), s));
             self.inner.dropped.fetch_add(1, Ordering::AcqRel);
         }
@@ -1384,9 +1417,10 @@ impl EmbeddingScheduler {
                 res.map_err(JobErr::Worker)?
             };
             if r.dropped_nsfw {
-                self.drop_nsfw(store, job)?;
-                AgentLog::info(&nsfw_drop_line(r.nsfw_scores.as_ref(), self.applied_nsfw_level().as_deref(), s));
-                self.inner.dropped.fetch_add(1, Ordering::AcqRel);
+                if self.drop_nsfw(store, job)? {
+                    AgentLog::info(&nsfw_drop_line(r.nsfw_scores.as_ref(), self.applied_nsfw_level().as_deref(), s));
+                    self.inner.dropped.fetch_add(1, Ordering::AcqRel);
+                }
                 return Ok(());
             }
             let vec = r

@@ -5,6 +5,7 @@ mod bench;
 mod checks;
 mod devices;
 mod loading;
+mod moving;
 mod placed;
 mod requests;
 
@@ -207,6 +208,7 @@ struct RealState {
     cards: Option<Vec<br_contracts::GraphicsCard>>,
     runs: placed::RunBook,
     tests: checks::TestBook,
+    moves: moving::MoveBook,
 }
 
 type ImageVector = (crate::ZeroOnDrop<Vec<f32>>, i32);
@@ -219,6 +221,10 @@ fn ocr_device_class(d: &DeviceInfo) -> OcrDeviceClass {
         _ if d.ep == "DirectML" => OcrDeviceClass::DirectMl,
         _ => OcrDeviceClass::OpenVino,
     }
+}
+
+fn is_out_of_memory(avail_mb: f64, total_mb: f64) -> bool {
+    total_mb > 0.0 && avail_mb < (total_mb * 0.08).max(1024.0)
 }
 
 struct IdleTracker {
@@ -340,7 +346,7 @@ impl Drop for DeviceTurn<'_> {
 pub struct RealEngine {
     state: Arc<Mutex<RealState>>,
     loaded: Arc<Condvar>,
-    slot_back: Condvar,
+    slot_back: Arc<Condvar>,
     ner_gate: Mutex<NerGate>,
     idle: Arc<IdleTracker>,
     background: bool,
@@ -419,7 +425,7 @@ impl RealEngine {
         Self {
             state: Arc::new(Mutex::new(state)),
             loaded: Arc::new(Condvar::new()),
-            slot_back: Condvar::new(),
+            slot_back: Arc::new(Condvar::new()),
             ner_gate: Mutex::new(NerGate::new()),
             idle: Arc::new(IdleTracker::new()),
             background,
@@ -523,6 +529,18 @@ impl RealEngine {
             return;
         }
         let (avail, total) = crate::memory::system_memory_mb();
+        if st.has_one_limit() {
+            streaks.0 = if is_out_of_memory(avail, total) { streaks.0 + 1 } else { 0 };
+            if streaks.0 >= SHRINK_AFTER {
+                streaks.0 = 0;
+                let busy = st.out.clone();
+                for slot in st.residency.oldest(&busy) {
+                    Log::info(&format!("free memory is low ({avail:.0} of {total:.0} MB): {} leaves the memory", slot.label()));
+                    st.unload(slot);
+                }
+            }
+            return;
+        }
         let worker = crate::memory::process_memory_mb().1 as f64;
         let target = br_contracts::hw_balance::ram_budget_now_mb(total, avail, worker);
         let current = f64::from(st.residency.budget_mb);
@@ -808,6 +826,7 @@ impl RealState {
             cards: None,
             runs: placed::RunBook::default(),
             tests: checks::TestBook::default(),
+            moves: moving::MoveBook::default(),
         }
     }
 
@@ -1305,7 +1324,14 @@ impl RealState {
         true
     }
 
+    fn has_one_limit(&self) -> bool {
+        self.runs.on && self.placement.memory_limit_mb.is_some()
+    }
+
     fn eviction(&self, need_mb: u32, in_use: Slot) -> Vec<Slot> {
+        if self.has_one_limit() {
+            return Vec::new();
+        }
         let mut busy = self.out.clone();
         busy.push(in_use);
         self.residency.make_room_except(need_mb, &busy)

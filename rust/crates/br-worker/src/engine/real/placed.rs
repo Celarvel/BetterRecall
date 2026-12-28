@@ -23,7 +23,7 @@ const KINDS: [(&str, Slot); 5] = [
 const VENDOR_AMD: u32 = 0x1002;
 
 pub(super) struct RunBook {
-    on: bool,
+    pub on: bool,
     changed: bool,
     rows: Vec<ModelRuns>,
     current: HashMap<&'static str, usize>,
@@ -300,9 +300,12 @@ impl RealState {
     }
 
     pub(super) fn apply_placement(&mut self, p: &Placement) {
-        if p.generation <= self.placement.generation {
+        if p.generation == self.placement.generation {
+            return;
+        }
+        if p.generation < self.placement.generation {
             Log::info(&format!(
-                "placement {} ignored: {} is newer or the same",
+                "placement {} ignored: {} is newer",
                 p.generation, self.placement.generation
             ));
             return;
@@ -324,7 +327,13 @@ impl RealState {
             };
             let fits = now.device.same_device(&want.device)
                 && (want.precision.is_none() || now.precision.is_none() || want.precision == now.precision);
+            self.moves.cancel(kind);
             if fits {
+                continue;
+            }
+            if self.runs.on && p.paused.as_deref() != Some(kind) {
+                Log::info(&format!("placement {}: {kind} moves from {} to {}", p.generation, now.device, want.device));
+                self.moves.add(kind, slot, want, now, p.generation);
                 continue;
             }
             Log::info(&format!("placement {}: {kind} leaves {}", p.generation, now.device));
@@ -470,6 +479,11 @@ impl RealState {
 
     fn stamp(&self, kind: &str, r: &mut RunningModel) {
         let want = self.placement.models.get(kind);
+        if let Some(before) = self.moves.generation_before(kind) {
+            r.generation = before;
+            r.fallback = false;
+            return;
+        }
         r.generation = if want.is_some() { self.placement.generation } else { 0 };
         r.fallback = want.is_some_and(|w| !w.device.same_device(&r.device));
     }
@@ -559,6 +573,7 @@ impl RealState {
             models: self.running.clone(),
             runs,
             tests: self.tests.results(),
+            moves: self.moves.done(),
         }
     }
 }

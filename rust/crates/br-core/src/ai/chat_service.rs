@@ -868,7 +868,7 @@ impl ChatService {
         if let (Some(pls), Some(store)) = (&mut plans, (self.d.store)()) {
             for pl in pls.iter_mut().flatten() {
                 pl.hits
-                    .retain(|h| store.get(&h.hit.id).ok().flatten().is_some());
+                    .retain(|h| store.get(&h.hit.id).ok().flatten().is_some() && !store.is_withheld(&h.hit.id));
             }
         }
         let mut turn = pending.turn;
@@ -1387,6 +1387,11 @@ impl ChatService {
                         .retain(|h| store.get(&h.hit.id).ok().flatten().is_some());
                 }
             }
+            if store.redo_waiting() > 0 {
+                for pl in plans.iter_mut().flatten() {
+                    pl.hits.retain(|h| !store.is_withheld(&h.hit.id));
+                }
+            }
 
             {
                 let st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -1600,6 +1605,9 @@ impl ChatService {
         ai: &br_contracts::AiSettings,
         ct: &CancelToken,
     ) -> Option<ThumbData> {
+        if store.is_withheld(id) {
+            return None;
+        }
         if ai.full_images
             && let Ok(Some(kf)) = store.get_keyframe(id)
         {
@@ -1651,6 +1659,7 @@ impl ChatService {
         let (hits, max_images): (Vec<SearchHit>, i32) = match call.name.as_str() {
             "app_timeline" => {
                 let mut rows = store.timeline(from, to, 50_000).unwrap_or_default();
+                store.keep_shareable(&mut rows, |c| &c.id);
                 rows.retain(|c| c.kind == CaptureKind::Screen);
                 rows.reverse();
                 let interval = i64::from(self.settings().capture.interval_ms.max(500));
@@ -1708,6 +1717,7 @@ impl ChatService {
             }
             _ => {
                 let mut rows = store.timeline(from, to, 50_000).unwrap_or_default();
+                store.keep_shareable(&mut rows, |c| &c.id);
                 rows.retain(|c| {
                     c.kind == CaptureKind::Screen
                         && c.has_thumb
@@ -1821,6 +1831,10 @@ impl ChatService {
         store
             .search(&req, &qv, limit, 1 << 20)
             .map(|r| r.results)
+            .map(|mut hits| {
+                store.keep_shareable(&mut hits, |h| &h.id);
+                hits
+            })
             .unwrap_or_default()
     }
 

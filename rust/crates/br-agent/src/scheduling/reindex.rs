@@ -4,7 +4,7 @@
 //! 0.4.5: background re-OCR and re-embedding of older captures after a model update.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -24,6 +24,9 @@ use crate::seams::ImageDecoder;
 use crate::util::AgentLog;
 use crate::worker::{WorkerError, WorkerLane};
 
+mod redo;
+
+use br_core::store::encrypted_store::redo::RedoRow;
 pub use br_core::store::index_version::META_REINDEX_ACTIVE;
 use br_core::store::index_version::REINDEX_EMBED_ONLY;
 
@@ -64,6 +67,21 @@ pub trait ReindexStore: Send + Sync {
     }
     fn get_meta(&self, key: &str) -> Result<Option<String>, String>;
     fn set_meta(&self, key: &str, val: Option<&str>) -> Result<(), String>;
+    fn redo_waiting(&self) -> i64 {
+        0
+    }
+    fn redo_read_batch(&self, _limit: usize) -> Result<Vec<RedoRow>, String> {
+        Ok(Vec::new())
+    }
+    fn redo_failed(&self, _rid: i64) -> Result<(), String> {
+        Ok(())
+    }
+    fn redo_done(&self, _id: &str, _what: i32) -> Result<(), String> {
+        Ok(())
+    }
+    fn queue_rechecks(&self) -> Result<usize, String> {
+        Ok(0)
+    }
 }
 
 impl ReindexStore for EncryptedStore {
@@ -152,6 +170,26 @@ impl ReindexStore for EncryptedStore {
 
     fn set_meta(&self, key: &str, val: Option<&str>) -> Result<(), String> {
         self.set_meta(key, val).map_err(|e| e.to_string())
+    }
+
+    fn redo_waiting(&self) -> i64 {
+        self.redo_waiting()
+    }
+
+    fn redo_read_batch(&self, limit: usize) -> Result<Vec<RedoRow>, String> {
+        self.redo_read_batch(limit).map_err(|e| e.to_string())
+    }
+
+    fn redo_failed(&self, rid: i64) -> Result<(), String> {
+        self.redo_failed(rid).map_err(|e| e.to_string())
+    }
+
+    fn redo_done(&self, id: &str, what: i32) -> Result<(), String> {
+        self.redo_done(id, what).map_err(|e| e.to_string())
+    }
+
+    fn queue_rechecks(&self) -> Result<usize, String> {
+        self.queue_rechecks().map_err(|e| e.to_string())
     }
 }
 
@@ -397,6 +435,8 @@ struct RunnerInner {
     cts: CancelSource,
     hello_listener_id: AtomicI64,
     on_picture: Mutex<Option<(PictureFn, Callback)>>,
+    redo_held: AtomicBool,
+    recheck_due: AtomicI64,
 }
 
 pub struct ReindexRunner {
@@ -464,6 +504,8 @@ impl ReindexRunner {
             cts: CancelSource::new(),
             hello_listener_id: AtomicI64::new(0),
             on_picture: Mutex::new(None),
+            redo_held: AtomicBool::new(false),
+            recheck_due: AtomicI64::new(i64::MIN),
         });
         Arc::new(Self {
             inner,
@@ -771,6 +813,10 @@ impl ReindexRunner {
                 }
             }
             return Duration::from_secs(5);
+        }
+
+        if let Some(wait) = self.step_redo(&store, &s, ct) {
+            return wait;
         }
 
         if should_check_persisted {

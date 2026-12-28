@@ -8,6 +8,7 @@ mod checking;
 mod control;
 mod gate_link;
 mod measuring;
+mod moving;
 mod model_fetch;
 mod model_files;
 mod model_updates;
@@ -455,6 +456,7 @@ pub struct AgentHost {
     laptop_power: crate::host::laptop_power::LaptopPower,
     gpu_yield: Arc<crate::host::gpu_yield::GpuYield>,
     measuring: Option<measuring::Measuring>,
+    started_off_cards: Arc<AtomicBool>,
     guard: Mutex<Option<Arc<GuardrailService>>>,
     scheduler: Mutex<Option<Arc<EmbeddingScheduler>>>,
     reindex: Mutex<Option<Arc<ReindexRunner>>>,
@@ -603,15 +605,22 @@ impl AgentHost {
         let last_bench = Arc::new(Mutex::new(core.load_bench_report()));
         let last_bench_for_json = last_bench.clone();
         let core_for_json = core.clone();
+        let started_off_cards = Arc::new(AtomicBool::new(false));
+        let off_cards_for_json = started_off_cards.clone();
+        let placed = Arc::new(std::sync::OnceLock::<Arc<crate::worker::placement_book::PlacementBook>>::new());
+        let placed_for_json = placed.clone();
         let launcher = Arc::new(ProcessWorkerLauncher::new(
             worker_exe,
             move || settings_for_eco.effective().budget.worker_eco_qos,
             Some(Arc::new(move || {
                 let bench = Self::cached_bench(&last_bench_for_json, &core_for_json);
+                let has_places = placed_for_json.get().is_some_and(|p| !p.wanted().models.is_empty());
+                let off_cards = gpu_yield_for_json.active() && !has_places;
+                off_cards_for_json.store(off_cards, Ordering::Release);
                 Self::worker_json(
                     &settings_for_json.effective(),
                     bench.as_ref(),
-                    gpu_yield_for_json.active(),
+                    off_cards,
                 )
             })),
         ));
@@ -621,6 +630,7 @@ impl AgentHost {
         let supervisor = WorkerSupervisor::new(launcher, opt.home.clone(), move || {
             settings_for_idle.effective().inference.idle_exit_s
         });
+        let _ = placed.set(supervisor.placement().clone());
         let worker = Arc::new(WorkerClient::new(supervisor.clone()));
         let core_for_thumbs = core.clone();
         let settings_for_thumbs = settings_store.clone();
@@ -721,6 +731,7 @@ impl AgentHost {
             laptop_power: crate::host::laptop_power::LaptopPower::new(),
             gpu_yield,
             measuring,
+            started_off_cards,
             quit_watcher: Mutex::new(None),
             guard: Mutex::new(None),
             scheduler: Mutex::new(None),
@@ -2237,6 +2248,9 @@ impl AgentHost {
     fn on_store_open(&self) {
         let mut done = self.store_open_done.lock().unwrap_or_else(|e| e.into_inner());
         self.store_open_steps(&mut done);
+        if let Some(m) = &self.measuring {
+            self.redo_doubtful_work(m);
+        }
     }
 
     fn store_open_steps(&self, done: &mut Weak<EncryptedStore>) -> bool {
@@ -3200,12 +3214,20 @@ impl AgentHost {
     fn gpu_yield_tick_inner(&self, sync_stop: bool) {
         let s = self.settings();
         let fullscreen = crate::scheduling::fullscreen::foreground_fullscreen_pid();
-        let Some(c) = self.gpu_yield.tick(&s, Utc::now(), fullscreen) else {
+        let change = self.gpu_yield.tick(&s, Utc::now(), fullscreen);
+        if let Some(m) = self.measuring.as_ref().filter(|_| self.gpu_yield.active()) {
+            self.leave_used_cards(m, sync_stop);
+        }
+        let Some(c) = change else {
             return;
         };
         AgentLog::info(&self.gpu_yield.describe(c, &s));
         let bench = self.current_bench();
-        if Self::worker_json(&s, bench.as_ref(), true)
+        if let Some(m) = &self.measuring {
+            if !c.active {
+                self.back_to_cards(m);
+            }
+        } else if Self::worker_json(&s, bench.as_ref(), true)
             != Self::worker_json(&s, bench.as_ref(), false)
         {
             if c.active {
@@ -3235,7 +3257,7 @@ impl AgentHost {
             None => self.gpu_yield.release(),
         }
         self.gpu_yield_tick_inner(seconds.is_some());
-        if seconds.is_some() && self.gpu_yield.active() {
+        if seconds.is_some() && self.gpu_yield.active() && self.measuring.is_none() {
             let s = self.settings();
             let bench = self.current_bench();
             if Self::worker_json(&s, bench.as_ref(), true)

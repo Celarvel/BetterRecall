@@ -264,10 +264,12 @@ impl RunFigures {
 
     pub fn failed_in_use(&mut self, t: &SelfTest, block: Block, now: Instant) {
         let i = self.row_of(&t.setup);
+        let row = &self.rows[i];
+        let ran_since = row.tested.filter(|&tested| row.last_good > tested);
         self.doubtful.push(Doubtful {
             model: t.setup.model.clone(),
             device: t.setup.device.clone(),
-            since: t.last_good.max(self.rows[i].tested),
+            since: ran_since.or(t.last_good.max(row.tested)),
             until: t.at,
         });
         self.block(&t.setup, Some(block), now);
@@ -275,6 +277,11 @@ impl RunFigures {
 
     pub fn doubtful(&self) -> &[Doubtful] {
         &self.doubtful
+    }
+
+    pub fn forget_doubtful(&mut self, d: &Doubtful, now: Instant) {
+        self.doubtful.retain(|x| x != d);
+        self.write(true, now);
     }
 
     fn row_of(&mut self, setup: &ModelSetup) -> usize {

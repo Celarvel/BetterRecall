@@ -46,6 +46,7 @@ impl EncryptedStore {
         let (rows, vectors) = Self::count_rows(&w)?;
         self.rows.store(rows, Ordering::Relaxed);
         self.vectors.store(vectors, Ordering::Relaxed);
+        self.load_redo(&w)?;
         let clean = self.take_keyframes_clean(&w)?;
         let mut st = self.wl.lock();
         st.space = space;
@@ -143,6 +144,7 @@ impl EncryptedStore {
         )?;
         Self::migrate_chats(w)?;
         Self::migrate_pause_spans(w)?;
+        Self::migrate_redo(w)?;
         Self::migrate_replay_ocr_rev(w)?;
         Self::migrate_fts_split(w)?;
         Self::migrate_side_index(w, free)?;

@@ -72,7 +72,7 @@ pub use laptop_power::{
     LAPTOP_MODES, LaptopMode, PowerPlan, PowerState,
 };
 pub use model_check::{CHECK_FLAG, CheckCosts, CheckRequest, CheckResult, CheckVerdict, SelfTest};
-pub use placement::{DeviceClass, DeviceId, ModelPlacement, Placement, PlacementReport, RunningModel};
+pub use placement::{DeviceClass, DeviceId, ModelMove, ModelPlacement, Placement, PlacementReport, RunningModel};
 pub use placement_plan::{PlacementPlan, PlanState, PlannedCheck, PlannedMove, PlannedPlace, PlannedShare};
 pub use run_times::{
     MeasuredDevice, MeasuredModel, ModelMeasurements, ModelRuns, ModelSetup, RunTimes, RunTotals,

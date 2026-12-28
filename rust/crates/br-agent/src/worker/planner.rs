@@ -2,7 +2,8 @@
 // Copyright (c) Celarvel
 
 //! Works out where every AI model should run, from the measured times and the user's order of devices.
-//! Dry run: it names the next move, its reason and the checks it needs, and moves nothing.
+//! It names the next move, its reason and the checks it needs. The host makes the move, and only a move
+//! that was really made counts. As a dry run, every wish counts as a move and nothing moves.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -14,6 +15,7 @@ use br_contracts::{
     PlannedCheck, PlannedMove, PlannedPlace, PlannedShare,
 };
 
+use crate::util::AgentLog;
 use crate::worker::run_figures::Figure;
 
 const LOOK_BACK: f64 = 300.0;
@@ -30,6 +32,9 @@ const KEPT_MOVES: usize = 50;
 const SLOWEST_TEXT_MS: u32 = 15_000;
 const CLEAR_LOAD: f64 = 5.0;
 const NOT_COMPARED: f64 = 2.0;
+const SHORT_FOR: Duration = DAY;
+const NOTICE_EVERY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const SAFE_SHARE: f64 = 0.7;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlanDevice {
@@ -110,7 +115,7 @@ fn percent(v: f64) -> u32 {
     (v * 100.0).round().clamp(0.0, 9_999.0) as u32
 }
 
-fn is_graphics(d: &DeviceId) -> bool {
+pub fn is_graphics(d: &DeviceId) -> bool {
     matches!(d.class(), Some(DeviceClass::Igpu | DeviceClass::Gpu))
 }
 
@@ -136,6 +141,19 @@ impl Facts {
         self.rows_of(model, device)
             .filter(|r| is_good(r, self.unix))
             .max_by_key(|r| (r.checked.is_some(), r.last_good))
+    }
+
+    pub fn place(&self, model: &str, device: &DeviceId) -> Option<ModelPlacement> {
+        self.good(model, device).map(|r| ModelPlacement {
+            device: device.clone(),
+            precision: r.setup.precision.clone(),
+            runtime: Some(r.setup.runtime.clone()),
+        })
+    }
+
+    fn least_memory_mb(&self, model: &str) -> f64 {
+        let known = self.rows.iter().filter(|r| r.setup.model == model).filter_map(|r| r.checked);
+        known.map(|c| f64::from(c.costs.memory_mb)).reduce(f64::min).unwrap_or(0.0) * SAFE_SHARE
     }
 
     fn is_known(&self, model: &str, device: &DeviceId) -> bool {
@@ -169,6 +187,9 @@ impl<'a> Setting<'a> {
                 .or_else(|| facts.good(&m.setup.model, &m.setup.device));
             let mut now = spot_of(row, &m.setup.device, 1.0);
             now.busy = live.unwrap_or(now.busy);
+            if row.is_none_or(|r| r.checked.is_none()) {
+                now.memory_mb = facts.least_memory_mb(&m.setup.model);
+            }
             own_models += done(m) * now.processor;
             let mut spots: Vec<Option<Spot>> = devices
                 .iter()
@@ -201,7 +222,7 @@ impl<'a> Setting<'a> {
             text: text.map_or(0.0, work),
             text_at: text.map(|t| at(&t.setup.device)),
             base_processor: (own.unwrap_or(0.0) / 100.0 - own_models).max(0.0),
-            memory_mb: view.worker_memory.map_or(0.0, |m| m.private_mb as f64),
+            memory_mb: view.worker_memory.map_or(0.0, |m| m.ram_mb() as f64),
             devices,
             parts,
         }
@@ -384,6 +405,10 @@ fn ratio(m: &MeasuredModel, here: Option<&Figure>, there: &Figure) -> Option<f64
 
 #[derive(Default)]
 pub struct Planner {
+    live: bool,
+    next: Option<PlannedMove>,
+    short_since: Option<Instant>,
+    noticed: Option<Instant>,
     seen: VecDeque<ModelMeasurements>,
     on_battery: bool,
     room_since: Option<Instant>,
@@ -400,6 +425,29 @@ struct Decision {
 }
 
 impl Planner {
+    pub fn live() -> Self {
+        Self { live: true, ..Self::default() }
+    }
+
+    pub fn take_wish(&mut self) -> Option<PlannedMove> {
+        self.next.take()
+    }
+
+    pub fn note_moved(&mut self, now: Instant, m: PlannedMove) {
+        self.wish = Some(m.clone());
+        self.moved.push_back((now, m));
+        if self.moved.len() > KEPT_MOVES {
+            self.moved.pop_front();
+        }
+        self.plan.moves = self.moved.iter().map(|m| m.1.clone()).collect();
+        self.start_again();
+    }
+
+    pub fn note_moving(&mut self, detail: String) {
+        self.plan.state = PlanState::Moving;
+        self.plan.detail = detail;
+    }
+
     pub fn plan(&self) -> PlacementPlan {
         self.plan.clone()
     }
@@ -474,7 +522,7 @@ impl Planner {
 
     pub fn decide(&mut self, facts: &Facts, now: Instant) -> Option<String> {
         let mut plan = PlacementPlan {
-            dry_run: true,
+            dry_run: !self.live,
             order: facts.devices.iter().map(|d| d.id.clone()).collect(),
             memory_limit_mb: facts.memory_limit_mb as u32,
             ..PlacementPlan::default()
@@ -490,10 +538,16 @@ impl Planner {
             },
         };
         let is_new = d.wish.as_ref().is_some_and(|w| !self.wish.as_ref().is_some_and(|o| o.is_same(w)));
-        if is_new || d.wish.is_none() {
+        if self.live {
+            if d.state == PlanState::Fits {
+                self.wish = None;
+            }
+        } else if is_new || d.wish.is_none() {
             self.wish.clone_from(&d.wish);
         }
-        if let Some(w) = d.wish.filter(|_| is_new) {
+        if self.live {
+            self.next = d.wish;
+        } else if let Some(w) = d.wish.filter(|_| is_new) {
             self.moved.push_back((now, w));
             if self.moved.len() > KEPT_MOVES {
                 self.moved.pop_front();
@@ -508,12 +562,33 @@ impl Planner {
             .collect();
         plan.moves = self.moved.iter().map(|m| m.1.clone()).collect();
         plan.detail = d.detail;
+        plan.notice = self.notice(plan.state, now);
         self.plan = plan;
         changed.then(|| self.line())
     }
 
+    fn notice(&mut self, state: PlanState, now: Instant) -> Option<String> {
+        if state != PlanState::NothingBetter {
+            if state != PlanState::Measuring {
+                self.short_since = None;
+            }
+            return None;
+        }
+        let since = *self.short_since.get_or_insert(now);
+        let long = now.saturating_duration_since(since) >= SHORT_FOR;
+        if !long {
+            return None;
+        }
+        if self.noticed.is_none_or(|at| now.saturating_duration_since(at) >= NOTICE_EVERY) {
+            self.noticed = Some(now);
+            AgentLog::warn("placement: the AI models have needed more than this PC may give them for 24 hours; smaller models, such as the Lite edition, are the user's choice");
+        }
+        Some("The AI models have needed more than this PC may give them for a day. The Lite edition needs less.".to_string())
+    }
+
     fn line(&self) -> String {
         let p = &self.plan;
+        let run = if p.dry_run { ", dry run" } else { "" };
         let places: Vec<String> =
             p.places.iter().map(|x| format!("{} {} (now {})", x.model, x.best, x.now)).collect();
         let shares: Vec<String> =
@@ -523,7 +598,7 @@ impl Planner {
             if list.is_empty() { String::new() } else { format!("; {name}: {}", list.join(", ")) }
         };
         format!(
-            "placement, dry run: {:?}: {}{}{}{}",
+            "placement{run}: {:?}: {}{}{}{}",
             p.state,
             p.detail,
             part("best", places),
@@ -538,7 +613,7 @@ impl Planner {
     }
 
     fn may_wish(&self, wish: &PlannedMove, now: Instant) -> Result<(), String> {
-        if self.wish.as_ref().is_some_and(|w| w.is_same(wish)) {
+        if !self.live && self.wish.as_ref().is_some_and(|w| w.is_same(wish)) {
             return Ok(());
         }
         let since = |at: &Instant| now.saturating_duration_since(*at);
@@ -635,10 +710,10 @@ impl Planner {
             return only(PlanState::Waiting, format!("{}; {wait}", wish.reason));
         }
         let detail = format!(
-            "would move {} from {} to {} ({}); the fullest part goes from {} % to {} %",
-            wish.model, wish.from, wish.to, wish.reason, wish.now_percent, wish.after_percent
+            "{} {} from {} to {} ({}); the fullest part goes from {} % to {} %",
+            if self.live { "to move:" } else { "would move" }, wish.model, wish.from, wish.to, wish.reason, wish.now_percent, wish.after_percent
         );
-        Decision { state: PlanState::WouldMove, detail, wish: Some(wish) }
+        Decision { state: if self.live { PlanState::Moving } else { PlanState::WouldMove }, detail, wish: Some(wish) }
     }
 }
 

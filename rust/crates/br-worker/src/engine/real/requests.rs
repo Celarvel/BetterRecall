@@ -20,6 +20,7 @@ impl IWorkerEngine for RealEngine {
 
     fn set_placement(&self, placement: &br_contracts::Placement) -> Result<(), WorkerError> {
         self.state.lock().expect("real engine lock").apply_placement(placement);
+        self.start_moves();
         Ok(())
     }
 

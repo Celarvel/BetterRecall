@@ -94,7 +94,11 @@ impl AgentHost {
         for t in placement.take_tests() {
             m.measure.note_test(&t, Instant::now());
             if let Some(how) = &t.wrong {
-                placement.move_off(&t.setup.model, &t.setup.device);
+                if placement.move_off(&t.setup.model, &t.setup.device) {
+                    let to = DeviceId::cpu();
+                    let step = super::moving::planned(&t.setup.model, &t.setup.device, &to, "wrong answer in the built-in test");
+                    m.planner().note_moved(Instant::now(), step);
+                }
                 AgentLog::warn(&format!(
                     "{} on {} gave a wrong answer in the built-in test ({how}); it runs on the processor now",
                     t.setup.model, t.setup.device
@@ -137,7 +141,7 @@ impl AgentHost {
 
     pub(super) fn start_check_if_due(self: &Arc<Self>, m: &Measuring) {
         let c = &m.checks;
-        if c.is_running() {
+        if c.is_running() || self.supervisor.placement().is_moving(None) {
             return;
         }
         let rows = m.measure.rows();

@@ -302,6 +302,9 @@ impl CommandProcessor {
                     return Reply::err(self.not_open_error());
                 };
                 let id = args[1];
+                if store.is_withheld(id) {
+                    return Reply::err(Self::ERR_REDO);
+                }
                 let mut img = store.get_keyframe(id).ok().flatten();
                 if img
                     .as_ref()
@@ -430,6 +433,9 @@ impl CommandProcessor {
                 };
                 if store.get(&ticket.capture_id).ok().flatten().is_none() {
                     return Reply::err(Self::ERR_NOT_FOUND);
+                }
+                if store.is_withheld(&ticket.capture_id) {
+                    return Reply::err(Self::ERR_REDO);
                 }
                 if let Some(over) = AiBudget::check(&AiBudget::usage(&store, &ai, now)) {
                     return Reply::err(&over.message);

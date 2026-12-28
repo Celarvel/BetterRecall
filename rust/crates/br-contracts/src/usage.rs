@@ -88,6 +88,10 @@ impl ProcMem {
         Self::from(&sample_process(pid))
     }
 
+    pub fn ram_mb(&self) -> i64 {
+        (self.private_mb - self.gpu_dedicated_mb).max(self.ws_mb) + self.npu_mb
+    }
+
     #[allow(clippy::should_implement_trait)]
     pub fn add(self, o: ProcMem) -> Self {
         Self {
@@ -167,6 +171,19 @@ pub fn sample_process(pid: u32) -> UsageSample {
         npu_ms,
         mem,
     }
+}
+
+pub fn sample_ram_mb(pid: u32) -> i64 {
+    let (ws_mb, private_mb) = sample_memory(pid);
+    let gpu = sample_gpu_memory(pid);
+    ProcMem {
+        ws_mb,
+        private_mb,
+        gpu_dedicated_mb: gpu.gpu_dedicated_mb,
+        gpu_shared_mb: gpu.gpu_shared_mb,
+        npu_mb: gpu.npu_mb(),
+    }
+    .ram_mb()
 }
 
 pub fn sample_memory(pid: u32) -> (i64, i64) {
@@ -640,5 +657,14 @@ mod tests {
         assert!(j.contains("\"npuMb\":0"), "{j}");
         let back: MemoryReport = serde_json::from_str(&j).unwrap();
         assert_eq!(r, back);
+    }
+
+    #[test]
+    fn memory_of_the_pc_counts_every_device_once() {
+        let _why = br_testwhy::why!("verified behavior (hardware order, step F): measured with one model per device, NPU memory is missing in the private memory, memory of integrated graphics is already in it, and card memory is in it although the PC does not hold it");
+        let npu = ProcMem { ws_mb: 600, private_mb: 819, npu_mb: 851, ..ProcMem::default() };
+        let integrated = ProcMem { ws_mb: 700, private_mb: 2648, gpu_shared_mb: 1995, ..ProcMem::default() };
+        let card = ProcMem { ws_mb: 860, private_mb: 3390, gpu_dedicated_mb: 2541, ..ProcMem::default() };
+        assert_eq!([npu, integrated, card].map(|m| m.ram_mb()), [1670, 2648, 860]);
     }
 }

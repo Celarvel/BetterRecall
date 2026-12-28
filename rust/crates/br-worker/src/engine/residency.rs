@@ -176,6 +176,14 @@ impl Residency {
         evict
     }
 
+    pub fn oldest(&mut self, in_use: &[Slot]) -> Vec<Slot> {
+        let one_less = self.resident_mb().saturating_sub(1);
+        let budget = std::mem::replace(&mut self.budget_mb, one_less);
+        let slots = self.make_room_except(0, in_use);
+        self.budget_mb = budget;
+        slots
+    }
+
     pub fn summary(&self) -> String {
         let mut parts = String::from("resident=[");
         for (i, e) in self.entries.iter().enumerate() {

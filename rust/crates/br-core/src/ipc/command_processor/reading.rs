@@ -343,6 +343,10 @@ impl CommandProcessor {
                 }
             }
         };
+        if s.kind != PipeKind::Ui {
+            store.keep_shareable(&mut resp.results, |h| &h.id);
+            resp.count = resp.results.len() as i32;
+        }
         if degraded.is_some() {
             resp.degraded = degraded;
         }
@@ -394,6 +398,10 @@ impl CommandProcessor {
                 return Reply::err(Self::ERR_INTERNAL);
             }
         };
+        if s.kind != PipeKind::Ui {
+            store.keep_shareable(&mut resp.results, |h| &h.id);
+            resp.count = resp.results.len() as i32;
+        }
         if s.kind == PipeKind::Mcp {
             resp.results.reverse();
             mcp::mask_hits(&store, &mut resp, self.max_response_bytes(s.kind));
@@ -423,6 +431,9 @@ impl CommandProcessor {
             Ok(v) => v,
             Err(_) => return Reply::err(Self::ERR_INTERNAL),
         };
+        if s.kind != PipeKind::Ui && store.is_withheld(args[0]) {
+            d = None;
+        }
         if s.kind == PipeKind::Mcp
             && let Some(d) = d.as_mut()
         {
@@ -484,7 +495,9 @@ impl CommandProcessor {
         if let Some(no) = self.read_refused(s, "thumb", ct) {
             return no;
         }
-        let t = self.d.thumbnailer.get_thumb(args[0], width, ct);
+        // PRIVACY: a program gets no picture whose masking or filter check is being done again.
+        let withheld = s.kind != PipeKind::Ui && (self.d.store)().is_none_or(|st| st.is_withheld(args[0]));
+        let t = if withheld { None } else { self.d.thumbnailer.get_thumb(args[0], width, ct) };
         if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
         }

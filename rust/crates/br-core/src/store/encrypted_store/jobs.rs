@@ -523,6 +523,7 @@ impl EncryptedStore {
                     &[("$rid", Value::Int64(rid))],
                 )?;
                 Self::write_fts(w, rid, &title, &app, text.as_deref())?;
+                self.note_ai_done(w, rid)?;
             }
             if kind == KIND_SCREEN && !keep {
                 w.execute(
@@ -597,6 +598,7 @@ impl EncryptedStore {
                     &[("$rid", Value::Int64(rid))],
                 )?;
                 Self::write_fts(w, rid, &title, &app, text.as_deref())?;
+                self.note_ai_done(w, rid)?;
             }
             if drop_image {
                 w.execute(

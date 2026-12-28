@@ -727,6 +727,9 @@ impl CommandProcessor {
     }
 
     fn mcp_redacted_image(&self, id: &str, ct: &CancelToken) -> Option<ThumbData> {
+        if (self.d.store)()?.is_withheld(id) {
+            return None;
+        }
         let width = self.mcp_image_width();
         let raw = if width > THUMB_MAX_WIDTH {
             let st = (self.d.store)()?;
@@ -846,6 +849,7 @@ impl CommandProcessor {
             .timeline(from, to, PERIOD_ROWS)
             .map_err(|_| Self::ERR_INTERNAL.to_string())?;
         rows.retain(|c| c.kind == CaptureKind::Screen && c.has_thumb);
+        store.keep_shareable(&mut rows, |c| &c.id);
         if let Some(app) = args.get("app").and_then(Value::as_str) {
             let want = app.to_lowercase();
             rows.retain(|c| c.app.to_lowercase().contains(&want));
@@ -880,13 +884,14 @@ impl CommandProcessor {
             return Err(self.not_open_error().to_string());
         };
         let want = app.to_lowercase();
-        let rows = store
+        let mut rows = store
             .timeline(
                 at - MAX_PERIOD,
                 at + ChronoDuration::milliseconds(1),
                 PERIOD_ROWS,
             )
             .map_err(|_| Self::ERR_INTERNAL.to_string())?;
+        store.keep_shareable(&mut rows, |c| &c.id);
         let Some(hit) = rows.iter().find(|c| {
             c.kind == CaptureKind::Screen && c.has_thumb && c.app.to_lowercase().contains(&want)
         }) else {
@@ -962,9 +967,10 @@ impl CommandProcessor {
         let Some(store) = (self.d.store)() else {
             return Err(self.not_open_error().to_string());
         };
-        let frames = store
+        let mut frames = store
             .replay_frame_ids(id)
             .map_err(|_| Self::ERR_INTERNAL.to_string())?;
+        store.keep_shareable(&mut frames, |f| &f.0);
         if frames.is_empty() {
             return Err("Not found, or the replay has no stored frames.".to_string());
         }
@@ -1065,6 +1071,7 @@ impl CommandProcessor {
             .timeline(from, to, PERIOD_ROWS)
             .map_err(|_| Self::ERR_INTERNAL.to_string())?;
         rows.retain(|c| c.kind == CaptureKind::Screen);
+        store.keep_shareable(&mut rows, |c| &c.id);
         rows.reverse();
         let interval = i64::from(self.settings().capture.interval_ms.max(500));
         let mut spans = build_spans(&rows, to, interval);
@@ -1171,6 +1178,8 @@ impl CommandProcessor {
         };
         match store.neighbors(id, count) {
             Ok(Some((mut before, mut after))) => {
+                store.keep_shareable(&mut before, |c| &c.id);
+                store.keep_shareable(&mut after, |c| &c.id);
                 before.iter_mut().chain(&mut after).for_each(mask_meta);
                 self.audit(
                     s,

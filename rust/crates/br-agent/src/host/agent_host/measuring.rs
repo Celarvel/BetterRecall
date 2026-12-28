@@ -12,6 +12,7 @@ use br_contracts::usage::{ProcMem, cpu_ms, has_npu, is_npu_adapter};
 use br_contracts::{DataPaths, DeviceId, GraphicsCard, ModelMeasurements, Settings};
 
 use super::checking::Checks;
+use super::moving::Moving;
 use super::*;
 use crate::scheduling::SystemProbe;
 use crate::scheduling::gpu_apps::{GpuRead, gpu_counters, load_per_card, memory_per_card};
@@ -26,6 +27,7 @@ const CARD_SHARE: f64 = 0.85;
 pub(super) struct Measuring {
     pub(super) measure: Measure,
     pub(super) checks: Checks,
+    pub(super) moving: Moving,
     counters: Mutex<Counters>,
     planner: Mutex<Planner>,
     disturbed: AtomicBool,
@@ -49,7 +51,8 @@ impl Measuring {
                 cards: None,
                 memory: HashMap::new(),
             }),
-            planner: Mutex::default(),
+            planner: Mutex::new(Planner::live()),
+            moving: Moving::default(),
             disturbed: AtomicBool::new(false),
         }
     }
@@ -146,7 +149,7 @@ impl Counters {
     }
 }
 
-fn set_by_hand(s: &Settings) -> Vec<String> {
+pub(super) fn set_by_hand(s: &Settings) -> Vec<String> {
     let own = |device: &str| !matches!(device.trim(), "" | "auto");
     let (text, search, filter) = (own(&s.ocr.device), own(&s.inference.device), own(&s.privacy.nsfw_device));
     let models = [
@@ -171,11 +174,15 @@ impl AgentHost {
             c.read(&m.measure, pid, own)
         });
         m.checks.note_loads(&loads);
+        self.end_moves(m);
+        self.move_as_asked(m);
         self.act_on_tests(m);
+        self.redo_doubtful_work(m);
+        self.send_memory_limit();
         if worker.is_none() {
             m.planner().start_again();
         }
-        if m.checks.is_running() {
+        if m.checks.is_running() || self.supervisor.placement().is_moving(None) {
             m.disturbed.store(true, Ordering::Release);
         }
         self.start_check_if_due(m);
@@ -188,6 +195,7 @@ impl AgentHost {
         if !m.measure.look(look, Instant::now()) {
             return;
         }
+        m.note_memory(worker.map(ProcMem::sample));
         let work = worker.is_some().then(|| self.work_now());
         let runs = self.supervisor.placement().take_runs();
         if let Some(line) = m.measure.calculate(&runs, work, Instant::now(), Utc::now().timestamp()) {
@@ -196,8 +204,18 @@ impl AgentHost {
         }
     }
 
+    fn send_memory_limit(&self) {
+        let ctx = self.core.settings().perf_context();
+        let s = self.core.settings().effective();
+        let mode = br_contracts::performance::active_mode(&s.performance, &ctx);
+        let lite = br_contracts::Edition::parse(&s.inference.edition) == br_contracts::Edition::Lite;
+        let total = total_ram_mb();
+        self.supervisor.placement().set_memory_limit(plan_memory_limit_mb(mode, lite, total, total, 0.0) as u32);
+    }
+
     fn plan_places(&self, m: &Measuring) {
-        if m.disturbed.swap(m.checks.is_running(), Ordering::AcqRel) {
+        let moving = self.supervisor.placement().is_moving(None);
+        if m.disturbed.swap(m.checks.is_running() || moving, Ordering::AcqRel) || moving {
             return;
         }
         let ctx = self.core.settings().perf_context();
@@ -205,7 +223,7 @@ impl AgentHost {
         let mode = br_contracts::performance::active_mode(&s.performance, &ctx);
         let view = m.measure.view();
         let used = self.gpu_yield.cards_in_use();
-        let worker = view.worker_memory.map_or(0.0, |w| w.private_mb as f64);
+        let worker = view.worker_memory.map_or(0.0, |w| w.ram_mb() as f64);
         let lite = br_contracts::Edition::parse(&s.inference.edition) == br_contracts::Edition::Lite;
         let facts = Facts {
             devices: m.devices(&s, mode, &view, &used),
@@ -217,9 +235,13 @@ impl AgentHost {
         let mut planner = m.planner();
         planner.note(&view, ctx.on_battery);
         let line = planner.decide(&facts, Instant::now());
+        let wish = planner.take_wish();
         drop(planner);
         if let Some(line) = line {
             AgentLog::info(&line);
+        }
+        if let Some(wish) = wish {
+            self.start_planned_move(m, &facts, wish);
         }
     }
 

@@ -8,6 +8,7 @@ mod deletes;
 mod find;
 mod jobs;
 mod reads;
+pub mod redo;
 mod schema;
 mod space;
 mod upkeep;
@@ -200,6 +201,8 @@ pub struct EncryptedStore {
     closing_for_purge_all: AtomicBool,
     rows: AtomicI64,
     vectors: AtomicI64,
+    redo_rows: AtomicI64,
+    ai_times: AtomicBool,
     listeners: Mutex<Vec<(u64, PurgeListener)>>,
     next_listener_id: AtomicU64,
     pub(crate) months_set_aside: Mutex<Vec<String>>,
@@ -324,6 +327,8 @@ impl EncryptedStore {
             closing_for_purge_all: AtomicBool::new(false),
             rows: AtomicI64::new(0),
             vectors: AtomicI64::new(0),
+            redo_rows: AtomicI64::new(0),
+            ai_times: AtomicBool::new(false),
             listeners: Mutex::new(Vec::new()),
             next_listener_id: AtomicU64::new(1),
             months_set_aside: Mutex::new(Vec::new()),
@@ -589,11 +594,17 @@ impl EncryptedStore {
         st.check_open()?;
         let month = {
             let mut stmt = st.w()?.prepare(&format!(
-                "SELECT kf_month, ocr_rev, {NO_TEXT} FROM captures
-                 WHERE rid=$rid AND id=$id AND state=1 AND has_keyframe=1 AND kf_month IS NOT NULL"
+                "SELECT kf_month, ocr_rev, {NO_TEXT},
+                        EXISTS(SELECT 1 FROM redo_queue q WHERE q.rid = captures.rid AND (q.what & {}) <> 0)
+                 FROM captures
+                 WHERE rid=$rid AND id=$id AND state=1 AND has_keyframe=1 AND kf_month IS NOT NULL",
+                redo::REDO_READ
             ))?;
             stmt.bind_all(&[("$rid", Value::Int64(rid)), ("$id", Value::Text(id))])?;
-            if !stmt.step()? || !br_contracts::ocr_models::never_read(stmt.get_opt_string(1)?.as_deref(), stmt.get_i64(2)? != 0) {
+            if !stmt.step()?
+                || !(stmt.get_i64(3)? != 0
+                    || br_contracts::ocr_models::never_read(stmt.get_opt_string(1)?.as_deref(), stmt.get_i64(2)? != 0))
+            {
                 return Ok(false);
             }
             stmt.get_string(0)?
@@ -692,6 +703,7 @@ impl EncryptedStore {
             if state == 1 {
                 Self::write_fts(w, rid, &title, &app, text_opt)?;
             }
+            self.note_ai_done(w, rid)?;
             if requeue_embedding {
                 w.execute(
                     "INSERT OR IGNORE INTO jobs(rid, created) VALUES($rid, $now)",

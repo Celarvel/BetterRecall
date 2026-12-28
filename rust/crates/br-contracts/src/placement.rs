@@ -105,6 +105,23 @@ pub struct Placement {
     pub models: BTreeMap<String, ModelPlacement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_limit_mb: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelMove {
+    pub model: String,
+    pub generation: u64,
+    pub from: DeviceId,
+    pub to: DeviceId,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub ms: u64,
+    pub memory_before_mb: u32,
+    pub memory_after_mb: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +158,8 @@ pub struct PlacementReport {
     pub runs: Option<Vec<ModelRuns>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tests: Vec<SelfTest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moves: Vec<ModelMove>,
 }
 
 impl PlacementReport {

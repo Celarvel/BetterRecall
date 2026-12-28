@@ -638,6 +638,7 @@ impl CommandProcessor {
     pub const ERR_RULE_ASSIST_SIZE: &'static str = "Request is empty or the rule or request is too long.";
     pub const ERR_API_KEY_RULE: &'static str = "Invalid API key.";
     pub const ERR_API_KEY_REMOVE: &'static str = "Could not remove the API key.";
+    pub const ERR_REDO: &'static str = "BetterRecall is checking this screen again. Try again later.";
     pub const ERR_NO_IMAGE: &'static str = "No image to describe.";
     pub const ERR_DESCRIBE_CHANGED: &'static str =
         "The AI settings changed after the preview. Open the preview again.";

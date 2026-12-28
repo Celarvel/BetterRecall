@@ -3,7 +3,7 @@
 
 //! Typed worker operations on top of [`WorkerSupervisor`] (`WorkerClient.cs`).
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -149,6 +149,7 @@ pub struct WorkerClient {
     supervisor: Arc<WorkerSupervisor>,
     screen_reads: ScreenReadsFirst,
     lanes_waiting: [AtomicUsize; WorkerLane::COUNT],
+    last_query: AtomicI64,
 }
 
 impl WorkerClient {
@@ -157,7 +158,12 @@ impl WorkerClient {
             supervisor,
             screen_reads: ScreenReadsFirst::new(),
             lanes_waiting: Default::default(),
+            last_query: AtomicI64::new(0),
         }
+    }
+
+    pub fn last_query_ms(&self) -> i64 {
+        self.last_query.load(Ordering::Acquire)
     }
 
     pub fn lane_waiting(&self, lane: WorkerLane) -> usize {
@@ -520,6 +526,7 @@ impl QueryEmbedderImpl {
 
 impl QueryEmbedder for QueryEmbedderImpl {
     fn embed_query(&self, text: &str, ct: &CancelToken) -> Result<Vec<f32>, EmbedError> {
+        self.worker.last_query.store(chrono::Utc::now().timestamp_millis(), Ordering::Release);
         self.worker
             .embed_text(text, "query", ct)
             .map_err(|e| match e {

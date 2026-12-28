@@ -17,6 +17,7 @@ pub enum PlanState {
     NothingBetter,
     Waiting,
     WouldMove,
+    Moving,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,4 +73,6 @@ pub struct PlacementPlan {
     pub memory_limit_mb: u32,
     pub checks: Vec<PlannedCheck>,
     pub moves: Vec<PlannedMove>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }

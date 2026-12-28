@@ -13,7 +13,7 @@ use br_contracts::run_times::RUNS_SEARCH_TEXT;
 use br_contracts::usage::ProcMem;
 use br_contracts::{CheckResult, DeviceId, MeasuredDevice, MeasuredModel, ModelMeasurements, ModelRuns, ModelSetup, SelfTest};
 
-use crate::worker::run_figures::{Block, Checked, Figure, RunFigures};
+use crate::worker::run_figures::{Block, Checked, Doubtful, Figure, RunFigures};
 
 pub const LOOK_EVERY: Duration = Duration::from_secs(30);
 const SLEPT: Duration = Duration::from_secs(90);
@@ -161,6 +161,14 @@ impl Measure {
         let mut f = self.figures();
         f.checked(setup, unix, peak_mb, checked);
         f.write_if_due(now, true);
+    }
+
+    pub fn doubtful(&self) -> Vec<Doubtful> {
+        self.figures().doubtful().to_vec()
+    }
+
+    pub fn forget_doubtful(&self, d: &Doubtful, now: Instant) {
+        self.figures().forget_doubtful(d, now);
     }
 
     pub fn driver_is(&self, device: &DeviceId, driver: &str) {

@@ -58,6 +58,10 @@ impl GpuYield {
         !self.programs.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 
+    pub fn is_requested(&self) -> bool {
+        self.requested.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
     pub fn cards_in_use(&self) -> HashSet<u64> {
         self.cards.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }

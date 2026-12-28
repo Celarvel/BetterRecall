@@ -22,7 +22,7 @@ type Load = fn(&mut RealState) -> Result<(), WorkerError>;
 #[derive(Default, Clone)]
 pub(super) struct TestBook {
     pub helper: bool,
-    tested: HashMap<&'static str, (Instant, Option<i64>)>,
+    tested: HashMap<&'static str, Instant>,
     bad: Vec<(&'static str, DeviceId)>,
     results: Vec<SelfTest>,
 }
@@ -40,6 +40,14 @@ impl TestBook {
         self.results.clone()
     }
 
+    fn last_good(&self, kind: &str, device: &DeviceId) -> Option<i64> {
+        self.results
+            .iter()
+            .filter(|r| r.setup.model == kind && r.setup.device.same_device(device))
+            .filter_map(|r| if r.wrong.is_none() { Some(r.at) } else { r.last_good })
+            .max()
+    }
+
     fn add(&mut self, t: SelfTest) {
         self.results.retain(|r| r.setup != t.setup || r.at > t.at);
         if !self.results.iter().any(|r| r.setup == t.setup) {
@@ -50,7 +58,7 @@ impl TestBook {
     pub fn absorb(&mut self, o: Self) -> bool {
         let before = self.results.clone();
         for (kind, when) in o.tested {
-            if self.tested.get(kind).is_none_or(|w| w.0 < when.0) {
+            if self.tested.get(kind).is_none_or(|w| *w < when) {
                 self.tested.insert(kind, when);
             }
         }
@@ -157,7 +165,7 @@ impl RealState {
         if self.tests.helper || self.placed(kind).is_none() {
             return Ok(());
         }
-        let due = !was_loaded || self.tests.tested.get(kind).is_none_or(|t| t.0.elapsed() >= TEST_EVERY);
+        let due = !was_loaded || self.tests.tested.get(kind).is_none_or(|t| t.elapsed() >= TEST_EVERY);
         if due && !self.passes_test(kind, slot) {
             self.give_up(slot);
             return load(self);
@@ -172,9 +180,9 @@ impl RealState {
         let Some(setup) = self.model_setup(kind) else {
             return true;
         };
-        let last_good = self.tests.tested.get(kind).and_then(|t| t.1);
+        let last_good = self.tests.last_good(kind, &setup.device);
         let now = Utc::now().timestamp();
-        self.tests.tested.insert(kind, (Instant::now(), last_good));
+        self.tests.tested.insert(kind, Instant::now());
         let (Some(want), Some(input)) = (known_answer(&setup), TestInput::new(kind, false)) else {
             Log::info(&format!("{kind} on {}: no built-in test for this version", setup.device));
             return true;
@@ -196,12 +204,22 @@ impl RealState {
                 self.tests.bad.push((kind, setup.device.clone()));
             }
         }
-        if good {
-            self.tests.tested.insert(kind, (Instant::now(), Some(now)));
-        }
         self.tests.add(SelfTest { setup, at: now, last_good, wrong: res.err() });
         self.report_seq += 1;
         good
+    }
+
+    pub(super) fn passes_new_test(&mut self, kind: &'static str, slot: Slot) -> bool {
+        let Some(setup) = self.model_setup(kind) else {
+            return false;
+        };
+        let started = Utc::now().timestamp();
+        let passed = self.passes_test(kind, slot);
+        let ran = self.tests.results.iter_mut().find(|r| r.setup == setup && r.at >= started);
+        ran.is_some_and(|r| {
+            r.last_good = Some(r.last_good.unwrap_or(started));
+            passed && r.wrong.is_none()
+        })
     }
 
     fn answer(&mut self, kind: &str, input: &TestInput) -> Result<(Answer, f64), WorkerError> {
@@ -266,7 +284,7 @@ impl RealState {
         Ok(Answer::Vectors { vectors, scores })
     }
 
-    fn load_for_check(&mut self, kind: &str) -> Result<(), WorkerError> {
+    pub(super) fn load_for_check(&mut self, kind: &str) -> Result<(), WorkerError> {
         match kind {
             KIND_OCR => self.ensure_ocr(),
             KIND_NSFW => self.ensure_nsfw(),
@@ -336,11 +354,11 @@ impl RealState {
     fn check(&mut self, req: &CheckRequest, before_load: impl FnOnce(&CheckResult)) -> CheckResult {
         let kind = req.model.as_str();
         self.tests.helper = true;
-        self.placement = Placement { generation: 1, models: [(req.model.clone(), req.on.clone())].into(), paused: None };
+        self.placement = Placement { generation: 1, models: [(req.model.clone(), req.on.clone())].into(), ..Placement::default() };
         proof::watch();
         let started = Instant::now();
         let me = std::process::id();
-        let memory_before = br_contracts::usage::sample_memory(me).1;
+        let memory_before = br_contracts::usage::sample_ram_mb(me);
         let planned = Some(self.setup_before_load(req));
         let failed = |e: WorkerError| CheckResult {
             setup: planned.clone(),
@@ -397,7 +415,7 @@ impl RealState {
         out.costs = Some(CheckCosts {
             device_percent: percent(engine_ms() - device_before),
             processor_percent: percent((br_contracts::usage::cpu_ms(me) - processor_before) / cores),
-            memory_mb: (br_contracts::usage::sample_memory(me).1 - memory_before).max(0) as u32,
+            memory_mb: (br_contracts::usage::sample_ram_mb(me) - memory_before).max(0) as u32,
             card_mb: br_contracts::usage::sample_gpu_memory(me).gpu_dedicated_mb.max(0) as u32,
         });
         let used = engine_ms() - engine_before;
@@ -448,7 +466,7 @@ impl RealState {
                     self.s.ocr_model = (*variant).to_string();
                 }
                 (self.ocr, self.embedder, self.nsfw, self.ner) = (None, None, None, None);
-                self.placement = Placement { generation: 1, models: [(kind.to_string(), on(precision))].into(), paused: None };
+                self.placement = Placement { generation: 1, models: [(kind.to_string(), on(precision))].into(), ..Placement::default() };
                 self.load_for_check(kind)?;
                 let input = TestInput::new(kind, true).ok_or_else(|| WorkerError::Internal("no input".into()))?;
                 let (answer, _) = self.answer(kind, &input)?;
