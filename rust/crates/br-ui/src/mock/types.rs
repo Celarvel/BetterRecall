@@ -1051,6 +1051,7 @@ pub struct UpdateStatus {
     pub waits_for_unmetered: bool,
     pub metered_download: bool,
     pub model_bytes: Option<i64>,
+    pub last_result: Option<br_contracts::models::LastUpdate>,
 }
 
 pub fn resolve_ui_image_tokens(settings: &Settings, report: Option<&BenchReport>) -> i32 {

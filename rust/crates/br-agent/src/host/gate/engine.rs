@@ -38,7 +38,7 @@ use super::expr::{EvalContext, Expr, ExprRoot, Template, glob_match};
 use super::integrations::IntegrationSwitches;
 use super::protect::ProtectScan;
 use super::shots::{ReplyBox, ReplyOutcome, ShotDest, ShotImage, ShotRequest};
-use super::model::{
+use super::model::{CHANGELOG_IMAGE, 
     ActionDef, DEFAULT_ACTION_TIMEOUT_MS, GateLimits, HttpMethod, JoinMode, MAX_ACTION_TIMEOUT_MS,
     MAX_PROGRAM_STDIN,
     MessageFrom, OnBusy, PayloadTemplate, RuleDef, RuleSet, StepDef, TriggerKind, ValueExpr,
@@ -115,11 +115,27 @@ pub trait GateHost: Send + Sync + 'static {
         Err(super::shots::ERR_SHOT_BLOCKED.to_string())
     }
     fn shot_audit(&self, _rule: &str, _dest: &ShotDest, _bytes: usize, _outcome: &str) {}
+    fn changelog_banner(&self) -> Option<ShotImage> {
+        None
+    }
     fn public_event(&self, _line: &str) {}
     fn program_starts(&self) {}
     fn wall_ms(&self) -> i64 {
         now_ms()
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UpdateNews {
+    pub ts: i64,
+    pub successful: bool,
+    pub version: String,
+    pub running: String,
+    pub recording: bool,
+    pub reason: String,
+    pub changelog: String,
+    pub changelog_url: String,
+    pub banner: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,6 +226,7 @@ pub enum GateEvent {
         from: Option<String>,
         to: Option<String>,
     },
+    Update(UpdateNews),
     Message {
         name: String,
         payload: Value,
@@ -1843,7 +1860,13 @@ impl Scheduler {
             .collect();
 
         for idx in matched {
-            self.offer_trigger(idx, fire.clone());
+            let mut fire = fire.clone();
+            if matches!(self.rules[idx].def.trigger.kind, TriggerKind::Update { changelog: false, .. })
+                && let Some(p) = fire.payload.as_object_mut()
+            {
+                p.retain(|k, _| !matches!(k.as_str(), "changelog" | "changelog_url" | "banner"));
+            }
+            self.offer_trigger(idx, fire);
         }
     }
 
@@ -2677,6 +2700,9 @@ mod tests {
                 let _ = release.recv_timeout(Duration::from_secs(20));
             }
         }
+        fn changelog_banner(&self) -> Option<ShotImage> {
+            ShotImage::shipped_png([b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x01".as_slice(), b"rest"].concat())
+        }
         fn save_vars(&self, vars_json: &str) -> bool {
             *self.vars.lock().unwrap() = vars_json.to_string();
             true
@@ -2754,6 +2780,53 @@ mod tests {
             text: Some(text.to_string()),
             entities: Vec::new(),
         }
+    }
+
+    #[test]
+    fn an_update_result_reaches_its_rules_with_the_shipped_changelog() {
+        let _why = br_testwhy::why!("0.8.0 update trigger, verified 2026-12-28: result, both versions, short changelog and banner reach a rule that asks for them, without the permission for screenshots; a rule that does not ask gets no changelog, and a failed update has none");
+        let rig = Rig::new("update", r#"
+[[rule]]
+name = "news"
+trigger = { update = { result = "successful", changelog = true } }
+step = [{ write = { path = "@OUT@\\news.txt", text = "{{ payload.version }}|{{ payload.running }}|{{ payload.changelog }}|{{ payload.changelog_url }}" } }, { write = { path = "@OUT@\\news.png", image = "changelog" } }]
+
+[[rule]]
+name = "plain"
+trigger = { update = true }
+step = [{ write = { path = "@OUT@\\plain-{{ payload.result }}.txt", text = "{{ payload }}" } }]
+
+[[rule]]
+name = "failed"
+trigger = { update = { result = "failed", changelog = true } }
+step = [{ write = { path = "@OUT@\\failed.png", image = "changelog" } }, { write = { path = "@OUT@\\failed.txt", text = "{{ payload.version }} {{ payload.running }} [{{ payload.changelog }}]" } }]
+"#);
+        let read = |f: &str| std::fs::read(rig.dir.join("out").join(f)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        rig.engine.event(GateEvent::Update(UpdateNews {
+            successful: true,
+            version: "0.8.1".to_string(),
+            running: "0.8.1".to_string(),
+            recording: true,
+            changelog: "short text".to_string(),
+            changelog_url: "https://example.org/0.8.1".to_string(),
+            banner: true,
+            ..Default::default()
+        }));
+        assert_eq!("ok", rig.result("news"));
+        assert_eq!("0.8.1|0.8.1|short text|https://example.org/0.8.1", read("news.txt"));
+        assert!(read("news.png").contains("PNG") && read("news.png").ends_with("rest"));
+        assert_eq!("ok", rig.result("plain"));
+        assert!(read("plain-successful.txt").contains("0.8.1") && !read("plain-successful.txt").contains("changelog"), "{}", read("plain-successful.txt"));
+        rig.engine.event(GateEvent::Update(UpdateNews {
+            version: "0.8.2".to_string(),
+            running: "0.8.1".to_string(),
+            ..Default::default()
+        }));
+        assert_eq!("ok", rig.result("failed"));
+        assert_eq!("0.8.2 0.8.1 []", read("failed.txt"));
+        assert!(!rig.dir.join("out").join("failed.png").exists(), "no picture of a version that is not installed");
+        let bad = RuleSet::parse("version = 1\n[[rule]]\nname = \"p\"\ntrigger = { update = true }\nstep = [{ write = { path = \"C:\\\\x.png\", image = \"changelog\" } }]\n");
+        assert!(bad.is_err(), "the picture needs changelog = true");
     }
 
     #[test]

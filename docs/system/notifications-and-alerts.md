@@ -23,6 +23,8 @@ There are three ways: Windows notifications, banners in the main window and the 
 | `securityUpdate` | Update for a withdrawn signing key |
 | `modelUpdate` | New models with an update |
 | `updateAvailable` | New version (0.8.0) |
+| `updateInstalled` | An update was installed and the app records again (0.8.0) |
+| `updateFailed` | An update could not be installed, or the new version does not record; once per version (0.8.0). Setup uses it too when the new version does not start |
 | `bypassHint` | A program was approved often (0.8.0) |
 
 **Fallback list.** The agent keeps a list of parts that run on a fallback, with the time and the number of failures. The worker reports its own. The list is part of `status`, so scripts can read it. The same problem notifies again only if it ended and comes back after 30 minutes or more.

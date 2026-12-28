@@ -191,6 +191,10 @@ pub(crate) enum TriggerKind {
         kind: Option<String>,
         result: Option<String>,
     },
+    Update {
+        successful: Option<bool>,
+        changelog: bool,
+    },
     Message {
         name: String,
         from: MessageFrom,
@@ -227,6 +231,8 @@ impl MessageFrom {
         }
     }
 }
+
+pub(crate) const CHANGELOG_IMAGE: &str = "changelog";
 
 pub(crate) const FILE_EVENTS: &[&str] = &["created", "changed", "deleted"];
 
@@ -608,6 +614,12 @@ impl RuleSet {
         self.rules
             .iter()
             .any(|r| r.enabled && matches!(r.trigger.kind, TriggerKind::Model { .. }))
+    }
+
+    pub fn has_update_rules(&self) -> bool {
+        self.rules
+            .iter()
+            .any(|r| r.enabled && matches!(r.trigger.kind, TriggerKind::Update { .. }))
     }
 
     pub fn home_assistant_entities(&self) -> Vec<String> {
@@ -1375,7 +1387,8 @@ impl<'a> DocParser<'a> {
         let (mut shot_ids, mut image_refs) = (HashSet::new(), Vec::new());
         collect_image_refs(&steps, &mut shot_ids, &mut image_refs);
         for r in image_refs {
-            if !shot_ids.contains(r.as_str()) {
+            let changelog = r == CHANGELOG_IMAGE && matches!(trigger.kind, TriggerKind::Update { changelog: true, .. });
+            if !shot_ids.contains(r.as_str()) && !changelog {
                 self.err_span(
                     tbl.span(),
                     format!("rule '{name}': image = \"{r}\" does not name a screenshot step id in this rule"),
@@ -1796,6 +1809,35 @@ impl<'a> DocParser<'a> {
                         kind = Some(TriggerKind::Model { kind: mkind, result });
                     } else {
                         self.err_item(v, "trigger.model must be a table or true");
+                    }
+                }
+                "update" => {
+                    if kind.is_some() {
+                        self.err_item(v, "trigger may only have one event source");
+                        continue;
+                    }
+                    if v.as_bool() == Some(true) {
+                        kind = Some(TriggerKind::Update { successful: None, changelog: false });
+                    } else if let Some(ut) = v.as_table_like() {
+                        let mut successful = None;
+                        let mut changelog = false;
+                        for (uk, uv) in ut.iter() {
+                            match uk {
+                                "result" => match uv.as_str() {
+                                    Some("successful") => successful = Some(true),
+                                    Some("failed") => successful = Some(false),
+                                    _ => self.err_item(uv, "update.result must be \"successful\" or \"failed\""),
+                                },
+                                "changelog" => match uv.as_bool() {
+                                    Some(b) => changelog = b,
+                                    None => self.err_item(uv, "update.changelog must be true or false"),
+                                },
+                                _ => self.err_item(uv, format!("unknown update key '{uk}'")),
+                            }
+                        }
+                        kind = Some(TriggerKind::Update { successful, changelog });
+                    } else {
+                        self.err_item(v, "trigger.update must be a table or true");
                     }
                 }
                 "power" => {
@@ -3259,6 +3301,16 @@ fn trigger_summary(kind: &TriggerKind) -> String {
             }
             if let Some(r) = result {
                 s.push_str(&format!(" result={r}"));
+            }
+            s
+        }
+        TriggerKind::Update { successful, changelog } => {
+            let mut s = "update".to_string();
+            if let Some(ok) = successful {
+                s.push_str(if *ok { " result=successful" } else { " result=failed" });
+            }
+            if *changelog {
+                s.push_str(" changelog=true");
             }
             s
         }

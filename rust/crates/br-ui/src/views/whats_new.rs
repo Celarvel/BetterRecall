@@ -20,6 +20,8 @@ use gpui_component::{Root, TitleBar, h_flex, v_flex};
 use image::{Frame, imageops::FilterType};
 use smallvec::smallvec;
 
+use br_core::release_notes::{CHANGELOG_URL, PER_GROUP};
+
 use crate::fluent::scroll_line::ScrollLines as _;
 use crate::fluent::controls::{FluentHyperlinkButton, dialog_error, keyboard_target, list_step};
 use crate::fluent::icons::{CHECKLIST, LIGHTBULB, REPAIR, STAR, SWITCH, WARNING, glyph_icon};
@@ -33,7 +35,6 @@ use crate::views::release_notes::{Banner, NewsText, Release, releases};
 use crate::views::templates::{AtlasImage, SharedImage};
 use crate::{motion, platform, theme};
 
-const CHANGELOG_URL: &str = "https://celarvel.com/BetterRecall/Changelogs/";
 pub const SEEN_KEY: &str = "ui.whatsNewSeen";
 const TWO_PANES_FROM: f32 = 720.0;
 const LIST_W: f32 = 200.0;
@@ -51,7 +52,6 @@ const PUBLISHER: Banner = Banner {
 };
 const BANNER_SINCE: (u32, u32) = (0, 7);
 const BANNER_MIN_H: f32 = 164.0;
-const PER_GROUP: usize = 6;
 
 #[derive(Default)]
 struct OpenGlobal(Option<WindowHandle<Root>>);
@@ -68,7 +68,19 @@ pub fn due(seen: &str, onboarded: &str, current: &str) -> bool {
     parse_version(seen).is_none_or(|v| v < now || (v == now && seen != current))
 }
 
+pub fn unseen<'a>(versions: impl Iterator<Item = &'a str>, seen: &str, onboarded: &str) -> usize {
+    let last = if seen.is_empty() { onboarded } else { seen };
+    let Some(last_seen) = parse_version(last) else {
+        return 1;
+    };
+    versions.take_while(|v| *v != last && parse_version(v).is_some_and(|n| n >= last_seen)).count().max(1)
+}
+
 pub fn open(agent: Arc<dyn AgentApi>, cx: &mut App) {
+    open_since(agent, None, cx);
+}
+
+pub fn open_since(agent: Arc<dyn AgentApi>, last_seen: Option<(String, String)>, cx: &mut App) {
     if let Some(handle) = cx.try_global::<OpenGlobal>().and_then(|g| g.0)
         && handle.update(cx, |_, window, _| window.activate()).is_ok()
     {
@@ -91,7 +103,7 @@ pub fn open(agent: Arc<dyn AgentApi>, cx: &mut App) {
         }
         motion::apply_to_window(window, cx);
         theme::follow_app_theme(window, cx);
-        let view = cx.new(|cx| WhatsNewView::new(agent.clone(), cx));
+        let view = cx.new(|cx| WhatsNewView::new(agent.clone(), last_seen, cx));
         let focus = view.read(cx).list_focus.clone();
         window.focus(&focus, cx);
         window.on_window_should_close(cx, |_, cx| {
@@ -189,6 +201,7 @@ struct WhatsNewView {
     app_icon: Smooth,
     publisher: Themed,
     selected: usize,
+    unseen: usize,
     no_shell: bool,
     error: Option<String>,
     list_focus: FocusHandle,
@@ -196,14 +209,17 @@ struct WhatsNewView {
 }
 
 impl WhatsNewView {
-    fn new(agent: Arc<dyn AgentApi>, cx: &mut Context<Self>) -> Self {
+    fn new(agent: Arc<dyn AgentApi>, last_seen: Option<(String, String)>, cx: &mut Context<Self>) -> Self {
         let releases = releases(agent.ui_exe_dir().as_deref(), env!("CARGO_PKG_VERSION"));
+        let versions = releases.iter().map(|r| r.version.as_str());
+        let unseen = last_seen.map_or(1, |(seen, onboarded)| unseen(versions, &seen, &onboarded));
         Self {
             app_icon: Smooth::new(APP_ICON),
             publisher: Themed::new(PUBLISHER),
             banners: releases.iter().map(|r| r.banner.map(Themed::new)).collect(),
             releases,
             selected: 0,
+            unseen,
             no_shell: !agent.is_live(),
             error: None,
             list_focus: cx.focus_handle().tab_stop(true),
@@ -219,12 +235,14 @@ impl WhatsNewView {
         }
     }
 
+    fn shown(&self) -> std::ops::Range<usize> {
+        let count = if self.selected == 0 { self.unseen } else { 1 };
+        self.selected..(self.selected + count).min(self.releases.len())
+    }
+
     // PRIVACY: BetterRecall fetches nothing here; the address goes to the user's browser after a click.
-    fn open_full(&mut self, cx: &mut Context<Self>) {
-        let Some(url) = self.releases.get(self.selected).map(|r| format!("{CHANGELOG_URL}{}", r.version)) else {
-            return;
-        };
-        self.open_link(&url, cx);
+    fn open_full(&mut self, version: &str, cx: &mut Context<Self>) {
+        self.open_link(&format!("{CHANGELOG_URL}{version}"), cx);
     }
 
     fn open_link(&mut self, url: &str, cx: &mut Context<Self>) {
@@ -296,13 +314,13 @@ impl WhatsNewView {
         }
     }
 
-    fn banner(&self, r: &Release, width: f32, scale: f32, dark: bool) -> AnyElement {
+    fn banner(&self, at: usize, r: &Release, width: f32, scale: f32, dark: bool) -> AnyElement {
         let (ink, line_color, from, to) = if dark {
             (gpui::rgb(0xffffff), gpui::rgba(0xffffff59), gpui::rgb(0x1f4a63), gpui::rgb(0x12121f))
         } else {
             (gpui::rgb(0x211c24), gpui::rgba(0x211c2459), gpui::rgb(0xe8f4fb), gpui::rgb(0xa3c4da))
         };
-        let shot = self.banners.get(self.selected).and_then(|b| b.as_ref()).filter(|_| width >= SHOT_FROM).and_then(|b| b.at(dark, width * SHOT_W * scale));
+        let shot = self.banners.get(at).and_then(|b| b.as_ref()).filter(|_| width >= SHOT_FROM).and_then(|b| b.at(dark, width * SHOT_W * scale));
         let version = r.version.clone();
         let heading = tr("What's new in {0}");
         let (before, after) = heading.split_once("{0}").unwrap_or((heading, ""));
@@ -361,10 +379,11 @@ impl WhatsNewView {
             .into_any_element()
     }
 
-    fn release_page(&self, r: &Release, width: f32, scale: f32, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+    fn release_page(&self, at: usize, r: &Release, width: f32, scale: f32, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let version = r.version.clone();
         let link = FluentHyperlinkButton::new("whats-new-full", tr("Full changelog"))
             .padding(px(2.0), px(4.0), px(2.0), px(4.0))
-            .on_click(cx.listener(|this, _, _, cx| this.open_full(cx)));
+            .on_click(cx.listener(move |this, _, _, cx| this.open_full(&version, cx)));
         let mut page = v_flex()
             .w_full()
             .p(px(COLUMN_MARGIN))
@@ -414,12 +433,13 @@ impl WhatsNewView {
             );
         }
         v_flex()
+            .id(("whats-new-release-page", at))
             .w(px(width))
-            .min_h_full()
+            .when(self.shown().len() == 1, |d| d.min_h_full())
             .flex_shrink_0()
             .rounded_t(px(8.0))
             .bg(t.card_bg_default)
-            .when(has_banner(&r.version), |d| d.child(self.banner(r, width, scale, crate::theme::app_is_dark(cx))))
+            .when(has_banner(&r.version), |d| d.child(self.banner(at, r, width, scale, crate::theme::app_is_dark(cx))))
             .child(page)
             .into_any_element()
     }
@@ -482,7 +502,10 @@ impl Render for WhatsNewView {
         let viewport_w = f32::from(window.viewport_size().width);
         let two_panes = viewport_w >= TWO_PANES_FROM;
         let width = column_width(viewport_w);
-        let page = self.releases.get(self.selected).map(|r| self.release_page(r, width, window.scale_factor(), &t, cx));
+        let pages: Vec<_> = self
+            .shown()
+            .map(|i| self.release_page(i, &self.releases[i], width, window.scale_factor(), &t, cx))
+            .collect();
         let list = self.release_list(two_panes, &t, cx);
         let content = v_flex()
             .id("whats-new-page")
@@ -492,7 +515,8 @@ impl Render for WhatsNewView {
             .items_center()
             .scroll_y().page_line()
             .track_scroll(&self.scroll)
-            .children(page);
+            .gap(px(COLUMN_MARGIN))
+            .children(pages);
         let main = if two_panes {
             h_flex()
                 .items_stretch()
@@ -532,5 +556,17 @@ mod tests {
         assert!(!due("0.8.1-beta", "0.8.0-beta", "0.8.1-beta"), "shown");
         assert!(due("0.8.0-beta", "0.8.0-beta", "0.8.0-beta.hotfix1"));
         assert!(!due("0.8.0-beta", "0.8.0-beta", "0.7.1-beta"), "an older version again");
+    }
+    #[test]
+    fn every_version_since_the_last_look_is_shown() {
+        let _why = br_testwhy::why!("0.8.0, verified 2026-12-28: updates are silent, so several can pass before the window opens; it shows all of them, not only the newest");
+        let list = ["0.8.1-beta", "0.8.0-beta", "0.7.1-beta", "0.7.0-beta"];
+        let count = |seen, onboarded| unseen(list.into_iter(), seen, onboarded);
+        assert_eq!(3, count("0.7.0-beta", "0.6.0-beta"));
+        assert_eq!(1, count("0.8.0-beta", ""));
+        assert_eq!(2, count("", "0.7.1-beta"), "from the walkthrough when the window never opened");
+        assert_eq!(4, count("0.6.1-beta", ""));
+        assert_eq!(1, count("0.8.1-beta", ""), "opened by hand");
+        assert_eq!(1, count("", ""));
     }
 }

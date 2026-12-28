@@ -1593,7 +1593,7 @@ fn resolve_trust_root(
     }
 }
 
-fn start_agent(ctx: &Ctx) -> Result<(), InstallError> {
+pub(crate) fn start_agent(ctx: &Ctx) -> Result<(), InstallError> {
     record_hook(TestHookEvent::StartAgent);
     let agent = ctx.install_dir.join(InstallLayout::AGENT_EXE);
     log_line(&ctx.home, &format!("starting {}", agent.display()));
@@ -1612,6 +1612,10 @@ fn start_agent(ctx: &Ctx) -> Result<(), InstallError> {
 }
 
 fn start_ui(ctx: &Ctx) {
+    if !ctx.reopen_ui {
+        log_line(&ctx.home, "the window stays closed after an automatic update");
+        return;
+    }
     record_hook(TestHookEvent::StartUi);
     let ui = ctx.install_dir.join(InstallLayout::UI_EXE);
     log_line(&ctx.home, &format!("reopening {}", ui.display()));

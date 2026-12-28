@@ -30,6 +30,7 @@ pub struct Ctx {
     pub start_menu_dir: PathBuf,
     pub temp_dir: PathBuf,
     pub start_after: bool,
+    pub reopen_ui: bool,
 }
 
 impl Ctx {
@@ -49,6 +50,7 @@ impl Ctx {
             start_menu_dir,
             temp_dir: env::temp_dir(),
             start_after: true,
+            reopen_ui: true,
         }
     }
 
@@ -74,6 +76,7 @@ impl Ctx {
             start_menu_dir: root_full.join("start-menu"),
             temp_dir: root_full.join("temp"),
             start_after: false,
+            reopen_ui: true,
         })
     }
 

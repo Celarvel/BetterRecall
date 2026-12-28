@@ -231,5 +231,12 @@
 "{0} kept failing on a graphics device and now runs on another device.",
 "{0} notifications while you were in full screen or presentation mode. Open BetterRecall to see them.",
 "{0} saved replays from that time were kept.",
-"{0} was refused. Open BetterRecall to allow it or not."
+"{0} was refused. Open BetterRecall to allow it or not.",
+"Update failed",
+"Update installed",
+"BetterRecall is not recording",
+"BetterRecall {0} is installed and recording.",
+"BetterRecall {0} is installed. Recording is off or paused, as before.",
+"BetterRecall {0} could not be installed. You still have {1}. Click to see why.",
+"BetterRecall {0} is installed, but it saves no new screens. Click to see why."
 ]

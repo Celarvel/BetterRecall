@@ -166,6 +166,7 @@ pub fn trigger_label(source: Option<&str>) -> &'static str {
         Some("app_open") => "App opened",
         Some("app_exit") => "App closed",
         Some("model") => "Model health",
+        Some("update") => "Update result",
         Some("transcript") => "Transcript",
         Some("blocked") => "Frame blocked",
         Some("dropped") => "Frame dropped",

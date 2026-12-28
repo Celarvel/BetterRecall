@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use br_contracts::models::LastUpdate;
 use br_contracts::{DataPaths, UpdateOffer, UpdateProgress, UpdateStatus, UrgentUpdate};
 use br_core::{AgentError, CancelToken, CommandProcessor, atomic_file};
 use br_fetch::{Downloader, FetchError, FetchProgress, ModelPlan, ModelsDirLock, StallPolicy, Staged};
@@ -207,6 +208,23 @@ struct PersistedState {
     install_started: Option<InstallStarted>,
     #[serde(default)]
     counted_without_report: Option<String>,
+    #[serde(default)]
+    result: Option<UpdateResult>,
+    #[serde(default)]
+    unproven: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateResult {
+    #[serde(flatten)]
+    pub info: LastUpdate,
+    #[serde(default)]
+    pub urgent: bool,
+    #[serde(default)]
+    is_told: bool,
+    #[serde(default)]
+    is_gate_told: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -246,6 +264,29 @@ impl PersistedState {
         self.note_urgent_failure(version);
     }
 
+    fn note_result(&mut self, info: LastUpdate) {
+        let urgent = self.urgent_install.as_ref().is_some_and(|u| u.version == info.version)
+            || self.latest.as_ref().is_some_and(|l| l.version == info.version && l.emergency.is_some());
+        let same = self.result.take().filter(|r| (&r.info.version, &r.info.running, r.info.successful) == (&info.version, &info.running, info.successful));
+        self.result = Some(UpdateResult {
+            urgent: urgent || same.as_ref().is_some_and(|r| r.urgent),
+            is_told: same.as_ref().is_some_and(|r| r.is_told),
+            is_gate_told: same.as_ref().is_some_and(|r| r.is_gate_told),
+            info,
+        });
+    }
+
+    fn note_not_installed(&mut self, version: &str, running: &str, reason: &str, at: DateTime<Utc>) {
+        self.note_result(LastUpdate {
+            version: version.to_string(),
+            running: running.to_string(),
+            successful: false,
+            recording: false,
+            at,
+            reason: Some(reason.to_string()),
+        });
+    }
+
     fn record_metered_failure(&mut self, version: &str) {
         if self.metered_failed_version.as_deref() != Some(version) {
             self.metered_failed_version = Some(version.to_string());
@@ -273,6 +314,15 @@ struct LastInstallReport {
 
 fn read_install_report(home: &Path) -> Option<LastInstallReport> {
     serde_json::from_str(&fs::read_to_string(DataPaths::updates_dir(home).join("last-install.json")).ok()?).ok()
+}
+
+fn same_version(a: &str, b: &str) -> bool {
+    a == b || matches!((Version::parse(a), Version::parse(b)), (Ok(x), Ok(y)) if x == y)
+}
+
+fn setup_args(by_user: bool) -> Vec<String> {
+    let args: &[&str] = if by_user { &["/S"] } else { &["/S", "/AUTO"] };
+    args.iter().map(|a| a.to_string()).collect()
 }
 
 fn unchanged_text(version: &str, running: &str) -> String {
@@ -304,9 +354,10 @@ fn take_install_report(persisted: &mut PersistedState, home: &Path, running_vers
     } else {
         None
     };
-    if error.is_some() {
+    if let Some(reason) = &error {
+        let at = DateTime::parse_from_rfc3339(&report.utc).map_or_else(|_| Utc::now(), |t| t.with_timezone(&Utc));
+        persisted.note_not_installed(version, running_version, reason, at);
         if persisted.counted_without_report.take_if(|v| v == version).is_none() {
-            let at = DateTime::parse_from_rfc3339(&report.utc).map_or_else(|_| Utc::now(), |t| t.with_timezone(&Utc));
             persisted.record_failure(version, at);
         }
         if persisted.is_started(version) {
@@ -471,6 +522,7 @@ pub struct UpdateManager {
     models_dir: Option<ModelsDirFn>,
     model_hooks: Mutex<Option<ModelTestHooks>>,
     fence: Arc<SetupFence>,
+    is_own_update: bool,
 }
 
 impl UpdateManager {
@@ -495,6 +547,11 @@ impl UpdateManager {
         running_version: &str,
     ) -> Self {
         let mut persisted = load_state(&updates_state_path(&home));
+        let is_running = |v: &str| same_version(v, running_version);
+        let is_own_update = match &persisted.install_started {
+            Some(s) => is_running(&s.version),
+            None => persisted.downloaded.as_deref().is_some_and(is_running),
+        };
         let initial_error = take_install_report(&mut persisted, &home, running_version);
         let initial_install_error = initial_error.is_some();
         let initial_state = if initial_install_error {
@@ -507,6 +564,7 @@ impl UpdateManager {
 
         Self {
             fence: SetupFence::new(&home),
+            is_own_update,
             home,
             install_dir: None,
             test_config: Mutex::new(None),
@@ -582,6 +640,72 @@ impl UpdateManager {
         self.effective_config().current_version
     }
 
+    pub fn is_own_update(&self) -> bool {
+        self.is_own_update
+    }
+
+    pub fn waits_for_proof(&self) -> bool {
+        self.runtime.lock().unwrap_or_else(|e| e.into_inner()).persisted.unproven.is_some()
+    }
+
+    pub fn note_works(&self, recording: bool, now: DateTime<Utc>) {
+        self.note_proof(now, recording, None);
+    }
+
+    pub fn note_not_recording(&self, reason: &str, now: DateTime<Utc>) {
+        self.note_proof(now, false, Some(reason));
+    }
+
+    fn note_proof(&self, now: DateTime<Utc>, recording: bool, problem: Option<&str>) {
+        let running = self.effective_config().current_version;
+        let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(version) = rt.persisted.unproven.clone() else {
+            return;
+        };
+        if problem.is_none() {
+            rt.persisted.unproven = None;
+        }
+        AgentLog::info(&match problem {
+            None => format!("update {version}: works (recording: {recording})"),
+            Some(p) => format!("update {version}: installed, but it saves no new screens: {p}"),
+        });
+        rt.persisted.note_result(LastUpdate {
+            version,
+            running,
+            successful: problem.is_none(),
+            recording,
+            at: now,
+            reason: problem.map(str::to_string),
+        });
+        let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
+    }
+
+    pub fn result_to_tell(&self) -> Option<UpdateResult> {
+        let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        rt.persisted.result.clone().filter(|r| !r.is_told)
+    }
+
+    pub fn result_for_gate(&self) -> Option<UpdateResult> {
+        let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        rt.persisted.result.clone().filter(|r| !r.is_gate_told)
+    }
+
+    pub fn note_result_told(&self) {
+        self.mark_result(|r| r.is_told = true);
+    }
+
+    pub fn note_result_gate_told(&self) {
+        self.mark_result(|r| r.is_gate_told = true);
+    }
+
+    fn mark_result(&self, mark: impl Fn(&mut UpdateResult)) {
+        let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(r) = rt.persisted.result.as_mut() {
+            mark(r);
+            let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
+        }
+    }
+
     fn urgent(&self) -> Option<EmergencyManifest> {
         let cfg = self.effective_config();
         let running = Version::parse(&cfg.current_version).ok()?;
@@ -625,12 +749,17 @@ impl UpdateManager {
                     started.version,
                     started.at.to_rfc3339()
                 ));
+                let reason = "Setup ended before the update was installed.".to_string();
+                rt.persisted.note_not_installed(&started.version, &running, &reason, now);
                 rt.persisted.record_failure(&started.version, now);
                 rt.persisted.counted_without_report = Some(started.version.clone());
-                "Setup ended before the update was installed.".to_string()
+                reason
             })
         });
         rt.persisted.install_started = None;
+        if same_version(&started.version, &running) {
+            rt.persisted.unproven = Some(running.clone());
+        }
         if let Some(e) = error {
             rt.settle("error", Some(e));
             rt.install_error = true;
@@ -960,6 +1089,18 @@ impl UpdateManager {
     pub fn cleanup_on_start(&self) {
         let cfg = self.effective_config();
         self.settle_install(cfg.now_override.unwrap_or_else(Utc::now));
+        {
+            let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            let is_running = |v: &String| same_version(v, &cfg.current_version);
+            let before = rt.persisted.unproven.clone();
+            rt.persisted.unproven.take_if(|v| !is_running(v));
+            if rt.persisted.unproven.is_none() && rt.persisted.downloaded.as_ref().is_some_and(is_running) {
+                rt.persisted.unproven = Some(cfg.current_version.clone());
+            }
+            if rt.persisted.unproven != before {
+                let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
+            }
+        }
         let Ok(running) = Version::parse(&cfg.current_version) else {
             return;
         };
@@ -1756,9 +1897,9 @@ impl UpdateManager {
             rt.launched = Some(Instant::now());
         }
         let launch_res = if let Some(ref hook) = cfg.launcher {
-            hook(&installer_path, &["/S".to_string()])
+            hook(&installer_path, &setup_args(by_user))
         } else {
-            launch_installer_detached(&installer_path, &ver_dir).map(Some)
+            launch_installer_detached(&installer_path, &ver_dir, &setup_args(by_user)).map(Some)
         };
         drop(file);
 
@@ -1775,6 +1916,7 @@ impl UpdateManager {
                 let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
                 rt.state = "error".to_string();
                 let err_msg = format!("Could not start the installer: {e}");
+                rt.persisted.note_not_installed(&downloaded_ver, &cfg.current_version, &err_msg, now);
                 rt.error = Some(err_msg);
                 rt.install_error = true;
                 rt.is_watched = false;
@@ -2201,6 +2343,10 @@ impl UpdateManager {
                 .persisted
                 .models_bytes
                 .filter(|_| available && rt.persisted.models_version == rt.persisted.latest.as_ref().map(|l| l.version.clone())),
+            last_result: rt.persisted.result.as_ref().map(|r| r.info.clone()).filter(|r| {
+                (same_version(&r.version, &cfg.current_version) && same_version(&r.running, &r.version))
+                    || (!r.successful && Version::parse(&r.version).ok().zip(running.clone()).is_some_and(|(v, cur)| v > cur))
+            }),
         }
     }
 
@@ -2660,6 +2806,7 @@ fn watch_installer(process: &ProcessHandle, runtime: &Mutex<RuntimeState>, fence
         AgentLog::warn(&format!("installer exited with code {exit_code} for {version}"));
         format!("Update could not be installed (setup exit code {exit_code}).")
     };
+    rt.persisted.note_not_installed(version, running, &error, Utc::now());
     rt.settle("error", Some(error));
     rt.install_error = true;
     rt.persisted.install_started = None;
@@ -3034,10 +3181,10 @@ pub(crate) fn to_wide_nul(s: &str) -> Vec<u16> {
         .collect()
 }
 
-fn launch_installer_detached(installer_path: &Path, work_dir: &Path) -> io::Result<HANDLE> {
+fn launch_installer_detached(installer_path: &Path, work_dir: &Path, args: &[String]) -> io::Result<HANDLE> {
     let app_w = to_wide_nul(&installer_path.to_string_lossy());
     let dir_w = to_wide_nul(&work_dir.to_string_lossy());
-    let cmd_str = format!("\"{}\" /S", installer_path.display());
+    let cmd_str = format!("\"{}\" {}", installer_path.display(), args.join(" "));
 
     let base_flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
     let breakaway_flags = base_flags | CREATE_BREAKAWAY_FROM_JOB;

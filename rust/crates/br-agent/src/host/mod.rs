@@ -34,6 +34,7 @@ mod ui_prompt;
 pub mod ui_tether;
 pub mod update;
 mod update_models;
+pub mod update_news;
 
 pub use agent_host::{AgentHost, AgentOptions};
 pub use agent_state::{PauseController, ReadGate, UNLOCK_GRACE_MS, UiPresence, UiRelock};
@@ -48,4 +49,4 @@ pub use models::{DownloadContext, download_models, list_models};
 pub use os_integrity::OsIntegrityService;
 pub use shell::{StartupRegistration, UiLauncher};
 pub use storage_guard::{StorageDecision, StorageGuard, StorageStore};
-pub use update::{AutoStep, AutoStepOutcome, InstallerLauncher, ModelTestHooks, UpdateManager, UpdateTestConfig, UrgentInstall};
+pub use update::{AutoStep, AutoStepOutcome, InstallerLauncher, ModelTestHooks, UpdateManager, UpdateResult, UpdateTestConfig, UrgentInstall};

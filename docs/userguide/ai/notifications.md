@@ -1,6 +1,6 @@
 ---
 about: switches per kind, quiet in full screen
-full: f6d27774614c
+full: 39b33e248c9b
 ---
 Settings > Appearance & Behavior > Notifications. One switch per kind. Off stops only the Windows notification; banners and Home still show it. Stored: ids of switched-off kinds in `notifications.muted` (default empty).
 
@@ -26,4 +26,6 @@ Settings > Appearance & Behavior > Notifications. One switch per kind. Off stops
 - `notifications.show.securityUpdate`: default on. Update replacing a withdrawn signing key downloads on metered connection.
 - `notifications.show.modelUpdate`: default on. Automatic update downloads new AI models.
 - `notifications.show.updateAvailable`: default on. New version waits; once per start.
+- `notifications.show.updateInstalled`: default on. New version installed and recording again.
+- `notifications.show.updateFailed`: default on. New version could not be installed or does not record; once per version. About always shows the last result.
 - `notifications.show.recallGate`: default on. Messages from rules, rules blocked or restored.

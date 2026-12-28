@@ -18,6 +18,7 @@ pub mod registry;
 pub mod running;
 pub mod shims;
 pub mod shortcut;
+pub mod start_check;
 pub mod strings;
 pub mod swap;
 pub mod tpm;

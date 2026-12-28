@@ -111,6 +111,7 @@ pub(super) fn event_matches(ev: &GateEvent, kind: &TriggerKind) -> bool {
             percent.is_some_and(|p| p < *b) && (*switched || before.is_some_and(|p| p >= *b))
         }
         (GateEvent::Started, TriggerKind::Started) => true,
+        (GateEvent::Update(news), TriggerKind::Update { successful, .. }) => successful.is_none_or(|s| s == news.successful),
         (
             GateEvent::AppProcess { exit, path, .. },
             TriggerKind::AppProcess { exit: want_exit, path: want_path, signer },
@@ -241,6 +242,17 @@ pub(super) fn event_to_payload(ev: &GateEvent) -> Value {
             "component": component,
             "fallback": fallback,
         }),
+        GateEvent::Update(u) => json!({
+            "ts": u.ts,
+            "result": if u.successful { "successful" } else { "failed" },
+            "version": u.version,
+            "running": u.running,
+            "recording": u.recording,
+            "reason": u.reason,
+            "changelog": u.changelog,
+            "changelog_url": u.changelog_url,
+            "banner": u.banner,
+        }),
         GateEvent::HomeAssistant { ts, entity, from, to } => json!({
             "ts": ts,
             "entity": entity,
@@ -276,6 +288,7 @@ pub(super) fn event_trigger_desc(ev: &GateEvent) -> String {
         GateEvent::AppProcess { exit: false, .. } => "app_open".to_string(),
         GateEvent::AppProcess { exit: true, .. } => "app_exit".to_string(),
         GateEvent::Model { .. } => "model".to_string(),
+        GateEvent::Update(_) => "update".to_string(),
         GateEvent::Message { origin: MessageOrigin::Outside, .. } => "message:outside".to_string(),
         GateEvent::Message { origin: MessageOrigin::Mcp, .. } => "message:mcp".to_string(),
         GateEvent::Message { tainted: true, .. } => "message:tainted".to_string(),

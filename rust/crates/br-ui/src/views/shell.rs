@@ -1273,8 +1273,23 @@ impl MainShell {
     }
 
     fn open_whats_new(&mut self, cx: &mut Context<Self>) {
-        self.release_window_due = false;
-        crate::views::whats_new::open(self.agent.clone(), cx);
+        if std::mem::take(&mut self.release_window_due) {
+            self.open_release_window(cx);
+        } else {
+            crate::views::whats_new::open(self.agent.clone(), cx);
+        }
+    }
+
+    fn open_release_window(&mut self, cx: &mut Context<Self>) {
+        let ui = self.agent.settings().ui;
+        let agent = self.agent.clone();
+        cx.background_spawn(async move {
+            if let Err(e) = agent.set_string_setting(crate::views::whats_new::SEEN_KEY, env!("CARGO_PKG_VERSION").to_string()) {
+                br_core::Log::warn(&format!("what's new window: not noted as shown | {}", e.message));
+            }
+        })
+        .detach();
+        crate::views::whats_new::open_since(self.agent.clone(), Some((ui.whats_new_seen, ui.onboarded)), cx);
     }
 
     fn run_home_call(&mut self, call: HomeAgentCall, window: &mut Window, cx: &mut Context<Self>) {
@@ -1363,14 +1378,7 @@ impl MainShell {
             return;
         }
         self.release_window_due = false;
-        let agent = self.agent.clone();
-        cx.background_spawn(async move {
-            if let Err(e) = agent.set_string_setting(crate::views::whats_new::SEEN_KEY, env!("CARGO_PKG_VERSION").to_string()) {
-                br_core::Log::warn(&format!("what's new window: not noted as shown | {}", e.message));
-            }
-        })
-        .detach();
-        crate::views::whats_new::open(self.agent.clone(), cx);
+        self.open_release_window(cx);
     }
 
     fn is_show_unlock(&self, locked: bool) -> bool {

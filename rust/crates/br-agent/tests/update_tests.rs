@@ -3854,11 +3854,15 @@ fn u4_an_urgent_update_installs_at_once_and_says_why_before_and_after() {
     let after = u.host("0.8.2");
     let shown = Mutex::new(Vec::new());
     let tick = |full: bool| {
-        after.urgent_told_tick_with(&|| full, &|_, body| {
+        after.update_told_tick_with(&|| full, &|_, body| {
             shown.lock().unwrap().push(body.to_string());
             true
         });
     };
+    after.updater().cleanup_on_start();
+    tick(false);
+    assert!(shown.lock().unwrap().is_empty(), "nothing is recorded yet");
+    after.updater().note_works(true, Utc::now());
     tick(true);
     assert!(shown.lock().unwrap().is_empty(), "full screen");
     tick(false);
@@ -3866,6 +3870,68 @@ fn u4_an_urgent_update_installs_at_once_and_says_why_before_and_after() {
     assert_eq!(shown.lock().unwrap().len(), 1);
     assert!(shown.lock().unwrap()[0].contains(URGENT_REASON) && shown.lock().unwrap()[0].contains("0.8.2"));
     after.shutdown();
+}
+
+#[test]
+fn an_update_result_is_told_once_per_version_and_success_waits_for_a_recorded_screen() {
+    let _why = br_testwhy::why!("0.8.0 update result, verified 2026-12-28: a failed update names both versions once, however often it is tried; 'installed' waits until a screen is saved; a switched-off notification stays silent, and the result is still in the status");
+    let u = U4::new("update-result");
+    u.serve_urgent("0.8.1", "0.8.1");
+    let shown = Mutex::new(Vec::new());
+    let tick = |host: &br_agent::host::AgentHost| {
+        host.update_told_tick_with(&|| false, &|title, body| {
+            shown.lock().unwrap().push(format!("{title}: {body}"));
+            true
+        });
+    };
+    let host = u.host("0.8.0");
+    assert_eq!(u.step(&host, 0, true, true), AutoStepOutcome::Applied);
+    host.shutdown();
+    drop(host);
+    let path = DataPaths::updates_dir(&u.dir.path().join("home")).join("state.json");
+    let mut state = update_state_of(&u.dir);
+    state["urgentInstall"] = serde_json::Value::Null;
+    state["latest"] = serde_json::Value::Null;
+    fs::write(&path, state.to_string()).unwrap();
+
+    for _ in 0..2 {
+        let host = u.host("0.8.0");
+        host.updater().cleanup_on_start();
+        tick(&host);
+        tick(&host);
+        let last = host.updater().status(true).last_result.unwrap();
+        assert_eq!((last.version.as_str(), last.running.as_str(), last.successful), ("0.8.1", "0.8.0", false));
+        assert!(host.updater().result_for_gate().is_some());
+        host.shutdown();
+        drop(host);
+        let mut state = update_state_of(&u.dir);
+        state["installStarted"] = serde_json::json!({ "version": "0.8.1", "at": "2026-12-25T12:00:00Z" });
+        fs::write(&path, state.to_string()).unwrap();
+    }
+    let texts = shown.lock().unwrap().clone();
+    assert_eq!(texts, ["Update failed: BetterRecall 0.8.1 could not be installed. You still have 0.8.0. Click to see why."]);
+
+    let own = |version: &str| {
+        let off = || Arc::new(std::sync::atomic::AtomicBool::new(false));
+        br_agent::host::UpdateManager::new_with_version(u.dir.path().join("home"), off(), off(), version).is_own_update()
+    };
+    assert!(own("0.8.1") && !own("0.8.0"), "only the version the app installed itself starts without its window");
+    let host = u.host("0.8.1");
+    host.updater().cleanup_on_start();
+    assert!(host.updater().waits_for_proof());
+    tick(&host);
+    assert_eq!(shown.lock().unwrap().len(), 1, "not recording yet");
+    assert!(host.updater().status(true).last_result.is_none(), "the failure of the version that runs now is over");
+    host.updater().note_not_recording("The screen could not be captured.", Utc::now());
+    tick(&host);
+    tick(&host);
+    assert!(shown.lock().unwrap()[1].starts_with("BetterRecall is not recording: BetterRecall 0.8.1 is installed"));
+    host.updater().note_works(true, Utc::now());
+    tick(&host);
+    tick(&host);
+    assert_eq!(shown.lock().unwrap()[2..], ["Update installed: BetterRecall 0.8.1 is installed and recording."]);
+    assert!(!host.updater().waits_for_proof());
+    host.shutdown();
 }
 
 #[test]
@@ -4167,7 +4233,7 @@ fn u4_an_urgent_update_that_keeps_failing_says_so_once_and_then_waits_until_the_
         let host = u.host("0.8.0");
         let out = u.step(&host, minutes, true, true);
         for full in [true, false, false] {
-            host.urgent_told_tick_with(&|| full, &|title, body| {
+            host.update_told_tick_with(&|| full, &|title, body| {
                 assert!(!full, "full screen");
                 shown.lock().unwrap().push(format!("{title}: {body}"));
                 true

@@ -8,33 +8,22 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use br_core::release_notes::{FULL_TEXT, NOTES_FILE, heading_name, is_news, is_text_line, read_notes};
 use chrono::NaiveDate;
 
-pub const RELEASE_NOTES_FILE: &str = "RELEASE-NOTES.md";
-pub const MAX_NOTES_BYTES: usize = 256 * 1024;
 
 fn candidates(ui_exe_dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::with_capacity(2);
     if let Some(parent) = ui_exe_dir.parent() {
-        out.push(parent.join(RELEASE_NOTES_FILE));
+        out.push(parent.join(NOTES_FILE));
     }
-    out.push(ui_exe_dir.join(RELEASE_NOTES_FILE));
+    out.push(ui_exe_dir.join(NOTES_FILE));
     out
 }
 
 pub fn load_notes(ui_exe_dir: Option<&Path>) -> Option<String> {
     let dir = ui_exe_dir?;
-    for path in candidates(dir) {
-        let Ok(bytes) = std::fs::read(&path) else {
-            continue;
-        };
-        let cut = &bytes[..bytes.len().min(MAX_NOTES_BYTES)];
-        let text = String::from_utf8_lossy(cut).into_owned();
-        if !text.trim().is_empty() {
-            return Some(text);
-        }
-    }
-    None
+    candidates(dir).iter().find_map(|p| read_notes(p))
 }
 
 const BANNER_070: Banner = Banner {
@@ -67,8 +56,6 @@ const BUILT_IN: &[BuiltIn] = &[
 ];
 
 const HIGHLIGHTS: &str = "Highlights";
-const FULL_TEXT: &str = "<details>";
-const NOT_NEWS_FIRST_WORDS: &[&str] = &["reporting", "virustotal", "downloads", "not", "needs"];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NewsText {
@@ -172,8 +159,8 @@ fn release(version: &str, date: Option<NaiveDate>, md: &str) -> Release {
     let mut texts: Vec<Vec<NewsText>> = Vec::new();
     for line in md.lines().map(str::trim_end).take_while(|l| *l != FULL_TEXT) {
         if let Some(name) = line.strip_prefix("## ") {
-            let name = inline_text(name.trim_start_matches(|c: char| !c.is_alphanumeric()).trim_end());
-            news = !name.split(' ').next().is_some_and(|w| NOT_NEWS_FIRST_WORDS.contains(&w.to_lowercase().as_str()));
+            let name = inline_text(heading_name(name));
+            news = is_news(&name);
             if name == HIGHLIGHTS {
                 continue;
             }
@@ -181,7 +168,7 @@ fn release(version: &str, date: Option<NaiveDate>, md: &str) -> Release {
                 out.groups.push(NewsGroup { name, items: Vec::new() });
                 texts.push(Vec::new());
             }
-        } else if line.is_empty() || line.starts_with(['#', '|', ' ', '<', '!']) || !news {
+        } else if !news || !is_text_line(line) {
             continue;
         } else if let Some((group, text)) = out.groups.last_mut().zip(texts.last_mut()) {
             match line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
@@ -220,6 +207,7 @@ fn inline_text(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use br_core::release_notes::MAX_NOTES_BYTES;
 
     #[test]
     fn emoji_of_the_release_page_headings_stay_out_of_the_window() {
@@ -238,7 +226,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("br-ui-release-notes-{}", std::process::id()));
         let ui = root.join("ui");
         std::fs::create_dir_all(&ui).unwrap();
-        std::fs::write(root.join(RELEASE_NOTES_FILE), "x".repeat(MAX_NOTES_BYTES + 10)).unwrap();
+        std::fs::write(root.join(NOTES_FILE), "x".repeat(MAX_NOTES_BYTES + 10)).unwrap();
         let text = load_notes(Some(&ui)).unwrap();
         assert_eq!(text.len(), MAX_NOTES_BYTES);
         let _ = std::fs::remove_dir_all(&root);
@@ -285,7 +273,7 @@ mod tests {
         let ui = root.join("ui");
         std::fs::create_dir_all(&ui).unwrap();
         let md = "# Installed\n\nFirst line\nsecond line\n\n## New\n\n- **One** `x`\n  - inner\n\n### Part\n\n- Two\n\n## Needs testing\n\n- Hidden\n";
-        std::fs::write(root.join(RELEASE_NOTES_FILE), md).unwrap();
+        std::fs::write(root.join(NOTES_FILE), md).unwrap();
         let current = env!("CARGO_PKG_VERSION");
         let all = releases(Some(&ui), current);
         let _ = std::fs::remove_dir_all(&root);

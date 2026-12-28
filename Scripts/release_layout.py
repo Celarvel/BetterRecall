@@ -263,11 +263,26 @@ def copy_release_notes(layout: Path, version: str, root: Path = ROOT) -> Path:
     return dest
 
 
+BANNER = "WHATS-NEW.png"  # br-agent update_news.rs sends it with the `update` trigger of Recall Gate (0.8.0)
+
+
+def copy_banner(layout: Path, version: str, root: Path = ROOT) -> Path | None:
+    """docs/images/releases/{number}-dark.png -> <layout>/WHATS-NEW.png; without a banner the trigger has no picture."""
+    src = root / "docs" / "images" / "releases" / f"{version.split('-')[0]}-dark.png"
+    if not src.is_file():
+        print(f"release layout: no banner {src.name}, the update trigger sends no picture")
+        return None
+    dest = layout / BANNER
+    shutil.copy2(src, dest)
+    return dest
+
+
 def finish(layout: Path, version: str | None = None) -> None:
     """Release layout: own licences, release notes, third-party notices, junk removed."""
     for f in ("LICENSE", "LICENSING.md"):
         shutil.copy2(ROOT / f, layout / f)
     copy_release_notes(layout, version or read_cargo_version())
+    copy_banner(layout, version or read_cargo_version())
     lic = layout / "LICENSES"
     if lic.exists():
         shutil.rmtree(lic)

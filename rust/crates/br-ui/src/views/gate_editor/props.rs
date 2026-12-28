@@ -192,6 +192,10 @@ fn trigger_fields(source: Option<&str>) -> Vec<FieldSpec> {
             (FieldKey::TriggerSub("model", "kind"), "Model", "ocr, nsfw, ner, whisper, embed, capture or other", Text),
             (FieldKey::TriggerSub("model", "result"), "Result", "failed, flagged or recovered", Text),
         ],
+        Some("update") => vec![
+            (FieldKey::TriggerSub("update", "result"), "Result", "successful or failed; empty means both", Text),
+            (FieldKey::TriggerSub("update", "changelog"), "Changelog", "true adds the short changelog, its link and the picture named changelog", Raw),
+        ],
         Some("power") => vec![
             (FieldKey::TriggerSub("power", "on_battery"), "On battery", "true or false", Raw),
             (FieldKey::TriggerSub("power", "below"), "Battery below (%)", "0 to 100", Raw),

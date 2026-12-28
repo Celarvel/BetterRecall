@@ -1951,6 +1951,18 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
+        key: "notifications.show.updateInstalled", group: "notifications", kind: SettingKind::Bool,
+        label: "Update installed",
+        description: Some("A new version was installed and is recording again."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "notifications.show.updateFailed", group: "notifications", kind: SettingKind::Bool,
+        label: "Update failed",
+        description: Some("A new version could not be installed, or it does not record. Shown once for each version. The About page always shows the last result."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
         key: "integrations.http", group: "integrations", kind: SettingKind::Bool,
         label: "HTTP to other hosts",
         description: Some("Lets http steps reach the hosts in Recall Gate's allowed hosts list: your home network or the internet. Steps to this PC (localhost) work without it. Internet hosts need https."),

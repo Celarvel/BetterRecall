@@ -126,9 +126,13 @@ pub fn ui_due_at_start(
     start_minimized: bool,
     consented: bool,
     from_setup: bool,
+    is_own_update: bool,
     onboarded: &str,
     current: &str,
 ) -> bool {
+    if from_setup && is_own_update && consented {
+        return false;
+    }
     if !start_minimized || !consented {
         return true;
     }
@@ -519,6 +523,8 @@ pub struct AgentHost {
     gate_stays_on_due: AtomicBool,
     notify_held: AtomicU32,
     security_notice: Mutex<Option<(String, u64)>>,
+    is_capture_stored: AtomicBool,
+    broken_ticks: AtomicU32,
     ocr_auto_fetch_tried: Mutex<HashSet<Vec<String>>>,
     ocr_auto_fetch_failed: Mutex<Option<OcrFetchFailed>>,
     edition_fetches: Mutex<Vec<&'static str>>,
@@ -783,6 +789,8 @@ impl AgentHost {
             gate_stays_on_due: AtomicBool::new(false),
             notify_held: AtomicU32::new(0),
             security_notice: Mutex::new(None),
+            is_capture_stored: AtomicBool::new(false),
+            broken_ticks: AtomicU32::new(0),
             ocr_auto_fetch_tried: Mutex::new(HashSet::new()),
             ocr_auto_fetch_failed: Mutex::new(None),
             edition_fetches: Mutex::new(Vec::new()),
@@ -932,6 +940,7 @@ impl AgentHost {
     }
 
     fn on_capture_stored(&self, meta: CaptureMeta) {
+        self.is_capture_stored.store(true, Ordering::Release);
         *self.stats_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if let Some(sc) = self.scheduler() {
             sc.signal_fresh();
@@ -1637,6 +1646,7 @@ impl AgentHost {
             s.ui.start_minimized,
             s.capture.consented,
             STARTED_BY_SETUP.load(Ordering::Acquire),
+            self.updater.is_own_update(),
             &s.ui.onboarded,
             env!("CARGO_PKG_VERSION"),
         ) || SHOW_UI_AT_START.load(Ordering::Acquire)
@@ -4177,6 +4187,22 @@ fn bypass_line(active: &[BypassEnd], now: DateTime<Local>) -> Option<String> {
     bypass_until(active, now).map(|until| format!("{until} ({})", names.join(", ")))
 }
 
+fn update_done_text(version: &str, recording: bool) -> String {
+    if recording {
+        format!("BetterRecall {version} is installed and recording.")
+    } else {
+        format!("BetterRecall {version} is installed. Recording is off or paused, as before.")
+    }
+}
+
+fn update_failed_text(version: &str, running: &str) -> String {
+    format!("BetterRecall {version} could not be installed. You still have {running}. Click to see why.")
+}
+
+fn update_not_recording_text(version: &str) -> String {
+    format!("BetterRecall {version} is installed, but it saves no new screens. Click to see why.")
+}
+
 fn urgent_done_text(done: &UrgentInstall) -> String {
     format!("BetterRecall {} was installed because it repairs a critical problem. Reason: {}", done.version, done.reason)
 }
@@ -4207,7 +4233,11 @@ pub fn balloon_click_page_for(kind: Notification) -> &'static str {
     match kind {
         Notification::ReplaySaved | Notification::ReplayFailed => "replays",
         Notification::RecallGate => "gate",
-        Notification::SecurityUpdate | Notification::ModelUpdate | Notification::UpdateAvailable => "settings:update",
+        Notification::SecurityUpdate
+        | Notification::ModelUpdate
+        | Notification::UpdateAvailable
+        | Notification::UpdateInstalled
+        | Notification::UpdateFailed => "settings:update",
         _ => "home",
     }
 }

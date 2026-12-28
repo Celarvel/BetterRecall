@@ -7,7 +7,7 @@ asks: how do I get the newest version | don't update by itself | the update does
 pages: about
 settings: about
 keys: update.auto
-related: network, install, whats-new, feedback
+related: network, install, whats-new, feedback, gate-code
 ---
 **Install updates automatically** is on by default. BetterRecall then looks at GitHub every 4 hours. It installs an update when you have not used the PC for 10 minutes. It does not install while capture is paused or your history is locked by you.
 
@@ -22,6 +22,17 @@ On a metered connection the automatic download waits. An update that replaces a 
 While a new version is waiting, the main window shows a banner on every page, and the icons in the notification area and on the taskbar have a small yellow dot. Windows shows one notification after each start of BetterRecall. Close the banner to hide it until the next version or the next start.
 
 If BetterRecall is pinned to the taskbar, Windows draws the dot at the bottom right of the icon. The taskbar has a dot only while the window is open.
+
+## After an update
+
+An automatic update does not open the window. A notification tells you the result:
+
+- **Update installed**: the new version runs and has saved a screen again. If capture was off or paused, it says so.
+- **Update failed**: it names the version that failed and the one you still have. You see it once for each version, also when BetterRecall tries again. If the new version is installed but saves no new screens, or does not start, you get a notification too.
+
+You can turn off both in Settings > Notifications. The About page always shows the last result and the reason of a failure.
+
+"What's new" opens the first time you open the window yourself. If several updates were installed in the meantime, it shows all of them. A rule in [Recall Gate](gate-code.md) can react to the result and send the short changelog with its picture.
 
 ## Urgent updates
 

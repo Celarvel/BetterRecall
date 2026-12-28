@@ -25,6 +25,8 @@ use crate::fluent::controls::{
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle};
 use crate::i18n::{tr, trf};
+use br_contracts::models::LastUpdate;
+
 use crate::mock::{AgentApi, AgentError, UpdateStatus, format_date_time_g};
 use crate::views::gate_editor::docs_text_style;
 use crate::views::presence::PresencePrompt;
@@ -35,6 +37,17 @@ pub type SettingsChangedCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
 fn says_up_to_date(st: &UpdateStatus) -> bool {
     !st.available && st.last_check.is_some() && st.state != "error"
+}
+
+fn last_result_line(r: &LastUpdate) -> (String, bool) {
+    let at = format_date_time_g(r.at);
+    if r.successful {
+        (trf("Updated to {0} on {1}", &[&r.version, &at]), false)
+    } else if r.version == r.running {
+        (trf("Version {0} is installed, but it saved no new screens ({1})", &[&r.version, &at]), true)
+    } else {
+        (trf("The update to {0} failed on {1}. You still have {2}.", &[&r.version, &at, &r.running]), true)
+    }
 }
 
 fn models_line(st: &UpdateStatus) -> String {
@@ -513,6 +526,8 @@ impl Render for UpdateView {
         } else {
             (String::new(), None)
         };
+        let last_result = st.last_result.as_ref().map(last_result_line);
+        let last_reason = st.last_result.as_ref().and_then(|r| r.reason.clone());
         let up_to_date = (headline.is_empty() && says_up_to_date(st)).then(|| tr("BetterRecall is up to date."));
         let name_and_version = format!(
             "{} {}",
@@ -577,7 +592,13 @@ impl Render for UpdateView {
                                     d.child(caption(trf("Installed version: {0}", &[&v])).text_color(t.text_primary))
                                 })
                                 .when_some(up_to_date, |d, line| d.child(body(line).text_color(t.text_primary)))
-                                .child(caption(last_check_text).text_color(t.text_secondary)),
+                                .child(caption(last_check_text).text_color(t.text_secondary))
+                                .when_some(last_result, |d, (line, failed)| {
+                                    let color = if failed { t.system_critical } else { t.text_secondary };
+                                    d.child(caption(line).text_color(color)).when_some(last_reason, |d, reason| {
+                                        d.child(caption(crate::agent_text::agent_text(&reason)).text_color(t.text_secondary))
+                                    })
+                                }),
                         )
                         .child(
                             h_flex()

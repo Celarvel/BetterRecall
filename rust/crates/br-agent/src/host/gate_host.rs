@@ -91,6 +91,10 @@ struct Bridge {
 }
 
 impl GateHost for Bridge {
+    fn changelog_banner(&self) -> Option<ShotImage> {
+        crate::host::update_news::banner()
+    }
+
     fn program_starts(&self) {
         self.program_ran.store(true, std::sync::atomic::Ordering::Release);
     }
@@ -1103,6 +1107,19 @@ impl GateRuntime {
             }),
             Arc::new(move |verb: &str, ok: bool| audit_integration(&core, verb, ok)),
         );
+    }
+
+    pub fn tell_update(&self, news: impl FnOnce() -> crate::host::gate::engine::UpdateNews) {
+        let g = self.lock();
+        if let Some(engine) = &g.engine
+            && g.rules.as_ref().is_some_and(|r| r.has_update_rules())
+        {
+            engine.event(GateEvent::Update(news()));
+        }
+    }
+
+    pub fn has_engine(&self) -> bool {
+        self.lock().engine.is_some()
     }
 
     pub fn model_tick(&self) {

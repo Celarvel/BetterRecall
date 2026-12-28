@@ -43,6 +43,7 @@ pub struct CliArgs {
     pub silent: bool,
     pub action: Action,
     pub no_run: bool,
+    pub auto: bool,
     pub allow_downgrade: bool,
     pub model_mode: Option<ModelMode>,
     pub edition: Option<Edition>,
@@ -67,6 +68,7 @@ where
     let mut silent = false;
     let mut action: Option<Action> = None;
     let mut no_run = false;
+    let mut auto = false;
     let mut allow_downgrade = false;
     let mut model_mode: Option<ModelMode> = None;
     let mut edition: Option<Edition> = None;
@@ -141,6 +143,7 @@ where
                 action = Some(Action::Modify);
             }
             "norun" => no_run = true,
+            "auto" => auto = true,
             "allowdowngrade" => allow_downgrade = true,
             "deletedata" => delete_data = true,
             "keepmodels" => keep_models = true,
@@ -247,6 +250,7 @@ where
         silent,
         action: resolved_action,
         no_run,
+        auto,
         allow_downgrade,
         model_mode,
         edition,
@@ -399,8 +403,9 @@ pub fn run_main() -> i32 {
     let code = if !args.silent {
         wizard::run_wizard(ctx.clone(), args.clone())
     } else {
+        let old = crate::extract::read_install_marker(&ctx.install_dir).map(|m| m.version);
         match dispatch_silent(&ctx, &args) {
-            Ok(_) => exit_code::OK,
+            Ok(outcome) => check_update_starts(&ctx, old.as_deref(), &outcome),
             Err(e) => e.exit_code(),
         }
     };
@@ -421,6 +426,7 @@ pub fn build_ctx(args: &CliArgs) -> Result<Ctx, InstallError> {
     if args.no_run {
         ctx.start_after = false;
     }
+    ctx.reopen_ui = !args.auto;
     Ok(ctx)
 }
 
@@ -452,6 +458,25 @@ pub(crate) fn load_dev_catalog(args: &CliArgs) -> Result<Option<Catalog>, Instal
             Ok(Some(cat))
         }
     }
+}
+
+fn check_update_starts(ctx: &Ctx, old: Option<&str>, outcome: &Outcome) -> i32 {
+    let Outcome::Installed { version, .. } = outcome else {
+        return exit_code::OK;
+    };
+    if !ctx.start_after || old.is_none_or(|v| v == version.as_str()) {
+        return exit_code::OK;
+    }
+    let start_again = || {
+        if let Err(e) = crate::install::start_agent(ctx) {
+            log_line(&ctx.home, &format!("starting it again failed: {e}"));
+        }
+    };
+    if crate::start_check::new_version_starts(ctx, version, &start_again) {
+        return exit_code::OK;
+    }
+    crate::start_check::tell_not_started(ctx, version);
+    exit_code::NOT_STARTED
 }
 
 fn dispatch_silent(ctx: &Ctx, args: &CliArgs) -> Result<Outcome, InstallError> {

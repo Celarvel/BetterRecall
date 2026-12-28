@@ -67,6 +67,9 @@ const AGENT_TEXTS: &[&str] = &[
     "Update {0} did not change the installed version ({1}).",
     "Update could not be installed (setup exit code {0}).",
     "Setup ended before the update was installed.",
+    "The history could not be opened.",
+    "The screen could not be captured.",
+    "Text recognition does not work.",
     "The start of the installation could not be saved: {0}",
     "Update is already being installed.",
     "Could not prepare updates folder: {0}",
@@ -285,6 +288,7 @@ mod tests {
         let _why = br_testwhy::why!("s21 H16: model descriptions, update errors and OS Integrity texts came from the agent in English and were shown untranslated; a text changed in the agent only would fall back to English again");
         let agent = concat!(
             include_str!("../../br-agent/src/host/update.rs"),
+            include_str!("../../br-agent/src/host/agent_host/updates.rs"),
             include_str!("../../br-agent/src/host/models.rs"),
             include_str!("../../br-core/src/ipc/command_processor.rs"),
             include_str!("../../br-core/src/ipc/command_processor/backup.rs"),

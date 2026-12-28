@@ -5,7 +5,7 @@ order: 180
 summary: Choose which Windows notifications BetterRecall may send.
 asks: too many messages in the corner of the screen | don't disturb me while I watch a film | #capture it told me that new screens were dropped | #fallbacks what does this fallback message mean | turn off only one kind of message
 settings: notifications
-keys: notifications.muted, notifications.quietFullscreen, notifications.show.capturePaused, notifications.show.captureStalled, notifications.show.replaySaved, notifications.show.replayFailed, notifications.show.privacy, notifications.show.ocrDropped, notifications.show.fallbackOcr, notifications.show.fallbackWhisper, notifications.show.fallbackDevice, notifications.show.fallbackOther, notifications.show.recallGate, notifications.show.bypassHint, notifications.show.panic, notifications.show.securityUpdate, notifications.show.modelUpdate, notifications.show.updateAvailable
+keys: notifications.muted, notifications.quietFullscreen, notifications.show.capturePaused, notifications.show.captureStalled, notifications.show.replaySaved, notifications.show.replayFailed, notifications.show.privacy, notifications.show.ocrDropped, notifications.show.fallbackOcr, notifications.show.fallbackWhisper, notifications.show.fallbackDevice, notifications.show.fallbackOther, notifications.show.recallGate, notifications.show.bypassHint, notifications.show.panic, notifications.show.securityUpdate, notifications.show.modelUpdate, notifications.show.updateAvailable, notifications.show.updateInstalled, notifications.show.updateFailed
 related: troubleshooting, bypass, home
 ---
 Each kind of notification has its own switch. Turning one off stops only the Windows notification. Banners in the window and the state on Home still show the event.
@@ -36,4 +36,6 @@ These tell you that something keeps failing and a second way is in use.
 - **Security update**: an update that replaces a withdrawn signing key is downloading on a metered connection.
 - **New AI models**: an automatic update downloads new AI models.
 - **Update available**: there is a new version. It appears once after each start of BetterRecall.
+- **Update installed**: a new version was installed and is recording again.
+- **Update failed**: a new version could not be installed, or it does not record. It appears once for each version. The About page always shows the last result.
 - **Recall Gate**: messages from your rules, and rules that were blocked or restored.

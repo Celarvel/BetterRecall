@@ -553,3 +553,11 @@ pub fn step_label(step: Step) -> &'static str {
         Step::Done => "Finishing up...",
     }
 }
+
+pub fn update_failed_title() -> &'static str {
+    t("Update failed")
+}
+
+pub fn update_not_started(version: &str) -> String {
+    tf("BetterRecall {0} was installed, but it does not start and records nothing. Restart the PC or run Setup again.", &[&version])
+}

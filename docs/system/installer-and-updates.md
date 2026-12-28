@@ -34,6 +34,14 @@ Up to step 3 Cancel leaves everything as it was. Afterwards it stops only the mo
 
 **Emergency updates** are new in 0.7.1; the line in the window came in 0.8.0. A signed file marks a small fix as urgent, with a reason that the user sees. It does not wait for idle time or an unmetered connection, but it waits for running saves, exports, backups and deletes.
 
+**Result of an update (0.8.0).** `updates/state.json` keeps the last result: version tried, version running, time, reason, and whether the user and the rules were told.
+
+- *Silent.* The agent starts Setup with `/S /AUTO`. With `/AUTO` Setup does not open the window again, and the agent does not open it either (`UpdateManager::is_own_update`, `ui_due_at_start`). An update from the About page has no `/AUTO`, so a window that was open comes back.
+- *Successful* means that the new version saved a screen (`AgentHost::prove_update_tick`), or that capture was off or paused by the user. If capture is known to be broken for 5 minutes while the user is at the PC, the result is a failure with `running` equal to `version`. A later screen turns it into a success. A screen that does not change is no failure.
+- *Failed* is told once per version. The status verb of updates has it as `lastResult`, and the About page shows it even with notifications off.
+- *Nothing left to report it.* After a silent update Setup waits until the new agent has run for 10 seconds (at most 45 seconds, one second try). If it does not, Setup shows the notification itself, unless `updateFailed` is muted, and ends with code 12.
+- *Recall Gate.* The `update` trigger gets the same result when the engine runs. Changelog and picture are `RELEASE-NOTES.md` and `WHATS-NEW.png` in the install folder.
+
 ### Exit codes of Setup
 
 | Code | Meaning |
@@ -49,6 +57,8 @@ Up to step 3 Cancel leaves everything as it was. Afterwards it stops only the mo
 | 8 | Cancelled |
 | 9 | Models could not be loaded |
 | 10 | File check failed |
+| 11 | Windows version not supported |
+| 12 | Silent update installed, but the new version does not keep running (0.8.0) |
 
 ## Features
 
@@ -90,7 +100,7 @@ Up to step 3 Cancel leaves everything as it was. Afterwards it stops only the mo
 | Feature | Code entry point | Notes |
 |---|---|---|
 | Setup keeps benchmark model choice | `rust/crates/br-installer/src/install.rs`, `keep_benchmark_choice` | An upgrade keeps the models that the benchmark chose. |
-| Installer CLI & Modify dispatch | `rust/crates/br-installer/src/cli.rs`, `run_main` | `/S`, `/modify`, `/uninstall`, `/models=`, `/edition=`, `/norun`, `/deletedata`, `/keepmodels`. The installed copy opens Modify. |
+| Installer CLI & Modify dispatch | `rust/crates/br-installer/src/cli.rs`, `run_main` | `/S`, `/modify`, `/uninstall`, `/models=`, `/edition=`, `/norun`, `/auto`, `/deletedata`, `/keepmodels`. The installed copy opens Modify. |
 | Setup window | `rust/crates/br-installer/src/wizard/ui.rs`, `run_wizard` | The window of Setup draws its own controls since 0.7.0. Pages: language, choice, licence, system check, edition, models, ready, progress, finish. |
 | Setup for screen readers | `rust/crates/br-installer/src/wizard/ui/access.rs`, `FluentApp::access_tree` | New in 0.8.0. Screen readers can use Setup. |
 | Setup text size | `rust/crates/br-installer/src/wizard/ui.rs`, `wanted_text_scale` | New in 0.8.0. Follows the Windows text size. |

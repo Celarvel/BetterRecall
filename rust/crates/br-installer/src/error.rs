@@ -17,6 +17,7 @@ pub mod exit_code {
     pub const MODELS: i32 = 9;
     pub const INTEGRITY: i32 = 10;
     pub const UNSUPPORTED_WINDOWS: i32 = 11;
+    pub const NOT_STARTED: i32 = 12;
 }
 
 #[derive(Debug, thiserror::Error)]

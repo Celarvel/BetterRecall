@@ -1109,10 +1109,22 @@ impl Scheduler {
             self.record_and_advance(run_id, label.to_string(), &format!("dry: would send screenshot {img_id}"));
             return StepControl::Continue;
         }
-        if self.locked || super::super::shots::locked() {
+        let taken = self.runs.get(&run_id).and_then(|r| r.images.get(img_id).cloned());
+        let shipped = taken.is_none() && img_id == CHANGELOG_IMAGE && self.run_wants_changelog(run_id);
+        let taken = if shipped {
+            let sent = self.runs.get(&run_id).is_some_and(|r| r.payload.get("banner") == Some(&Value::Bool(true)));
+            let Some(banner) = sent.then(|| self.host.changelog_banner()).flatten() else {
+                self.record_and_advance(run_id, label.to_string(), "skipped: no changelog picture");
+                return StepControl::Continue;
+            };
+            Some(Arc::new(banner))
+        } else {
+            taken
+        };
+        if !shipped && (self.locked || super::super::shots::locked()) {
             return StepControl::Failed(label.to_string(), super::super::shots::ERR_SHOT_LOCKED.to_string());
         }
-        let image = match self.runs.get(&run_id).and_then(|r| r.images.get(img_id).cloned()) {
+        let image = match taken {
             Some(i) if super::super::shots::still_valid(&i) => i,
             _ => {
                 return StepControl::Failed(
@@ -1129,6 +1141,13 @@ impl Scheduler {
             .unwrap_or(DEFAULT_ACTION_TIMEOUT_MS)
             .max(super::super::shots::CONFIRM_TIMEOUT_MS + DEFAULT_ACTION_TIMEOUT_MS);
         self.dispatch_action(run_id, Some(timeout), ActionJobKind::ShotOut { image, to })
+    }
+
+    fn run_wants_changelog(&self, run_id: u64) -> bool {
+        self.runs
+            .get(&run_id)
+            .and_then(|r| self.rule_index.get(&r.rule_name))
+            .is_some_and(|&i| matches!(self.rules[i].def.trigger.kind, TriggerKind::Update { changelog: true, .. }))
     }
 
     pub(super) fn dispatch_action(

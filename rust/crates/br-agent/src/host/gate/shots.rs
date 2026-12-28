@@ -72,6 +72,7 @@ pub struct ShotImage {
     pub height: i32,
     pub epoch: u64,
     pub redaction: br_contracts::mcp_prompt::RedactionLevel,
+    pub shipped: bool,
 }
 
 impl ShotImage {
@@ -83,7 +84,19 @@ impl ShotImage {
             height,
             epoch: epoch(),
             redaction: Default::default(),
+            shipped: false,
         }
+    }
+
+    pub fn shipped_png(bytes: Vec<u8>) -> Option<Self> {
+        let size = |at: usize| bytes.get(at..at + 4).map(|b| i32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+        let (width, height) = (size(16)?, size(20)?);
+        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || width <= 0 || height <= 0 {
+            return None;
+        }
+        let mut img = Self::new(bytes, ShotFormat::Png, width, height);
+        img.shipped = true;
+        Some(img)
     }
 
     pub fn meta_json(&self) -> Value {
@@ -170,7 +183,7 @@ pub fn locked() -> bool {
 }
 
 pub fn still_valid(img: &ShotImage) -> bool {
-    img.epoch == epoch() && !locked()
+    img.shipped || (img.epoch == epoch() && !locked())
 }
 
 pub enum ReplyOutcome {

@@ -176,13 +176,19 @@ pub(super) fn deliver_shot(
     use super::super::shots::{ERR_SHOT_CANCELLED, ERR_SHOT_RATE, ERR_SHOTS_OFF, still_valid};
     let dest = to.dest();
     let n = image.bytes.len();
+    let what = if image.shipped { "changelog picture" } else { "screenshot" };
+    let note = |outcome: &str| {
+        if !image.shipped {
+            host.shot_audit(rule, &dest, n, outcome);
+        }
+        host.log(GateLogLevel::Info, &format!("gate {what} {}: {outcome}, {n} bytes", dest.kind()));
+    };
     let refuse = |outcome: &str, err: &str| -> Result<Value, String> {
-        host.shot_audit(rule, &dest, n, outcome);
-        host.log(GateLogLevel::Info, &format!("gate screenshot {}: {outcome}, {n} bytes", dest.kind()));
+        note(outcome);
         Err(err.to_string())
     };
-    // PRIVACY: a screenshot leaves only when screenshots out is on, the store is unlocked and the image predates no lock, panic or purge.
-    if !cfg.screenshots_out {
+    // PRIVACY: a screenshot leaves only when screenshots out is on, the store is unlocked and the image predates no lock, panic or purge. The changelog picture ships with the app and shows nothing of the user.
+    if !cfg.screenshots_out && !image.shipped {
         return refuse("refused, screenshots out off", ERR_SHOTS_OFF);
     }
     if !still_valid(image) || cancel.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire) {
@@ -198,9 +204,13 @@ pub(super) fn deliver_shot(
     if !br_core::ipc::image_budget::ImageBudget::try_take(n) {
         return refuse("refused, image rate limit", ERR_SHOT_RATE);
     }
-    let confirmed = match host.confirm_shot(rule, &dest, image, cancel) {
-        Ok(c) => c,
-        Err(e) => return refuse("blocked", &e),
+    let confirmed = if image.shipped {
+        false
+    } else {
+        match host.confirm_shot(rule, &dest, image, cancel) {
+            Ok(c) => c,
+            Err(e) => return refuse("blocked", &e),
+        }
     };
     if !still_valid(image) || cancel.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire) {
         return refuse("cancelled after confirm", ERR_SHOT_CANCELLED);
@@ -240,7 +250,7 @@ pub(super) fn deliver_shot(
                 read,
                 server.as_ref(),
                 timeout_ms,
-                Some(image.epoch),
+                (!image.shipped).then_some(image.epoch),
                 cancel,
                 shutdown,
             )
@@ -254,8 +264,7 @@ pub(super) fn deliver_shot(
         }
     };
     let outcome = if res.is_ok() { format!("sent, {asked}") } else { format!("failed, {asked}") };
-    host.shot_audit(rule, &dest, n, &outcome);
-    host.log(GateLogLevel::Info, &format!("gate screenshot {}: {outcome}, {n} bytes", dest.kind()));
+    note(&outcome);
     res
 }
 

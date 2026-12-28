@@ -1840,6 +1840,21 @@ pub struct UpdateStatus {
     pub metered_download: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_result: Option<LastUpdate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastUpdate {
+    pub version: String,
+    pub running: String,
+    pub successful: bool,
+    pub recording: bool,
+    #[serde(with = "utc_timestamp")]
+    pub at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

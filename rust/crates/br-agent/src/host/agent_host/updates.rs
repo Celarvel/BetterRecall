@@ -4,6 +4,9 @@
 
 use super::*;
 
+const PRESENT_WITHIN_MS: i64 = 60_000;
+const PROOF_TICKS: u32 = 5 * 60;
+
 impl AgentHost {
     pub fn is_busy_for_auto_update(&self) -> bool {
         self.models_downloading.load(Ordering::Acquire)
@@ -62,23 +65,86 @@ impl AgentHost {
         } else if self.held_ticks.fetch_add(1, Ordering::AcqRel) > 0 {
             self.core.hold_work(false);
         }
-        self.urgent_told_tick_with(&Self::fullscreen_now, &|title, body| {
-            self.say_balloon(title, body, balloon_click_page_for(Notification::UpdateAvailable))
+        let idle_ms = crate::native::idle_milliseconds();
+        let is_present = idle_ms < PRESENT_WITHIN_MS && !self.session_locked.load(Ordering::Acquire);
+        self.prove_update_tick(is_present, PROOF_TICKS);
+        self.update_told_tick_with(&Self::fullscreen_now, &|title, body| {
+            self.say_balloon(title, body, balloon_click_page_for(Notification::UpdateFailed))
         });
     }
 
     #[doc(hidden)]
-    pub fn urgent_told_tick_with(&self, fullscreen: &dyn Fn() -> bool, show: &dyn Fn(&str, &str) -> bool) {
-        let (done, failed) = (self.updater.urgent_install_to_tell(), self.updater.urgent_failure_to_tell());
-        if (done.is_none() && failed.is_none()) || (self.settings().notifications.quiet_fullscreen && fullscreen()) {
-            return;
-        }
-        if done.is_some_and(|d| show("Urgent update installed", &urgent_done_text(&d))) {
-            self.updater.note_urgent_install(None);
-        }
-        if failed.is_some_and(|f| show("Urgent update not installed", &urgent_failed_text(&f.version))) {
+    pub fn update_told_tick_with(&self, fullscreen: &dyn Fn() -> bool, show: &dyn Fn(&str, &str) -> bool) {
+        if let Some(f) = self.updater.urgent_failure_to_tell()
+            && self.told(Notification::UpdateFailed, fullscreen, &|| {
+                show("Urgent update not installed", &urgent_failed_text(&f.version))
+            })
+        {
             self.updater.note_urgent_failure_told();
         }
+        let Some(r) = self.updater.result_to_tell() else {
+            return;
+        };
+        let info = &r.info;
+        let is_installed = info.version == info.running;
+        if info.successful {
+            let urgent = self.updater.urgent_install_to_tell();
+            let told = self.told(Notification::UpdateInstalled, fullscreen, &|| match &urgent {
+                Some(d) => show("Urgent update installed", &urgent_done_text(d)),
+                None => show("Update installed", &update_done_text(&info.version, info.recording)),
+            });
+            if told {
+                self.updater.note_result_told();
+                if urgent.is_some() {
+                    self.updater.note_urgent_install(None);
+                }
+            }
+        } else if (r.urgent && !is_installed)
+            || self.told(Notification::UpdateFailed, fullscreen, &|| {
+                if is_installed {
+                    show("BetterRecall is not recording", &update_not_recording_text(&info.version))
+                } else {
+                    show("Update failed", &update_failed_text(&info.version, &info.running))
+                }
+            })
+        {
+            self.updater.note_result_told();
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn prove_update_tick(&self, is_present: bool, limit: u32) {
+        if !self.updater.waits_for_proof() {
+            return;
+        }
+        let s = self.settings();
+        if self.is_capture_stored.load(Ordering::Acquire) {
+            self.updater.note_works(true, Utc::now());
+        } else if !s.capture.consented || !s.capture.enabled || self.pause.paused_by_request() {
+            self.updater.note_works(false, Utc::now());
+        } else if is_present
+            && let Some(reason) = self.capture_problem(&s)
+            && self.broken_ticks.fetch_add(1, Ordering::AcqRel) + 1 == limit
+        {
+            self.updater.note_not_recording(reason, Utc::now());
+        }
+    }
+
+    fn capture_problem(&self, s: &Settings) -> Option<&'static str> {
+        if self.pause.has("keylost") || self.pause.has("storeerror") || self.pause.has(PAUSE_HISTORY_NEWER) {
+            return Some("The history could not be opened.");
+        }
+        if self.pause.current().0.is_some() {
+            return None;
+        }
+        let capture = self.capture();
+        if !self.capture_started.load(Ordering::Acquire)
+            || capture.is_none_or(|c| c.capture_stalled() || c.wgc_blocked_warning().is_some())
+        {
+            return Some("The screen could not be captured.");
+        }
+        let no_ocr = ocr_failure_drops_keyframes(s) && self.keyframes().is_some_and(|k| k.ocr_failing() || k.ocr_not_installed());
+        no_ocr.then_some("Text recognition does not work.")
     }
 
     // LOCK: new work stays refused from `may_cut_in` until the step has ended, whatever the status tick sees; then only a started Setup keeps the hold.

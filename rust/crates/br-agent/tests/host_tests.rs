@@ -2372,12 +2372,15 @@ fn wgc_border_warnings_and_status_fields() {
 fn ui_opens_at_start_for_first_run_and_after_setup_upgrades() {
     let _why = br_testwhy::why!("cd70e2b: fresh install skipped onboarding and Setup upgrade skipped What's new when ui.startMinimized was on; ui_due_at_start must open UI in those cases");
     use br_agent::host::agent_host::ui_due_at_start;
-    assert!(ui_due_at_start(false, true, false, "0.5.0-beta", "0.5.0-beta"));
-    assert!(ui_due_at_start(true, false, false, "", "0.5.0-beta"));
-    assert!(ui_due_at_start(true, true, true, "0.4.5-beta.part2", "0.5.0-beta"));
-    assert!(ui_due_at_start(true, true, true, "", "0.5.0-beta"));
-    assert!(!ui_due_at_start(true, true, true, "0.5.0-beta", "0.5.0-beta"));
-    assert!(!ui_due_at_start(true, true, false, "0.4.5-beta", "0.5.0-beta"));
+    assert!(ui_due_at_start(false, true, false, false, "0.5.0-beta", "0.5.0-beta"));
+    assert!(ui_due_at_start(true, false, false, false, "", "0.5.0-beta"));
+    assert!(ui_due_at_start(true, true, true, false, "0.4.5-beta.part2", "0.5.0-beta"));
+    assert!(ui_due_at_start(true, true, true, false, "", "0.5.0-beta"));
+    assert!(!ui_due_at_start(true, true, true, false, "0.5.0-beta", "0.5.0-beta"));
+    assert!(!ui_due_at_start(true, true, false, false, "0.4.5-beta", "0.5.0-beta"));
+    for start_minimized in [true, false] {
+        assert!(!ui_due_at_start(start_minimized, true, true, true, "0.4.5-beta", "0.5.0-beta"), "an update the app started itself opens no window");
+    }
 }
 
 #[test]

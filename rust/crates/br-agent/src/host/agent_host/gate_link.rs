@@ -332,6 +332,9 @@ impl AgentHost {
         };
         g.set_enabled(s.gate.enabled);
         if !s.gate.enabled {
+            if self.updater.result_for_gate().is_some() {
+                self.updater.note_result_gate_told();
+            }
             return;
         }
         let user_locked = self.gate.is_user_locked();
@@ -370,5 +373,11 @@ impl AgentHost {
         g.model_tick();
         g.signal_tick();
         g.ha_tick();
+        if g.has_engine()
+            && let Some(r) = self.updater.result_for_gate()
+        {
+            g.tell_update(|| crate::host::update_news::of(&r.info));
+            self.updater.note_result_gate_told();
+        }
     }
 }
