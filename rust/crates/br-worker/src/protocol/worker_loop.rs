@@ -153,6 +153,7 @@ impl Shared<'_, '_> {
     fn send_reply(&self, mut reply: WorkerReply) -> bool {
         let _w = self.write_lock.lock().expect("write lock");
         let attached_gen = self.handler.attach_fallbacks(&mut reply.header);
+        let attached_seq = self.handler.attach_placement(&mut reply.header);
         // PRIVACY: wrap serialized replies in ZeroOnDrop so OCR and transcript text is wiped after writing to the pipe.
         let mut resp_header = ZeroOnDrop::new(
             serde_json::to_vec(&reply.header).expect("serialize worker response"),
@@ -178,6 +179,9 @@ impl Shared<'_, '_> {
         let ok = self.pipe.write_frame(&resp_header, &resp_payload).is_ok();
         if ok && !oversized && let Some(fb_gen) = attached_gen {
             self.handler.mark_fallbacks_sent(fb_gen);
+        }
+        if ok && !oversized && let Some(seq) = attached_seq {
+            self.handler.mark_placement_sent(seq);
         }
         ok
     }

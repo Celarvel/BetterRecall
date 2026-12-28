@@ -16,6 +16,15 @@ impl IWorkerEngine for RealEngine {
         })
     }
 
+    fn set_placement(&self, placement: &br_contracts::Placement) -> Result<(), WorkerError> {
+        self.state.lock().expect("real engine lock").apply_placement(placement);
+        Ok(())
+    }
+
+    fn placement_report(&self) -> Option<br_contracts::PlacementReport> {
+        Some(self.state.lock().expect("real engine lock").placement_report())
+    }
+
     fn hello(&self, dim: i32) -> Result<WorkerHello, WorkerError> {
         let mut st = self.state.lock().expect("real engine lock");
         let missing = st.missing();
@@ -397,14 +406,18 @@ impl IWorkerEngine for RealEngine {
         st.out.push(Slot::Whisper);
         drop(st);
         let res = {
-            let _turn = self.devices.enter(whisper_key, true);
+            let _turn = self.devices.enter(whisper_key.clone(), true);
             run_usage("whisper", whisper_comp, whisper_label, || {
                 whisper.transcribe(pcm_16k_mono, language, started)
             })
         };
         let mut st = self.state.lock().expect("real engine lock");
         st.out.retain(|s| *s != Slot::Whisper);
-        if st.whisper.is_none() {
+        if !st.keep_returned(Slot::Whisper) {
+            if res.is_err() && whisper_key != "cpu" {
+                std::mem::forget(whisper);
+            }
+        } else if st.whisper.is_none() {
             st.whisper = Some(whisper);
         }
         let res = match res {
@@ -440,6 +453,7 @@ impl IWorkerEngine for RealEngine {
             Log::warn("bench skipped: models still loading");
             return Err(WorkerError::Loading("bench".to_string()));
         }
+        st.placement.models.clear();
         st.embedder = None;
         st.choice = None;
         for slot in [Slot::Ocr, Slot::Nsfw, Slot::Whisper, Slot::Ner] {

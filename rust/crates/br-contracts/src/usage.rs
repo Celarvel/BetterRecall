@@ -333,7 +333,7 @@ pub fn classify_description(desc: &str) -> AdapterKind {
     }
 }
 
-fn luid_to_u64(luid: LUID) -> u64 {
+pub(crate) fn luid_to_u64(luid: LUID) -> u64 {
     (u64::from(luid.HighPart as u32) << 32) | u64::from(luid.LowPart)
 }
 

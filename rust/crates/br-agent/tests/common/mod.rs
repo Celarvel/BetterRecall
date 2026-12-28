@@ -495,6 +495,7 @@ pub fn resp_ok(id: i64) -> WorkerResponse {
         nsfw_scores: None,
         fallbacks: None,
         index_version: None,
+        placement: None,
     }
 }
 

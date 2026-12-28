@@ -23,6 +23,25 @@ pub struct NsfwCandidate {
     pub device: DeviceInfo,
     pub backend: Arc<dyn IInferenceBackend>,
     pub cache_dir: Option<PathBuf>,
+    pub precision: Option<String>,
+}
+
+impl NsfwCandidate {
+    fn auto_order(&self, manifest: &ModelManifest) -> Vec<&'static str> {
+        let all = nsfw_precision::order("auto", self.device.kind);
+        let Some(p) = self.precision.as_deref() else {
+            return all;
+        };
+        let file = manifest.file_for_precision(
+            &manifest.filter.as_ref().map_or_else(|| "model.onnx".to_string(), |f| f.file.clone()),
+            Some(p),
+            self.backend.is_onnx_backend(),
+        );
+        match all.iter().find(|o| **o == p) {
+            Some(&only) if manifest.files.is_empty() || manifest.has_file(&file) => vec![only],
+            _ => all,
+        }
+    }
 }
 
 pub type BalanceFn = dyn Fn(&[br_contracts::hw_balance::BalanceOption]) -> Option<usize>;
@@ -89,7 +108,7 @@ impl NsfwGate {
                 let mut rows = Vec::new();
                 let mut loaded: HashMap<String, NsfwFilter> = HashMap::new();
                 let dev_label = NsfwDevicePlan::label(&c.device);
-                for &prec in &nsfw_precision::order("auto", c.device.kind) {
+                for &prec in &c.auto_order(manifest) {
                     let file = manifest.file_for_precision(
                         &manifest
                             .filter

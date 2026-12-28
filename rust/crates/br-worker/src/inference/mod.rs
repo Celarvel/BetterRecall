@@ -180,6 +180,9 @@ pub trait IInferenceBackend: Send + Sync {
         ""
     }
     fn devices(&self) -> &[DeviceInfo];
+    fn device_luid(&self, _device_id: &str) -> Option<u64> {
+        None
+    }
     fn is_onnx_backend(&self) -> bool {
         false
     }

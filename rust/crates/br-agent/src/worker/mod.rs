@@ -3,6 +3,7 @@
 
 pub mod compiled_copies;
 pub mod kill_on_close_job;
+pub mod placement_book;
 pub mod prepare_helper;
 pub mod vc_runtime;
 pub mod worker_client;

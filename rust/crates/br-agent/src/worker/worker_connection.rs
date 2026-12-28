@@ -426,6 +426,7 @@ impl WriteGate {
     }
 }
 
+pub type PlacementCallback = Arc<dyn Fn(&br_contracts::PlacementReport) + Send + Sync>;
 pub type ClosedCallback = Arc<dyn Fn(Option<String>, usize) + Send + Sync>;
 
 struct ConnInner {
@@ -451,6 +452,7 @@ struct ConnInner {
     writer_queue: Mutex<Option<VecDeque<WriteJob>>>,
     writer_cv: Condvar,
     closed_cb: Mutex<Option<ClosedCallback>>,
+    placement_cb: Mutex<Option<PlacementCallback>>,
 }
 
 impl ConnInner {
@@ -622,6 +624,7 @@ impl ConnInner {
             writer_queue: Mutex::new(Some(VecDeque::new())),
             writer_cv: Condvar::new(),
             closed_cb: Mutex::new(None),
+            placement_cb: Mutex::new(None),
         })
     }
 
@@ -688,6 +691,14 @@ impl WorkerConnection {
         *self
             .inner
             .closed_cb
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(cb);
+    }
+
+    pub fn set_placement_handler(&self, cb: PlacementCallback) {
+        *self
+            .inner
+            .placement_cb
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(cb);
     }
@@ -985,6 +996,12 @@ fn read_loop(inner: Arc<ConnInner>, worker_conn: u64) {
                     inner.touch();
                 }
                 crate::host::fallbacks::note_worker_from(worker_conn, header.fallbacks.as_ref());
+                if let Some(report) = header.placement.as_ref() {
+                    let cb = inner.placement_cb.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    if let Some(cb) = cb {
+                        cb(report);
+                    }
+                }
                 let at = (inner.now)();
                 inner.note_reply(header.id, at);
 

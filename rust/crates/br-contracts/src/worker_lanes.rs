@@ -17,7 +17,7 @@ impl ExecLane {
     pub fn of(op: &str) -> Self {
         match op {
             "ocr" => Self::Ocr,
-            "embed_image" | "embed_text" | "nsfw_check" => Self::Main,
+            "embed_image" | "embed_text" | "nsfw_check" | crate::placement::PLACEMENT_OP => Self::Main,
             "transcribe" => Self::Audio,
             _ => Self::Exclusive,
         }

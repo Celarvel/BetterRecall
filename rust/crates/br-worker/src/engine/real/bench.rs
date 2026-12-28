@@ -111,7 +111,9 @@ impl RealState {
         setup: bool,
         on_partial: &mut dyn FnMut(&BenchResult),
     ) -> Result<BenchResult, WorkerError> {
+        let precision = self.s.embedding_precision.clone();
         let res = self.select_device_inner(force, setup, on_partial);
+        self.s.embedding_precision = precision;
         crate::memory::log_step("select_device");
         crate::memory::trim_working_set("bench done");
         res
@@ -125,6 +127,7 @@ impl RealState {
     ) -> Result<BenchResult, WorkerError> {
         let (primary, fallback, key) = self.models()?;
         let text_only = primary.as_ref().is_some_and(ModelManifest::is_text_only);
+        let placed = if force { None } else { self.placed_embedder(text_only)? };
         let primary_name = primary
             .as_ref()
             .map_or(ModelCatalog::EMBEDDING_GEMMA.to_string(), |m| {
@@ -133,20 +136,28 @@ impl RealState {
         let cache_path = DataPaths::device_cache(&self.home);
         let main_devs = self.main_devices();
         let budget_mb = crate::engine::balance::model_budget_mb(&self.home, &main_devs, self.s.lite_edition);
-        let gpu = if self.s.device == "gpu" {
+        let gpu = if self.s.device == "gpu" && placed.is_none() {
             self.resolve_gpu()
         } else {
             None
         };
 
         if !force
-            && let Some(cached) = DeviceCache::read(&cache_path, &key)
+            && let Some(cached) = match &placed {
+                None => DeviceCache::read(&cache_path, &key),
+                Some(p) => [key.clone(), p.key(&key)]
+                    .iter()
+                    .filter_map(|k| DeviceCache::read(&cache_path, k))
+                    .find(|f| f.chosen.as_ref().is_some_and(|c| p.is_choice(c))),
+            }
             && let Some(cc) = cached.chosen
         {
             if let Some(p) = &cached.pick {
                 Log::info(&p.diag_line(br_contracts::model_pick::PickSource::Auto));
             }
-            let lite_devices = if text_only {
+            let lite_devices = if let Some(p) = placed.as_ref().filter(|_| text_only) {
+                p.pool.clone()
+            } else if text_only {
                 self.text_only_devices(gpu.as_ref())?
             } else {
                 Vec::new()
@@ -238,6 +249,7 @@ impl RealState {
         if !force
             && self.failed_devices.is_empty()
             && self.replan_model.is_none()
+            && placed.is_none()
             && crate::hosting::prepare::run_in_helper()
         {
             return self.select_device_inner(force, setup, on_partial);
@@ -257,7 +269,9 @@ impl RealState {
         let mut outcomes: Vec<BenchOutcome> = Vec::new();
         let mut keep: HashMap<OutcomeKey, Embedder> = HashMap::new();
         let mut tokens: Option<Vec<TokenRow>> = if force { Some(Vec::new()) } else { None };
-        let base_allowed = if text_only {
+        let base_allowed = if let Some(p) = &placed {
+            p.allowed()
+        } else if text_only {
             self.text_only_devices(gpu.as_ref())?
         } else {
             let mut pool = main_devices.clone();
@@ -330,14 +344,33 @@ impl RealState {
             .as_ref()
             .and_then(|p| DeviceCache::read_fp16_ref(&cache_path, &p.hash));
 
-        let preferred = if text_only {
+        let preferred = if text_only || placed.is_some() {
             None
         } else {
             DevicePolicy::preference(&self.embedder_setting(), self.keyframes_per_second())
         };
-        let stages = DevicePolicy::preferred_stages(&measured, preferred.filter(|_| !force).map(|p| p.kind));
+        let stages = match &placed {
+            Some(p) => {
+                let mut s = vec![measured.clone()];
+                if p.forced_precision().is_some() && measured.iter().any(|d| d.kind != DeviceKind::Cpu) {
+                    s.push(vec![p.cpu.clone()]);
+                }
+                s
+            }
+            None => DevicePolicy::preferred_stages(&measured, preferred.filter(|_| !force).map(|p| p.kind)),
+        };
+        let user_precision = self.s.embedding_precision.clone();
         if let Some(ref p) = primary {
             for (i, stage) in stages.iter().enumerate() {
+                if let Some(pl) = &placed {
+                    if i > 0 && pl.pick(&outcomes, None).is_some_and(|o| o.device.kind != DeviceKind::Cpu) {
+                        break;
+                    }
+                    self.s.embedding_precision = match pl.forced_precision() {
+                        Some(want) if i == 0 => want.to_string(),
+                        _ => user_precision.clone(),
+                    };
+                }
                 if i > 0 && DevicePolicy::preferred_pick(&outcomes, &primary_name, preferred).is_some() {
                     break;
                 }
@@ -384,10 +417,14 @@ impl RealState {
         {
             crate::models::needs::need_component(ModelCatalog::SIGLIP);
         }
-        let keep_fallback =
-            !force && self.replan_model.as_deref() == Some(ModelCatalog::SIGLIP);
+        self.s.embedding_precision = user_precision;
+        let keep_model = self.replan_model.clone().or_else(|| {
+            placed.as_ref()?;
+            DeviceCache::read(&cache_path, &key)?.chosen.map(|c| c.model)
+        });
+        let keep_fallback = !force && keep_model.as_deref() == Some(ModelCatalog::SIGLIP);
         if let Some(ref fb) = fallback
-            && (npu_primary_failed || primary_all_failed || keep_fallback)
+            && ((npu_primary_failed && placed.is_none()) || primary_all_failed || keep_fallback)
         {
             let fb_devices: Vec<DeviceInfo> = if npu_primary_failed {
                 allowed
@@ -452,6 +489,15 @@ impl RealState {
             (!forced_precision).then_some(&balance_pick as &BalancePickFn),
             preferred,
         );
+        let chosen = match &placed {
+            Some(p) => {
+                let first = primary.as_ref().or(fallback.as_ref()).map(|m| m.name.as_str());
+                let pick = p.pick(&outcomes, keep_model.as_deref().or(first)).cloned();
+                result.chosen = pick.as_ref().map_or("none", |c| c.device.label()).to_string();
+                pick
+            }
+            None => chosen,
+        };
         let used_model = chosen.as_ref().map_or(primary_name.as_str(), |c| c.model.as_str());
         bal_rows.retain(|r| r.variant == used_model);
         crate::engine::balance::BalanceStore::record(
@@ -543,7 +589,14 @@ impl RealState {
                 new_choice.model
             ));
         }
-        if force || self.failed_devices.is_empty() || model_switched {
+        let key = match &placed {
+            Some(p) => p.key(&key),
+            None => key,
+        };
+        if force
+            || (self.failed_devices.is_empty() && placed.as_ref().is_none_or(|p| p.is_choice(&new_choice)))
+            || model_switched
+        {
             let pick = self.embedder_pick(&new_choice, &result, &key.model_hash);
             if let Some(p) = &pick {
                 Log::info(&p.diag_line(br_contracts::model_pick::PickSource::Auto));
@@ -775,7 +828,7 @@ impl RealState {
                 .unwrap_or_default();
             let bal_kps = self.keyframes_per_second();
             for dev in order {
-                if lite_cpu_enough {
+                if lite_cpu_enough && self.placed(br_contracts::model_pick::KIND_EMBEDDER).is_none() {
                     Log::info(&format!(
                         "{}: Lite, CPU meets the speed target; {} not probed",
                         m.name, dev.id

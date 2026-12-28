@@ -418,7 +418,7 @@ mod tests {
         let b = FixedScoreBackend::new(0.1, 0.1);
         let mut device = b.devices()[0].clone();
         device.kind = crate::inference::DeviceKind::Cpu;
-        let cpu = crate::models::nsfw_gate::NsfwCandidate { device: device.clone(), backend: b.clone(), cache_dir: None };
+        let cpu = crate::models::nsfw_gate::NsfwCandidate { device: device.clone(), backend: b.clone(), cache_dir: None, precision: None };
         assert!(crate::models::nsfw_gate::NsfwGate::fp32_cpu_reference(Some(&cpu), &m, &small_img()).is_none());
         assert!(!needed(), "a comparison needs no file");
         assert!(NsfwFilter::new(b, device, m.clone(), "fp16", None).is_err());

@@ -1583,6 +1583,8 @@ pub struct WorkerRequest {
     pub nsfw: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entities: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<crate::placement::Placement>,
 }
 
 impl WorkerRequest {
@@ -1670,6 +1672,8 @@ pub struct WorkerResponse {
     pub fallbacks: Option<WorkerFallbacks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index_version: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<crate::placement::PlacementReport>,
 }
 
 impl WorkerResponse {
@@ -1692,6 +1696,7 @@ impl WorkerResponse {
             nsfw_scores: None,
             fallbacks: None,
             index_version: None,
+            placement: None,
         }
     }
 
@@ -1714,6 +1719,7 @@ impl WorkerResponse {
             nsfw_scores: None,
             fallbacks: None,
             index_version: None,
+            placement: None,
         }
     }
 }

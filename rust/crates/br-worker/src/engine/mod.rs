@@ -108,6 +108,14 @@ pub trait IWorkerEngine: Sync {
         None
     }
 
+    fn set_placement(&self, _placement: &br_contracts::Placement) -> Result<(), WorkerError> {
+        Ok(())
+    }
+
+    fn placement_report(&self) -> Option<br_contracts::PlacementReport> {
+        None
+    }
+
     fn ocr(&self, image: &ImageInput<'_>, entities: bool) -> Result<OcrResult, WorkerError>;
 
     fn embedder(&self) -> Option<EmbedderIdentity> {

@@ -16,7 +16,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use br_contracts::embedding_models::is_own_model;
-use br_contracts::{DataPaths, PREPARE_MODELS_FLAG, PipeNames, WorkerHello, WorkerRequest, WorkerResponse};
+use br_contracts::placement::PLACEMENT_OP;
+use br_contracts::{DataPaths, PREPARE_MODELS_FLAG, PipeNames, Placement, WorkerHello, WorkerRequest, WorkerResponse};
 use br_core::{CancelSource, CancelToken, PipeStream, win32 as core_win32};
 use windows::Win32::Foundation::{HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree};
 use windows::Win32::Security::Authorization::{
@@ -39,6 +40,7 @@ use crate::native::{liveness_now_ms, tick_count64, to_wide_z};
 use crate::scheduling::Governance;
 use crate::util::AgentLog;
 use crate::worker::kill_on_close_job::KillOnCloseJob;
+use crate::worker::placement_book::PlacementBook;
 use crate::worker::prepare_helper::PrepareRequest;
 use crate::worker::vc_runtime::VcRuntime;
 use crate::worker::worker_connection::{PipeWorkerStream, WorkerConnection, WorkerError};
@@ -345,6 +347,7 @@ pub struct SupervisorOptions {
     pub hold_wait: Duration,
     #[doc(hidden)]
     pub start_stack_bytes_for_test: Option<usize>,
+    pub auto_placement: bool,
 }
 
 impl Default for SupervisorOptions {
@@ -361,6 +364,7 @@ impl Default for SupervisorOptions {
             integrity_dialog: true,
             hold_wait: Duration::from_secs(30),
             start_stack_bytes_for_test: None,
+            auto_placement: PlacementBook::on_by_env(),
         }
     }
 }
@@ -391,6 +395,8 @@ struct SupervisorInner {
     holds: AtomicI32,
     shutdown_gate: Mutex<()>,
     retiring: Mutex<Vec<u32>>,
+    placement: Arc<PlacementBook>,
+    placement_sending: AtomicBool,
 }
 
 pub struct WorkerSupervisor {
@@ -418,6 +424,7 @@ impl WorkerSupervisor {
         opts: SupervisorOptions,
     ) -> Arc<Self> {
         let start_timer = opts.start_timer;
+        let placement = Arc::new(PlacementBook::new(opts.auto_placement));
         let inner = Arc::new(SupervisorInner {
             launcher,
             home,
@@ -448,6 +455,8 @@ impl WorkerSupervisor {
             holds: AtomicI32::new(0),
             shutdown_gate: Mutex::new(()),
             retiring: Mutex::new(Vec::new()),
+            placement,
+            placement_sending: AtomicBool::new(false),
         });
 
         let sup = Arc::new(Self {
@@ -481,6 +490,7 @@ impl WorkerSupervisor {
                             }
                         }
                         s.check_idle();
+                        s.send_placement_if_changed();
                     }
                 })
                 .ok();
@@ -532,6 +542,10 @@ impl WorkerSupervisor {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    pub fn placement(&self) -> &Arc<PlacementBook> {
+        &self.inner.placement
     }
 
     pub fn is_running(&self) -> bool {
@@ -820,6 +834,17 @@ impl WorkerSupervisor {
             .unwrap_or_else(|| Arc::new(liveness_now_ms));
         let conn = WorkerConnection::new(Arc::new(PipeWorkerStream::new(server.clone())), Some(clock));
 
+        let (worker_no, first) = self.inner.placement.worker_started();
+        let book = self.inner.placement.clone();
+        conn.set_placement_handler(Arc::new(move |report| book.note_report(worker_no, report)));
+        if let Some(p) = first {
+            wait_with_timeout(self.inner.opts.connect_timeout, ct, |t| {
+                self.send_placement(&conn, worker_no, p, t);
+                Ok::<(), WorkerError>(())
+            })
+            .ok();
+        }
+
         let hello_res = wait_with_timeout(self.inner.opts.hello_timeout, ct, |t| {
             conn.send(
                 WorkerRequest {
@@ -866,6 +891,7 @@ impl WorkerSupervisor {
         let conn_pid = pid;
         conn.set_closed_handler(Arc::new(move |err, pending| {
             if let (Some(sup), Some(conn)) = (sup_weak.upgrade(), conn_weak.upgrade()) {
+                sup.inner.placement.worker_ended(worker_no);
                 sup.on_closed(&conn, conn_pid, err, pending);
             }
         }));
@@ -943,6 +969,43 @@ impl WorkerSupervisor {
             .spawn(move || conn_bg.dispose());
     }
 
+    fn send_placement(&self, conn: &WorkerConnection, worker_no: u64, p: Placement, ct: &CancelToken) {
+        let generation = p.generation;
+        let req = WorkerRequest {
+            op: PLACEMENT_OP.to_string(),
+            placement: Some(p),
+            ..Default::default()
+        };
+        match conn.send(req, &[], ct, false) {
+            Ok(r) if r.header.ok => self.inner.placement.note_sent(worker_no, generation),
+            Ok(r) => AgentLog::warn(&format!(
+                "worker refused placement {generation}: {}",
+                r.header.error.as_deref().unwrap_or("no reason")
+            )),
+            Err(e) => AgentLog::warn_err("worker placement not sent", e.message()),
+        }
+    }
+
+    pub fn send_placement_if_changed(self: &Arc<Self>) {
+        let Some((worker_no, p)) = self.inner.placement.to_send() else {
+            return;
+        };
+        let Some(conn) = self.connection() else { return };
+        if self.inner.placement_sending.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let sup = self.clone();
+        let spawned = thread::Builder::new()
+            .name("BetterRecall.WorkerPlacement".to_string())
+            .spawn(move || {
+                sup.send_placement(&conn, worker_no, p, &sup.inner.lifetime.token());
+                sup.inner.placement_sending.store(false, Ordering::Release);
+            });
+        if spawned.is_err() {
+            self.inner.placement_sending.store(false, Ordering::Release);
+        }
+    }
+
     pub fn note_embedder(&self, r: &WorkerResponse) {
         let (Some(model), Some(revision)) = (r.model.as_deref(), r.revision.as_deref()) else {
             return;
@@ -991,6 +1054,7 @@ impl WorkerSupervisor {
     }
 
     fn add_restart_reason(&self, why: &str) {
+        self.inner.placement.forget_for_restart();
         let mut slot = self
             .inner
             .restart_for
@@ -1083,6 +1147,7 @@ impl WorkerSupervisor {
         if self.inner.disposed.load(Ordering::Acquire) {
             return;
         }
+        self.inner.placement.forget_for_restart();
         *self
             .inner
             .restart_for

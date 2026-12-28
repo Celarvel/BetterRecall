@@ -4,6 +4,7 @@
 mod bench;
 mod devices;
 mod loading;
+mod placed;
 mod requests;
 
 use std::collections::{HashMap, HashSet};
@@ -193,6 +194,14 @@ struct RealState {
     ocr_fallback_logged: Option<(OcrModel, OcrModel)>,
     last_ocr_err: Option<String>,
     out: Vec<Slot>,
+    ocr_precision_loaded: Option<&'static str>,
+    ner_precision_loaded: Option<&'static str>,
+    placement: br_contracts::Placement,
+    drop_on_return: Vec<Slot>,
+    running: std::collections::BTreeMap<String, br_contracts::RunningModel>,
+    report_seq: u64,
+    reported_generation: u64,
+    cards: Option<Vec<br_contracts::GraphicsCard>>,
 }
 
 type ImageVector = (crate::ZeroOnDrop<Vec<f32>>, i32);
@@ -784,6 +793,14 @@ impl RealState {
             ocr_fallback_logged: None,
             last_ocr_err: None,
             out: Vec::new(),
+            ocr_precision_loaded: None,
+            ner_precision_loaded: None,
+            placement: br_contracts::Placement::default(),
+            drop_on_return: Vec::new(),
+            running: std::collections::BTreeMap::new(),
+            report_seq: 0,
+            reported_generation: 0,
+            cards: None,
         }
     }
 
@@ -805,11 +822,13 @@ impl RealState {
         s.last_ocr_err = self.last_ocr_err.clone();
         s.power = Arc::clone(&self.power);
         s.whisper_loading = Arc::clone(&self.whisper_loading);
+        s.placement = self.placement.clone();
         s
     }
 
     fn absorb(&mut self, o: &mut Self) {
         let mut absorbed: Option<Slot> = None;
+        o.drop_moved_models(&self.placement);
         if self.main.is_none() {
             self.main = o.main.take();
         }
@@ -836,6 +855,7 @@ impl RealState {
                 absorbed = Some(Slot::Ocr);
             }
             self.ocr_loaded_model = o.ocr_loaded_model.take();
+            self.ocr_precision_loaded = o.ocr_precision_loaded.take();
         }
         self.ocr_fallback_logged = o.ocr_fallback_logged;
         self.last_ocr_err = o.last_ocr_err.take();
@@ -1735,7 +1755,7 @@ impl RealEngine {
         let mut st = self.state.lock().expect("real engine lock");
         st.out.retain(|s| *s != Slot::Ocr);
         self.slot_back.notify_all();
-        if st.ocr.is_none() {
+        if st.keep_returned(Slot::Ocr) && st.ocr.is_none() {
             st.ocr = Some(ocr);
         }
         let res = match res {
@@ -1777,7 +1797,7 @@ impl RealEngine {
         };
         let mut st = self.state.lock().expect("real engine lock");
         st.out.retain(|s| *s != Slot::Nsfw);
-        if st.nsfw.is_none() {
+        if st.keep_returned(Slot::Nsfw) && st.nsfw.is_none() {
             st.nsfw = Some(gate);
         }
         self.slot_back.notify_all();
@@ -1857,7 +1877,7 @@ impl RealEngine {
         };
         let mut st = self.state.lock().expect("real engine lock");
         st.out.retain(|s| !matches!(s, Slot::TextTower | Slot::VisionTower));
-        if st.embedder.is_none() {
+        if st.keep_returned(Slot::TextTower) && st.embedder.is_none() {
             st.embedder = Some(emb);
         }
         self.slot_back.notify_all();
@@ -2149,6 +2169,7 @@ struct BackendCandidate {
     device: DeviceInfo,
     backend: Arc<dyn IInferenceBackend>,
     cache_dir: Option<PathBuf>,
+    precision: Option<String>,
 }
 
 fn whisper_ov_devices(main: &dyn IInferenceBackend) -> Vec<DeviceInfo> {

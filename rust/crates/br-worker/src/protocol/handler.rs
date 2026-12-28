@@ -24,6 +24,7 @@ pub struct RequestHandler<'a> {
     settings: Box<dyn Fn() -> WorkerSettings + Send + Sync + 'a>,
     missing_logged: Mutex<HashSet<String>>,
     fallbacks_sent: std::sync::atomic::AtomicU64,
+    placement_sent: std::sync::atomic::AtomicU64,
 }
 
 impl<'a> RequestHandler<'a> {
@@ -39,6 +40,7 @@ impl<'a> RequestHandler<'a> {
             settings: Box::new(settings),
             missing_logged: Mutex::new(HashSet::new()),
             fallbacks_sent: std::sync::atomic::AtomicU64::new(u64::MAX),
+            placement_sent: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -50,6 +52,9 @@ impl<'a> RequestHandler<'a> {
         let mut reply = self.handle_inner(header_bytes, payload);
         if let Some(fb_gen) = self.attach_fallbacks(&mut reply.header) {
             self.mark_fallbacks_sent(fb_gen);
+        }
+        if let Some(seq) = self.attach_placement(&mut reply.header) {
+            self.mark_placement_sent(seq);
         }
         reply
     }
@@ -74,6 +79,21 @@ impl<'a> RequestHandler<'a> {
     pub fn mark_fallbacks_sent(&self, fb_gen: u64) {
         self.fallbacks_sent
             .store(fb_gen, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn attach_placement(&self, header: &mut WorkerResponse) -> Option<u64> {
+        let r = self.engine.placement_report()?;
+        if r.sequence <= self.placement_sent.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
+        let seq = r.sequence;
+        header.placement = Some(r);
+        Some(seq)
+    }
+
+    pub fn mark_placement_sent(&self, seq: u64) {
+        self.placement_sent
+            .store(seq, std::sync::atomic::Ordering::Release);
     }
 
     fn handle_inner(&self, header_bytes: &[u8], payload: &[u8]) -> WorkerReply {
@@ -329,6 +349,18 @@ impl<'a> RequestHandler<'a> {
                 resp.cpu_threads = b;
                 Ok(WorkerReply {
                     header: resp,
+                    payload: Vec::new(),
+                    shutdown: false,
+                })
+            }
+            br_contracts::placement::PLACEMENT_OP => {
+                let p = r
+                    .placement
+                    .as_ref()
+                    .ok_or_else(|| WorkerError::bad_request("placement missing"))?;
+                self.engine.set_placement(p)?;
+                Ok(WorkerReply {
+                    header: WorkerResponse::ok(r.id),
                     payload: Vec::new(),
                     shutdown: false,
                 })

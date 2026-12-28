@@ -313,6 +313,7 @@ pub struct OpenVinoBackend {
     npu_driver: String,
     gpu_driver: String,
     devices: Vec<DeviceInfo>,
+    luids: HashMap<String, u64>,
     supported: Mutex<HashMap<String, HashSet<String>>>,
 }
 
@@ -393,6 +394,7 @@ impl OpenVinoBackend {
         let mut devices = Vec::new();
         let mut npu_driver = String::new();
         let mut gpu_driver = String::new();
+        let mut luids = HashMap::new();
         for n in names {
             let full = get_prop(&api, core.ptr, &n, "FULL_DEVICE_NAME").unwrap_or_else(|| n.clone());
             if n.starts_with("NPU") {
@@ -411,6 +413,9 @@ impl OpenVinoBackend {
                             get_prop(&api, core.ptr, &n, "GPU_DRIVER_VERSION").unwrap_or_default();
                     }
                     let ty = get_prop(&api, core.ptr, &n, "DEVICE_TYPE");
+                    if let Some(l) = get_prop(&api, core.ptr, &n, "DEVICE_LUID").and_then(|t| parse_device_luid(&t)) {
+                        luids.insert(n.clone(), l);
+                    }
                     let integrated = ty.map(|t| t.trim().eq_ignore_ascii_case("integrated"));
                     devices.push(DeviceInfo::new(
                         DeviceKind::Gpu,
@@ -450,6 +455,7 @@ impl OpenVinoBackend {
             npu_driver,
             gpu_driver,
             devices,
+            luids,
             supported: Mutex::new(HashMap::new()),
         })
     }
@@ -546,6 +552,10 @@ impl IInferenceBackend for OpenVinoBackend {
 
     fn devices(&self) -> &[DeviceInfo] {
         &self.devices
+    }
+
+    fn device_luid(&self, device_id: &str) -> Option<u64> {
+        self.luids.get(device_id).copied()
     }
 
     fn is_openvino_backend(&self) -> bool {
@@ -1394,6 +1404,14 @@ pub fn map_element_type(et: c_int) -> TensorType {
         ET_F16 => TensorType::Float16,
         _ => TensorType::Other,
     }
+}
+
+pub fn parse_device_luid(text: &str) -> Option<u64> {
+    let t = text.trim();
+    if t.len() != 16 {
+        return None;
+    }
+    u64::from_str_radix(t, 16).ok().map(u64::swap_bytes).filter(|l| *l != 0)
 }
 
 fn get_prop(api: &OvApi, core: *mut c_void, device: &str, key: &str) -> Option<String> {

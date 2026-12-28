@@ -39,6 +39,7 @@ pub mod panic_report;
 pub mod ocr_models;
 pub mod performance;
 pub mod pipe_open;
+pub mod placement;
 pub mod privacy_guard;
 pub mod process_args;
 pub mod replay_folders;
@@ -56,7 +57,7 @@ pub use framing::{
     LineProtocol, PipeEnvelope,
 };
 pub use hotkey::Hotkey;
-pub use gpu_adapters::{is_discrete_adapter, is_integrated_gpu};
+pub use gpu_adapters::{GraphicsCard, graphics_cards, is_discrete_adapter, is_integrated_gpu};
 pub use gpu_yield::{
     GPU_YIELD_MODES, GpuProgram, GpuReply, GpuYieldMode, GpuYieldStatus, YieldHold,
 };
@@ -67,6 +68,7 @@ pub use json::{
 pub use laptop_power::{
     LAPTOP_MODES, LaptopMode, PowerPlan, PowerState,
 };
+pub use placement::{DeviceClass, DeviceId, ModelPlacement, Placement, PlacementReport, RunningModel};
 pub const PREPARE_MODELS_FLAG: &str = "--prepare-models";
 
 pub use layout::{

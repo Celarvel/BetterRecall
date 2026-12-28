@@ -49,6 +49,7 @@ impl RealState {
                 device: c.device,
                 backend: c.backend,
                 cache_dir: c.cache_dir,
+                precision: c.precision,
             })
             .collect())
     }
@@ -63,12 +64,15 @@ impl RealState {
         }
         let key = self.nsfw_cache_key(&m.hash)?;
         let cache_path = DataPaths::nsfw_cache(&self.home);
+        let nsfw_cands = self.nsfw_candidates(&m.hash)?;
+        let placed = self.placed(br_contracts::model_pick::KIND_NSFW).is_some();
         let cached = if self.s.nsfw_precision == "auto" {
-            NsfwCache::read(&cache_path, &key).and_then(|f| f.chosen)
+            NsfwCache::read(&cache_path, &key)
+                .and_then(|f| f.chosen)
+                .filter(|c| !placed || Self::is_first_choice(&nsfw_cands, c))
         } else {
             None
         };
-        let nsfw_cands = self.nsfw_candidates(&m.hash)?;
         let bench_img = RealEngine::bench_image();
         let fp32_ref = if self.s.nsfw_precision == "auto" && cached.is_none() {
             let cpu_cand = nsfw_cands.iter().find(|c| c.device.kind == DeviceKind::Cpu);
@@ -84,7 +88,7 @@ impl RealState {
             &bench_img,
             fp32_ref,
         )?;
-        if let Some((chosen, rows)) = loaded.probed {
+        if let Some((chosen, rows)) = loaded.probed.filter(|_| !placed) {
             let pick = self.nsfw_pick(&chosen, &m.hash);
             let f = NsfwCacheFile {
                 key: Some(key),
@@ -114,6 +118,9 @@ impl RealState {
         allow_npu: bool,
         auto_discrete: bool,
     ) -> Result<Vec<BackendCandidate>, WorkerError> {
+        if let Some(p) = self.placed(tag) {
+            return self.placed_candidates(tag, model_hash, &p);
+        }
         let mut available: Vec<DeviceInfo> = Vec::new();
         let mut backend_map: HashMap<String, Arc<dyn IInferenceBackend>> = HashMap::new();
         if matches!(setting, "auto" | "npu" | "igpu")
@@ -193,32 +200,10 @@ impl RealState {
             }
         }
         let ov_cache = if order.iter().any(|d| d.ep == "OpenVINO") {
-            let main = self.main_backend()?;
-            let gdrv = main.gpu_driver_version();
-            let drv = if gdrv.is_empty() {
-                main.npu_driver_version().to_string()
-            } else {
-                format!("{}|gpu={gdrv}", main.npu_driver_version())
-            };
-            let cache_id = DeviceCacheKey {
-                runtime: main.name().to_string(),
-                runtime_version: main.version().to_string(),
-                npu_driver: drv,
-                model_hash: model_hash.to_string(),
-                setting: String::new(),
-                image_tokens: 0,
-                policy: 0,
-            }
-            .compiled_id();
-            Some(DeviceCache::compiled_dir(
-                &DataPaths::compiled_cache(&self.home),
-                tag,
-                &cache_id,
-            ))
+            Some(self.openvino_copies_dir(tag, model_hash)?)
         } else {
             None
         };
-
         let order_log: Vec<String> = order
             .iter()
             .map(|d| format!("{} {} {}", NsfwDevicePlan::label(d), d.ep, d.id))
@@ -241,9 +226,35 @@ impl RealState {
                     device: d,
                     backend,
                     cache_dir,
+                    precision: None,
                 }
             })
             .collect())
+    }
+
+    pub(super) fn openvino_copies_dir(&mut self, tag: &str, model_hash: &str) -> Result<PathBuf, WorkerError> {
+        let main = self.main_backend()?;
+        let gdrv = main.gpu_driver_version();
+        let drv = if gdrv.is_empty() {
+            main.npu_driver_version().to_string()
+        } else {
+            format!("{}|gpu={gdrv}", main.npu_driver_version())
+        };
+        let cache_id = DeviceCacheKey {
+            runtime: main.name().to_string(),
+            runtime_version: main.version().to_string(),
+            npu_driver: drv,
+            model_hash: model_hash.to_string(),
+            setting: String::new(),
+            image_tokens: 0,
+            policy: 0,
+        }
+        .compiled_id();
+        Ok(DeviceCache::compiled_dir(
+            &DataPaths::compiled_cache(&self.home),
+            tag,
+            &cache_id,
+        ))
     }
 
     pub(super) fn ocr_language_codes(&self) -> Vec<String> {
@@ -423,7 +434,8 @@ impl RealState {
         if br_wanted && chosen_absent
             && let Some(c) = cands.first()
         {
-            let p = OcrPrecision::resolve(&self.s.ocr_precision, ocr_device_class(&c.device), lite);
+            let want = c.precision.as_deref().unwrap_or(&self.s.ocr_precision);
+            let p = OcrPrecision::resolve(want, ocr_device_class(&c.device), lite);
             if fallback_from.is_some() && m.is_absent(chosen.dict()) {
                 crate::models::needs::need(&m, &[chosen.file(p), chosen.dict()]);
             } else {
@@ -448,6 +460,10 @@ impl RealState {
                     self.ocr_fallback_logged = None;
                 }
                 self.ocr_loaded_model = Some(active_model);
+                self.ocr_precision_loaded = [OcrPrecision::Fp32, OcrPrecision::Fp16, OcrPrecision::Int8]
+                    .into_iter()
+                    .find(|&p| used.contains(&active_model.file(p)))
+                    .map(OcrPrecision::as_str);
                 self.paddle_npu_failed |= npu_failed;
                 self.ocr = Some(o);
                 Ok(())
@@ -495,7 +511,8 @@ impl RealState {
                             .find(|f| m.has_file(f)),
                     )
                 } else {
-                    let want = OcrPrecision::resolve(&self.s.ocr_precision, class, lite);
+                    let setting = c.precision.as_deref().unwrap_or(&self.s.ocr_precision);
+                    let want = OcrPrecision::resolve(setting, class, lite);
                     let pick = std::iter::once(want)
                         .chain(want.fallbacks())
                         .filter(|p| class == OcrDeviceClass::Cpu || !p.cpu_only())
@@ -649,7 +666,12 @@ impl RealState {
         let mut last: Option<String> = None;
         for c in cands {
             let on_cpu = c.device.kind == DeviceKind::Cpu;
-            let on_cpu = on_cpu && cpu_file_allowed;
+            let on_cpu = on_cpu
+                && match c.precision.as_deref() {
+                    Some("int8") => true,
+                    Some("full") => false,
+                    _ => cpu_file_allowed,
+                };
             let want = if on_cpu && !spec.cpu_file.is_empty() {
                 spec.cpu_file.as_str()
             } else {
@@ -706,6 +728,7 @@ impl RealState {
                         self.record_used(&m, &[file, spec.tokenizer.as_str()]);
                     }
                     self.ner = Some(n);
+                    self.ner_precision_loaded = Some(precision);
                     return Ok(());
                 }
                 Err(e) => {
@@ -763,9 +786,15 @@ impl RealState {
         let ov_devs = whisper_ov_devices(main.as_ref());
         let mut devices = self.without_failed(&DevicePolicy::whisper_allowed(&self.s.device, &ov_devs));
         let pick = self.whisper_pick(&installed);
+        let placed = self.placed(br_contracts::model_pick::KIND_WHISPER);
+        if let Some(p) = &placed {
+            devices = self.placed_order(p, &ov_devs);
+        }
         let (model, pick_dev, source) =
             br_contracts::whisper_models::apply_pick(&self.s.whisper_model, self.s.whisper_cap, pick.as_ref());
+        let pick_dev = pick_dev.filter(|id| placed.is_none() || devices.first().is_some_and(|d| d.id == *id));
         if self.s.device.trim() == "auto"
+            && placed.is_none()
             && let Some(id) = pick_dev.as_deref()
             && !devices.iter().any(|d| d.id == id)
             && let Some(d) = self.without_failed(&ov_devs).into_iter().find(|d| d.id == id)
