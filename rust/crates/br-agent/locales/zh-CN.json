@@ -71,7 +71,6 @@
  "Check your history": "请检查你的历史记录",
  "Choose Panic again within {0} seconds to delete the last {1} min.": "在 {0} 秒内再次选择“紧急”(Panic) 可删除最近 {1} 分钟。",
  "Consent given": "已同意",
- "Desktop duplication keeps failing, so Windows screen capture is used instead.": "桌面复制持续失败，BetterRecall 已改用 Windows 屏幕捕获。",
  "Detect private browser windows": "检测隐私浏览器窗口",
  "Developer Mode": "开发者模式",
  "Developer Mode is off.": "开发者模式已关闭。",

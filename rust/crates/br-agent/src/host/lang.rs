@@ -202,7 +202,7 @@ mod tests {
 
     fn sent() -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        for c in ["capture-wgc", "ocr-windows", "whisper-off", "backup-failed", "no-unlock-password", "recovery-code", "restore-unread", "restored-rules", "local-ai", "isolation-process-dacl", "isolation-wer", "isolation-replay-lock", "device-embedder", "device-ner", "device-other", "other"] {
+        for c in ["ocr-windows", "whisper-off", "backup-failed", "no-unlock-password", "recovery-code", "restore-unread", "restored-rules", "local-ai", "isolation-process-dacl", "isolation-wer", "isolation-replay-lock", "device-embedder", "device-ner", "device-other", "other"] {
             let f = ActiveFallback { id: c.to_string(), component: c.to_string(), fallback: String::new(), device: None, failures: 1, since_unix_ms: 0 };
             let (title, body) = crate::host::fallbacks::balloon_text(&f);
             out.push(title.to_string());

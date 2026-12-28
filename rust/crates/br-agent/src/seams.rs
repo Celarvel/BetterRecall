@@ -20,9 +20,6 @@ pub trait CaptureSubsystem: Send + Sync {
     fn replay_text_behind_secs(&self) -> i64;
     fn replay_active(&self) -> bool;
     fn replay_last_error(&self) -> Option<String>;
-    fn any_wgc_active(&self) -> bool {
-        false
-    }
     fn wgc_blocked_warning(&self) -> Option<&'static str> {
         None
     }

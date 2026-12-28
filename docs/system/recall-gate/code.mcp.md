@@ -30,7 +30,7 @@ Exactly 1 source + filters.
 - `idle` `active` `locked` `unlocked` `paused` `resumed` `started` `manual` = `true`. No payload. `locked` after user lock runs at unlock, never after panic.
 - `power = { on_battery = bool, below = 0..100 }`. payload `{ on_battery, percent }`. Fires on plug/unplug; with `below` once when level falls below it, or on plug/unplug below it (`on_battery = true` = unplug only). PC start below level = no event.
 - `app_open` / `app_exit` = `true` | `{ path (glob, ci), signer }`. payload `{ path, pid }`. 2 s poll.
-- `model` = `true` | `{ kind: ocr|nsfw|ner|whisper|embed|capture|other, result: failed|flagged|recovered }`. from fallback alerts. payload `{ ts, delay_ms, kind, result, component, fallback }`. start-of-gate fallbacks = baseline, pause ≠ recovered. `flagged` = model verdict (now: nsfw filter rejected frame; component/fallback empty).
+- `model` = `true` | `{ kind: ocr|nsfw|ner|whisper|embed|capture|other, result: failed|flagged|recovered }`. from fallback alerts. payload `{ ts, delay_ms, kind, result, component, fallback }`. start-of-gate fallbacks = baseline, pause ≠ recovered. `capture` accepted, never fires since 0.8.0. `flagged` = model verdict (now: nsfw filter rejected frame; component/fallback empty).
 - `transcript` = `true` | `{ text_contains, source: mic|system|any }`. payload `{ ts, delay_ms, source, text }` (redacted). after transcription.
 - `blocked` = `true` | `{ reason: str|[no_ocr|nsfw|deny_list|capture_excluded|private_browser|unscanned_hold], app }`. payload `{ ts, delay_ms, app, reason }`, no image/text/title. app "" if unknown. same reason+app ≤1/5s.
 - `dropped` = `true` | `{ reason: str|[duplicate|behind_queue|encode_budget] }`. payload `{ ts, reason }`. same reason ≤1/5s.

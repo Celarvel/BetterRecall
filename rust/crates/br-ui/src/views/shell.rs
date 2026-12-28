@@ -3436,7 +3436,7 @@ pub fn is_informational_warning(code: &str) -> bool {
 }
 
 pub fn is_diagnostics_only_warning(code: &str) -> bool {
-    matches!(code, "capture-wgc" | br_contracts::SEARCH_MODEL_MISSING | br_contracts::SEARCH_MODEL_UNFIT)
+    matches!(code, br_contracts::SEARCH_MODEL_MISSING | br_contracts::SEARCH_MODEL_UNFIT)
 }
 
 fn border_switch(code: &str) -> Option<&'static str> {
@@ -3651,7 +3651,6 @@ pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningB
         .iter()
         .map(|f| {
             let message = match f.component.as_str() {
-                "capture-wgc" => tr("Desktop duplication keeps failing, so Windows screen capture is used instead. This goes away by itself when desktop duplication works again.").to_string(),
                 "ocr-windows" => tr("BetterRecall OCR keeps failing on the NPU, so Windows OCR reads the screen instead. Text search may be less accurate until BetterRecall OCR works again.").to_string(),
                 "whisper-off" => tr("The speech model keeps failing to load, so audio is not turned into text. BetterRecall keeps trying.").to_string(),
                 "integration-webhook" => tr("A Recall Gate webhook keeps failing, so its events are not delivered. This goes away by itself when a webhook is delivered again.").to_string(),
@@ -4055,9 +4054,9 @@ mod warning_banner_tests {
         let _why = br_testwhy::why!("Restore card (0.8.0): the open Backup page said 'Nothing is recorded until you close this message' after Dismiss, because only the notice about a failed backup reloaded it");
         let on = |id: &str| br_contracts::ActiveFallback { id: id.to_string(), component: id.to_string(), fallback: String::new(), device: None, failures: 1, since_unix_ms: 0 };
         for id in ["backup-failed", "restored-rules", "recovery-code", "restore-unread", "no-unlock-password"] {
-            assert_ne!(backup_notices(&[on("capture-wgc"), on(id)]), backup_notices(&[on("capture-wgc")]), "{id}");
+            assert_ne!(backup_notices(&[on("ocr-windows"), on(id)]), backup_notices(&[on("ocr-windows")]), "{id}");
         }
-        assert_eq!(backup_notices(&[on("capture-wgc")]), backup_notices(&[]));
+        assert_eq!(backup_notices(&[on("ocr-windows")]), backup_notices(&[]));
     }
 
     #[test]
@@ -4334,8 +4333,8 @@ mod warning_banner_tests {
     }
 
     #[test]
-    fn wgc_and_border_banners_have_their_own_copy() {
-        let _why = br_testwhy::why!("01faf27: WGC and screenshot border warnings fell back to generic banner copy; each capture-wgc and capture-border-* code must have dedicated copy");
+    fn border_banners_have_their_own_copy() {
+        let _why = br_testwhy::why!("01faf27: screenshot border warnings fell back to generic banner copy; each capture-border-* code must have dedicated copy");
         let codes: Vec<String> = [
             "capture-border-off:device",
             "capture-border-off:apps",
@@ -4358,14 +4357,6 @@ mod warning_banner_tests {
             assert!(w.closable);
         }
         assert_eq!("Screen capture is blocked by a policy", b[4].title);
-    }
-
-    #[test]
-    fn capture_wgc_shows_no_banner() {
-        let _why = br_testwhy::why!("MDang 2026-12-19: the informational capture-wgc banner read as screen capture turning off and on (it also flapped on capture rebuilds); capture-wgc stays in Diagnostics only, no banner");
-        let b = banners(&["capture-wgc".to_string(), "capture-stalled".to_string()]);
-        assert_eq!(1, b.len());
-        assert_eq!("capture-stalled", b[0].code);
     }
 
     #[test]

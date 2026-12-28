@@ -71,7 +71,6 @@
  "Check your history": "履歴を確認してください",
  "Choose Panic again within {0} seconds to delete the last {1} min.": "{0} 秒以内に緊急 (Panic) をもう一度選ぶと、直近 {1} 分を削除します。",
  "Consent given": "同意済み",
- "Desktop duplication keeps failing, so Windows screen capture is used instead.": "デスクトップ複製が失敗し続けているため、代わりに Windows の画面キャプチャを使用しています。",
  "Detect private browser windows": "プライベート ブラウザー ウィンドウを検出",
  "Developer Mode": "開発者モード",
  "Developer Mode is off.": "開発者モードはオフです。",

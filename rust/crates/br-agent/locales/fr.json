@@ -71,7 +71,6 @@
  "Check your history": "Vérifiez votre historique",
  "Choose Panic again within {0} seconds to delete the last {1} min.": "Choisissez de nouveau Urgence (Panic) dans les {0} secondes pour supprimer les {1} dernières min.",
  "Consent given": "Consentement donné",
- "Desktop duplication keeps failing, so Windows screen capture is used instead.": "La duplication du bureau échoue sans cesse ; BetterRecall utilise donc la capture d'écran Windows à la place.",
  "Detect private browser windows": "Détecter fenêtres privées",
  "Developer Mode": "Mode développeur",
  "Developer Mode is off.": "Le mode développeur est désactivé.",

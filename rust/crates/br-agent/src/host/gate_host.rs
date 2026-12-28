@@ -1105,7 +1105,7 @@ impl GateRuntime {
         );
     }
 
-    pub fn model_tick(&self, capture_paused: bool) {
+    pub fn model_tick(&self) {
         let mut g = self.lock();
         let wanted = g.engine.is_some() && g.rules.as_ref().is_some_and(|r| r.has_model_rules());
         if !wanted {
@@ -1116,19 +1116,11 @@ impl GateRuntime {
         if g.models_seen.as_ref().is_some_and(|(seen_gen, _)| *seen_gen == gen_now) {
             return;
         }
-        let mut now: std::collections::BTreeMap<String, (String, i64)> = crate::host::fallbacks::snapshot()
+        let now: std::collections::BTreeMap<String, (String, i64)> = crate::host::fallbacks::snapshot()
             .into_iter()
             .filter(|f| f.id != crate::host::fallbacks::SHELL_SURFACE_ID)
             .map(|f| (f.component, (f.fallback, f.since_unix_ms)))
             .collect();
-        if capture_paused {
-            now.remove("capture-wgc");
-            if let Some((_, before)) = &g.models_seen
-                && let Some(v) = before.get("capture-wgc")
-            {
-                now.insert("capture-wgc".to_string(), v.clone());
-            }
-        }
         let before = g.models_seen.replace((gen_now, now.clone()));
         let Some((_, before)) = before else { return };
         let Some(engine) = &g.engine else { return };

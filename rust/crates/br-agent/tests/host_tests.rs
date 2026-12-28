@@ -2275,7 +2275,7 @@ fn capture_stall_balloon_once_per_episode() {
 
 #[test]
 fn wgc_border_warnings_and_status_fields() {
-    let _why = br_testwhy::why!("documented: borderless WGC states map to AgentStatus.wgcBorder and capture-border-off:apps, capture-border-policy, or capture-wgc warnings (a95d513, agents.md 2.2, 3.2)");
+    let _why = br_testwhy::why!("documented: borderless WGC states map to AgentStatus.wgcBorder and capture-border-off:apps or capture-border-policy (a95d513, agents.md 2.2, 3.2); tester 2026-12-28: a laptop with two graphics chips showed a notice at every start although capture worked, so working screen capture gives no warning and no fallback");
     use br_agent::capture::{Borderless, CaptureService, DownReason, OutputCapture, OutputInfo};
     use br_agent::guardrails::GuardrailService;
     use br_agent::seams::CaptureSubsystem;
@@ -2357,7 +2357,10 @@ fn wgc_border_warnings_and_status_fields() {
     let st_wgc = agent.get_status();
     assert_eq!(Some("allowed"), st_wgc.wgc_border.as_deref());
     let warns_wgc = st_wgc.warnings.unwrap_or_default();
-    assert!(warns_wgc.contains(&"capture-wgc".to_string()), "{warns_wgc:?}");
+    assert!(!warns_wgc.iter().any(|w| w.starts_with("capture-")), "{warns_wgc:?}");
+    agent.check_fallbacks();
+    let fallbacks = br_agent::host::fallbacks::snapshot();
+    assert!(!fallbacks.iter().any(|f| f.component.starts_with("capture-")), "{fallbacks:?}");
     assert!(cs.diagnostics().unwrap().contains("borderless allowed"));
 
     cs.stop();

@@ -14,7 +14,6 @@ pub enum Notification {
     ReplayFailed,
     Privacy,
     OcrDropped,
-    FallbackCapture,
     FallbackOcr,
     FallbackWhisper,
     FallbackDevice,
@@ -45,7 +44,6 @@ pub const NOTIFICATIONS: &[NotificationDef] = &[
     n(Notification::ReplayFailed, "replayFailed"),
     n(Notification::Privacy, "privacy"),
     n(Notification::OcrDropped, "ocrDropped"),
-    n(Notification::FallbackCapture, "fallbackCapture"),
     n(Notification::FallbackOcr, "fallbackOcr"),
     n(Notification::FallbackWhisper, "fallbackWhisper"),
     n(Notification::FallbackDevice, "fallbackDevice"),
@@ -70,7 +68,6 @@ impl Notification {
 
     pub fn for_fallback(component: &str) -> Self {
         match component {
-            "capture-wgc" => Self::FallbackCapture,
             "ocr-windows" => Self::FallbackOcr,
             "whisper-off" => Self::FallbackWhisper,
             c if c.starts_with("device-") => Self::FallbackDevice,
@@ -158,7 +155,6 @@ mod tests {
             | Notification::ReplayFailed
             | Notification::Privacy
             | Notification::OcrDropped
-            | Notification::FallbackCapture
             | Notification::FallbackOcr
             | Notification::FallbackWhisper
             | Notification::FallbackDevice

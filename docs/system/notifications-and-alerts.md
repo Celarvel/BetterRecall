@@ -16,7 +16,7 @@ There are three ways: Windows notifications, banners in the main window and the 
 | `replaySaved`, `replayFailed` | Result of saving a replay |
 | `privacy` | A protection was lowered or restored |
 | `ocrDropped` | Screens are not saved because their text cannot be read |
-| `fallbackCapture`, `fallbackOcr`, `fallbackWhisper`, `fallbackDevice`, `fallbackOther` | A fallback runs |
+| `fallbackOcr`, `fallbackWhisper`, `fallbackDevice`, `fallbackOther` | A fallback runs |
 | `recallGate` | Messages about rules |
 | `panic` | Panic key |
 | `developerMode` | Developer Mode |
@@ -61,7 +61,7 @@ There are three ways: Windows notifications, banners in the main window and the 
 | Feature | Code entry point | Notes |
 |---|---|---|
 | Hidden notice ids | `rust/crates/br-contracts/src/notices.rs`, `without` | New in 0.8.0. The ids of banners that the user closed for good. |
-| Notification catalog | `rust/crates/br-contracts/src/notifications.rs`, `NOTIFICATIONS` | 18 notification ids (0.7.1: 16). |
+| Notification catalog | `rust/crates/br-contracts/src/notifications.rs`, `NOTIFICATIONS` | 17 notification ids (0.7.1: 16). |
 | Ui.noticesSnoozed | `rust/crates/br-contracts/src/settings.rs`, `UiSettings.notices_snoozed` | Banners that are hidden until a date. |
 
 ### Window program: start and platform

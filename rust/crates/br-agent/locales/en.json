@@ -31,7 +31,6 @@
  "Bypass permissions are off, but this could not be saved yet and may not last after a restart.": "Bypass permissions are off, but this could not be saved yet. They may be on again after a restart.",
  "Bypass permissions now has one switch for each feature, a time limit, and covers more questions. Turn it on again if you still want it.": "Bypass permissions has changed: it now has one switch for each feature and a time limit, and it covers more questions. Turn it on again if you still want it.",
  "Captures up to now from that month have no image any more, but you can still search their text.": "Captures up to now from that month have lost their images, but you can still search their text.",
- "Desktop duplication keeps failing, so Windows screen capture is used instead.": "Desktop duplication keeps failing, so BetterRecall uses Windows screen capture instead.",
  "Images from {0} that are damaged and cannot be recovered: {1}. You can still search the text of these captures.": "Damaged images from {0} that cannot be recovered: {1}. You can still search the text of these captures.",
  "Last {0} s saved. Click to open the replay list.": "Got it: the last {0} s are saved. Click to open the replay list.",
  "Less than {0} GB free on the data drive. Capture is paused until there is room.": "The data drive has less than {0} GB free. Capture is paused until there is room.",

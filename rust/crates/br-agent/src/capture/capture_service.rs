@@ -510,12 +510,6 @@ impl CaptureService {
         Self::stall_code(&reasons, hybrid, wgc_failed)
     }
 
-    pub fn any_wgc_active(&self) -> bool {
-        self.outputs()
-            .iter()
-            .any(|o| o.backend_kind() == BackendKind::Wgc)
-    }
-
     pub fn wgc_blocked_warning(&self) -> Option<&'static str> {
         self.outputs()
             .into_iter()
@@ -1969,9 +1963,6 @@ impl CaptureSubsystem for CaptureService {
         self.engine().and_then(|e| e.last_error())
     }
 
-    fn any_wgc_active(&self) -> bool {
-        CaptureService::any_wgc_active(self)
-    }
 
     fn wgc_blocked_warning(&self) -> Option<&'static str> {
         CaptureService::wgc_blocked_warning(self)

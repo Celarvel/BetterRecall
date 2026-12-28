@@ -124,7 +124,6 @@ pub(crate) fn model_kind_of(component: &str) -> &'static str {
     match component {
         "ocr-windows" | "device-ocr" => "ocr",
         "whisper-off" | "device-whisper" => "whisper",
-        "capture-wgc" => "capture",
         "device-nsfw" => "nsfw",
         "device-ner" => "ner",
         "device-embedder" => "embed",

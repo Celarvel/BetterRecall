@@ -367,7 +367,7 @@ impl AgentHost {
         g.idle_tick();
         g.process_tick();
         g.file_tick();
-        g.model_tick(self.pause.current().0.is_some());
+        g.model_tick();
         g.signal_tick();
         g.ha_tick();
     }

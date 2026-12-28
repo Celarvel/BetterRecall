@@ -881,7 +881,7 @@ mod tests {
         let text = |list: &[&str]| fallback_item(&list.iter().map(|c| f(c)).collect::<Vec<_>>()).detail;
         assert_eq!("None active", text(&[]));
         assert_eq!("1 protection could not be turned on", text(&["isolation-wer"]));
-        assert_eq!("2 parts run on a fallback", text(&["device-ocr", "capture-wgc"]));
+        assert_eq!("2 parts run on a fallback", text(&["device-ocr", "whisper-off"]));
         assert_eq!("1 protection could not be turned on · 1 part runs on a fallback", text(&["device-ocr", "isolation-wer"]));
     }
 

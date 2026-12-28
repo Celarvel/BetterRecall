@@ -3995,7 +3995,6 @@ type MockOsiSample = (
 
 fn mock_border_warning(st: &MockState) -> Option<String> {
     let code = match st.capture_border.as_deref()? {
-        "allowed" => "capture-wgc",
         "off-device" => "capture-border-off:device",
         "off-user" => "capture-border-off:apps",
         "off-desktop" => "capture-border-off:desktop",

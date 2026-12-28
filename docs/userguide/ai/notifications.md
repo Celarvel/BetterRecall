@@ -1,6 +1,6 @@
 ---
 about: switches per kind, quiet in full screen
-full: 4ae375584032
+full: f6d27774614c
 ---
 Settings > Appearance & Behavior > Notifications. One switch per kind. Off stops only the Windows notification; banners and Home still show it. Stored: ids of switched-off kinds in `notifications.muted` (default empty).
 
@@ -14,7 +14,6 @@ Settings > Appearance & Behavior > Notifications. One switch per kind. Off stops
 - `notifications.show.replayFailed`: default on. Replay not saved.
 
 ## Fallbacks
-- `notifications.show.fallbackCapture`: default on. Other Windows capture method.
 - `notifications.show.fallbackOcr`: default on. Windows text recognition instead of BetterRecall OCR.
 - `notifications.show.fallbackWhisper`: default on. Speech model does not load, no speech to text.
 - `notifications.show.fallbackDevice`: default on. AI model moved to other device.

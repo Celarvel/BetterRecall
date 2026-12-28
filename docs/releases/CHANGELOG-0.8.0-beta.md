@@ -621,3 +621,7 @@ Commits since sweep 24, structure of the code, tests and docs. Full report: [swe
 | A5, A6, A8, A9 | low | Older captures in the word index of test builds, a cancelled Setup and models that were already loaded, the balance between models after the benchmark, and the size of the OCR download. | See the report. |
 
 The seven longest source files are split into smaller ones, without a change of the code in them.
+
+## After sweep 25 (2026-12-28)
+
+- **No notice about the capture method.** Report of a tester with 0.7.1: on a laptop with two graphics chips Windows refuses desktop duplication (`0x887A0004`) at every start, Windows screen capture takes over after about 3 seconds, and every start showed a banner and a notification that called it a failure. The entry `capture-wgc` is gone from the fallback list, from the warnings in `status` and from Diagnostics, with its texts and the switch `notifications.show.fallbackCapture`. The log names the reason once per start and screen. Capture that really stops still shows its own warning. A Recall Gate trigger `model` with `kind = "capture"` still loads, but never fires.

@@ -410,9 +410,6 @@ impl AgentHost {
             } else if self.capture().is_some_and(|c| c.some_outputs_stalled()) {
                 list.push("capture-output-stalled".to_string());
             }
-            if self.capture().is_some_and(|c| c.any_wgc_active()) {
-                list.push("capture-wgc".to_string());
-            }
         }
         let s = self.settings();
         if s.ocr.enabled {

@@ -87,22 +87,7 @@ impl AgentHost {
 
     #[doc(hidden)]
     pub fn check_fallbacks(&self) {
-        let paused = self.pause.current().0.is_some();
         let enabled = self.settings().capture.enabled;
-        if !enabled {
-            super::super::fallbacks::clear("capture-wgc");
-        } else if !paused {
-            if self.capture().is_some_and(|c| c.any_wgc_active()) {
-                super::super::fallbacks::set(
-                    "capture-wgc",
-                    "Windows screen capture stands in for desktop duplication",
-                    None,
-                    3,
-                );
-            } else {
-                super::super::fallbacks::clear("capture-wgc");
-            }
-        }
         if surface_alert_wanted(enabled, &self.pause, self.guard().is_some_and(|g| g.surface_stuck())) {
             super::super::fallbacks::set(
                 super::super::fallbacks::SHELL_SURFACE_ID,

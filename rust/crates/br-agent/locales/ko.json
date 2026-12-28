@@ -71,7 +71,6 @@
  "Check your history": "기록을 확인하세요",
  "Choose Panic again within {0} seconds to delete the last {1} min.": "마지막 {1}분을 삭제하려면 {0}초 안에 긴급(Panic)을 다시 선택하세요.",
  "Consent given": "동의 완료",
- "Desktop duplication keeps failing, so Windows screen capture is used instead.": "데스크톱 복제가 계속 실패하여 BetterRecall이 대신 Windows 화면 캡처를 사용합니다.",
  "Detect private browser windows": "비공개 브라우저 창 감지",
  "Developer Mode": "개발자 모드",
  "Developer Mode is off.": "개발자 모드가 꺼져 있습니다.",

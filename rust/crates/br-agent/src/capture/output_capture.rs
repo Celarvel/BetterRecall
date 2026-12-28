@@ -52,6 +52,8 @@ use crate::capture::wgc_capture::WgcCapture;
 use crate::native::{Rect, qpc, tick_count64};
 use crate::util::{AgentLog, HighResTimer, RetryBackoff};
 
+static UNSUPPORTED_LOGGED: AtomicU64 = AtomicU64::new(0);
+
 #[derive(Debug, Clone)]
 pub struct KeyframeRequest {
     pub ts: DateTime<Utc>,
@@ -1260,7 +1262,14 @@ impl CaptureWorker {
                 self.down_debug_at = now;
                 self.down_error_reason = f.reason;
                 self.down_tries_since_log = 0;
-                AgentLog::error(&self.down_error_text(f));
+                if f.reason == DownReason::Unsupported && self.screen_capture_can_take_over() {
+                    let bit = 1u64 << (i as u32 % 64);
+                    if UNSUPPORTED_LOGGED.fetch_or(bit, Ordering::AcqRel) & bit == 0 {
+                        AgentLog::warn(&self.down_error_text(f));
+                    }
+                } else {
+                    AgentLog::error(&self.down_error_text(f));
+                }
             }
             DownLog::Debug => {
                 self.down_debug_at = now;
@@ -1276,6 +1285,10 @@ impl CaptureWorker {
         }
     }
 
+    fn screen_capture_can_take_over(&self) -> bool {
+        !self.wgc_failed && self.shared.borderless.as_ref().is_some_and(|g| g.state() != Borderless::NoApi)
+    }
+
     fn down_error_text(&self, f: &CaptureFailure) -> String {
         let i = self.shared.info.index;
         let device = &self.shared.info.adapter_name;
@@ -1288,13 +1301,7 @@ impl CaptureWorker {
                 .map_or_else(|| "another adapter".to_string(), |a| a.name);
             let next = if !self.h1_exhausted {
                 "trying the other graphics adapters"
-            } else if !self.wgc_failed
-                && self
-                    .shared
-                    .borderless
-                    .as_ref()
-                    .is_some_and(|g| g.state() != Borderless::NoApi)
-            {
+            } else if self.screen_capture_can_take_over() {
                 "switching to Windows screen capture if needed"
             } else {
                 "no other capture path"

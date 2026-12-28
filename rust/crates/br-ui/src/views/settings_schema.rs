@@ -1885,12 +1885,6 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
-        key: "notifications.show.fallbackCapture", group: "notifications", kind: SettingKind::Bool,
-        label: "Fallback: screen capture",
-        description: Some("Windows screen capture stands in for desktop duplication."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None,
-    },
-    SettingDescriptor {
         key: "notifications.show.fallbackOcr", group: "notifications", kind: SettingKind::Bool,
         label: "Fallback: text recognition",
         description: Some("Windows OCR stands in for BetterRecall OCR."),

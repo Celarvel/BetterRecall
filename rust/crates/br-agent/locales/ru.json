@@ -71,7 +71,6 @@
  "Check your history": "Проверьте свою историю",
  "Choose Panic again within {0} seconds to delete the last {1} min.": "Выберите «Экстренно» (Panic) ещё раз в течение {0} секунд, чтобы удалить последние {1} мин.",
  "Consent given": "Согласие дано",
- "Desktop duplication keeps failing, so Windows screen capture is used instead.": "Дублирование рабочего стола постоянно сбоит, поэтому BetterRecall использует захват экрана Windows.",
  "Detect private browser windows": "Определять приватные окна",
  "Developer Mode": "Режим разработчика",
  "Developer Mode is off.": "Режим разработчика выключен.",
