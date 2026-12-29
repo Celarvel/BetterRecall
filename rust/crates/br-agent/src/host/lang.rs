@@ -258,6 +258,49 @@ mod tests {
     }
 
     #[test]
+    fn the_tray_menu_and_tip_are_translated() {
+        let _why = br_testwhy::why!("0.8.0 F16: the tray menu was English in every language; each item and each status is looked up");
+        let quoted = |source: &'static str, from: &str, to: &str, mark: &str| -> Vec<String> {
+            let part = &source[source.find(from).unwrap()..];
+            let part = &part[..part.find(to).unwrap()];
+            part.split(mark).skip(1).filter_map(|p| p.split('"').next()).map(str::to_string).collect()
+        };
+        let menu = include_str!("message_window.rs");
+        let status = include_str!("agent_host/status.rs");
+        let mut texts = quoted(menu, "fn show_menu", "TrackPopupMenuEx(", "Some(\"");
+        assert!(texts.len() >= 10, "{texts:?}");
+        texts.extend(quoted(status, "fn status_line", "fn raise_status", "\"").into_iter().filter(|t| {
+            ["Paused", "Capturing", "Not ", "Waiting", "Locked", "Starting", "BetterRecall's"].iter().any(|s| t.starts_with(s)) && !t.contains("{by}") && !t.ends_with(' ')
+        }));
+        assert!(texts.len() >= 30, "{texts:?}");
+        texts.extend(br_contracts::performance::PerfMode::ALL.map(|m| m.label().to_string()));
+        texts.extend(br_contracts::bypass::BypassFeature::ALL.map(|f| f.label().to_string()));
+        texts.extend(
+            [
+                crate::host::message_window::PANIC_TEXT,
+                "Panic: delete the last 5 min",
+                "Performance and Quality Limit",
+                "Performance and Quality Limit (on battery)",
+                "BetterRecall (update available)",
+                "Without asking until 12:10",
+                "Without asking: Until I turn it off",
+                "Paused until 12:10",
+                "Paused by Claude",
+                "Paused by Claude until 12:10",
+                "Capturing (keyframe budget: Fast, waiting 3)",
+            ]
+            .map(str::to_string),
+        );
+        for (code, _) in &LANGUAGES[1..] {
+            let lang = Lang::of(code);
+            for en in &texts {
+                let known = lang.catalog().and_then(|c| c.one(en)).is_some();
+                assert!(known, "{code} has no text for {en:?}");
+            }
+        }
+    }
+
+    #[test]
     fn the_words_of_a_rule_stay_as_written() {
         let _why = br_testwhy::why!("0.8.0 r6 10: translated notifications must not change what a rule of the user shows, not even a word that is also a name in the app");
         let de = Lang::of("de");

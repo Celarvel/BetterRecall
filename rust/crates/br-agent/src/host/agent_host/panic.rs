@@ -129,7 +129,7 @@ impl AgentHost {
                     window.as_secs()
                 );
                 me.panic_notify(&text);
-                me.panic_tip(&format!("BetterRecall: locked. {again} again to delete the last {minutes} min."));
+                me.panic_tip(&me.lang().say(&text));
                 me.panic_arm_timeout(now, window);
             }
             PressAction::Purge => {
@@ -178,7 +178,7 @@ impl AgentHost {
         if minutes > 0 && self.panic_armed() {
             format!("Panic: delete the last {minutes} min")
         } else {
-            "Panic: lock and pause".to_string()
+            PANIC_TEXT.to_string()
         }
     }
 
@@ -223,7 +223,7 @@ impl AgentHost {
     }
 
     pub(super) fn panic_tip_restore(&self) {
-        self.panic_tip(&format!("BetterRecall: {}", self.status_line()));
+        self.panic_tip(&format!("BetterRecall: {}", self.lang().say(&self.status_line())));
     }
 
     // PRIVACY: Pause capture, wipe in-RAM rings/samples/thumbs/scheduler/audio, lock the read gate, and ask for every permission again on panic.

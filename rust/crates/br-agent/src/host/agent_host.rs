@@ -65,7 +65,7 @@ use crate::host::agent_state::{PauseController, ReadGate, UiPresence, UiRelock};
 use crate::host::diagnostics::Diagnostics;
 use crate::host::hardware_probe::HardwareProbe;
 use crate::host::lang::Lang;
-use crate::host::message_window::{MenuStateSnapshot, MessageWindow, TrayCommand};
+use crate::host::message_window::{MenuStateSnapshot, PANIC_TEXT, MessageWindow, TrayCommand};
 use crate::host::os_integrity::OsIntegrityService;
 use crate::host::panic_press::{PanicPresses, PressAction};
 use crate::host::retention_clock::{RETENTION_CLOCK_META_KEY, RetentionClock};
@@ -1225,17 +1225,19 @@ impl AgentHost {
                     let ctx = h.core.settings().perf_context();
                     let active = br_contracts::performance::active_mode(&stored.performance, &ctx);
                     MenuStateSnapshot {
+                        lang: h.lang(),
                         status: h.status_line(),
                         paused: h.pause.paused_by_request(),
                         replay_on: h.capture().is_some_and(|c| c.replay_active()),
                         perf_mode: active.as_str().to_string(),
                         on_battery: ctx.on_battery,
                         has_battery: ctx.has_battery,
-                        bypass: bypass_line(&h.bypass_ends(), Local::now()),
+                        bypass: bypass_line(h.lang(), &h.bypass_ends(), Local::now()),
                         panic: h.tray_panic_text(),
                     }
                 } else {
                     MenuStateSnapshot {
+                        lang: Lang::of("en"),
                         status: "BetterRecall".to_string(),
                         paused: false,
                         replay_on: false,
@@ -1243,7 +1245,7 @@ impl AgentHost {
                         on_battery: false,
                         has_battery: false,
                         bypass: None,
-                        panic: "Panic: lock and pause".to_string(),
+                        panic: PANIC_TEXT.to_string(),
                     }
                 }
             }));
@@ -2913,6 +2915,9 @@ impl AgentHost {
             return;
         }
         match cmd {
+            TrayCommand::Open => {
+                UiLauncher::start(&self.opt.install_dir, &InstallLayout::UI_SHOW_HOME);
+            }
             TrayCommand::Search => self.on_hotkey("search"),
             TrayCommand::Pause15 => self.pause(Some(Duration::from_secs(15 * 60)), "user"),
             TrayCommand::Pause60 => self.pause(Some(Duration::from_secs(60 * 60)), "user"),
@@ -3523,8 +3528,9 @@ impl AgentHost {
 
     fn bypass_ends(&self) -> Vec<BypassEnd> {
         let bypass = self.core.settings().bypass();
+        let lang = self.lang();
         let features = bypass.active().into_iter().filter_map(|b| {
-            BypassFeature::parse(&b.feature).map(|f| (f.label().to_string(), b.until))
+            BypassFeature::parse(&b.feature).map(|f| (lang.say(f.label()), b.until))
         });
         features.chain(bypass.programs().into_iter().map(|p| (p.name, Some(p.until)))).collect()
     }
@@ -4177,9 +4183,9 @@ fn bypass_until(active: &[BypassEnd], now: DateTime<Local>) -> Option<String> {
     Some(format!("Without asking until {}", last.format(how)))
 }
 
-fn bypass_line(active: &[BypassEnd], now: DateTime<Local>) -> Option<String> {
+fn bypass_line(lang: Lang, active: &[BypassEnd], now: DateTime<Local>) -> Option<String> {
     let names: Vec<&str> = active.iter().map(|(name, _)| name.as_str()).collect();
-    bypass_until(active, now).map(|until| format!("{until} ({})", names.join(", ")))
+    bypass_until(active, now).map(|until| format!("{} ({})", lang.say(&until), names.join(", ")))
 }
 
 fn update_done_text(version: &str, recording: bool) -> String {
@@ -5495,10 +5501,10 @@ mod tray_text_tests {
         let now = Local::now();
         let at = now.date_naive().and_hms_opt(12, 0, 0).unwrap().and_local_timezone(Local).unwrap();
         let on = |name: &str, until: Option<DateTime<Local>>| (name.to_string(), until.map(|u| u.with_timezone(&Utc)));
-        assert_eq!(None, bypass_line(&[], at));
+        assert_eq!(None, bypass_line(Lang::of("en"), &[], at));
         let soon = at + ChronoDuration::minutes(5);
         let two = [on("Other programs", Some(soon)), on("Claude", Some(soon + ChronoDuration::minutes(5)))];
-        assert_eq!(Some("Without asking until 12:10 (Other programs, Claude)".to_string()), bypass_line(&two, at));
+        assert_eq!(Some("Without asking until 12:10 (Other programs, Claude)".to_string()), bypass_line(Lang::of("en"), &two, at));
         let next = at + ChronoDuration::days(1);
         let day = next.format("%Y-%m-%d 12:00");
         assert_eq!(Some(format!("Without asking until {day}")), bypass_until(&[on("x", Some(next))], at));

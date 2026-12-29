@@ -26,10 +26,12 @@ impl AgentHost {
             return None;
         }
         let bypass = bypass_until(&self.bypass_ends(), Local::now());
+        let lang = self.lang();
+        let line = lang.say(&self.status_line());
         let name = if self.updater.offer(false).is_some() { "BetterRecall (update available)" } else { "BetterRecall" };
         Some(match bypass {
-            Some(until) => format!("{name}: {until}. {}", self.status_line()),
-            None => format!("{name}: {}", self.status_line()),
+            Some(until) => format!("{}: {}.{}{line}", lang.say(name), lang.say(&until), lang.gap()),
+            None => format!("{}: {line}", lang.say(name)),
         })
     }
 

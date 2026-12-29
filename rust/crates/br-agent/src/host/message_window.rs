@@ -47,6 +47,7 @@ use windows::core::PCWSTR;
 
 use crate::host::shell::reg_get_dword;
 use crate::native::{tick_count64, to_wide_z};
+use crate::host::lang::Lang;
 use crate::util::AgentLog;
 
 const WM_TRAY: u32 = WM_APP + 1;
@@ -75,6 +76,7 @@ pub enum TrayCommand {
     ModeHighest = 15,
     ModeFullSteam = 16,
     AskAgain = 17,
+    Open = 18,
 }
 
 impl TrayCommand {
@@ -97,6 +99,7 @@ impl TrayCommand {
             15 => Self::ModeHighest,
             16 => Self::ModeFullSteam,
             17 => Self::AskAgain,
+            18 => Self::Open,
             _ => return None,
         })
     }
@@ -128,6 +131,7 @@ impl TrayCommand {
 }
 
 pub struct MenuStateSnapshot {
+    pub lang: Lang,
     pub status: String,
     pub paused: bool,
     pub replay_on: bool,
@@ -137,6 +141,8 @@ pub struct MenuStateSnapshot {
     pub bypass: Option<String>,
     pub panic: String,
 }
+
+pub const PANIC_TEXT: &str = "Panic: lock and pause";
 
 type InvokeFn = Box<dyn FnOnce() + Send + 'static>;
 pub type HotkeyHandler = Arc<dyn Fn(&str) + Send + Sync>;
@@ -899,6 +905,7 @@ fn show_menu(inner: &WindowInner) {
         provider
             .map(|f| f())
             .unwrap_or(MenuStateSnapshot {
+                lang: Lang::of("en"),
                 status: "BetterRecall".to_string(),
                 paused: false,
                 replay_on: false,
@@ -906,21 +913,23 @@ fn show_menu(inner: &WindowInner) {
                 on_battery: false,
                 has_battery: false,
                 bypass: None,
-                panic: "Panic: lock and pause".to_string(),
+                panic: PANIC_TEXT.to_string(),
             })
     };
+    let lang = state.lang;
     // SAFETY: CreatePopupMenu takes no arguments and returns an owned HMENU destroyed below.
     let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
         return;
     };
     let append = |flags, id: usize, text: Option<&str>| {
-        let wide = text.map(to_wide_z);
+        let wide = text.map(|t| to_wide_z(&lang.say(t)));
         let ptr = wide.as_ref().map_or(PCWSTR::null(), |w| PCWSTR(w.as_ptr()));
         // SAFETY: menu is a valid owned HMENU and ptr is either null or NUL-terminated UTF-16 alive for the call.
         unsafe {
             let _ = AppendMenuW(menu, flags, id, ptr);
         }
     };
+    append(MF_STRING, TrayCommand::Open as usize, Some("Open BetterRecall"));
     append(MF_STRING | MF_GRAYED, TrayCommand::Status as usize, Some(&state.status));
     if let Some(line) = &state.bypass {
         append(MF_STRING | MF_GRAYED, TrayCommand::Status as usize, Some(line));
@@ -950,7 +959,7 @@ fn show_menu(inner: &WindowInner) {
             } else {
                 MF_STRING | MF_UNCHECKED
             };
-            let wide = to_wide_z(mode.label());
+            let wide = to_wide_z(&lang.say(mode.label()));
             // SAFETY: sub is a valid HMENU and wide is NUL-terminated UTF-16 alive for the call.
             unsafe {
                 let _ = AppendMenuW(
@@ -966,7 +975,7 @@ fn show_menu(inner: &WindowInner) {
         } else {
             "Performance and Quality Limit"
         };
-        let wide_title = to_wide_z(sub_title);
+        let wide_title = to_wide_z(&lang.say(sub_title));
         // SAFETY: menu and sub are valid HMENUs, wide_title is NUL-terminated UTF-16, and MF_POPUP transfers sub ownership to menu.
         unsafe {
             let _ = AppendMenuW(
