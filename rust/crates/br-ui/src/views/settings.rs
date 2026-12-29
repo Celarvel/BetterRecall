@@ -93,7 +93,7 @@ pub fn set_nav_inset(open_pane_w: Option<f32>) {
     NAV_INSET.with(|c| c.set(open_pane_w.map_or(SETTINGS_RAIL_W, |w| w + 1.0)));
 }
 
-fn nav_inset() -> f32 {
+pub(crate) fn nav_inset() -> f32 {
     NAV_INSET.with(|c| c.get())
 }
 
@@ -1860,6 +1860,13 @@ impl Render for SettingsShellView {
                 format!("settings-route-sub-{sub}").into()
             }
         };
+        let guide_page = self.route.sub().and_then(crate::wiki::page_of_settings).filter(|_| self.active_group != "help");
+        let link_w = if guide_page.is_some() {
+            40.0 + crate::fluent::controls::measure_text_px(&tr("Learn more").into(), gpui::FontWeight::NORMAL, window)
+        } else {
+            0.0
+        };
+        let title_room = row_width(settings_page_width(f32::from(window.viewport_size().width).max(360.0))) - link_w;
         let active_body = v_flex()
             .size_full()
             .min_w_0()
@@ -1877,10 +1884,10 @@ impl Render for SettingsShellView {
                             .min_w_0()
                             .items_start()
                             .gap(px(12.0))
-                            .child(div().flex_1().min_w_0().child(self.render_breadcrumb(cx)))
+                            .child(div().flex_1().min_w_0().child(self.render_breadcrumb(title_room, cx)))
                             .children(crate::wiki::learn_more(
                                 "settings-learn-more",
-                                self.route.sub().and_then(crate::wiki::page_of_settings).filter(|_| self.active_group != "help"),
+                                guide_page,
                                 cx,
                             )),
                     ),
@@ -2471,6 +2478,47 @@ fn shown_choice(key: &str, current: &str, hello_available: bool) -> String {
         "password".to_string()
     } else {
         current.to_string()
+    }
+}
+
+fn setting_risky(key: &str, s: &crate::mock::Settings, changed: bool, hello_available: bool) -> bool {
+    match key {
+        "security.unlockMethod" => shown_choice(key, &s.security.unlock_method, hello_available) == "password",
+        "security.requireUnlock" | "replay.encryptExports" => !get_bool(s, key),
+        "index.dim" => changed,
+        "ai.enabled" => crate::mock::ai_ends_guarantee(&s.ai) || crate::mock::local_ai_in_cloud(&s.ai),
+        "privacy.nsfwLevel" => true,
+        _ => get_bool(s, key),
+    }
+}
+
+impl SettingsShellView {
+    fn setting_note(&self, d: &'static SettingDescriptor) -> Option<(String, bool)> {
+        let s = &self.editor.working;
+        let warning = if d.key == "privacy.nsfwLevel"
+            && s.privacy.nsfw_filter
+            && self.agent.status().nsfw_engine.and_then(|e| e.head) == Some(false)
+        {
+            Some(crate::views::engine_choice::NSFW_LEVEL_NO_HEAD)
+        } else {
+            d.warning
+        };
+        let hello = self.pw_status.hello_available;
+        let text = tr(setting_warning(
+            d.key,
+            crate::views::edition::shown_warning(d.key, warning, s),
+            self.pw_status.set,
+            hello,
+        )?);
+        let risky = d.is_enabled(s) && setting_risky(d.key, s, self.editor.is_key_changed(d.key), hello);
+        Some((
+            if !risky && matches!(d.key, "storage.overwrite" | "integrations.localApi") {
+                trf("When on: {0}", &[&text])
+            } else {
+                text.to_string()
+            },
+            risky,
+        ))
     }
 }
 
@@ -3082,5 +3130,33 @@ mod cloud_consent_tests {
         off.ai.enabled = false;
         assert!(!local_model_ends_guarantee(&off, &off, "my-proxy-model", true, None));
         assert!(local_model_ends_guarantee(&off, &typed, "my-proxy-model", true, None), "turned on with it");
+    }
+}
+
+#[cfg(test)]
+mod risk_note_tests {
+    use super::{get_bool, setting_risky};
+    use crate::mock::Settings;
+
+    #[test]
+    fn a_warning_is_yellow_only_while_its_switch_is_risky() {
+        let _why = br_testwhy::why!("0.8.0 F2: 'Old captures are deleted automatically' stood in yellow while Overwrite oldest was off; the warning follows the state of its own switch");
+        let mut s = Settings::default();
+        s.storage.overwrite = false;
+        s.security.require_unlock = true;
+        s.replay.encrypt_exports = true;
+        s.ipc.enabled = false;
+        for key in ["storage.overwrite", "security.requireUnlock", "replay.encryptExports", "ipc.enabled", "index.dim"] {
+            assert!(!setting_risky(key, &s, false, true), "{key}");
+        }
+        s.storage.overwrite = true;
+        s.security.require_unlock = false;
+        s.replay.encrypt_exports = false;
+        s.ipc.enabled = true;
+        assert!(get_bool(&s, "ipc.enabled"));
+        for key in ["storage.overwrite", "security.requireUnlock", "replay.encryptExports", "ipc.enabled"] {
+            assert!(setting_risky(key, &s, false, true), "{key}");
+        }
+        assert!(setting_risky("index.dim", &s, true, true));
     }
 }

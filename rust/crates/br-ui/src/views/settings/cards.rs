@@ -33,6 +33,7 @@ impl SettingsShellView {
             && crate::views::settings_schema::is_own_choice(d, &self.editor.original);
         let source_caption =
             if own { Some(tr("Set by you").to_string()) } else { self.mode_source_caption(d.key) };
+        let warning = self.setting_note(d);
         let gate_reason = crate::views::edition::key_reason(d.key, &self.editor.working)
             .filter(|_| crate::views::edition::group_banner(d.group, &self.editor.working).is_none())
             .or(audio_reason);
@@ -73,7 +74,15 @@ impl SettingsShellView {
             })
             .when_some(err_text, |col, err| {
                 col.child(caption(err).text_color(t.system_critical))
+            })
+            .when_some(warning.clone().filter(|(_, risky)| !risky), |col, (text, _)| {
+                col.child(caption(text).text_color(if enabled { t.text_secondary } else { t.text_disabled }))
             });
+        let risk_bar = warning.filter(|(_, risky)| *risky).map(|(text, _)| {
+            FluentInfoBar::new(key_id("set-warn", d.key), InfoBarSeverity::Warning, "", text)
+                .closable(false)
+                .compact(true)
+        });
 
         let reset = own.then(|| {
             FluentButton::new(key_id("set-reset", d.key))
@@ -105,18 +114,25 @@ impl SettingsShellView {
                     .w_full()
                     .gap(px(8.0))
                     .child(text_col)
-                    .child(h_flex().w_full().gap(px(8.0)).items_center().child(control).children(reset)),
+                    .child(h_flex().w_full().gap(px(8.0)).items_center().child(control).children(reset))
+                    .children(risk_bar),
             )
             .into_any_element()
         } else {
             card.child(
-                h_flex()
+                v_flex()
                     .w_full()
-                    .gap(px(16.0))
-                    .items_center()
-                    .child(text_col)
-                    .children(reset)
-                    .child(control),
+                    .gap(px(10.0))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(px(16.0))
+                            .items_center()
+                            .child(text_col)
+                            .children(reset)
+                            .child(control),
+                    )
+                    .children(risk_bar),
             )
             .into_any_element()
         }

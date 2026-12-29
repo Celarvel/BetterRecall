@@ -667,7 +667,6 @@ impl SettingsShellView {
             );
         }
 
-        let head_missing = self.agent.status().nsfw_engine.and_then(|e| e.head) == Some(false);
         let scroll_key = scroll_key.map(|k| crate::views::settings_schema::shown_row(k, &self.editor.working));
         for d in descriptors_in_group(group) {
             if d.needs_battery && !crate::views::settings_schema::has_battery() {
@@ -680,33 +679,6 @@ impl SettingsShellView {
                 && self.editor.working.ai.provider != "local"
             {
                 continue;
-            }
-            let warning = if d.key == "privacy.nsfwLevel" && head_missing && self.editor.working.privacy.nsfw_filter {
-                Some(crate::views::engine_choice::NSFW_LEVEL_NO_HEAD)
-            } else {
-                d.warning
-            };
-            if let Some(warn) = setting_warning(
-                d.key,
-                crate::views::edition::shown_warning(d.key, warning, &self.editor.working),
-                self.pw_status.set,
-                self.pw_status.hello_available,
-            ) {
-                cards.push(
-                    div()
-                        .mt(px(6.0))
-                        .child(
-                            FluentInfoBar::new(
-                                key_id("set-warn", d.key),
-                                InfoBarSeverity::Warning,
-                                "",
-                                tr(warn),
-                            )
-                            .closable(false)
-                            .available_width(settings_bar_w),
-                        )
-                        .into_any_element(),
-                );
             }
             if scroll_key == Some(d.key) {
                 scroll_index = Some(cards.len());
@@ -958,8 +930,9 @@ impl SettingsShellView {
         self.render_page_scroll(cards, t, cx)
     }
 
-    pub(super) fn render_breadcrumb(&self, cx: &mut Context<Self>) -> FluentBreadcrumb {
+    pub(super) fn render_breadcrumb(&self, room: f32, cx: &mut Context<Self>) -> FluentBreadcrumb {
         let mut bc = FluentBreadcrumb::new("settings-breadcrumb", tr("Breadcrumb"))
+            .available_width(room)
             .heading_focus(self.header_focus.clone());
         for (route, label) in self.route.crumbs() {
             let weak = cx.entity().downgrade();

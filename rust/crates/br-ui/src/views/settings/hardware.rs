@@ -821,12 +821,6 @@ impl SettingsShellView {
             }
             out.settled &= !reveal.is_moving();
             let mut part = v_flex().w_full().gap(px(4.0));
-            let warns = d.key != "inference.imageTokens" || self.editor.is_key_changed(d.key);
-            if let Some(warn) = crate::views::edition::shown_warning(d.key, d.warning, &self.editor.working).filter(|_| warns) {
-                part = part.child(
-                    FluentInfoBar::new(key_id("set-warn", d.key), InfoBarSeverity::Warning, "", tr(warn)).closable(false).available_width(bar_w),
-                );
-            }
             part = part.child(self.render_setting_card(d, t, window, cx));
             if d.key == AMD_PACKAGES_KEY {
                 part = part.children(self.render_amd_note(bar_w));
