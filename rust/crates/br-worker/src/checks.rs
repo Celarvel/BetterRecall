@@ -83,18 +83,23 @@ impl Known {
             answer,
         }
     }
+
+    fn is_of(&self, setup: &ModelSetup) -> bool {
+        self.model == setup.model && self.variant == setup.variant && self.model_hash == setup.model_hash
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn is_for(&self, setup: &ModelSetup) -> bool {
+        self.is_of(setup) && self.precision == setup.precision
+    }
 }
 
+static KNOWN: LazyLock<Vec<Known>> =
+    LazyLock::new(|| serde_json::from_str(include_str!("checks/results.json")).unwrap_or_default());
+
 pub fn known_answer(setup: &ModelSetup) -> Option<&'static Answer> {
-    static KNOWN: LazyLock<Vec<Known>> =
-        LazyLock::new(|| serde_json::from_str(include_str!("checks/results.json")).unwrap_or_default());
     let of = |precision: Option<&str>| {
-        KNOWN.iter().find(|k| {
-            k.model == setup.model
-                && k.variant == setup.variant
-                && k.model_hash == setup.model_hash
-                && k.precision.as_deref() == precision
-        })
+        KNOWN.iter().find(|k| k.is_of(setup) && k.precision.as_deref() == precision)
     };
     let own = setup.precision.as_deref();
     of(own).or_else(|| of(Some("fp32")).filter(|_| own == Some("fp16"))).map(|k| &k.answer)
@@ -146,11 +151,11 @@ fn similarity(a: &str, b: &str) -> f64 {
     if a.len() != b.len() || size == 0.0 { 0.0 } else { dot(&a, &b) / size }
 }
 
-fn compare_scores(want: &[Score], got: &[Score]) -> Result<String, String> {
+fn compare_scores(want: &[Score], got: &[Score], same_decision: bool) -> Result<String, String> {
     let mut worst = 0.0f64;
     for (w, g) in want.iter().zip(got) {
         let off = (w.0 - g.0).abs().max((w.1 - g.1).abs());
-        if w.2 != g.2 {
+        if same_decision && w.2 != g.2 {
             return Err(format!("the filter decides differently (scores {:.2} and {:.2} instead of {:.2} and {:.2})", g.0, g.1, w.0, w.1));
         }
         if off.is_nan() || off > MAX_SCORE_OFF {
@@ -177,9 +182,9 @@ pub fn compare(want: &Answer, got: &Answer) -> Result<String, String> {
             if least < MIN_SIMILARITY {
                 return Err(line);
             }
-            compare_scores(ws, gs).map(|s| format!("{line}, {s}"))
+            compare_scores(ws, gs, false).map(|s| format!("{line}, {s}"))
         }
-        (Answer::Scores(w), Answer::Scores(g)) => compare_scores(w, g),
+        (Answer::Scores(w), Answer::Scores(g)) => compare_scores(w, g, true),
         (Answer::Spans(w), Answer::Spans(g)) => {
             let found: usize = w.iter().map(Vec::len).sum();
             if w.iter().zip(g).all(|(w, g)| w == g) {
@@ -200,6 +205,9 @@ pub fn compare(want: &Answer, got: &Answer) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use br_contracts::DeviceId;
+    use br_contracts::model_pick::{KIND_EMBEDDER, KIND_NER, KIND_NSFW, KIND_OCR};
+
     use super::*;
 
     fn all() -> Vec<Known> {
@@ -219,6 +227,42 @@ mod tests {
     }
 
     #[test]
+    fn every_model_of_the_catalog_has_its_answers() {
+        let _why = br_testwhy::why!("hand-check round 1 of 0.8.0: the stored answers were of the 0.7.1 models, so the checks of text recognition, search and the filter found no answer to compare with and nothing ever left the processor; after a model update run Scripts/make_model_checks.py results");
+        let catalog: serde_json::Value = serde_json::from_str(include_str!("../../br-fetch/models-catalog.json")).unwrap();
+        let hash = |id: &str| {
+            let of = |list: &serde_json::Value, key: &str, name: &str| {
+                list.as_array().unwrap().iter().find(|x| x[key] == name).cloned().unwrap_or_default()
+            };
+            let manifest = of(&of(&catalog["components"], "id", id)["files"], "path", "manifest.json");
+            manifest["sha256"].as_str().unwrap()[..16].to_string()
+        };
+        let tokens: &[Option<&str>] = &[Some("70 tokens"), Some("140 tokens"), Some("280 tokens")];
+        let wanted: [(&str, &str, &[Option<&str>], &str); 5] = [
+            (KIND_OCR, "ocr", &[Some("medium"), Some("lite")], "fp32"),
+            (KIND_NSFW, "nsfw-filter", &[None], "fp32"),
+            (KIND_NER, "ner", &[None], "full"),
+            (KIND_EMBEDDER, "embeddinggemma-2", tokens, "fp16"),
+            (KIND_EMBEDDER, "embeddinggemma-2-lite", &[Some("0 tokens")], "fp16"),
+        ];
+        for (model, id, variants, precision) in wanted {
+            for variant in variants {
+                let setup = ModelSetup {
+                    model: model.into(),
+                    variant: variant.map(str::to_string),
+                    model_hash: hash(id),
+                    device: DeviceId::npu(),
+                    precision: Some(precision.into()),
+                    runtime: "OpenVINO".into(),
+                    runtime_version: String::new(),
+                    driver: String::new(),
+                };
+                assert!(known_answer(&setup).is_some(), "no stored answer for {id} {variant:?} {precision}");
+            }
+        }
+    }
+
+    #[test]
     fn rounding_is_no_fault() {
         let _why = br_testwhy::why!("verified behavior (hardware order, step D): good devices differed by 0.26 % of the characters and by 0.011 in the filter score; that must pass, while another decision of the filter must not");
         let text = |s: String| Answer::Text(vec![s]);
@@ -228,5 +272,9 @@ mod tests {
         let score = |a: f64, blocked: bool| Answer::Scores(vec![Score(a, a, blocked)]);
         assert!(compare(&score(0.71, true), &score(0.70, true)).is_ok());
         assert!(compare(&score(0.71, true), &score(0.70, false)).is_err());
+        let _why = br_testwhy::why!("0.8.0, answers of the 1.2 search model: one test page scores 0.516 of 0.5 on the second filter, which always runs on the processor; rounding of a good card would have blocked it for good");
+        let search = |a: f64, blocked: bool| Answer::Vectors { vectors: vec![compact(&[1.0, 0.0])], scores: vec![Score(a, a, blocked)] };
+        assert!(compare(&search(0.516, true), &search(0.495, false)).is_ok());
+        assert!(compare(&search(0.516, true), &search(0.40, false)).is_err());
     }
 }

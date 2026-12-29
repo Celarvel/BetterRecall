@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use br_contracts::model_pick::{KIND_EMBEDDER, KIND_NER, KIND_NSFW, KIND_OCR, KIND_WHISPER};
-use br_contracts::{CheckRequest, CheckResult, CheckVerdict, DeviceClass, ModelSetup};
+use br_contracts::{CheckRequest, CheckResult, CheckVerdict, DeviceClass, DeviceId, ModelSetup};
 use windows::Win32::Foundation::{HANDLE, WAIT_TIMEOUT};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::WaitForSingleObject;
@@ -172,7 +172,18 @@ impl std::fmt::Display for Outcome {
 }
 
 impl Outcome {
+    pub fn is_usable(&self) -> bool {
+        let Self::Answered(CheckResult { verdict, setup: Some(setup), .. }) = self else {
+            return false;
+        };
+        let answered = matches!(verdict, CheckVerdict::Correct | CheckVerdict::Wrong | CheckVerdict::NoReference);
+        *verdict == CheckVerdict::Correct || (answered && setup.device == DeviceId::cpu())
+    }
+
     pub fn block(&self, limit_mb: u32, now: i64) -> Option<(ModelSetup, Block)> {
+        if self.is_usable() {
+            return None;
+        }
         let day = Some(now + FAILED_FOR_SECONDS);
         let (setup, reason, until) = match self {
             Self::TooLarge(setup) => (setup.clone(), format!("too large: needs more than {limit_mb} MB"), day),
@@ -256,7 +267,7 @@ mod tests {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
 
-    use br_contracts::{DeviceId, ModelPlacement};
+    use br_contracts::ModelPlacement;
 
     use super::*;
 
@@ -349,6 +360,23 @@ mod tests {
         ] {
             assert_eq!(until(o), None);
         }
+    }
+
+    #[test]
+    fn the_processor_stays_usable_with_other_answers() {
+        let _why = br_testwhy::why!("hand-check round 1 of 0.8.0: the int8 name model found 16 of 19 places on an older processor and the check blocked the processor, the last device a model can fall back to; its answers never block it");
+        let on_processor = |verdict| {
+            let mut r = answer(verdict);
+            r.setup = r.setup.map(|s| ModelSetup { device: DeviceId::cpu(), ..s });
+            Outcome::Answered(r)
+        };
+        for v in [CheckVerdict::Correct, CheckVerdict::Wrong, CheckVerdict::NoReference] {
+            assert!(on_processor(v).is_usable());
+            assert_eq!(on_processor(v).block(1_000, 0), None);
+        }
+        assert!(!on_processor(CheckVerdict::Failed).is_usable());
+        assert!(!Outcome::Answered(answer(CheckVerdict::Wrong)).is_usable());
+        assert!(!Outcome::Answered(answer(CheckVerdict::NoReference)).is_usable());
     }
 
     #[test]

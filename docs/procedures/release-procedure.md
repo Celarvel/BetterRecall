@@ -16,6 +16,15 @@ Related pages: [release-signing.md](release-signing.md) (Windows signature), [ci
 6. The banner of this version exists, in a dark and a light version: `docs/images/releases/<number>-dark.png` and `<number>-light.png` for GitHub (already on `main`), and the same two names in `rust/crates/br-ui/assets/whats-new/` for the app. The version's line in `BUILT_IN` (`rust/crates/br-ui/src/views/release_notes.rs`) names the banner, not `None`. 0.7.1 went out without one.
 7. The version's line in `BUILT_IN` has the release date, not `None`: the planned time in UTC, such as `Some("2026-12-28T03:00:00Z")`. The app cannot get the date later, so a build without it never shows one, as in 0.7.1. If the release moves to another day, change the date and build again.
 
+### Change a model (0.8.0)
+
+Auto hardware compares each model with answers that were stored when the app was built. They belong to one version of the model. Without them the new version stays on the processor.
+
+1. Update the catalog with `Scripts/models/model_catalog.py`.
+2. Put all models of the catalog in one folder (`embeddinggemma-2`, `embeddinggemma-2-lite`, `nsfw-filter`, `ocr`, `ner`).
+3. Build a debug worker and run `python Scripts/make_model_checks.py results --worker <br-worker.exe> --home <empty folder> --models <folder>`.
+4. `cargo test -p br-worker` fails while a model of the catalog has no stored answer.
+
 ### Raise the index version (0.8.0)
 
 The index version is one number. It says which generation of BetterRecall's search model made the vectors of a history, and it only goes up. Embedding 1.0, 1.1 and 1.2, Full and Lite, are version 1.

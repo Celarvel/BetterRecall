@@ -5,7 +5,7 @@
 //! tests found.
 
 use br_contracts::model_pick::KIND_EMBEDDER;
-use br_contracts::{CheckRequest, CheckVerdict, DeviceId, ModelSetup};
+use br_contracts::{CheckRequest, DeviceId, ModelSetup};
 
 use super::measuring::Measuring;
 use super::*;
@@ -245,8 +245,9 @@ impl AgentHost {
             m.measure.block(&setup, Some(block), Instant::now());
             return;
         }
+        let usable = outcome.is_usable();
         match outcome {
-            Outcome::Answered(r) if r.verdict == CheckVerdict::Correct && r.setup.is_some() => {
+            Outcome::Answered(r) if usable => {
                 m.measure.note_check(&r, peak, now, Instant::now());
                 self.plan_first_move(m, &req.model);
             }

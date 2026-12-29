@@ -488,7 +488,10 @@ impl RealState {
             (KIND_NER, &[""], &["full", "int8"]),
         ];
         self.tests.helper = true;
-        for (kind, variants, precisions) in kinds {
+        let lite = (KIND_EMBEDDER, kinds[1].1, kinds[1].2);
+        let all = kinds.into_iter().map(|k| (k, false)).chain([(lite, true)]);
+        for ((kind, variants, precisions), lite) in all {
+            self.s.lite_edition = lite;
             for (variant, precision) in variants.iter().flat_map(|v| precisions.iter().map(move |p| (v, p))) {
                 if let Ok(tokens) = variant.parse() {
                     self.s.image_tokens = tokens;
@@ -502,7 +505,7 @@ impl RealState {
                 let (answer, _) = self.answer(kind, &input)?;
                 let setup = self.model_setup(kind).ok_or_else(|| WorkerError::Internal("no setup".into()))?;
                 let row = Known::of(&setup, answer);
-                if !out.iter().any(|k| k.model == row.model && k.variant == row.variant && k.precision == row.precision) {
+                if !out.iter().any(|k| k.is_for(&setup)) {
                     out.push(row);
                 }
             }
