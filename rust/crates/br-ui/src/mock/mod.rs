@@ -260,7 +260,7 @@ pub fn friendly_server_error(error: Option<&str>) -> String {
             tr("The drive you are exporting to is full. Nothing was exported.").to_string()
         }
         Some(AgentErrors::PURGED_DURING) => {
-            tr("Your history was purged while this ran, so nothing was saved or written.").to_string()
+            tr("Something was deleted from your history while this ran, so nothing was saved or written.").to_string()
         }
         Some(AgentErrors::PASSWORD_RULE) => {
             tr("The password must be 6 to 256 characters.").to_string()

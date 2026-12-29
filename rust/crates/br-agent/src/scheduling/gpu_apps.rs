@@ -252,6 +252,7 @@ impl GpuApps {
         }
         let mut compute: HashMap<u32, f64> = HashMap::new();
         let mut graphics: HashMap<u32, f64> = HashMap::new();
+        let mut video: HashSet<u32> = HashSet::new();
         for (name, pct) in &counters.engines {
             let Some(engtype) = pdh_instance_engtype(name) else {
                 continue;
@@ -259,6 +260,9 @@ impl GpuApps {
             let Some(pid) = pdh_instance_pid(name) else {
                 continue;
             };
+            if *pct >= VIDEO_MIN_PERCENT && plays_video(engtype) {
+                video.insert(pid);
+            }
             let map = if is_compute_engine(engtype) {
                 &mut compute
             } else if engtype.to_ascii_lowercase().starts_with("3d") {
@@ -271,10 +275,17 @@ impl GpuApps {
         }
         let me = std::process::id();
         let now = tick_count64();
+        let helpers = match fullscreen_pid {
+            Some(front) if graphics.iter().any(|(pid, pct)| *pid != front && *pct >= HELPER_3D_MIN_PERCENT) => {
+                helpers_of(front, &crate::native::process_parents())
+            }
+            _ => HashSet::new(),
+        };
         let mut pids: Vec<u32> = vram
             .keys()
             .chain(compute.keys())
             .chain(fullscreen_pid.iter())
+            .chain(helpers.iter())
             .copied()
             .collect();
         pids.sort_unstable();
@@ -284,8 +295,9 @@ impl GpuApps {
         for pid in pids {
             let mb = vram.get(&pid).copied().unwrap_or(0);
             let pct = compute.get(&pid).copied().unwrap_or(0.0);
-            let game = fullscreen_pid == Some(pid)
-                && fullscreen_uses_gpu(mb, graphics.get(&pid).copied().unwrap_or(0.0));
+            let drawn = graphics.get(&pid).copied().unwrap_or(0.0);
+            let game = (fullscreen_pid == Some(pid) && fullscreen_uses_gpu(mb, drawn))
+                || (helpers.contains(&pid) && helper_draws_a_game(drawn, video.contains(&pid)));
             if pid == me || pid <= 4 || !(game || uses_gpu(mb, pct)) {
                 continue;
             }
@@ -494,6 +506,29 @@ pub const GAME_RUNTIME: &str = "game";
 pub const GAME_VRAM_MIN_MB: u64 = 256;
 pub const GAME_3D_MIN_PERCENT: f64 = 10.0;
 
+pub const HELPER_3D_MIN_PERCENT: f64 = 40.0;
+const VIDEO_MIN_PERCENT: f64 = 0.5;
+
+fn plays_video(engtype: &str) -> bool {
+    let e = engtype.to_ascii_lowercase();
+    e.starts_with("video") && !e.contains("encode")
+}
+
+fn helper_draws_a_game(graphics_percent: f64, video: bool) -> bool {
+    !video && graphics_percent >= HELPER_3D_MIN_PERCENT
+}
+
+fn helpers_of(front: u32, parents: &HashMap<u32, (u32, String)>) -> HashSet<u32> {
+    let Some((_, name)) = parents.get(&front) else {
+        return HashSet::new();
+    };
+    parents
+        .iter()
+        .filter(|(pid, (parent, n))| **pid != front && *parent == front && n.eq_ignore_ascii_case(name))
+        .map(|(pid, _)| *pid)
+        .collect()
+}
+
 pub fn fullscreen_uses_gpu(vram_mb: u64, graphics_percent: f64) -> bool {
     vram_mb >= GAME_VRAM_MIN_MB || graphics_percent >= GAME_3D_MIN_PERCENT
 }
@@ -558,6 +593,25 @@ mod tests {
         assert!(fullscreen_uses_gpu(4096, 0.0));
         assert!(fullscreen_uses_gpu(0, 45.0));
         assert!(!fullscreen_uses_gpu(120, 3.0));
+    }
+
+    #[test]
+    fn a_full_screen_game_in_a_browser_is_seen_and_a_video_is_not() {
+        let _why = br_testwhy::why!("0.8.0 hand check round 1c, 173: a full-screen game in a browser kept the models on the graphics, because the window and the drawing belong to two processes; the helper process counts now, a video does not");
+        let p = |parent: u32, name: &str| (parent, name.to_string());
+        let parents = HashMap::from([
+            (10, p(1, "chrome.exe")),
+            (11, p(10, "Chrome.exe")),
+            (12, p(10, "other.exe")),
+            (20, p(1, "chrome.exe")),
+            (21, p(20, "chrome.exe")),
+        ]);
+        assert_eq!(HashSet::from([11]), helpers_of(10, &parents));
+        assert!(helpers_of(99, &parents).is_empty());
+        assert!(helper_draws_a_game(75.0, false));
+        assert!(!helper_draws_a_game(75.0, true), "a video is decoded in the same process");
+        assert!(!helper_draws_a_game(20.0, false), "a page or a video decoded on the processor");
+        assert!(plays_video("VideoDecode") && plays_video("Video Codec 0") && !plays_video("VideoEncode") && !plays_video("3D"));
     }
 
     #[test]

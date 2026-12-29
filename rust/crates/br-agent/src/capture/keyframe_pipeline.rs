@@ -32,7 +32,8 @@ use crate::privacy::{PixelBox, RedactionMasks, RedactionOptions, Redactor};
 use crate::seams::{KeyframeDropCounts, KeyframeSubsystem};
 use crate::security::MemoryIsolation;
 use crate::util::AgentLog;
-use crate::worker::{WorkerClient, WorkerError, WorkerLane};
+use crate::worker::worker_supervisor::MODELS_REMOVED_PAUSE;
+use crate::worker::{STOPPED_MESSAGE, WorkerClient, WorkerError, WorkerLane};
 
 pub trait KeyframeReader: Send + Sync {
     fn read(
@@ -660,7 +661,7 @@ impl PipelineInner {
             self.notify_ocr_dropped(monitor);
         }
         AgentLog::debug(&format!(
-            "keyframe held: text check timed out, {count} held on monitor {monitor}"
+            "keyframe held: no text check yet, {count} held on monitor {monitor}"
         ));
     }
 
@@ -2084,7 +2085,7 @@ fn log_ocr_unavailable(last_missing_log: &mut i64, now: i64, why: &str, any_text
 
 fn log_ocr_failing_if_due(inner: &PipelineInner, outcome: &OcrReadOutcome, any_text: bool) {
     let why = &outcome.why;
-    let held = why.contains(crate::worker::worker_supervisor::MODELS_REMOVED_PAUSE)
+    let held = why.contains(MODELS_REMOVED_PAUSE)
         || outcome.loading;
     if !held && inner.ocr_health.failed() {
         AgentLog::warn(&format!(
@@ -2224,9 +2225,9 @@ fn process_grab(
                 inner.mark_unread(p.grab.monitor, p.grab.grab_ticks, outcome.loading);
             }
             log_ocr_failing_if_due(inner, &outcome, red.any_text());
-            // PRIVACY: OCR failed while text redaction is enabled, so fail closed: hold only eligible timeouts for retry and drop everything else so nothing unredacted is stored. While the model loads, the frame is dropped with redaction off too and grabbed again, so it is not saved without text.
+            // PRIVACY: OCR failed while text redaction is enabled, so fail closed: hold only timeouts and reads cut off by a worker restart for retry and drop everything else so nothing unredacted is stored. While the model loads, the frame is dropped with redaction off too and grabbed again, so it is not saved without text.
             if red.any_text() || outcome.loading {
-                if outcome.timed_out
+                if (outcome.timed_out || outcome.worker_away)
                     && p.keep
                     && !inner.flushed_since(p.flush_gen)
                     && inner.hold_gen.load(Ordering::Acquire) == hold_gen
@@ -2240,7 +2241,11 @@ fn process_grab(
                 }
                 inner.redact_dropped.fetch_add(1, Ordering::AcqRel);
                 crate::host::gate_signals::blocked(&p.grab.request.app, "no_ocr");
-                AgentLog::debug(&format!("keyframe dropped: ocr failed ({})", outcome.why));
+                AgentLog::debug(&format!(
+                    "{}: ocr failed ({})",
+                    if p.keep { "keyframe dropped" } else { "replay text check without a result" },
+                    outcome.why
+                ));
                 inner.notify_ocr_dropped(p.grab.monitor);
                 return;
             }
@@ -2699,6 +2704,7 @@ struct OcrReadOutcome {
     result: Option<OcrResult>,
     permanent: bool,
     timed_out: bool,
+    worker_away: bool,
     loading: bool,
     first: bool,
     why: String,
@@ -2782,6 +2788,7 @@ fn read_ocr(
                 result: None,
                 permanent: false,
                 timed_out: false,
+                worker_away: false,
                 loading: true,
                 first: false,
                 why: "the settings changed during the read".to_string(),
@@ -2793,6 +2800,7 @@ fn read_ocr(
                 result: None,
                 permanent: false,
                 timed_out: false,
+                worker_away: false,
                 loading: false,
                 first: false,
                 why: format!(
@@ -2816,6 +2824,7 @@ fn read_ocr(
                     result: Some(r),
                     permanent: false,
                     timed_out: false,
+                    worker_away: false,
                     loading: false,
                     first: false,
                     why: String::new(),
@@ -2838,6 +2847,7 @@ fn read_ocr(
                     result: None,
                     permanent: false,
                     timed_out: true,
+                    worker_away: false,
                     loading: false,
                     first: false,
                     why: format!("timeout after {:.0} s", wait.as_secs_f64()),
@@ -2863,6 +2873,7 @@ fn map_worker_err(e: WorkerError, ocr_installed: bool) -> OcrReadOutcome {
         result: None,
         permanent,
         timed_out: false,
+        worker_away: msg == STOPPED_MESSAGE || msg == MODELS_REMOVED_PAUSE,
         loading: e.model_loading(),
         first: false,
         why: msg,

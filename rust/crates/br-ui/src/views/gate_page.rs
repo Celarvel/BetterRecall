@@ -1109,7 +1109,7 @@ impl GateView {
 
     fn after_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.pending_presence {
-            Some(PendingGateAction::SetToml { .. } | PendingGateAction::ImportToml { .. } | PendingGateAction::EnableRule { .. }) => {
+            Some(PendingGateAction::SetToml { .. } | PendingGateAction::ImportToml { .. } | PendingGateAction::EnableRule { .. } | PendingGateAction::EditApply(_)) => {
                 self.try_without_hello = true;
                 self.retry_pending_presence(window, cx);
             }

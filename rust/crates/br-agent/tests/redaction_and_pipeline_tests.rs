@@ -5450,6 +5450,53 @@ fn timed_out_keyframe_is_held_and_stored_after_a_later_read() {
 }
 
 #[test]
+fn a_screen_whose_read_was_cut_off_by_a_worker_restart_is_kept() {
+    let _why = br_testwhy::why!("0.8.0 hand check round 1c: every screen that was being read while the worker stopped for new model files was dropped; it is held now and read again when the worker is back");
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_cb = calls.clone();
+    let reader = SwitchReader::with_answer(move || {
+        if calls_cb.fetch_add(1, Ordering::AcqRel) == 0 {
+            Err(WorkerError::Transport(br_agent::worker::STOPPED_MESSAGE.to_string()))
+        } else {
+            Ok(OcrResult {
+                lines: vec![ocr_line("hello world", 5, 5, 16, None)],
+                engine: "onnx".to_string(),
+                ms: 4.0,
+                entities_missing: false,
+                model: None,
+            })
+        }
+    });
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    let mut g = white_grab(0, 64, 32, None, 1, None);
+    let orig_ts = Utc::now() - ChronoDuration::seconds(42);
+    g.request.ts = orig_ts;
+    pipe.post(g);
+
+    assert!(until(|| pipe.kept() == 1, Duration::from_secs(5)));
+    assert_eq!(0, pipe.redact_dropped());
+    assert_eq!(1, pipe.hold_recovered());
+    assert_eq!(0, pipe.held_count());
+    let guard = store.inner.lock().unwrap();
+    let cap = guard.screens.values().next().unwrap();
+    assert_eq!(orig_ts, cap.ts);
+    assert!(cap.text.as_deref().unwrap_or("").contains("hello world"));
+    drop(guard);
+    pipe.stop();
+}
+
+#[test]
 fn held_keyframe_is_never_stored_without_a_read() {
     let _why = br_testwhy::why!("PRIVACY / P1 (8b810a0): a held keyframe whose hold age expires without a successful OCR read must be dropped and never stored unredacted (agents.md 3.2)");
     let mut s = Settings::default();

@@ -687,3 +687,7 @@ Faults F2 to F16 of the visual check. The larger redesign is separate.
 - The Performance page names the real reason of the last move: switched off, another program, a wrong answer, or room for other models.
 - No false warning about processor use when two measurements are only a moment apart.
 - A 5 or 1 that text recognition reads as an Arabic letter no longer leaves a card number readable.
+- A full-screen game in a browser counts as a game, so the models leave the graphics card. A full-screen video does not.
+- Screens that were being read while the AI process stopped for new model files are kept and read again. Before, they were lost.
+- An export or replay that stops because something was deleted no longer says that the whole history was deleted.
+- Rules edited in another editor: Apply no longer asks for the password within a minute after an unlock. The list of changes is still shown.
