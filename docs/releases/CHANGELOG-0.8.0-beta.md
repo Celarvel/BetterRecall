@@ -673,3 +673,11 @@ Faults F2 to F16 of the visual check. The larger redesign is separate.
 - **F14 User guide.** The second title is gone.
 - **F15 OS Integrity.** The banner does not show on its own page.
 - **F16 Tray.** Menu and tip are in the language of the app and follow a change without a restart. New first item "Open BetterRecall".
+
+## Hand-check round 1 (2026-12-29)
+
+- **Auto hardware used only the processor.** OpenVINO names a single Intel card `GPU` in its list and `GPU.0` when it runs a model, and the check took them for two devices. The stored answers of text recognition, search and the filter were of the 0.7.1 models. Now checked on an Intel card (all four models) and an NPU (all but the name model).
+- A wrong answer of the processor no longer blocks the processor.
+- **Card numbers in Arabic and Persian digits** are hidden by their length and groups, without the check digit. Text recognition misreads some of these digits. Numbers with many ones can still be missed.
+- The notification of the panic key says that older history is kept.
+- `betterrecall ipc bench` says that the benchmark was removed.

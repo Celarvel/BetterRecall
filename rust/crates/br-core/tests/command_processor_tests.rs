@@ -527,6 +527,16 @@ fn public_pipe_may_not_take_a_reserved_name() {
 }
 
 #[test]
+fn a_program_is_told_that_the_benchmark_is_gone() {
+    let _why = br_testwhy::why!("hand-check round 1 of 0.8.0, check 180: 'betterrecall ipc bench' answered 'Unknown command' because the answer was kept for the app itself; every caller gets it now");
+    let f = CmdFixture::new();
+    let mut s = CmdFixture::pub_sess();
+    let (ok, _, error) = f.call(&mut s, "bench");
+    assert!(!ok);
+    assert_eq!(Some(br_contracts::BENCH_REMOVED), error.as_deref());
+}
+
+#[test]
 fn unlock_lock_consent_and_panic_verbs() {
     let _why = br_testwhy::why!("documented: UI-only unlock, lock, consent and panic verbs dispatch to AgentControl and update gate state; the removed bench verb gets a clear answer (agents.md 2.2)");
     let f = CmdFixture::new();

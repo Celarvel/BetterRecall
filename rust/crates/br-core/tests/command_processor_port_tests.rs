@@ -67,7 +67,6 @@ fn ping_version_trim_semver_and_unknown_verbs_per_pipe() {
         "keyframe x",
         "panic",
         "audit",
-        "bench",
         "facets",
         "history",
         "password",

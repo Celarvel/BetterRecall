@@ -649,7 +649,7 @@ impl CommandProcessor {
         "A purge ran during the replay save; the clip was discarded.",
     ];
 
-    const PUBLIC_VERBS: [&'static str; 17] = [
+    const PUBLIC_VERBS: [&'static str; 18] = [
         "ping",
         "version",
         "help",
@@ -667,13 +667,14 @@ impl CommandProcessor {
         "replay",
         "pauses",
         "gate",
+        "bench",
     ];
     const MCP_VERBS: [&'static str; 9] = [
         "ping", "version", "status", "search", "latest", "get", "tools", "client", "tool",
     ];
     pub const USAGE_PRESENCE: &'static str = "Usage: presence foreground|background|activity";
     pub const USAGE_HELLO_OWNER: &'static str = "Usage: hello-owner <window handle>";
-    const UI_ONLY_VERBS: [&'static str; 38] = [
+    const UI_ONLY_VERBS: [&'static str; 37] = [
         "backup",
         "program-ask",
         "read-access",
@@ -691,7 +692,6 @@ impl CommandProcessor {
         "info",
         "panic",
         "audit",
-        "bench",
         "facets",
         "history",
         "password",
@@ -1819,7 +1819,7 @@ impl CommandProcessor {
             list.push("gate".to_string());
         }
         if ui {
-            for v in Self::UI_ONLY_VERBS.into_iter().filter(|v| *v != "bench") {
+            for v in Self::UI_ONLY_VERBS {
                 list.push(v.to_string());
             }
         }

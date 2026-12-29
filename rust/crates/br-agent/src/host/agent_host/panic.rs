@@ -125,7 +125,7 @@ impl AgentHost {
             PressAction::LockAndArm => {
                 me.panic_lock();
                 let text = format!(
-                    "BetterRecall is locked. {again} again within {} seconds to delete the last {minutes} min.",
+                    "BetterRecall is locked. {again} again within {} seconds to delete the last {minutes} min. Older history is kept.",
                     window.as_secs()
                 );
                 me.panic_notify(&text);

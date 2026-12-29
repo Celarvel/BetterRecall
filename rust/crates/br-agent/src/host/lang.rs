@@ -235,8 +235,8 @@ mod tests {
         for held in [1, 4] {
             out.extend(br_contracts::notifications::held_summary(held).map(|(_, b)| b));
         }
-        out.push("BetterRecall is locked. Press Ctrl+Alt+P again within 10 seconds to delete the last 5 min.".to_string());
-        out.push("BetterRecall is locked. Choose Panic again within 10 seconds to delete the last 5 min.".to_string());
+        out.push("BetterRecall is locked. Press Ctrl+Alt+P again within 10 seconds to delete the last 5 min. Older history is kept.".to_string());
+        out.push("BetterRecall is locked. Choose Panic again within 10 seconds to delete the last 5 min. Older history is kept.".to_string());
         out
     }
 
