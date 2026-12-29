@@ -335,8 +335,8 @@ impl RealState {
             None => return Err(WorkerError::DeviceFailed(format!("{want} is not here"))),
         };
         let precision = placed.want.precision.clone().or_else(|| {
-            let fp16 = device.kind != DeviceKind::Cpu;
-            Some(if fp16 { "fp16" } else { "int8" }.to_string())
+            let usual = if device.kind == DeviceKind::Cpu { "int8" } else { "fp16" };
+            Some(m.installed_precision(usual, |p| self.precision_allowed_on(&device, p)))
         });
         let backend = self.embedder_backend(&device, m.is_text_only(), precision.as_deref())?;
         let copies = self.compiled_dir(&m, &key);

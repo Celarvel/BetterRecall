@@ -681,3 +681,6 @@ Faults F2 to F16 of the visual check. The larger redesign is separate.
 - **Card numbers in Arabic and Persian digits** are hidden by their length and groups, without the check digit. Text recognition misreads some of these digits. Numbers with many ones can still be missed.
 - The notification of the panic key says that older history is kept.
 - `betterrecall ipc bench` says that the benchmark was removed.
+- **Search goes back to the processor** when the graphics are needed for something else. Before, the processor asked for a build of the model that was not installed, and the move failed.
+- An interrupted check of a model on its own device is asked for again, so the model can still move.
+- A 5 or 1 that text recognition reads as an Arabic letter no longer leaves a card number readable.

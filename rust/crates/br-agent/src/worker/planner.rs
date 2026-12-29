@@ -383,14 +383,17 @@ impl<'a> Setting<'a> {
                     continue;
                 }
                 let useful = short.map_or(d < p.at, |s| d != p.at && self.on_short_part(s, p, over));
-                if !useful || self.facts.is_known(&p.model, &device.id) {
+                let good = self.facts.good(&p.model, &device.id).is_some();
+                if !useful || (!good && self.facts.is_known(&p.model, &device.id)) {
                     continue;
                 }
                 let same = |r: &Figure| r.setup.precision == p.on.precision && r.was_checked(self.facts.unix);
                 if !self.facts.rows_of(&p.model, &p.on.device).any(same) {
                     want(&p.model, p.on.clone());
                 }
-                want(&p.model, ModelPlacement { device: device.id.clone(), precision: None, runtime: None });
+                if !good {
+                    want(&p.model, ModelPlacement { device: device.id.clone(), precision: None, runtime: None });
+                }
             }
         }
         out
@@ -962,6 +965,24 @@ mod tests {
             p.decide(&f, at(m));
         }
         assert_eq!(p.plan().moves.len(), 1, "{:?}", p.plan().moves);
+    }
+
+    #[test]
+    fn a_missing_check_of_the_own_device_is_asked_again() {
+        let _why = br_testwhy::why!("hand-check round 1 of 0.8.0, check 172: the check of text recognition on the processor was interrupted and never asked again once the graphics were checked, so the model stayed on the processor; now it is asked for as long as it is missing");
+        let f = facts(&wide(), vec![row(KIND_OCR, igpu(), 1300, 900)], 6000.0);
+        let mut p = Planner::default();
+        p.note(&view(vec![model(KIND_OCR, DeviceId::cpu(), 4000.0, 25.0)], 1000), false);
+        p.decide(&f, Instant::now());
+        let asked = |p: &Planner, d: &DeviceId| p.checks().iter().any(|c| c.model == KIND_OCR && c.on.device == *d);
+        assert!(asked(&p, &DeviceId::cpu()), "{:?}", p.checks());
+        assert!(!asked(&p, &igpu()), "{:?}", p.checks());
+
+        let f = facts(&wide(), vec![row(KIND_OCR, igpu(), 1300, 900), row(KIND_OCR, DeviceId::cpu(), 4000, 900)], 6000.0);
+        let mut p = Planner::default();
+        p.note(&view(vec![model(KIND_OCR, DeviceId::cpu(), 4000.0, 25.0)], 1000), false);
+        p.decide(&f, Instant::now());
+        assert!(!asked(&p, &DeviceId::cpu()), "{:?}", p.checks());
     }
 
     #[test]

@@ -6104,6 +6104,9 @@ fn a_misread_arabic_card_number_is_hidden() {
         }
     }
     assert_eq!(vec![(0, 17)], Redactor::string_spans(&swap("\u{3a3}03907873\u{3f5}721)687", 0x06F0), cards));
+    let _heh = br_testwhy::why!("hand-check round 1 of 0.8.0, check 147: a big card line stayed readable because its 5 was read as the letter heh; now heh and alef beside an Arabic digit count as digits");
+    assert_eq!(vec![(1, 20)], Redactor::string_spans(&swap("(562\u{647}-2336-3010-9903)", 0x06F0), cards));
+    assert!(Redactor::string_spans(&swap("562\u{647}\u{627} 2336 3010 990", 0x06F0), cards).is_empty());
     assert!(Redactor::string_spans("9903 3010 2336 5620", cards).is_empty());
 }
 

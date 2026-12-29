@@ -154,6 +154,13 @@ impl ModelManifest {
             .collect()
     }
 
+    pub fn installed_precision(&self, usual: &str, mut allowed: impl FnMut(&str) -> bool) -> String {
+        if !self.has_precisions() || self.precision_present(usual) {
+            return usual.to_string();
+        }
+        self.available_precisions().into_iter().find(|p| allowed(p)).unwrap_or_else(|| usual.to_string())
+    }
+
     pub fn try_load(dir: &Path) -> Result<Option<Self>, io::Error> {
         let path = dir.join("manifest.json");
         if !path.exists() {
@@ -710,6 +717,10 @@ mod tests {
         assert_eq!(m.file_for_precision("vision.onnx", Some("int8"), true), "vision.int8.onnx");
         assert!(m.precision_present("int8"));
         assert!(!m.precision_present("fp16"));
+        let _back = br_testwhy::why!("hand-check round 1 of 0.8.0, check 173: search could not go back from the graphics to the processor, because the processor asked for a build that was not installed; now an installed build is taken");
+        assert_eq!(m.installed_precision("fp16", |_| true), "int8");
+        assert_eq!(m.installed_precision("fp16", |p| p != "int8"), "fp16");
+        assert_eq!(m.installed_precision("int8", |_| true), "int8");
         assert_eq!(m.available_precisions(), vec!["int8".to_string()]);
         let _ = fs::remove_dir_all(&dir);
     }

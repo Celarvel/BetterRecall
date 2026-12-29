@@ -211,8 +211,14 @@ pub fn string_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
 fn arabic_card_spans(t: &str) -> Vec<(usize, usize)> {
     let chars: Vec<char> = t.chars().collect();
     let is_arabic = |c: char| matches!(c, '\u{660}'..='\u{669}' | '\u{6f0}'..='\u{6f9}');
+    let is_letter = |i: Option<usize>| i.and_then(|i| chars.get(i)).is_some_and(|c| matches!(c, '\u{620}'..='\u{64a}' | '\u{66e}'..='\u{6d3}'));
+    let beside_digit = |i: usize| {
+        let near = [i.checked_sub(1), Some(i + 1)];
+        near.iter().any(|n| n.and_then(|n| chars.get(n)).is_some_and(|c| is_arabic(*c))) && !near.iter().any(|n| is_letter(*n))
+    };
     let is_digit = |i: usize| {
         is_arabic(chars[i])
+            || (matches!(chars[i], '\u{647}' | '\u{627}') && beside_digit(i))
             || matches!(chars[i], '\u{370}'..='\u{3ff}' | '\u{966}'..='\u{96f}')
             || (chars[i] == ')' && i > 0 && is_arabic(chars[i - 1]) && chars.get(i + 1).is_some_and(|c| is_arabic(*c)))
     };
