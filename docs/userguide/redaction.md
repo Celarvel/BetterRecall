@@ -15,7 +15,7 @@ BetterRecall reads the screen on this PC and blacks out private text in the pict
 On from the start:
 
 - **Hide passwords**: password boxes in the active window, and text after words such as "Password:".
-- **Hide card numbers**: payment card numbers with a correct check digit.
+- **Hide card numbers**: payment card numbers with a correct check digit. For Arabic and Persian digits the length is enough.
 - **Hide IBANs and ID numbers**: IBANs, US social security numbers, and numbers after words such as "ID" or "passport".
 - **Hide birth dates**: dates after words such as "Date of birth".
 

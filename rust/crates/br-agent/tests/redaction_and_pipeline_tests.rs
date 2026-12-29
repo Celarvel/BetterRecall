@@ -6087,6 +6087,27 @@ fn a_number_in_an_arabic_line_is_covered_where_it_stands() {
 }
 
 #[test]
+fn a_misread_arabic_card_number_is_hidden() {
+    let _why = br_testwhy::why!("hand-check round 1 of 0.8.0, check 147: card numbers in Arabic and Persian digits stayed readable in saved screens, because text recognition misreads some digits and the groups stand in reverse, so the checksum failed; length and groups are enough for these digits");
+    let cards = RedactionOptions { cards: true, ..Default::default() };
+    let swap = |t: &str, zero: u32| -> String {
+        t.chars().map(|c| c.to_digit(10).and_then(|d| char::from_u32(zero + d)).unwrap_or(c)).collect()
+    };
+    let read = ["9903 3010 2336 5620", "5425 2334 3010 99031", "062023363009903", "9626 90130009 7011", "60110009 9013 94241", "9903-3010-2336-5625"];
+    let other = ["1401 1402 1403 1404", "0912 345 6789", "2026-12-29 10:26", "12000 34000 56000", "1250 3400 5600", "9786001234567"];
+    for zero in [0x0660, 0x06F0] {
+        for text in read {
+            assert_eq!(vec![(2, 2 + text.len())], Redactor::string_spans(&format!("x {} y", swap(text, zero)), cards), "{text}");
+        }
+        for text in other {
+            assert!(Redactor::string_spans(&swap(text, zero), cards).is_empty(), "{text}");
+        }
+    }
+    assert_eq!(vec![(0, 17)], Redactor::string_spans(&swap("\u{3a3}03907873\u{3f5}721)687", 0x06F0), cards));
+    assert!(Redactor::string_spans("9903 3010 2336 5620", cards).is_empty());
+}
+
+#[test]
 fn numbers_in_other_digits_are_hidden_like_0_to_9_s25() {
     let _why = br_testwhy::why!("S25-O1: the rules for cards, phones and dates counted only 0-9, so the same number in Arabic, Persian, Hindi, Thai or full-width digits stayed readable; digits are compared as 0-9, one character for one");
     let all = RedactionOptions { cards: true, phones: true, ..Default::default() };

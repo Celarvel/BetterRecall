@@ -118,6 +118,7 @@ pub fn ascii_digits(t: &str) -> std::borrow::Cow<'_, str> {
 }
 
 pub fn string_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
+    let drawn = t;
     let t = &*ascii_digits(t);
     if t.is_empty() {
         return Vec::new();
@@ -200,6 +201,60 @@ pub fn string_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
     if o.cards {
         out.extend(lost_digit_spans(t, &taken));
         out.extend(misread_digit_spans(t));
+        let more = arabic_card_spans(drawn).into_iter().filter(|m| !out.iter().any(|s| s.0 <= m.0 && s.1 >= m.1));
+        out.extend(more.collect::<Vec<_>>());
+    }
+    out
+}
+
+// PRIVACY: Text recognition takes Arabic and Persian digits for each other and drops or doubles some, and the groups of an Arabic number stand on the screen from right to left. The checksum of a card then fails, so the length and the groups alone decide here.
+fn arabic_card_spans(t: &str) -> Vec<(usize, usize)> {
+    let chars: Vec<char> = t.chars().collect();
+    let is_arabic = |c: char| matches!(c, '\u{660}'..='\u{669}' | '\u{6f0}'..='\u{6f9}');
+    let is_digit = |i: usize| {
+        is_arabic(chars[i])
+            || matches!(chars[i], '\u{370}'..='\u{3ff}' | '\u{966}'..='\u{96f}')
+            || (chars[i] == ')' && i > 0 && is_arabic(chars[i - 1]) && chars.get(i + 1).is_some_and(|c| is_arabic(*c)))
+    };
+    let mut groups: Vec<(usize, usize)> = Vec::new();
+    let mut runs: Vec<Vec<(usize, usize)>> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if !is_digit(i) {
+            i += 1;
+            continue;
+        }
+        let from = i;
+        while i < chars.len() && is_digit(i) {
+            i += 1;
+        }
+        if groups.last().is_some_and(|g| from != g.1 + 1 || !matches!(chars[g.1], ' ' | '-' | '.')) {
+            runs.push(std::mem::take(&mut groups));
+        }
+        groups.push((from, i));
+    }
+    runs.push(groups);
+    let is_year = |g: &(usize, usize)| {
+        g.1 - g.0 == 4 && matches!(&*ascii_digits(&chars[g.0..g.0 + 2].iter().collect::<String>()), "13" | "14" | "19" | "20")
+    };
+    let like_card = |g: &[(usize, usize)]| {
+        let sizes: Vec<usize> = g.iter().map(|g| g.1 - g.0).collect();
+        let same = sizes.iter().all(|s| *s == sizes[0]);
+        (14..=18).contains(&sizes.iter().sum::<usize>())
+            && (g.len() == 1 || (sizes.iter().all(|s| *s >= 3) && (!same || matches!(sizes[0], 4 | 8))))
+            && !g.iter().all(is_year)
+            && g.iter().flat_map(|g| &chars[g.0..g.1]).filter(|c| is_arabic(**c)).count() >= 10
+    };
+    let mut out = Vec::new();
+    for run in runs {
+        let mut a = 0;
+        while a < run.len() {
+            let last = (a + 1..=run.len()).rev().find(|b| like_card(&run[a..*b]));
+            if let Some(b) = last {
+                out.push((run[a].0, run[b - 1].1));
+            }
+            a = last.unwrap_or(a + 1);
+        }
     }
     out
 }

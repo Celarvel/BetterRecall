@@ -13,7 +13,7 @@ Programs, folders and window titles can be excluded. Password managers, remote d
 **Redaction.** It happens before anything is written:
 
 1. The worker reads the text with the position of each word.
-2. Fixed patterns find cards, IBAN, IDs, dates, mail addresses and phone numbers. Check digits remove false hits. The name model finds the rest.
+2. Fixed patterns find cards, IBAN, IDs, dates, mail addresses and phone numbers. Check digits remove false hits. Card numbers in Arabic and Persian digits are found by length and groups alone, because text recognition misreads some of these digits. The name model finds the rest.
 3. Password boxes are found through the accessibility interface of Windows, without reading the screen.
 4. The places become black in the image, and the text loses the characters.
 

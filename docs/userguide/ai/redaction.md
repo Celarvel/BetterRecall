@@ -1,13 +1,13 @@
 ---
 about: what is blacked out, limits, no text recognition
-full: 5569fca7e618
+full: 1c4a083ec7ae
 ---
 Private text blacked out in picture and stored text, on this PC, before saving. Also window titles and speech. Settings > Privacy & Security > Redaction.
 
 ## What can be hidden
 From the start:
 - `privacy.redactPasswords` "Hide passwords" (default on): password boxes in active window, text after words such as "Password:".
-- `privacy.redactCards` "Hide card numbers" (default on): valid check digit.
+- `privacy.redactCards` "Hide card numbers" (default on): valid check digit. Arabic and Persian digits: 14 to 18 digits in one piece or in card-like groups, without the check digit.
 - `privacy.redactIds` "Hide IBANs and ID numbers" (default on): IBANs, US social security numbers, numbers after "ID", "passport".
 - `privacy.redactBirthDates` "Hide birth dates" (default on): after words such as "Date of birth".
 
