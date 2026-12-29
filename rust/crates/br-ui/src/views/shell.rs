@@ -2255,9 +2255,9 @@ impl Render for MainShell {
                     );
                 } else if lost && !wrong_account {
                     bar = bar.action(
-                        tr("Open Danger zone"),
+                        tr("Restore a backup"),
                         cx.listener(|this, _, window, cx| {
-                            this.navigate(Page::Danger, None, window, cx);
+                            this.navigate(Page::Settings, Some("backup".to_string()), window, cx);
                         }),
                     );
                 }
@@ -3225,12 +3225,12 @@ fn key_lost_texts(
         .map(|d| format!("{} ", d.trim()))
         .unwrap_or_default();
     msg.push_str(match recovery_set {
-        Some(true) => tr("Use your recovery code to open it, or delete everything in Danger zone to start over."),
-        Some(false) => tr("Without its key the saved history cannot be read. To start over with an empty history, delete everything in Danger zone."),
+        Some(true) => tr("Use your recovery code to open it."),
+        Some(false) => tr("No recovery code is set up on this PC. If you have a backup, restore it."),
         None => "",
     });
     (
-        tr("Your history cannot be opened: the data key is missing or damaged").to_string(),
+        tr("Your history cannot be opened with this Windows account").to_string(),
         msg,
     )
 }

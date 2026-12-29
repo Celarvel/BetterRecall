@@ -649,3 +649,7 @@ The seven longest source files are split into smaller ones, without a change of 
 - **Instead.** The checks and the plan of the agent choose the devices. Image detail is 140 when automatic, text recognition is the full model, processor threads are the efficiency cores or half of the processor.
 - **Model versions.** They are no longer deleted after a benchmark. Versions that were left out before stay out, also after an update with Setup, and are downloaded when a device needs them.
 - **Replay settings.** The list of graphics cards came from the last benchmark. It is read from Windows now, so it is there on every PC.
+
+## Message when the data key cannot be opened (2026-12-29)
+
+- **Fix.** The status line, the pause reason and the banner told people to delete everything. They now say that the history cannot be opened with this Windows account and point to the recovery code. Without a recovery code on the PC, the banner offers "Restore a backup" instead of "Open Danger zone".
