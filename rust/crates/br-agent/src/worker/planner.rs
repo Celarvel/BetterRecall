@@ -641,9 +641,13 @@ impl Planner {
         )
     }
 
+    fn own_moves(&self, now: Instant) -> impl Iterator<Item = &Made> {
+        self.moved.iter().filter(move |m| m.step.now_percent > 0 && now.saturating_duration_since(m.at) < DAY)
+    }
+
     fn times_left(&self, model: &str, device: &DeviceId, now: Instant) -> u32 {
         let of = |m: &PlannedMove| m.model == model && m.from.same_device(device);
-        self.moved.iter().filter(|m| now.saturating_duration_since(m.at) < DAY && of(&m.step)).count() as u32
+        self.own_moves(now).filter(|m| of(&m.step)).count() as u32
     }
 
     fn may_wish(&self, wish: &PlannedMove, now: Instant) -> Result<(), String> {
@@ -657,7 +661,7 @@ impl Planner {
         if self.moved.back().is_some_and(|m| since(m) < REST) {
             return Err("less than 10 minutes since the last move".to_string());
         }
-        if self.moved.iter().filter(|m| !m.first && since(m) < DAY).count() >= MOVES_A_DAY {
+        if self.own_moves(now).filter(|m| !m.first).count() >= MOVES_A_DAY {
             return Err(format!("{MOVES_A_DAY} moves in 24 hours already"));
         }
         Ok(())
@@ -733,7 +737,13 @@ impl Planner {
             model: s.parts[i].model.clone(),
             from: from.clone(),
             to: to.clone(),
-            reason: if short { why.clone() } else { format!("{to} is higher in the order and has room") },
+            reason: if short {
+                why.clone()
+            } else if places[i] > at[i] {
+                format!("makes room on {from} for other models")
+            } else {
+                format!("{to} is higher in the order and has room")
+            },
             now_percent: percent(present.worst()),
             after_percent: percent(after_step.worst()),
         };
@@ -965,6 +975,27 @@ mod tests {
             p.decide(&f, at(m));
         }
         assert_eq!(p.plan().moves.len(), 1, "{:?}", p.plan().moves);
+    }
+
+    #[test]
+    fn a_move_for_another_program_does_not_lengthen_the_wait() {
+        let _why = br_testwhy::why!("hand-check round 1 of 0.8.0, check 173: after a switch-off and a game the way back to the graphics took 120 minutes instead of 30, because moves that were not the planner's choice counted as failed tries; now only its own moves count");
+        let now = Instant::now();
+        let step = |now_percent| PlannedMove {
+            at: 0,
+            model: KIND_OCR.into(),
+            from: igpu(),
+            to: DeviceId::cpu(),
+            reason: String::new(),
+            now_percent,
+            after_percent: 0,
+        };
+        let mut p = Planner::live();
+        p.note_moved(now, step(0));
+        p.note_moved(now, step(0));
+        assert_eq!(p.times_left(KIND_OCR, &igpu(), now), 0);
+        p.note_moved(now, step(130));
+        assert_eq!(p.times_left(KIND_OCR, &igpu(), now), 1);
     }
 
     #[test]

@@ -320,6 +320,8 @@ pub fn memory_line(m: &MemoryReport) -> String {
     )
 }
 
+const SHORTEST_CPU_SAMPLE: std::time::Duration = std::time::Duration::from_secs(10);
+
 pub fn sample(
     home: &Path,
     last_cpu: &mut Option<(u64, Instant)>,
@@ -329,7 +331,8 @@ pub fn sample(
     let (_, private_mb) = crate::host::diagnostics::process_memory_mb();
     let cpu_now = crate::host::diagnostics::process_cpu_100ns();
     let now = Instant::now();
-    let cpu_pct = match last_cpu.replace((cpu_now, now)) {
+    let too_short = last_cpu.is_some_and(|(_, t0)| now.duration_since(t0) < SHORTEST_CPU_SAMPLE);
+    let cpu_pct = match if too_short { None } else { last_cpu.replace((cpu_now, now)) } {
         Some((cpu0, t0)) => {
             let wall_ms = now.duration_since(t0).as_secs_f64() * 1000.0;
             let cpu_ms = cpu_now.saturating_sub(cpu0) as f64 / 10_000.0;

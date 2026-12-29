@@ -112,6 +112,16 @@ fn reason_line(reason: &str) -> &'static str {
         tr("It needed too much memory.")
     } else if reason.starts_with("too slow") {
         tr("It could not keep up there.")
+    } else if reason.contains("switched off") {
+        tr("That hardware was switched off in the settings.")
+    } else if reason.starts_with("another program") {
+        tr("Another program needed the graphics card.")
+    } else if reason.contains("free again") {
+        tr("The graphics card is free again.")
+    } else if reason.starts_with("wrong answer") {
+        tr("It gave a wrong answer there.")
+    } else if reason.starts_with("makes room") {
+        tr("It made room for other models.")
     } else {
         tr("The new place is higher in the order and has room.")
     }

@@ -683,4 +683,7 @@ Faults F2 to F16 of the visual check. The larger redesign is separate.
 - `betterrecall ipc bench` says that the benchmark was removed.
 - **Search goes back to the processor** when the graphics are needed for something else. Before, the processor asked for a build of the model that was not installed, and the move failed.
 - An interrupted check of a model on its own device is asked for again, so the model can still move.
+- After a game or another program, the models go back to the graphics card when it is free again. Before, this could take two hours.
+- The Performance page names the real reason of the last move: switched off, another program, a wrong answer, or room for other models.
+- No false warning about processor use when two measurements are only a moment apart.
 - A 5 or 1 that text recognition reads as an Arabic letter no longer leaves a card number readable.

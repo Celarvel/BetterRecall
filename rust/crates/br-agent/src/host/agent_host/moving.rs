@@ -209,7 +209,6 @@ impl AgentHost {
             all
         };
         let processor = ModelPlacement { device: DeviceId::cpu(), precision: None, runtime: None };
-        let fixed = super::measuring::set_by_hand(&self.core.settings().effective());
         for (model, r) in on_used() {
             if placement.is_moving(Some(&model)) {
                 continue;
@@ -218,7 +217,7 @@ impl AgentHost {
             let to = npu.unwrap_or_else(|| processor.clone());
             let step = planned(&model, &r.device, &to.device, YIELD_REASON);
             AgentLog::info(&format!("moving {model} from {} to {} ({YIELD_REASON})", r.device, to.device));
-            if placement.start_move(step, to, Some(processor.clone()), Instant::now()) && fixed.contains(&model) {
+            if placement.start_move(step, to, Some(processor.clone()), Instant::now()) {
                 m.moving.left.lock().unwrap_or_else(|e| e.into_inner()).push((model, r.as_placed()));
             }
         }
@@ -247,7 +246,7 @@ impl AgentHost {
                 AgentLog::info(&format!("{model} does not go back to {}", back.device));
                 continue;
             }
-            if let Some(r) = placement.running().get(&model) {
+            if let Some(r) = placement.running().get(&model).filter(|r| !r.device.same_device(&back.device)) {
                 let step = planned(&model, &r.device, &back.device, "the graphics card is free again");
                 placement.start_move(step, back, None, Instant::now());
             }
