@@ -218,6 +218,25 @@ fn email_and_phone_detectors() {
 }
 
 #[test]
+fn a_date_joined_to_a_time_is_not_a_phone_number() {
+    let _why = br_testwhy::why!("BetterRecall OCR 2.0 drops the space between a date and a time (01.04.202219:29); the phone pattern then hid taskbar and file dates. Phone numbers must stay hidden");
+    let kept = |line: &str| Redactor::apply(&[ocr_line(line, 0, 0, 20, None)], &[], RedactionOptions::ALL, "").text;
+    for line in [
+        "01.04.202219:29",
+        "09-10-202605:39",
+        "03.07.20266:26",
+        "12-31-202423:59",
+        "Phone backup 2026-04-2210:42",
+        "report.pdf 08.12.202809:43 76 KB",
+    ] {
+        assert_eq!(line, kept(line));
+    }
+    for line in ["01.04.202219", "01.04.202229:29", "00.04.202219:29", "0912 345 678:29", "0912.345.678", "01.04.202219:295"] {
+        assert_ne!(line, kept(line), "must stay hidden");
+    }
+}
+
+#[test]
 fn label_value_in_the_next_field_to_the_right_or_below() {
     let _why = br_testwhy::why!("PRIVACY: form-field redaction must black out and remove sensitive values in the OCR line immediately to the right of or below a password or birth-date label (agents.md 3.2)");
     let d = RedactionOptions::from_privacy(&PrivacySettings::default());
