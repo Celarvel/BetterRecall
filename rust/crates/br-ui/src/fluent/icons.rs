@@ -62,7 +62,6 @@ pub const STOP: &str = "\u{E71A}";
 pub const COLOR_PALETTE: &str = "\u{E790}";
 pub const FONT_SIZE: &str = "\u{E8D2}";
 pub const LIGHTNING: &str = "\u{E945}";
-pub const STOPWATCH: &str = "\u{E916}";
 pub const LOCK: &str = "\u{E72E}";
 pub const LINK: &str = "\u{E71B}";
 pub const MAIL: &str = "\u{E715}";
