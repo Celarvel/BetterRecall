@@ -653,3 +653,23 @@ The seven longest source files are split into smaller ones, without a change of 
 ## Message when the data key cannot be opened (2026-12-29)
 
 - **Fix.** The status line, the pause reason and the banner told people to delete everything. They now say that the history cannot be opened with this Windows account and point to the recovery code. Without a recovery code on the PC, the banner offers "Restore a backup" instead of "Open Danger zone".
+
+## Visual check, small faults (2026-12-29)
+
+Faults F2 to F16 of the visual check. The larger redesign is separate.
+
+- **F2 Settings warnings.** The yellow bars above the cards are gone. The text stands in the card of its switch: grey while the switch is safe, yellow while it is risky. "Old captures are deleted automatically" no longer shows while "Overwrite oldest" is off (`setting_risky`).
+- **F3 Replays.** In a narrow window the buttons of a replay go below its text.
+- **F4 Timeline hours.** The slider stops at the middle of each bar, with labels at 00, 06, 12, 18 and 24. "Whole day" moved to the line with the number of captures.
+- **F5 Home.** While the storage limit, a fullscreen app or the battery holds capture, the blue button opens the matching settings page. "Pause" stays beside it.
+- **F6 Search.** Results by picture say "Looks like", results by meaning in Lite say "Similar to". When no text was found, a line above the results says so.
+- **F7 Timeline cards.** Known app name and time. The date shows only in a search over all days.
+- **F8 Audit log.** Program name with the full path as a tooltip, process number in the last column.
+- **F9 Keyboard focus.** The focus frame of the navigation and of the page path is inside the item, so it is no longer cut.
+- **F10 Page titles.** A long title first drops its parent pages, then gets smaller.
+- **F11 Recall Gate off.** The message about a changed rules file, with its buttons, stands above the cover.
+- **F12 Program question.** A line below "Close" says what it does. The window is 28 px higher.
+- **F13 Timeline search box.** Shows "Search" when the longer hint does not fit.
+- **F14 User guide.** The second title is gone.
+- **F15 OS Integrity.** The banner does not show on its own page.
+- **F16 Tray.** Menu and tip are in the language of the app and follow a change without a restart. New first item "Open BetterRecall".

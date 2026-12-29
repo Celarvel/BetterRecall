@@ -122,5 +122,4 @@ See `ui.*` and `hotkeys.*` in [settings](settings.md).
 
 ## Known limits
 
-- The tray menu is in English in all languages.
 - If no graphics card works, Windows draws the window in software. It is slower then.

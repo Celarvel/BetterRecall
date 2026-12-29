@@ -7,7 +7,7 @@ asks: see everything from one day | #when-it-is-empty why is there a gap in my d
 pages: timeline
 related: search, ai-features, delete, capture, replays
 ---
-Timeline shows the captures of one day. Pick a day, then an hour. A gap where capture was paused is marked.
+Timeline shows the captures of one day. Pick a day, then an hour with the slider below the bars. "Whole day" shows all hours again. A gap where capture was paused is marked.
 
 ## Search from here
 

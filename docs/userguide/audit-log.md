@@ -8,7 +8,7 @@ pages: audit
 settings: audit
 related: programs, mcp, ai-ask, bypass
 ---
-The audit log lists each connection and each request for data: from the app itself, scripts, AI clients and AI features. It shows the time, the program, what was asked and how many results there were.
+The audit log lists each connection and each request for data: from the app itself, scripts, AI clients and AI features. It shows the time, the program, what was asked and how many results there were. Hold the mouse over a program to see its full path.
 
 The words of a search are not stored, only a short code made from them. So the log shows that somebody searched, not for what.
 

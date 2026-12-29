@@ -17,11 +17,11 @@ Some switches lower your privacy, for example turning text recognition off or al
 
 ## Pause
 
-Pause from Home, from the tray icon, or with a shortcut. In the tray menu you choose 15 minutes, 1 hour, or until you resume. A pause stays on when BetterRecall or the PC restarts. Automatic updates wait until you resume.
+Pause from Home, from the tray icon, or with a shortcut. In the tray menu you choose 15 minutes, 1 hour, or until you resume. A pause stays on when BetterRecall or the PC restarts. Automatic updates wait until you resume. When BetterRecall paused by itself, for example at the storage limit, the blue button opens the setting that ends the pause.
 
 ## The tray icon
 
-Closing the window does not end BetterRecall. It goes on in the notification area. A right-click on the icon opens the menu with search, pause, save replay, settings and quit.
+Closing the window does not end BetterRecall. It goes on in the notification area. A right-click on the icon opens the menu: open BetterRecall, search, pause, save replay, settings and quit.
 
 ## Fallbacks
 

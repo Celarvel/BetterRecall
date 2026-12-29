@@ -1,14 +1,14 @@
 ---
 about: state, switches, pause, tray, fallbacks
-full: 4aa2e6966a2e
+full: 62cd1e4032b2
 ---
 Shows version, state of capture, updates, Recall Gate, fallbacks. History card: Pause, Lock. Switches for the 9 main features = same settings as in Settings; detail switches only in Settings. Switches that lower privacy ask for Windows Hello or unlock password.
 
 ## Pause
-From Home, tray icon or shortcut. Tray: 15 minutes, 1 hour, until resumed. Survives restart of app and PC. Automatic updates wait until resume.
+From Home, tray icon or shortcut. Tray: 15 minutes, 1 hour, until resumed. Survives restart of app and PC. Automatic updates wait until resume. Paused by itself (storage limit, fullscreen, battery): blue button opens the setting that ends it.
 
 ## The tray icon
-Closing the window does not quit. Right-click: search, pause, save replay, settings, quit.
+Closing the window does not quit. Right-click: open BetterRecall, search, pause, save replay, settings, quit.
 
 ## Fallbacks
 Something keeps failing: second way used where one exists, for example Windows text recognition. Home and a banner say so; banner clears itself when fixed.

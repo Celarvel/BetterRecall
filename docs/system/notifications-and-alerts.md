@@ -40,7 +40,7 @@ There are three ways: Windows notifications, banners in the main window and the 
 |---|---|---|
 | Notification gate | `rust/crates/br-agent/src/host/agent_host/notices.rs`, `AgentHost::notify` | Every notification goes through one check: `notifications.muted`, then `notifications.quietFullscreen`. Panic messages are never held back. A click opens the matching page. |
 | Notification click page | `rust/crates/br-agent/src/host/message_window.rs`, `ClickPages.clicked` | New in 0.8.0. A click opens the page of the notification that was shown last, because Windows does not say which one was clicked. |
-| Notification language | `rust/crates/br-agent/src/host/lang.rs`, `Lang.say` | New in 0.8.0. Notifications use the language of the app (`ui.language`). The tray menu and tray tip stay English. |
+| Notification language | `rust/crates/br-agent/src/host/lang.rs`, `Lang.say` | New in 0.8.0. Notifications use the language of the app (`ui.language`). The tray menu and the tray tip use the same texts. |
 | Update notice per start | `rust/crates/br-agent/src/host/agent_host.rs`, `AgentHost::update_notice_tick_with` | New in 0.8.0. One update notification per start, after the first run is done. |
 | Security update notice | `rust/crates/br-agent/src/host/agent_host/updates.rs`, `AgentHost::flush_security_notice_with` | Tells the user once per version that an update for a withdrawn signing key loads over a metered connection. |
 | Held notifications summary | `rust/crates/br-agent/src/host/agent_host/notices.rs`, `AgentHost::flush_held_notifications` | Notifications held during full screen become one summary with their number. |
