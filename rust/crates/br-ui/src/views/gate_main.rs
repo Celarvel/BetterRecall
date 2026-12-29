@@ -15,11 +15,12 @@ use crate::fluent::scroll_line::ScrollLines as _;
 use crate::args::Page;
 use crate::fluent::controls::{FluentButton, flyout_shadows, fluent_card};
 use crate::fluent::icons::{CHEVRON_RIGHT, SETTINGS, glyph_icon};
-use crate::fluent::page::page_column;
+use crate::fluent::page::{PAGE_PAD_TOP, PAGE_PAD_X, page_column, row_width};
 use crate::fluent::tokens::{FillStyle, FluentTheme};
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::i18n::tr;
 use crate::views::gate_page::GateView;
+use crate::views::settings::settings_page_width;
 
 pub type GateNavigateFn = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut gpui::App)>;
 
@@ -139,6 +140,24 @@ impl Render for GateMainView {
         });
         let off = self.gate.read(cx).is_off();
         let off_message = off.then(|| self.off_message(&t, cx));
+        let page_title = crate::wiki::titled(title(tr("Recall Gate")).text_color(t.text_primary).min_h(px(38.0)), "gate", cx);
+        let bar_w = row_width(settings_page_width(f32::from(window.viewport_size().width).max(360.0)));
+        let notices = off.then(|| {
+            self.gate.update(cx, |v, cx| [v.render_rejected(bar_w, cx), v.render_result(bar_w, cx)])
+        });
+        let (fixed, scrolled) = if off {
+            let top = v_flex()
+                .w_full()
+                .flex_shrink_0()
+                .pt(px(PAGE_PAD_TOP))
+                .px(px(PAGE_PAD_X))
+                .gap(px(12.0))
+                .child(page_title)
+                .children(notices.into_iter().flatten().flatten());
+            (Some(top), None)
+        } else {
+            (None, Some(page_title))
+        };
         div()
             .relative()
             .size_full()
@@ -148,8 +167,16 @@ impl Render for GateMainView {
                     cx.stop_propagation();
                 }
             }))
+            .flex()
+            .flex_col()
+            .children(fixed)
             .child(
                 div()
+                    .relative()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .child(div()
                     .id("gate-main-scroll")
                     .track_focus(&self.focus)
                     .size_full()
@@ -157,7 +184,7 @@ impl Render for GateMainView {
                     .child(
                         page_column()
                             .gap(px(12.0))
-                            .child(crate::wiki::titled(title(tr("Recall Gate")).text_color(t.text_primary).min_h(px(38.0)), "gate", cx))
+                            .children(scrolled)
                             .child(
                                 v_flex()
                                     .w_full()
@@ -166,9 +193,9 @@ impl Render for GateMainView {
                                     .child(self.gate.clone())
                                     .child(link),
                             ),
-                    ),
+                    ))
+                    .children(off_message),
             )
-            .children(off_message)
             .children(dialog)
     }
 }

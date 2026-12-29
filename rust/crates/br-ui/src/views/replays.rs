@@ -19,7 +19,7 @@ use gpui_component::{h_flex, v_flex};
 use crate::fluent::scroll_line::ScrollLines as _;
 use crate::fluent::controls::{
     FluentButton, FluentInfoBar, FluentProgressRing, InfoBarSeverity, MenuFlyoutEntry,
-    flyout_shadows, menu_action, render_content_dialog, render_context_menu, render_menu_flyout,
+    flyout_shadows, measure_text_px, menu_action, render_content_dialog, render_context_menu, render_menu_flyout,
 };
 use crate::fluent::icons::{DELETE, PLAY, SAVE_AS, VIDEO, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
@@ -921,6 +921,7 @@ impl Render for ReplaysView {
             bar
         });
 
+        let row_w = f32::from(window.viewport_size().width) - crate::views::settings::nav_inset() - 48.0;
         let passive_hover = t.passive_fill(t.subtle_fill_secondary);
         let list_body: AnyElement = if self.replays.is_empty() {
             div()
@@ -955,6 +956,44 @@ impl Render for ReplaysView {
                     let clip_export = clip.clone();
                     let clip_del = clip.clone();
                     let clip_ctx = clip.clone();
+
+                    let buttons_w: f32 = [tr("Play"), tr("Export video"), tr("Delete")]
+                        .into_iter()
+                        .map(|l| measure_text_px(&l.into(), gpui::FontWeight::NORMAL, window) + 24.0)
+                        .sum::<f32>()
+                        + 33.0;
+                    let when = gpui::SharedString::from(when);
+                    let text_w = measure_text_px(&when, gpui::FontWeight::SEMIBOLD, window)
+                        .max(measure_text_px(&details.clone().into(), gpui::FontWeight::NORMAL, window));
+                    let stacked = 36.0 + 22.0 + 32.0 + text_w + buttons_w > row_w;
+                    let buttons = h_flex()
+                        .flex_shrink_0()
+                        .gap(px(8.0))
+                        .items_center()
+                        .child(
+                            FluentButton::new(("replay-play-btn", i))
+                                .label(tr("Play"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.play(clip_play.clone(), 0, window, cx);
+                                })),
+                        )
+                        .child(
+                            FluentButton::new(("replay-export-btn", i))
+                                .label(tr("Export video"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.start_export_flow(clip_export.clone(), cx);
+                                })),
+                        )
+                        .child(div().w(px(1.0)).h(px(20.0)).mx(px(4.0)).bg(t.divider_stroke_default))
+                        .child(
+                            FluentButton::new(("replay-delete-btn", i))
+                                .danger()
+                                .label(tr("Delete"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.start_delete_flow(clip_del.clone(), cx);
+                                })),
+                        );
+                    let (below, beside) = if stacked { (Some(buttons.mt(px(8.0))), None) } else { (None, Some(buttons)) };
 
                     let enter_id = gpui::ElementId::Name(format!("replay-enter-{}", clip.id).into());
                     crate::motion::enter(
@@ -993,50 +1032,19 @@ impl Render for ReplaysView {
                                     body_strong(when)
                                         .text_color(t.text_primary)
                                         .overflow_hidden()
+                                        .text_ellipsis()
                                         .whitespace_nowrap(),
                                 )
                                 .child(
                                     caption(details)
                                         .text_color(t.text_secondary)
                                         .overflow_hidden()
+                                        .text_ellipsis()
                                         .whitespace_nowrap(),
-                                ),
+                                )
+                                .children(below),
                         )
-                        .child(
-                            h_flex()
-                                .flex_shrink_0()
-                                .gap(px(8.0))
-                                .items_center()
-                                .child(
-                                    FluentButton::new(("replay-play-btn", i))
-                                        .label(tr("Play"))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.play(clip_play.clone(), 0, window, cx);
-                                        })),
-                                )
-                                .child(
-                                    FluentButton::new(("replay-export-btn", i))
-                                        .label(tr("Export video"))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.start_export_flow(clip_export.clone(), cx);
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(1.0))
-                                        .h(px(20.0))
-                                        .mx(px(4.0))
-                                        .bg(t.divider_stroke_default),
-                                )
-                                .child(
-                                    FluentButton::new(("replay-delete-btn", i))
-                                        .danger()
-                                        .label(tr("Delete"))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.start_delete_flow(clip_del.clone(), cx);
-                                        })),
-                                ),
-                        ),
+                        .children(beside),
                         enter_id,
                         crate::motion::LIST_ITEM_DY,
                         crate::motion::FAST,

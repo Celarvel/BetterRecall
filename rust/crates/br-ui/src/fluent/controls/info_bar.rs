@@ -104,11 +104,21 @@ impl FluentInfoBar {
 }
 
 pub(crate) fn measure_text_px(text: &SharedString, weight: FontWeight, window: &Window) -> f32 {
+    measure_font_px(text, FONT_TEXT, 14.0, weight, window)
+}
+
+pub(crate) fn measure_font_px(
+    text: &SharedString,
+    family: &'static str,
+    size: f32,
+    weight: FontWeight,
+    window: &Window,
+) -> f32 {
     if text.is_empty() {
         return 0.0;
     }
     let font = Font {
-        family: SharedString::new_static(FONT_TEXT),
+        family: SharedString::new_static(family),
         weight,
         fallbacks: Some(crate::i18n::font_fallbacks()),
         ..Default::default()
@@ -124,7 +134,7 @@ pub(crate) fn measure_text_px(text: &SharedString, weight: FontWeight, window: &
     };
     let shaped = window
         .text_system()
-        .shape_line(text.clone(), px(14.0), &[run]);
+        .shape_line(text.clone(), px(size), &[run]);
     f32::from(shaped.width)
 }
 

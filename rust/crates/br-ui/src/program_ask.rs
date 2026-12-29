@@ -31,8 +31,8 @@ use crate::views::presence::{PresenceCall, PresencePrompt};
 pub const FLAG: &str = br_contracts::InstallLayout::UI_ASK_FLAG;
 
 const WIDTH: f32 = 480.0;
-const HEIGHT: f32 = 380.0;
-const STACKED_HEIGHT: f32 = 460.0;
+const HEIGHT: f32 = 408.0;
+const STACKED_HEIGHT: f32 = 488.0;
 const OPEN_FOR: Duration = Duration::from_secs(10 * 60);
 const CLOSE: &str = "close";
 
@@ -180,6 +180,7 @@ impl Render for AskView {
         let slot = || if self.stacked { div().w_full() } else { div().flex_1().min_w_0() };
         let mut buttons = if self.stacked { v_flex() } else { h_flex() }.w_full().gap(px(8.0));
         let (question, mut details);
+        let mut close_line = None;
         match &self.ask {
             Ok(ask) => {
                 let asked = trf("It asked to: {0}.", &[&kinds_text(&ask.kinds, &ask.what)]);
@@ -193,14 +194,22 @@ impl Render for AskView {
                 } else {
                     tr("Allowing needs Windows Hello or an unlock password. This PC has neither.")
                 };
+                let close_note = tr("Close: nothing changes. BetterRecall asks again.");
                 question = heading(ask).to_string();
-                details = vec![ask.display.clone(), asked.to_string(), block_note.to_string(), allow_note.to_string()];
+                details = vec![
+                    ask.display.clone(),
+                    asked.to_string(),
+                    block_note.to_string(),
+                    allow_note.to_string(),
+                    close_note.to_string(),
+                ];
                 text = text
                     .child(subtitle(heading(ask)).text_color(t.text_primary))
                     .when(!ask.display.is_empty(), |d| d.child(caption(breakable(&ask.display)).text_color(t.text_secondary)))
                     .child(body(asked).text_color(t.text_primary))
                     .child(caption(block_note).text_color(t.text_secondary))
                     .child(caption(allow_note).text_color(t.text_secondary));
+                close_line = Some(caption(close_note).text_color(t.text_secondary));
                 let can_allow = ask.can_allow;
                 buttons = buttons
                     .child(
@@ -261,7 +270,7 @@ impl Render for AskView {
                         .border_t_1()
                         .border_color(t.card_stroke_default)
                         .p(px(24.0))
-                        .child(buttons),
+                        .child(v_flex().w_full().gap(px(8.0)).child(buttons).children(close_line)),
                 ),
                 "program-ask-enter",
                 motion::DIALOG_ENTER_DY,

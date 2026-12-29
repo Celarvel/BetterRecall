@@ -19,7 +19,7 @@ pub struct FluentSlider {
     max: f32,
     step: f32,
     value: f32,
-    ticks: Option<usize>,
+    cells: Option<(usize, f32)>,
     disabled: bool,
     height_px: f32,
     on_change: Option<SliderValueHandler>,
@@ -37,7 +37,7 @@ impl FluentSlider {
             max,
             step: 0.0,
             value,
-            ticks: None,
+            cells: None,
             disabled: false,
             height_px: 32.0,
             on_change: None,
@@ -68,8 +68,8 @@ impl FluentSlider {
         self
     }
 
-    pub fn ticks(mut self, count: usize) -> Self {
-        self.ticks = (count >= 2).then_some(count);
+    pub fn cells(mut self, count: usize, gap: f32) -> Self {
+        self.cells = (count >= 2).then_some((count, gap));
         self
     }
 
@@ -94,10 +94,21 @@ impl FluentSlider {
     }
 }
 
-pub(super) fn slider_value_from_x(x: Pixels, bounds: Bounds<Pixels>, min: f32, max: f32, step: f32) -> f32 {
-    let thumb_r = 10.0_f32;
-    let left = f32::from(bounds.origin.x) + thumb_r;
-    let span = (f32::from(bounds.size.width) - 2.0 * thumb_r).max(1.0);
+pub(super) fn slider_inset(width: f32, cells: Option<(usize, f32)>) -> f32 {
+    cells.map_or(10.0, |(count, gap)| ((width - gap * (count - 1) as f32) / count as f32 * 0.5).max(0.0))
+}
+
+pub(super) fn slider_value_from_x(
+    x: Pixels,
+    bounds: Bounds<Pixels>,
+    min: f32,
+    max: f32,
+    step: f32,
+    cells: Option<(usize, f32)>,
+) -> f32 {
+    let inset = slider_inset(f32::from(bounds.size.width), cells);
+    let left = f32::from(bounds.origin.x) + inset;
+    let span = (f32::from(bounds.size.width) - 2.0 * inset).max(1.0);
     let ratio = ((f32::from(x) - left) / span).clamp(0.0, 1.0);
     let raw = min + (max - min) * ratio;
     let snapped = if step > 0.0 {
@@ -137,8 +148,7 @@ impl RenderOnce for FluentSlider {
         let step = self.step;
         let value = self.value.clamp(min, max);
         let ratio = ((value - min) / (max - min)).clamp(0.0, 1.0);
-        let has_ticks = self.ticks.is_some();
-        let tick_count = self.ticks.unwrap_or(0);
+        let cells = self.cells;
         let disabled = self.disabled;
 
         let track_inactive = if disabled {
@@ -187,7 +197,6 @@ impl RenderOnce for FluentSlider {
         if thumb_running {
             window.request_animation_frame();
         }
-        let tick_color = t.control_strong_fill_default;
 
         let bounds_for_canvas = bounds_cell.clone();
         let paint_layer = canvas(
@@ -201,10 +210,14 @@ impl RenderOnce for FluentSlider {
                     return;
                 }
                 let thumb_r = 10.0_f32;
-                let left_x = f32::from(bounds.origin.x) + thumb_r;
-                let span = (w - 2.0 * thumb_r).max(1.0);
-                let track_cy = f32::from(bounds.origin.y)
-                    + if has_ticks { (h - 6.0) * 0.5 } else { h * 0.5 };
+                let inset = slider_inset(w, cells);
+                let left_x = f32::from(bounds.origin.x) + inset;
+                let span = (w - 2.0 * inset).max(1.0);
+                let (track_x, track_w) = match cells {
+                    Some(_) => (f32::from(bounds.origin.x), w),
+                    None => (left_x - 2.0, span + 4.0),
+                };
+                let track_cy = f32::from(bounds.origin.y) + h * 0.5;
                 let thumb_cx = left_x + span * ratio;
 
                 let fill_rect = |bounds: Bounds<Pixels>, radius: Pixels, bg: gpui::Hsla| {
@@ -215,36 +228,23 @@ impl RenderOnce for FluentSlider {
 
                 window.paint_quad(fill_rect(
                     Bounds::new(
-                        point(px(left_x - 2.0), px(track_cy - 2.0)),
-                        gpui::size(px(span + 4.0), px(4.0)),
+                        point(px(track_x), px(track_cy - 2.0)),
+                        gpui::size(px(track_w), px(4.0)),
                     ),
                     px(2.0),
                     track_inactive,
                 ));
 
-                let active_w = (thumb_cx - (left_x - 2.0)).max(0.0);
+                let active_w = (thumb_cx - track_x).max(0.0);
                 if active_w > 0.5 {
                     window.paint_quad(fill_rect(
                         Bounds::new(
-                            point(px(left_x - 2.0), px(track_cy - 2.0)),
+                            point(px(track_x), px(track_cy - 2.0)),
                             gpui::size(px(active_w), px(4.0)),
                         ),
                         px(2.0),
                         track_active,
                     ));
-                }
-
-                if tick_count >= 2 {
-                    let tick_y = f32::from(bounds.origin.y) + h - 4.0;
-                    for i in 0..tick_count {
-                        let frac = i as f32 / (tick_count - 1) as f32;
-                        let tx = (left_x + span * frac).round();
-                        window.paint_quad(fill_rect(
-                            Bounds::new(point(px(tx), px(tick_y)), gpui::size(px(1.0), px(4.0))),
-                            px(0.0),
-                            tick_color,
-                        ));
-                    }
                 }
 
                 let outer_bounds = Bounds::new(
@@ -326,7 +326,7 @@ impl RenderOnce for FluentSlider {
                 })
                 .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, cx| {
                     window.focus(&focus_down, cx);
-                    let v = slider_value_from_x(ev.position.x, bounds_down.get(), min, max, step);
+                    let v = slider_value_from_x(ev.position.x, bounds_down.get(), min, max, step, cells);
                     state_down.update(cx, |st, cx| {
                         st.dragging = true;
                         st.last_value = v;
@@ -353,7 +353,7 @@ impl RenderOnce for FluentSlider {
                         }
                         return;
                     }
-                    let v = slider_value_from_x(ev.position.x, bounds_move.get(), min, max, step);
+                    let v = slider_value_from_x(ev.position.x, bounds_move.get(), min, max, step, cells);
                     state_move.update(cx, |st, _| st.last_value = v);
                     if let Some(ref cb) = on_change_move {
                         cb(v, window, cx);
@@ -412,5 +412,24 @@ impl RenderOnce for FluentSlider {
         }
 
         root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, size};
+
+    #[test]
+    fn an_hour_under_a_bar_selects_that_bar() {
+        let _why = br_testwhy::why!("0.8.0 F4: the hour slider ran from edge to edge, so its handle stood beside the bar of the chosen hour; the handle stops at the middle of each bar");
+        let (width, gap) = (646.0, 2.0);
+        let cell = (width - gap * 23.0) / 24.0;
+        let bounds = Bounds::new(point(px(40.0), px(0.0)), size(px(width), px(32.0)));
+        for hour in 0..24 {
+            let x = px(40.0 + hour as f32 * (cell + gap) + cell / 2.0);
+            assert_eq!(hour as f32, slider_value_from_x(x, bounds, 0.0, 23.0, 1.0, Some((24, gap))));
+        }
+        assert_eq!(cell / 2.0, slider_inset(width, Some((24, gap))));
     }
 }

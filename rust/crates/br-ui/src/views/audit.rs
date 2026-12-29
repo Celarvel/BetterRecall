@@ -2,7 +2,7 @@
 // Copyright (c) Celarvel
 
 //! WinUI 3 `AuditPage.xaml(.cs)` port:
-//! Full-width audit log table (`Time`, `Pipe`, `Request`, `Results`, `PID`, `Client` + query hash),
+//! Full-width audit log table (`Time`, `Pipe`, `Request`, `Results`, `Client` + query hash, `PID`),
 //! dropping `Results` and `PID` columns below the narrow width threshold.
 
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use std::sync::Arc;
 use gpui::AppContext as _;
 use gpui::{
     AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, StatefulInteractiveElement as _, Styled as _, Window, div,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px, uniform_list, UniformListScrollHandle,
 };
 use gpui_component::{h_flex, v_flex};
@@ -26,7 +26,11 @@ use crate::mock::{AgentApi, AuditEntry, format_date_time_upper_g};
 use crate::views::detail_pane::breakable;
 
 fn audit_narrow_widths(narrow: bool) -> (f32, f32) {
-    if narrow { (80.0, 0.0) } else { (120.0, 120.0) }
+    if narrow { (80.0, 0.0) } else { (104.0, 120.0) }
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().filter(|n| !n.is_empty()).unwrap_or(path)
 }
 
 pub struct AuditView {
@@ -119,6 +123,8 @@ impl AuditView {
             trf("Query hash {0}…", &[&prefix])
         });
 
+        let full: SharedString = breakable(&e.client_image).into();
+
         h_flex()
             .id(("audit-row", i))
             .role(gpui::Role::ListBoxOption)
@@ -188,19 +194,15 @@ impl AuditView {
                         .flex_shrink_0()
                         .text_in_fill(t, t.text_primary),
                 )
-                .child(
-                    body(e.client_pid.to_string())
-                        .w(px(60.0))
-                        .flex_shrink_0()
-                        .text_in_fill(t, t.text_primary),
-                )
             })
             .child(
                 v_flex()
                     .flex_1()
                     .min_w(px(client_min_w))
                     .child(
-                        body(e.client_image.clone())
+                        body(file_name(&e.client_image).to_string())
+                            .id(("audit-client", i))
+                            .tooltip(move |_, cx| cx.new(|_| crate::views::help::FullName(full.clone())).into())
                             .w_full()
                             .min_w_0()
                             .overflow_hidden()
@@ -219,6 +221,14 @@ impl AuditView {
                             .text_in_fill(t, t.text_secondary),
                     ),
             )
+            .when(!narrow, |r| {
+                r.child(
+                    body(e.client_pid.to_string())
+                        .w(px(60.0))
+                        .flex_shrink_0()
+                        .text_in_fill(t, t.text_primary),
+                )
+            })
             .into_any_element()
             .into()
     }
@@ -270,9 +280,9 @@ impl Render for AuditView {
                     .child(caption(tr("Request")).w(px(verb_w)).flex_shrink_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.text_primary))
                     .when(!narrow, |r| {
                         r.child(caption(tr("Results")).w(px(72.0)).flex_shrink_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.text_primary))
-                            .child(caption("PID").w(px(60.0)).flex_shrink_0().text_color(t.text_primary))
                     })
-                    .child(caption(tr("Client")).flex_1().min_w(px(client_min_w)).text_color(t.text_primary)),
+                    .child(caption(tr("Client")).flex_1().min_w(px(client_min_w)).text_color(t.text_primary))
+                    .when(!narrow, |r| r.child(caption("PID").w(px(60.0)).flex_shrink_0().text_color(t.text_primary))),
             )
             .when_some(self.error.clone(), |col, err| {
                 col.child(
@@ -356,5 +366,20 @@ impl Render for AuditView {
                         .child(caption(breakable(&e.client_image)).text_color(t.text_secondary)),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_name;
+
+    #[test]
+    fn the_client_column_shows_the_program() {
+        let _why = br_testwhy::why!("0.8.0 F8: every row of the audit log showed only the start of its path, so all programs looked the same");
+        assert_eq!("claude.exe", file_name(r"C:\Program Files\Claude\claude.exe"));
+        assert_eq!("tool.exe", file_name("D:/bin/tool.exe"));
+        assert_eq!("claude.exe", file_name("claude.exe"));
+        assert_eq!("", file_name(""));
+        assert_eq!(r"C:\dir\", file_name(r"C:\dir\"));
     }
 }

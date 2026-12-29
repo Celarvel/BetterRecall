@@ -1989,6 +1989,9 @@ impl Render for MainShell {
                 self.ocr_models_missing = false;
             }
         }
+        let on_integrity_page = in_settings(self.active_page)
+            && !self.is_show_unlock(st.locked)
+            && self.settings_view.read(cx).route().sub() == Some("osIntegrity");
         let warnings: Vec<WarningBanner> = if show_banners && !is_offline {
             let lite = st.warnings.iter().any(|c| matches!(c.as_str(), "ocr-missing" | "ocr-missing-saving" | "ocr-windows-language-saving"))
                 && !crate::views::edition::is_on(br_contracts::Feature::InstantReplay, &self.agent.settings());
@@ -1997,6 +2000,7 @@ impl Render for MainShell {
                 .map(|w| if lite { without_replays(w) } else { w })
                 .filter_map(|w| names_banner(w, &st.warnings, &self.agent.settings()))
                 .filter(|w| !self.closed_warnings.iter().any(|(c, _)| *c == w.code))
+                .filter(|w| w.code != "os-integrity" || !on_integrity_page)
                 .chain(fallback_banners(&st.fallbacks))
                 .collect()
         } else {

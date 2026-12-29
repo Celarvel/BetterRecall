@@ -13,7 +13,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Datelike as _, Local, NaiveDate, TimeZone as _, Utc};
 use gpui::AppContext as _;
 use gpui::{
-    AnyElement, App, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    AnyElement, App, Context, FocusHandle, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
     ObjectFit, ParentElement as _, Point, Render, StatefulInteractiveElement as _,
     Styled as _, Window, div, point, prelude::FluentBuilder as _, px,
 };
@@ -23,7 +23,7 @@ use crate::fluent::scroll_line::ScrollLines as _;
 use crate::args::Page;
 use crate::fluent::controls::{
     DropdownNav, FluentButton, FluentCalendarDatePicker, FluentDropdownButton, FluentInfoBar, FluentSlider,
-    FluentToggleButton, InfoBarSeverity, MenuFlyoutEntry, menu_action, render_calendar_popup,
+    FluentToggleButton, InfoBarSeverity, MenuFlyoutEntry, measure_text_px, menu_action, render_calendar_popup,
     render_content_dialog, render_dropdown_popup, render_fluent_text_box, render_context_menu, render_menu_flyout,
 };
 use crate::views::timeline_filter::{
@@ -66,6 +66,8 @@ const TILE_H: f32 = 180.0;
 const DETAIL_WIDE_BREAKPOINT: f32 = 900.0;
 const DETAIL_OVERLAY_BREAKPOINT: f32 = 720.0;
 const TILE_ROW_H: f32 = 184.0;
+const HOUR_GAP: f32 = 2.0;
+const TEXT_BOX_PAD: f32 = 26.0;
 
 #[derive(Debug, Clone)]
 struct CardMenuState {
@@ -721,8 +723,9 @@ impl TimelineView {
         cx.notify();
     }
 
-    fn search_box(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Entity<InputState> {
+    fn search_box(&mut self, room: f32, window: &mut Window, cx: &mut Context<Self>) -> gpui::Entity<InputState> {
         let hint = crate::views::edition::search_hint(&self.agent.settings());
+        let hint = if measure_text_px(&hint.into(), FontWeight::NORMAL, window) + TEXT_BOX_PAD > room { tr("Search") } else { hint };
         if self.search_input.is_none() {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
             let sub = cx.subscribe_in(&input, window, |this, state, ev: &InputEvent, _, cx| {
@@ -1216,13 +1219,33 @@ impl TimelineView {
                 )
             })
             .child(
-                body(self.message_text())
-                    .text_color(text_secondary)
+                h_flex()
                     .flex_1()
-                    .min_w(px(110.0))
-                    .overflow_hidden()
-                    .line_clamp(3)
-                    .text_ellipsis(),
+                    .min_w(px(230.0))
+                    .gap(px(8.0))
+                    .items_center()
+                    .child(
+                        body(self.message_text())
+                            .text_color(text_secondary)
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .line_clamp(3)
+                            .text_ellipsis(),
+                    )
+                    .when(self.search.is_empty(), |d| {
+                        let weak = cx.entity().downgrade();
+                        d.child(
+                            FluentToggleButton::new("timeline-all-day", self.selected_hour.is_none())
+                                .label(tr("Whole day"))
+                                .on_toggle(move |checked, _, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        let hour = (!checked).then_some(this.slider_hour);
+                                        this.select_hour(hour, cx);
+                                    });
+                                }),
+                        )
+                    }),
             )
             .into_any_element()
     }
@@ -2052,7 +2075,10 @@ impl Render for TimelineView {
                     }),
             )
             .child({
-                let input = self.search_box(window, cx);
+                let date_w = measure_text_px(&format_short_naive_date(self.day).into(), FontWeight::NORMAL, window) + 52.0;
+                let today_w = measure_text_px(&tr("Today").into(), FontWeight::NORMAL, window) + 24.0;
+                let room = left_w - 16.0 - (2.0 * 38.0 + 8.0 + 5.0 * 8.0) - date_w - today_w;
+                let input = self.search_box(room, window, cx);
                 div()
                     .flex_1()
                     .min_w(px(120.0))
@@ -2064,7 +2090,7 @@ impl Render for TimelineView {
         let hour_bars = h_flex()
             .w_full()
             .h(px(56.0))
-            .gap(px(2.0))
+            .gap(px(HOUR_GAP))
             .items_end()
             .children((0u32..24).map(|h| {
                 let count = self.hour_counts[h as usize];
@@ -2104,7 +2130,6 @@ impl Render for TimelineView {
             }));
 
         let slider_hour = self.slider_hour;
-        let all_day_checked = self.selected_hour.is_none();
         let scrubber = v_flex()
             .w_full()
             .mt(px(4.0))
@@ -2112,40 +2137,23 @@ impl Render for TimelineView {
             .gap(px(2.0))
             .child(hour_bars)
             .child(
-                h_flex()
-                    .w_full()
-                    .gap(px(8.0))
-                    .items_center()
-                    .child({
-                        let weak_all = cx.entity().downgrade();
-                        FluentToggleButton::new("timeline-all-day", all_day_checked)
-                            .label(tr("Whole day"))
-                            .on_toggle(move |checked, _, cx| {
-                                let _ = weak_all.update(cx, |this, cx| {
-                                    if checked {
-                                        this.select_hour(None, cx);
-                                    } else {
-                                        this.select_hour(Some(this.slider_hour), cx);
-                                    }
-                                });
-                            })
-                    })
-                    .child(div().flex_1().min_w_0().child({
-                        let weak_sl = cx.entity().downgrade();
-                        FluentSlider::new("timeline-hour-slider", 0.0, 23.0, slider_hour as f32)
-                            .step(1.0)
-                            .ticks(24)
-                            .height(32.0)
-                            .on_change(move |val, _, cx| {
-                                let h = (val.round() as i32).clamp(0, 23) as u32;
-                                let _ = weak_sl.update(cx, |this, cx| {
-                                    if this.selected_hour != Some(h) || this.slider_hour != h {
-                                        this.select_hour(Some(h), cx);
-                                    }
-                                });
-                            })
-                    })),
-            );
+                div().w_full().child({
+                    let weak_sl = cx.entity().downgrade();
+                    FluentSlider::new("timeline-hour-slider", 0.0, 23.0, slider_hour as f32)
+                        .step(1.0)
+                        .cells(24, HOUR_GAP)
+                        .height(24.0)
+                        .on_change(move |val, _, cx| {
+                            let h = (val.round() as i32).clamp(0, 23) as u32;
+                            let _ = weak_sl.update(cx, |this, cx| {
+                                if this.selected_hour != Some(h) || this.slider_hour != h {
+                                    this.select_hour(Some(h), cx);
+                                }
+                            });
+                        })
+                }),
+            )
+            .child(hour_marks(&t));
 
         let is_live = self.agent.is_live();
         let cols = self.measured_grid_cols();
@@ -2188,6 +2196,7 @@ impl Render for TimelineView {
                 item,
                 thumb,
                 is_sel,
+                self.search.is_empty(),
                 &t,
                 cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                     this.select_index(idx, cx);
@@ -2557,6 +2566,31 @@ impl Render for TimelineView {
             .into_any_element()
 
     }
+}
+
+fn hour_marks(t: &FluentTheme) -> gpui::Div {
+    const LABEL_W: f32 = 40.0;
+    div().relative().w_full().h(px(20.0)).children([0u32, 6, 12, 18, 24].map(|h| {
+        let at = h as f32 / 24.0;
+        let (shift, tick) = match h {
+            0 => (0.0, 0.0),
+            24 => (-LABEL_W, LABEL_W - 1.0),
+            _ => (-LABEL_W / 2.0 - HOUR_GAP / 2.0, LABEL_W / 2.0),
+        };
+        div()
+            .absolute()
+            .top_0()
+            .left(gpui::relative(at))
+            .ml(px(shift))
+            .w(px(LABEL_W))
+            .child(div().ml(px(tick)).w(px(1.0)).h(px(4.0)).bg(t.control_strong_fill_default))
+            .child(
+                caption(format!("{h:02}"))
+                    .text_color(t.text_secondary)
+                    .when(h == 24, |d| d.text_right())
+                    .when(h != 0 && h != 24, |d| d.text_center()),
+            )
+    }))
 }
 
 fn day_count_text(count: usize, is_today: bool) -> String {

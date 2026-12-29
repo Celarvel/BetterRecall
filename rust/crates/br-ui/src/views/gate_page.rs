@@ -1863,6 +1863,72 @@ impl GateView {
     }
 }
 
+impl GateView {
+    pub fn render_rejected(&self, bar_w: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let name_accept = self.list.rejected.first()?.name.clone();
+        let name_discard = name_accept.clone();
+        Some(
+    v_flex()
+                .w_full()
+                .gap(px(6.0))
+                .child(
+                    FluentInfoBar::new(
+                        "gate-rejected-banner",
+                        InfoBarSeverity::Warning,
+                        "",
+                        tr("A rules file was changed outside BetterRecall and was not loaded."),
+                    )
+                    .closable(false)
+                    .available_width(bar_w),
+                )
+                .child(
+                    h_flex()
+                        .gap(px(8.0))
+                        .child(
+                            FluentButton::new("gate-rejected-view")
+                                .label(tr("View"))
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.view_rejected(cx);
+                                })),
+                        )
+                        .child(
+                            FluentButton::new("gate-rejected-accept")
+                                .label(tr("Accept"))
+                                .accent()
+                                .disabled(self.busy)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.accept_rejected(name_accept.clone(), window, cx);
+                                })),
+                        )
+                        .child(
+                            FluentButton::new("gate-rejected-discard")
+                                .label(tr("Discard"))
+                                .disabled(self.busy)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.discard_rejected(name_discard.clone(), cx);
+                                })),
+                        ),
+                )
+            .into_any_element(),
+        )
+    }
+
+    pub fn render_result(&self, bar_w: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (sev, msg) = self.banner.clone()?;
+        Some(
+    FluentInfoBar::new("gate-feedback-bar", sev, "", msg)
+                .closable(true)
+                .available_width(bar_w)
+                .on_close(cx.listener(|this, _, _, cx| {
+                    this.banner = None;
+                    cx.notify();
+                }))
+            .into_any_element(),
+        )
+    }
+}
+
 impl Render for GateView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
@@ -1871,7 +1937,6 @@ impl Render for GateView {
         let blocked = self.busy || self.is_off();
         let now = self.agent.now();
 
-        let rejected_first = self.list.rejected.first().map(|f| f.name.clone());
         let (rule_count, enabled_count, paused) = match self.list.status.as_ref() {
             Some(s) => (s.rules as usize, s.enabled as usize, s.paused),
             None => (
@@ -1900,54 +1965,7 @@ impl Render for GateView {
             .w_full()
             .gap(px(10.0))
             .mb(px(8.0))
-            .when_some(rejected_first, |col, name| {
-                let name_accept = name.clone();
-                let name_discard = name;
-                col.child(
-                    v_flex()
-                        .w_full()
-                        .gap(px(6.0))
-                        .child(
-                            FluentInfoBar::new(
-                                "gate-rejected-banner",
-                                InfoBarSeverity::Warning,
-                                "",
-                                tr("A rules file was changed outside BetterRecall and was not loaded."),
-                            )
-                            .closable(false)
-                            .available_width(bar_w),
-                        )
-                        .child(
-                            h_flex()
-                                .gap(px(8.0))
-                                .child(
-                                    FluentButton::new("gate-rejected-view")
-                                        .label(tr("View"))
-                                        .disabled(blocked)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.view_rejected(cx);
-                                        })),
-                                )
-                                .child(
-                                    FluentButton::new("gate-rejected-accept")
-                                        .label(tr("Accept"))
-                                        .accent()
-                                        .disabled(blocked)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.accept_rejected(name_accept.clone(), window, cx);
-                                        })),
-                                )
-                                .child(
-                                    FluentButton::new("gate-rejected-discard")
-                                        .label(tr("Discard"))
-                                        .disabled(blocked)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.discard_rejected(name_discard.clone(), cx);
-                                        })),
-                                ),
-                        ),
-                )
-            })
+            .children((!self.is_off()).then(|| self.render_rejected(bar_w, cx)).flatten())
             .when(self.edit_session.is_some() && !self.is_off(), |col| {
                 col.child(
                     FluentInfoBar::new(
@@ -1968,17 +1986,7 @@ impl Render for GateView {
                     ),
                 )
             })
-            .when_some(self.banner.clone(), |col, (sev, msg)| {
-                col.child(
-                    FluentInfoBar::new("gate-feedback-bar", sev, "", msg)
-                        .closable(!self.is_off())
-                        .available_width(bar_w)
-                        .on_close(cx.listener(|this, _, _, cx| {
-                            this.banner = None;
-                            cx.notify();
-                        })),
-                )
-            })
+            .children((!self.is_off()).then(|| self.render_result(bar_w, cx)).flatten())
             .child(
                 h_flex()
                     .w_full()

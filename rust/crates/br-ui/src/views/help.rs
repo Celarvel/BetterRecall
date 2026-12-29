@@ -969,7 +969,6 @@ impl HelpView {
             v_flex()
                 .w_full()
                 .gap(px(8.0))
-                .child(title(tr("User guide")).text_color(t.text_primary))
                 .child(self.render_intro_card(t, cx))
                 .children(self.render_language_note(t))
                 .into_any_element(),

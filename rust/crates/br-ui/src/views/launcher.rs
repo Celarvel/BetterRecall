@@ -2293,6 +2293,7 @@ impl LauncherView {
                         item,
                         thumb,
                         selected,
+                        image_search,
                         t,
                         cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                             this.set_selected_index(Some(flat_idx), cx);
@@ -2329,7 +2330,9 @@ impl LauncherView {
                 );
             }
 
-            return div()
+            let no_text = (self.groups.first().map(|g| g.kind) == Some(ResultGroupKind::Visual))
+                .then(|| if image_search { tr("No text found. Similar pictures:") } else { tr("No text found. Similar results:") });
+            let grid = div()
                 .id("launcher-results-grid")
                 .role(gpui::Role::ListBox)
                 .aria_label(tr("Results"))
@@ -2349,7 +2352,14 @@ impl LauncherView {
                     ("launcher-results-enter", self.search_seq),
                     crate::motion::LIST_ITEM_DY,
                     crate::motion::FAST,
-                ))
+                ));
+            return v_flex()
+                .size_full()
+                .min_h_0()
+                .when_some(no_text, |d, text| {
+                    d.child(body(text).text_color(t.text_secondary).flex_shrink_0().pl(px(24.0)).pt(px(8.0)))
+                })
+                .child(div().flex_1().min_h_0().w_full().child(grid))
                 .into_any_element();
         }
 

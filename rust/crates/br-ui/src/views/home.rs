@@ -30,7 +30,7 @@ use crate::i18n::{tr, trf, trn};
 use crate::mock::{
     AgentApi, AgentErrorKind, Settings, UpdateStatus, device_display_text,
     format_date_time_g, format_int_commas, format_short_date, friendly_error_text,
-    is_user_paused, pause_button_label, provider_display_name, status_state_parts,
+    held_settings, is_held, is_user_paused, pause_button_label, provider_display_name, status_state_parts,
 };
 use crate::views::presence::LiveSwitches;
 use crate::views::settings::{TurnOnWarning, render_turn_on_dialog};
@@ -425,9 +425,17 @@ pub fn render_home_page(
         .flex_shrink_0()
         .gap(px(8.0))
         .items_center()
+        .when_some(held_settings(&st).filter(|_| !is_offline && !is_connecting), |d, (label, group)| {
+            let nav = callbacks.on_navigate.clone();
+            d.child(
+                FluentButton::new("home-held-btn")
+                    .accent()
+                    .label(label)
+                    .on_click(move |_, window, cx| nav(Page::Settings, Some(group.to_string()), window, cx)),
+            )
+        })
         .child(
-            FluentButton::new("home-pause-btn")
-                .accent()
+            if is_held(&st) { FluentButton::new("home-pause-btn") } else { FluentButton::new("home-pause-btn").accent() }
                 .min_w(px(96.0))
                 .disabled(
                     is_offline

@@ -389,7 +389,7 @@ impl CaptureItem {
 
     pub fn display_title(&self) -> &str {
         if self.title.trim().is_empty() {
-            &self.app
+            br_contracts::app_names::label(&self.app)
         } else {
             &self.title
         }
@@ -440,11 +440,12 @@ impl CaptureItem {
         format_date_time_g(self.ts)
     }
 
-    pub fn subtitle(&self) -> String {
+    pub fn subtitle(&self, one_day: bool) -> String {
+        let when = if one_day { crate::i18n::local_short_time(self.ts) } else { self.time_text() };
         if self.title.trim().is_empty() {
-            self.time_text()
+            when
         } else {
-            format!("{} · {}", self.app, self.time_text())
+            format!("{} · {when}", br_contracts::app_names::label(&self.app))
         }
     }
 }
@@ -1112,6 +1113,22 @@ pub fn pause_button_label(st: &AgentStatus) -> &'static str {
     }
 }
 
+pub fn is_held(st: &AgentStatus) -> bool {
+    st.paused && !is_user_paused(st) && !is_panic_paused(st)
+}
+
+pub fn held_settings(st: &AgentStatus) -> Option<(&'static str, &'static str)> {
+    if !is_held(st) {
+        return None;
+    }
+    match st.pause_reason.as_deref()? {
+        "storage" => Some((tr("Storage settings"), "storage")),
+        "fullscreen" => Some((tr("Capture settings"), "capture")),
+        "battery" => Some((tr("Performance mode"), "performance")),
+        _ => None,
+    }
+}
+
 pub fn drops_without_text(st: &AgentStatus) -> bool {
     st.capturing
         && st
@@ -1522,6 +1539,48 @@ mod tests {
         assert_eq!(app_name("ệ"), "ệ");
         assert_eq!(app_name(".exe"), "");
         assert_eq!(app_name(""), "");
+    }
+
+    #[test]
+    fn a_pause_the_user_cannot_end_leads_to_its_settings() {
+        let _why = br_testwhy::why!("0.8.0 F5: Home offered a blue Pause button while the storage limit already held capture; the button leads to the setting that ends the hold");
+        use crate::mock::{AgentApi, MockAgent, MockOptions};
+        let mut st = MockAgent::new(MockOptions::default()).status();
+        st.paused = false;
+        assert_eq!(None, held_settings(&st));
+        st.paused = true;
+        for (reason, page) in [("storage", Some("storage")), ("fullscreen", Some("capture")), ("battery", Some("performance")), ("lock", None), ("user", None)] {
+            st.pause_reason = Some(reason.to_string());
+            assert_eq!(page, held_settings(&st).map(|(_, p)| p), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_card_names_the_app_and_the_time() {
+        let _why = br_testwhy::why!("0.8.0 F7: Timeline cards showed 'WindowsTerminal.exe' and a date with the minutes cut off; they show the known name and, within one day, only the time");
+        let mut item = CaptureItem {
+            id: "a".to_string(),
+            ts: Utc::now(),
+            kind: CaptureKind::Screen,
+            app: "ms-teams.exe".to_string(),
+            title: "Daily standup".to_string(),
+            snippet: String::new(),
+            has_thumb: false,
+            duration_s: None,
+            is_weak: false,
+            site: String::new(),
+            replay_id: None,
+            replay_offset_ms: None,
+            text_match: false,
+            query: String::new(),
+            ago: String::new(),
+        };
+        let time = crate::i18n::local_short_time(item.ts);
+        assert_eq!(format!("Microsoft Teams · {time}"), item.subtitle(true));
+        assert_eq!(format!("Microsoft Teams · {}", item.time_text()), item.subtitle(false));
+        item.title = String::new();
+        assert_eq!("Microsoft Teams", item.display_title());
+        assert_eq!(time, item.subtitle(true));
     }
 
     #[test]

@@ -23,7 +23,7 @@ use crate::fluent::icons::{MICROPHONE, MORE, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{FONT_TEXT, caption};
 use crate::i18n::tr;
-use crate::mock::{AgentApi, AgentErrorKind, CaptureItem, demo_image_filename_for_title};
+use crate::mock::{AgentApi, AgentErrorKind, CaptureItem, ResultGroupKind, demo_image_filename_for_title};
 
 pub struct AtlasImage(Arc<RenderImage>);
 
@@ -470,6 +470,7 @@ pub fn render_result_card(
     item: &CaptureItem,
     thumb: Option<CaptureImageSource>,
     selected: bool,
+    image_search: bool,
     t: &FluentTheme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_more: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -477,8 +478,14 @@ pub fn render_result_card(
 ) -> AnyElement {
     let passive_hover = t.passive_fill(t.control_fill_secondary);
 
-    let prefix = tr("Found ");
-    let sep = "  ·  ";
+    let (prefix, sep) = match item.group() {
+        ResultGroupKind::Visual => {
+            let text = if image_search { tr("Looks like {0}") } else { tr("Similar to {0}") };
+            let (before, after) = text.split_once("{0}").unwrap_or((text, ""));
+            (before, format!("{}{}", after, "  ·  "))
+        }
+        _ => (tr("Found "), "  ·  ".to_string()),
+    };
     let header_str = format!("{prefix}{}{sep}{}", item.query, item.ago);
     let q_start = prefix.len();
     let q_end = q_start + item.query.len();
@@ -671,11 +678,13 @@ pub fn render_result_card(
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_capture_tile(
     idx: usize,
     item: &CaptureItem,
     thumb: Option<CaptureImageSource>,
     selected: bool,
+    one_day: bool,
     t: &FluentTheme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_context: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
@@ -766,7 +775,7 @@ pub fn render_capture_tile(
                         .child(item.display_title().to_string()),
                 )
                 .child(
-                    caption(item.subtitle())
+                    caption(item.subtitle(one_day))
                         .w_full()
                         .min_w_0()
                         .text_color(t.text_secondary)

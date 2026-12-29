@@ -18,7 +18,7 @@ use gpui_component::{h_flex, v_flex};
 use crate::fluent::scroll_line::ScrollLines as _;
 use crate::motion;
 
-use super::controls::focus_visual_shadows;
+use super::controls::{focus_visual_shadows, focus_visual_shadows_inset};
 use super::icons::{GLOBAL_NAV, glyph_icon};
 use super::tokens::FluentTheme;
 use super::typography::body;
@@ -217,7 +217,7 @@ fn render_nav_item(
 
     let selected = item.selected;
     let id = item.id;
-    let shadows = focus_visual_shadows(t);
+    let shadows = focus_visual_shadows_inset(t);
     let rest_bg = if selected {
         t.nav_item_selected_bg
     } else {
