@@ -811,13 +811,6 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         })
     }
 
-    pub fn bench(&self, ct: &CancelToken) -> Result<ui::BenchResult, AgentError> {
-        self.client.send("bench", ct).into_typed(|d| {
-            let res: c::BenchResult = serde_json::from_value(d.clone()).map_err(|_| ())?;
-            Ok(convert::to_ui_bench_result(res))
-        })
-    }
-
     pub fn password_set(
         &self,
         current: Option<&str>,
@@ -1021,6 +1014,18 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         self.client
             .send(&line, ct)
             .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
+    pub fn retry_amd(&self, ct: &CancelToken) -> Result<(), AgentError> {
+        self.client.send("notice retry amd", ct).into_unit()
+    }
+
+    pub fn model_measurements(&self, ct: &CancelToken) -> Result<c::ModelMeasurements, AgentError> {
+        self.client.send("performance models", ct).into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
+    pub fn check_hardware_again(&self, ct: &CancelToken) -> Result<(), AgentError> {
+        self.client.send("performance check-again", ct).into_unit()
     }
 
     pub fn notice_dismiss(&self, code: &str, ct: &CancelToken) -> Result<(), AgentError> {

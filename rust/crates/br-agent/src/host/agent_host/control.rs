@@ -108,7 +108,7 @@ impl AgentControl for AgentHost {
     }
 
     fn model_measurements(&self) -> Option<br_contracts::ModelMeasurements> {
-        self.measuring.as_ref().map(|m| m.view())
+        self.measured_now()
     }
 
     fn gpu_request(&self, seconds: Option<u64>, by: &str) {
@@ -382,6 +382,14 @@ impl AgentControl for AgentHost {
 
     fn dismiss_amd_notice(&self) {
         self.close_amd_notice();
+    }
+
+    fn dismiss_shortage(&self) {
+        self.close_shortage();
+    }
+
+    fn forget_measurements(&self) -> Result<(), AgentError> {
+        self.forget_measurements().map_err(AgentError::InvalidOperation)
     }
 
     fn retry_amd(&self) -> Result<(), AgentError> {

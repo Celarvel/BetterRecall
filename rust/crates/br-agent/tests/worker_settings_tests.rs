@@ -144,7 +144,7 @@ fn cpu_threads_goes_to_the_worker_and_restarts_it() {
 
 #[test]
 fn automatic_image_tokens_sends_concrete_budget_to_worker() {
-    let _why = br_testwhy::why!("documented: inference.imageTokens=0 resolves to the benchmarked token budget (fallback 140) and perf.captureMonitors reflects selected monitors (752cf13, agents.md 3.2)");
+    let _why = br_testwhy::why!("documented: inference.imageTokens=0 resolves to 140 tokens, an old benchmark no longer chooses the budget (0.8.0 Auto hardware) and perf.captureMonitors reflects selected monitors (752cf13, agents.md 3.2)");
     use br_contracts::{BenchReport, BenchResult, HardwareInfo, TokenBench};
     use chrono::Utc;
 
@@ -182,7 +182,7 @@ fn automatic_image_tokens_sends_concrete_budget_to_worker() {
     };
     let root_fast: serde_json::Value =
         serde_json::from_str(&WorkerSettingsDiff::json_with_bench(&s, Some(&fast))).unwrap();
-    assert_eq!(280, root_fast["inference"]["imageTokens"].as_i64().unwrap());
+    assert_eq!(140, root_fast["inference"]["imageTokens"].as_i64().unwrap());
 
     let mut cpu = s.clone();
     cpu.inference.device = "cpu".to_string();

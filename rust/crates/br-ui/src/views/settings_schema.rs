@@ -13,8 +13,8 @@ use gpui::Keystroke;
 
 use crate::fluent::icons::{
     CLOUD, CODE_PROMPT, COLOR_PALETTE, DIAGNOSTIC, DOCUMENT, DOWNLOAD, FEEDBACK, FILTER, FONT_SIZE,
-    HELP, HIDE, INFO, KEYBOARD, LIGHTNING, LINK, LOCK, MONITOR, PHOTO, RINGER, ROBOT, SAVE_AS, SEARCH, SHIELD,
-    SPEED_HIGH, STOPWATCH, STORAGE, VIDEO, VOLUME,
+    HELP, HIDE, INFO, KEYBOARD, LINK, LOCK, MONITOR, PHOTO, RINGER, ROBOT, SAVE_AS, SEARCH, SHIELD,
+    SPEED_HIGH, STORAGE, VIDEO, VOLUME,
 };
 use crate::i18n::{tr, trf};
 use crate::views::engine_choice;
@@ -50,12 +50,9 @@ pub const SETTINGS_NAV_GROUPS: &[SettingsNavGroup] = &[
     SettingsNavGroup { id: "backup", label: "Backup", glyph: SAVE_AS },
     SettingsNavGroup { id: "ocr", label: "Text recognition", glyph: FONT_SIZE },
     SettingsNavGroup { id: "index", label: "Search and index", glyph: SEARCH },
-    SettingsNavGroup { id: "performance", label: "Performance mode", glyph: SPEED_HIGH },
-    SettingsNavGroup { id: "inference", label: "Processor and graphics", glyph: LIGHTNING },
-    SettingsNavGroup { id: "governance", label: "Power and load", glyph: STOPWATCH },
+    SettingsNavGroup { id: "performance", label: "Performance and hardware", glyph: SPEED_HIGH },
     SettingsNavGroup { id: "models", label: "Models", glyph: DOWNLOAD },
     SettingsNavGroup { id: "ai", label: "AI Features", glyph: CLOUD },
-    SettingsNavGroup { id: "bench", label: "Benchmark", glyph: SPEED_HIGH },
     SettingsNavGroup { id: "log", label: "Logs and diagnostics", glyph: DOCUMENT },
     SettingsNavGroup { id: "feedback", label: "Diagnostics & feedback", glyph: FEEDBACK },
     SettingsNavGroup { id: "help", label: "User guide", glyph: HELP },
@@ -92,7 +89,7 @@ const INFERENCE: SettingsCategory = SettingsCategory {
     id: "inferencePerformance",
     label: "Inference & Performance",
     glyph: SPEED_HIGH,
-    subs: &["performance", "inference", "governance", "models", "ai", "bench"],
+    subs: &["performance", "models", "ai"],
 };
 const USER_GUIDE: SettingsCategory = SettingsCategory { id: "userGuide", label: "User guide", glyph: HELP, subs: &["help"] };
 const ABOUT: SettingsCategory = SettingsCategory { id: "about", label: "About", glyph: INFO, subs: &["about"] };
@@ -100,6 +97,7 @@ const ABOUT: SettingsCategory = SettingsCategory { id: "about", label: "About", 
 pub const SETTINGS_CATEGORIES: &[SettingsCategory] = &[APPEARANCE, PRIVACY, CAPTURE, INFERENCE, USER_GUIDE, ABOUT];
 
 const OLD_CATEGORY: (&str, &[&str]) = ("diagnosticFeedback", &["bench", "log", "help", "about"]);
+const OLD_INFERENCE_PAGES: (&str, &[&str]) = ("inferencePerformance", &["inference", "governance", "bench"]);
 
 impl SettingsCategory {
     pub fn only_page(&self) -> Option<&'static str> {
@@ -142,8 +140,8 @@ pub const SUB_CATEGORIES: &[SubCategory] = &[
     sub("privacy", "Excluded apps and windows, search history", SubTarget::Schema),
     sub("redaction", "Passwords, card numbers and other text blacked out", SubTarget::Schema),
     SubCategory {
-        related: &[("models", "Models")],
-        ..sub("nsfw", "Filter strength and model precision", SubTarget::Schema)
+        related: &[("privacy.nsfwDevice", "Device and precision of the filter")],
+        ..sub("nsfw", "Filter strength", SubTarget::Schema)
     },
     sub("security", "Unlock, relock times, key protection", SubTarget::Schema),
     sub("backup", "Back up and restore the history", SubTarget::View),
@@ -174,36 +172,26 @@ pub const SUB_CATEGORIES: &[SubCategory] = &[
     ),
     sub("capture", "Interval, monitors, change detection", SubTarget::Schema),
     sub("keyframes", "Image format, quality, thumbnail cache", SubTarget::Schema),
-    sub("replay", "Length, frame rate, encoder, exports", SubTarget::Schema),
     SubCategory {
-        related: &[("models", "Models")],
-        ..sub("audio", "System audio, microphone, speech model", SubTarget::Schema)
+        related: &[("replay.encoder", "Replay encoder")],
+        ..sub("replay", "Length, frame rate, exports", SubTarget::Schema)
+    },
+    SubCategory {
+        related: &[("audio.whisperModel", "Speech model")],
+        ..sub("audio", "System audio, microphone", SubTarget::Schema)
     },
     sub("storage", "Disk space limits and how long history is kept", SubTarget::Schema),
     SubCategory {
-        related: &[("models", "Models")],
-        ..sub("ocr", "Engine, languages, device", SubTarget::Schema)
+        related: &[("ocr.engine", "Text recognition engine and model"), ("ocr.device", "Text recognition device and precision")],
+        ..sub("ocr", "On or off, languages", SubTarget::Schema)
     },
     SubCategory {
-        related: &[("models", "Models"), ("bench", "Benchmark")],
-        ..sub("index", "Search model, runtime, index size, reindex", SubTarget::Schema)
+        related: &[("inference.embeddingModel", "Search model")],
+        ..sub("index", "Index size, reindex", SubTarget::Schema)
     },
-    SubCategory {
-        related: &[("bench", "Benchmark"), ("governance", "Power and load")],
-        ..sub("performance", "Speed, power, and resource budget", SubTarget::View)
-    },
-    SubCategory {
-        related: &[("bench", "Benchmark"), ("governance", "Power and load")],
-        ..sub("inference", "AI device, graphics adapter, processor threads", SubTarget::Schema)
-    },
-    sub("governance", "Battery, background priority, giving the GPU to other programs", SubTarget::Schema),
-    sub("models", "Download and remove models, Full or Lite", SubTarget::View),
+    sub("performance", "Preset, quality, hardware and limits", SubTarget::View),
+    sub("models", "Which models are used, download and remove, Full or Lite", SubTarget::View),
     sub("ai", "AI provider, AI Ask and image descriptions", SubTarget::Schema),
-    sub(
-        "bench",
-        "Measure this PC and get recommended settings",
-        SubTarget::ShellPage(crate::args::Page::Bench),
-    ),
     sub("log", "Log detail and the diagnostics report", SubTarget::Guide("feedback#logs-and-diagnostics")),
     sub("feedback", "Report a problem, send an idea", SubTarget::Guide("feedback")),
     sub("help", "What each page and setting does", SubTarget::ShellPage(crate::args::Page::Help)),
@@ -291,6 +279,49 @@ pub fn quality_label(key: &str) -> &'static str {
     }
 }
 
+pub const LIMIT_ROWS: [&str; 6] = [
+    "governance.deferCpuPercent",
+    "governance.deferGpuPercent",
+    "governance.gpuYield",
+    "governance.ecoQos",
+    "governance.pauseOnBattery",
+    "inference.laptopMode",
+];
+
+pub const ADVANCED_ROWS: [&str; 16] = [
+    "inference.device",
+    "inference.gpuAdapter",
+    "inference.embeddingPrecision",
+    "ocr.device",
+    "ocr.precision",
+    "inference.nerPrecision",
+    "privacy.nsfwDevice",
+    "privacy.nsfwGpuAdapter",
+    "privacy.nsfwPrecision",
+    "inference.amdMode",
+    "inference.amdPackages",
+    "inference.imageTokens",
+    "inference.cpuThreads",
+    "inference.idleExitS",
+    "replay.encoder",
+    "replay.encoderAdapter",
+];
+
+pub fn is_own_choice(d: &SettingDescriptor, s: &Settings) -> bool {
+    if br_contracts::performance::MODE_KEYS.contains(&d.key) {
+        return s.performance.custom.iter().any(|c| c == d.key);
+    }
+    raw_value(s, d) != raw_value(&Settings::default(), d)
+}
+
+fn raw_value(s: &Settings, d: &SettingDescriptor) -> String {
+    match d.kind {
+        SettingKind::Bool | SettingKind::ReadOnlyBool => get_bool(s, d.key).to_string(),
+        SettingKind::Int | SettingKind::IntChoice => get_int(s, d.key).to_string(),
+        _ => get_string(s, d.key),
+    }
+}
+
 pub fn on_page(d: &SettingDescriptor, group: &str) -> bool {
     d.group == group || (group == "performance" && QUALITY_KEYS.contains(&d.key))
 }
@@ -320,16 +351,15 @@ pub fn has_battery() -> bool {
 }
 
 pub const PAGE_KEYS: &[(&str, &str)] = &[
+    ("performance.deviceOrder", "performance"),
+    ("performance.limitCpu", "performance"),
     ("performance.", "performance"),
     ("hotkeys.", "shortcuts"),
     ("update.auto", "about"),
     ("developer.mode", "about"),
     ("inference.fake", "about"),
     ("inference.edition", "models"),
-    ("inference.embeddingPrecision", "models"),
-    ("inference.nerPrecision", "models"),
     ("ocr.model", "models"),
-    ("ocr.precision", "models"),
     ("security.osIntegrity", "osIntegrity"),
     ("mcp.tools", "mcpTools"),
     ("mcp.fullImages", "mcpTools"),
@@ -343,8 +373,10 @@ pub const PAGE_KEYS: &[(&str, &str)] = &[
 
 #[cfg(test)]
 pub const HIDDEN_KEYS: &[&str] = &[
-    "inference.amdMode",
-    "inference.amdPackages",
+    "inference.amdExperimental",
+    "performance.hardwareMoved",
+    "inference.runtime",
+    "ui.hardwareNotice",
     "ui.onboarded",
     "ui.donateShown",
     "ui.whatsNewSeen",
@@ -494,14 +526,15 @@ pub fn parse_page_route(route: &str) -> Option<(crate::args::Page, Option<String
     let Some(cat) = parts.next() else {
         return Some((Page::Settings, None));
     };
-    let old = [OLD_CATEGORY];
+    let old = [OLD_CATEGORY, OLD_INFERENCE_PAGES];
     let known = || SETTINGS_CATEGORIES.iter().map(|c| (c.id, c.subs)).chain(old);
-    let (id, subs) = known().find(|(id, _)| norm(id) == norm(cat))?;
+    let (id, _) = known().find(|(id, _)| norm(id) == norm(cat))?;
     let Some(sub) = parts.next() else {
         let route = resolve_route(Some(id));
         return page_of_route(route).or_else(|| Some((Page::Settings, Some(id.to_string()))));
     };
-    let s = subs.iter().copied().find(|s| norm(s) == norm(sub))?;
+    let s = known().filter(|k| k.0 == id).flat_map(|k| k.1).copied().find(|s| norm(s) == norm(sub))?;
+    let s = renamed_group(s).unwrap_or(s);
     let route = match parts.next() {
         None => SettingsRoute::Sub(s),
         Some(key) => match resolve_route(Some(key)) {
@@ -543,11 +576,10 @@ pub struct SearchHit {
 }
 
 pub const PAGE_SEARCH: &[(&str, &str)] = &[
-    ("models", "OCR model, search model, speech model, Whisper, precision, Lite, Full, download"),
+    ("models", "OCR model, search model, speech model, Whisper, Lite, Full, download"),
     ("about", "update, version, changelog, Developer Mode"),
     ("backup", "backup, restore, export history, new PC, brarchive, password, move"),
     ("osIntegrity", "backdoor, startup, autorun, services, scheduled tasks"),
-    ("bench", "benchmark, speed, recommended settings, NPU, GPU"),
     ("audit", "audit log, history of sends, assistants, MCP calls"),
     ("log", "log level, export logs, copy diagnostics"),
     ("feedback", "report a problem, bug, idea, feature request, contact, email, GitHub issues"),
@@ -555,14 +587,18 @@ pub const PAGE_SEARCH: &[(&str, &str)] = &[
     ("mcpTools", "MCP tools, approvals, full images"),
     ("security", "bypass permissions, without asking, approval"),
     ("ipc", "programs that may read your history, blocked programs, approval"),
-    ("performance", "performance mode, slow, fast, lag, hot, fan"),
-    ("governance", "slow, hot, fan, background"),
+    (
+        "performance",
+        "performance mode, slow, fast, lag, hot, fan, background, NPU, GPU, graphics card, processor, power and load, memory limit, benchmark",
+    ),
     ("audio", "sound, voice, talk, calls"),
 ];
 
 pub const SECTIONS: &[(&str, &str)] = &[
     ("security.bypass", "Bypass permissions"),
     ("ipc.readClients", "Programs that may read your history"),
+    ("performance.deviceOrder", "Order of the hardware"),
+    ("performance.limitCpu", "Auto-rebalancing Advanced Settings"),
 ];
 
 const EXACT: u8 = 8;
@@ -674,14 +710,6 @@ pub fn search_targets() -> Vec<SearchTarget> {
     out
 }
 
-pub fn shown_description(sub: &str, description: &'static str) -> &'static str {
-    if sub == "governance" && !has_battery() {
-        "Background priority, giving the GPU to other programs"
-    } else {
-        description
-    }
-}
-
 pub fn shown_targets() -> Vec<SearchTarget> {
     let mut out = search_targets();
     if !has_battery() {
@@ -689,11 +717,6 @@ pub fn shown_targets() -> Vec<SearchTarget> {
             SettingsRoute::Setting { key, .. } => find_descriptor(key).is_none_or(|d| !d.needs_battery),
             _ => true,
         });
-        for t in &mut out {
-            if let SettingsRoute::Sub(sub) = t.route {
-                t.description = shown_description(sub, t.description);
-            }
-        }
     }
     out
 }
@@ -802,6 +825,8 @@ pub fn renamed_group(id: &str) -> Option<&'static str> {
         Some("storage")
     } else if id.eq_ignore_ascii_case("update") {
         Some("about")
+    } else if ["inference", "governance", "bench"].iter().any(|old| id.eq_ignore_ascii_case(old)) {
+        Some("performance")
     } else if id.eq_ignore_ascii_case(OLD_CATEGORY.0) {
         Some("feedback")
     } else {
@@ -809,9 +834,8 @@ pub fn renamed_group(id: &str) -> Option<&'static str> {
     }
 }
 
-pub const PAGE_GROUPS: [(&str, crate::args::Page); 5] = [
+pub const PAGE_GROUPS: [(&str, crate::args::Page); 4] = [
     ("shortcuts", crate::args::Page::Shortcuts),
-    ("bench", crate::args::Page::Bench),
     ("audit", crate::args::Page::Audit),
     ("help", crate::args::Page::Help),
     ("about", crate::args::Page::About),
@@ -885,7 +909,7 @@ impl SettingDescriptor {
     }
 
     fn gate_open(&self, s: &Settings) -> bool {
-        if self.group == "nsfw" && !NSFW_MAIN_KEYS.contains(&self.key) && !nsfw_row_shown(self.key, s) {
+        if self.key.starts_with("privacy.nsfw") && !NSFW_MAIN_KEYS.contains(&self.key) && !nsfw_row_shown(self.key, s) {
             return false;
         }
         if self.key == "ipc.allowClients" && s.integrations.local_api {
@@ -1055,13 +1079,13 @@ const CHOICES_REPLAY_ENC: &[SettingChoice] = &[
     SettingChoice { value: "h264", label: "H.264" },
 ];
 const CHOICES_WHISPER: &[SettingChoice] = &[
-    SettingChoice { value: "auto", label: "Automatic (benchmark)" },
+    SettingChoice { value: "auto", label: "Automatic" },
     SettingChoice { value: "large-v3-turbo", label: "Large v3 Turbo (822 MB)" },
     SettingChoice { value: "small", label: "Small (about 250 MB)" },
     SettingChoice { value: "base", label: "Base (about 80 MB)" },
 ];
 const CHOICES_NSFW_DEV: &[SettingChoice] = &[
-    SettingChoice { value: "auto", label: "Auto (NPU, then integrated GPU, then graphics card, then CPU)" },
+    SettingChoice { value: "auto", label: "Automatic" },
     SettingChoice { value: "npu", label: "NPU" },
     SettingChoice { value: "igpu", label: "Integrated GPU" },
     SettingChoice { value: "gpu", label: "Graphics card" },
@@ -1072,11 +1096,27 @@ const CHOICES_OCR_ENGINE: &[SettingChoice] = &[
     SettingChoice { value: "windows", label: "Windows" },
 ];
 const CHOICES_OCR_DEV: &[SettingChoice] = &[
-    SettingChoice { value: "auto", label: "Auto (NPU, then integrated GPU, then CPU)" },
+    SettingChoice { value: "auto", label: "Automatic" },
     SettingChoice { value: "npu", label: "NPU" },
     SettingChoice { value: "igpu", label: "Integrated GPU" },
     SettingChoice { value: "gpu", label: "Graphics card" },
     SettingChoice { value: "cpu", label: "CPU" },
+];
+const CHOICES_OCR_PRECISION: &[SettingChoice] = &[
+    SettingChoice { value: "auto", label: "Automatic" },
+    SettingChoice { value: "fp32", label: "Full (fp32)" },
+    SettingChoice { value: "fp16", label: "Half (fp16)" },
+    SettingChoice { value: "int8", label: "int8" },
+];
+const CHOICES_NER_PRECISION: &[SettingChoice] = &[
+    SettingChoice { value: "auto", label: "Automatic" },
+    SettingChoice { value: "full", label: "Full" },
+    SettingChoice { value: "int8", label: "INT8" },
+];
+const CHOICES_AMD_MODE: &[SettingChoice] = &[
+    SettingChoice { value: "auto", label: "Automatic" },
+    SettingChoice { value: "on", label: "On" },
+    SettingChoice { value: "off", label: "Off" },
 ];
 const CHOICES_INDEX_DIM: &[SettingChoice] = &[
     SettingChoice { value: "768", label: "768 (most accurate)" },
@@ -1374,13 +1414,13 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         enabled_when: Some(("replay.resolution", "scale")), needs_battery: false,
     },
     SettingDescriptor {
-        key: "replay.encoder", group: "replay", kind: SettingKind::Choice,
+        key: "replay.encoder", group: "performance", kind: SettingKind::Choice,
         label: "Encoder",
         description: Some("Hardware video codec. Automatic tries AV1, then HEVC, then H.264."),
         min: None, max: None, choices: CHOICES_REPLAY_ENC, warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
-        key: "replay.encoderAdapter", group: "replay", kind: SettingKind::Adapter,
+        key: "replay.encoderAdapter", group: "performance", kind: SettingKind::Adapter,
         label: "Encoder graphics adapter",
         description: Some("Automatic uses the GPU your monitors are connected to. Or pick an adapter, or type part of its name."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
@@ -1456,9 +1496,9 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: Some(5.0), max: Some(30.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
-        key: "audio.whisperModel", group: "audio", kind: SettingKind::Choice,
+        key: "audio.whisperModel", group: "models", kind: SettingKind::Choice,
         label: "Speech model",
-        description: Some("Automatic picks from the benchmark. A model that is not installed downloads after Save."),
+        description: Some("The smaller model needs less of this PC and makes more mistakes. A model that is not installed downloads after Save."),
         min: None, max: None, choices: CHOICES_WHISPER, warning: None, enabled_when: None, needs_battery: false,
     },
 
@@ -1517,20 +1557,20 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: Some(br_contracts::nsfw::THRESHOLD_MIN), max: Some(br_contracts::nsfw::THRESHOLD_MAX), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
-        key: "privacy.nsfwPrecision", group: "nsfw", kind: SettingKind::Choice,
-        label: engine_choice::NSFW_PRECISION_LABEL,
-        description: Some("A build that is not installed downloads after Save."),
+        key: "privacy.nsfwPrecision", group: "performance", kind: SettingKind::Choice,
+        label: "Image filter precision",
+        description: Some("On an NPU, the filter always uses fp16. A build that is not installed downloads after Save."),
         min: None, max: None, choices: engine_choice::CHOICES_NSFW_PRECISION, warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
-        key: "privacy.nsfwDevice", group: "nsfw", kind: SettingKind::Choice,
-        label: "Filter device",
-        description: Some("Where the filter runs. If the chosen device fails, the CPU is used."),
+        key: "privacy.nsfwDevice", group: "performance", kind: SettingKind::Choice,
+        label: "Device for the image filter",
+        description: Some("Automatic lets BetterRecall choose. If the chosen device fails, the CPU is used."),
         min: None, max: None, choices: CHOICES_NSFW_DEV, warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
-        key: "privacy.nsfwGpuAdapter", group: "nsfw", kind: SettingKind::Adapter,
-        label: "Graphics card for the filter",
+        key: "privacy.nsfwGpuAdapter", group: "performance", kind: SettingKind::Adapter,
+        label: "Graphics card for the image filter",
         description: Some("Automatic picks the first graphics card that is not integrated. Or pick one, or type part of its name."),
         min: None, max: None, choices: &[], warning: None,
         enabled_when: Some(("privacy.nsfwDevice", "gpu")), needs_battery: false,
@@ -1625,8 +1665,8 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
-        key: "ocr.engine", group: "ocr", kind: SettingKind::Choice,
-        label: "Engine",
+        key: "ocr.engine", group: "models", kind: SettingKind::Choice,
+        label: "Text recognition engine",
         description: Some("BetterRecall OCR runs on this PC. The full model reads 41 languages in Latin, Chinese, Japanese, Korean, Cyrillic, Greek, Arabic, Thai, Hindi, Tamil and Telugu script. Lite reads Latin script, Chinese and Japanese. Windows uses the text recognition languages installed in Windows. It can miss lines, such as some card numbers. What it misses is not hidden."),
         min: None, max: None, choices: CHOICES_OCR_ENGINE, warning: None,
         enabled_when: Some(("ocr.enabled", "true")), needs_battery: false,
@@ -1639,25 +1679,18 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         enabled_when: Some(("ocr.enabled", "true")), needs_battery: false,
     },
     SettingDescriptor {
-        key: "ocr.device", group: "ocr", kind: SettingKind::Choice,
-        label: "Device",
-        description: Some("Where the text recognition model runs. Automatic keeps it off the CPU and your graphics cards when it can. If the chosen device fails, the CPU is used."),
+        key: "ocr.device", group: "performance", kind: SettingKind::Choice,
+        label: "Device for text recognition",
+        description: Some("Automatic lets BetterRecall choose. If the chosen device fails, the CPU is used."),
         min: None, max: None, choices: CHOICES_OCR_DEV, warning: None,
         enabled_when: Some(("ocr.engine", "onnx")), needs_battery: false,
     },
 
     SettingDescriptor {
-        key: "inference.embeddingModel", group: "index", kind: SettingKind::Choice,
+        key: "inference.embeddingModel", group: "models", kind: SettingKind::Choice,
         label: "Search model",
         description: Some("Switching to or from SigLIP 2 indexes your whole history again. A model that is not installed downloads after Save."),
         min: None, max: None, choices: engine_choice::CHOICES_EMBEDDING_MODEL, warning: None,
-        enabled_when: None, needs_battery: false,
-    },
-    SettingDescriptor {
-        key: "inference.runtime", group: "index", kind: SettingKind::Choice,
-        label: "Runtime and device",
-        description: Some("Where the search model runs. Automatic follows Device in Settings > Inference & Performance > Processor and graphics. A choice that does not work on this PC falls back to Automatic."),
-        min: None, max: None, choices: engine_choice::CHOICES_RUNTIME, warning: None,
         enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
@@ -1676,81 +1709,108 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     },
 
     SettingDescriptor {
-        key: "inference.device", group: "inference", kind: SettingKind::Choice,
-        label: "Device",
-        description: Some("Automatic uses the NPU, then the CPU. A GPU is used only when you pick it or there is no NPU."),
+        key: "inference.device", group: "performance", kind: SettingKind::Choice,
+        label: "Device for search and speech",
+        description: Some("Automatic lets BetterRecall choose. If the chosen device fails, the CPU is used."),
         min: None, max: None, choices: CHOICES_INF_DEV, warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
-        key: "inference.gpuAdapter", group: "inference", kind: SettingKind::Adapter,
-        label: "Graphics card",
+        key: "inference.gpuAdapter", group: "performance", kind: SettingKind::Adapter,
+        label: "Graphics card for search and speech",
         description: Some("Which GPU to use when Device is GPU. Automatic uses the integrated GPU through OpenVINO when there is one, else the first graphics card. OpenVINO runs only on Intel graphics, so another graphics card is used only by DirectML runtimes."),
         min: None, max: None, choices: &[], warning: None,
         enabled_when: Some(("inference.device", "gpu")), needs_battery: false,
     },
     SettingDescriptor {
-        key: "inference.laptopMode", group: "inference", kind: SettingKind::Choice,
+        key: "inference.laptopMode", group: "performance", kind: SettingKind::Choice,
         label: "Laptop without a graphics card",
         description: Some("Battery laptops with no graphics card. Chooses when background models use the iGPU; \"NPU, Windows OCR\" without an NPU indexes screens by text only."),
         min: None, max: None, choices: CHOICES_LAPTOP_MODE, warning: None, enabled_when: None, needs_battery: true,
     },
     SettingDescriptor {
-        key: AMD_EXPERIMENTAL_KEY, group: "inference", kind: SettingKind::Bool,
-        label: "AMD NPU and GPU (Experimental)",
-        description: Some("Runs AI models on an AMD NPU or GPU through Windows ML on Windows 11 24H2 or later. Not yet tested on AMD hardware. Windows may download AMD packages from Microsoft."),
-        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
+        key: AMD_MODE_KEY, group: "performance", kind: SettingKind::Choice,
+        label: "AMD graphics (Experimental)",
+        description: Some("Automatic uses AMD graphics only when this PC has no other graphics, and turns them off after a fault."),
+        min: None, max: None, choices: CHOICES_AMD_MODE, warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
-        key: "inference.modelDir", group: "inference", kind: SettingKind::Path,
+        key: AMD_PACKAGES_KEY, group: "performance", kind: SettingKind::Bool,
+        label: "AMD packages from Microsoft (Experimental)",
+        description: Some("Lets Windows download AMD packages from Microsoft, so models can also run on an AMD NPU. Needs Windows 11 24H2 or later. Not needed for AMD graphics."),
+        min: None, max: None, choices: &[], warning: None,
+        enabled_when: Some((AMD_MODE_KEY, "on")), needs_battery: false,
+    },
+    SettingDescriptor {
+        key: "inference.embeddingPrecision", group: "performance", kind: SettingKind::Choice,
+        label: "Precision of the search model",
+        description: Some("Both builds pass the same accuracy tests. INT8 runs on the processor, FP16 also on Intel NPUs and graphics. A build that is not installed downloads after Save."),
+        min: None, max: None, choices: engine_choice::CHOICES_EMBEDDING_PRECISION, warning: None, enabled_when: None, needs_battery: false,
+    },
+    SettingDescriptor {
+        key: "ocr.precision", group: "performance", kind: SettingKind::Choice,
+        label: "Precision of text recognition",
+        description: Some("int8 reads faster but makes a few more mistakes. A build that is not installed downloads after Save."),
+        min: None, max: None, choices: CHOICES_OCR_PRECISION, warning: None,
+        enabled_when: Some(("ocr.engine", "onnx")), needs_battery: false,
+    },
+    SettingDescriptor {
+        key: "inference.nerPrecision", group: "performance", kind: SettingKind::Choice,
+        label: "Precision of name and address detection",
+        description: Some("A build that is not installed downloads after Save."),
+        min: None, max: None, choices: CHOICES_NER_PRECISION, warning: None, enabled_when: None, needs_battery: false,
+    },
+
+    SettingDescriptor {
+        key: "inference.modelDir", group: "models", kind: SettingKind::Path,
         label: "Model folder",
         description: Some("Empty uses the BetterRecall data folder."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
-        key: "inference.imageTokens", group: "inference", kind: SettingKind::IntChoice,
+        key: "inference.imageTokens", group: "performance", kind: SettingKind::IntChoice,
         label: "Image detail",
-        description: Some("Tokens per image. Fewer is faster. Automatic uses the benchmark's pick for this PC."),
-        min: None, max: None, choices: CHOICES_INF_TOKENS, warning: None, enabled_when: None, needs_battery: false,
+        description: Some("Tokens per image. Fewer is faster."),
+        min: None, max: None, choices: CHOICES_INF_TOKENS, warning: Some(IMAGE_TOKENS_WARNING), enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
-        key: "inference.cpuThreads", group: "inference", kind: SettingKind::IntChoice,
+        key: "inference.cpuThreads", group: "performance", kind: SettingKind::IntChoice,
         label: "CPU threads for background AI",
-        description: Some("Auto uses the efficiency cores where the CPU has them, else the benchmark's pick, else a quarter of the logical processors."),
+        description: Some("Auto uses the efficiency cores where the CPU has them, else a quarter of the logical processors."),
         min: None, max: None, choices: CHOICES_CPU_THREADS, warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
-        key: "inference.idleExitS", group: "inference", kind: SettingKind::Int,
+        key: "inference.idleExitS", group: "performance", kind: SettingKind::Int,
         label: "Stop the model process after idle (seconds)",
         description: None,
         min: Some(10.0), max: Some(3600.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
 
     SettingDescriptor {
-        key: "governance.ecoQos", group: "governance", kind: SettingKind::Bool,
+        key: "governance.ecoQos", group: "performance", kind: SettingKind::Bool,
         label: "Efficiency mode",
         description: Some("Run at low priority in Windows efficiency mode."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
-        key: "governance.deferCpuPercent", group: "governance", kind: SettingKind::Int,
-        label: "Wait while CPU load is above (%)",
-        description: None,
+        key: "governance.deferCpuPercent", group: "performance", kind: SettingKind::Int,
+        label: "Wait while the whole processor is busier than (%)",
+        description: Some("Counts all programs. BetterRecall's own limit is in Auto-rebalancing Advanced Settings."),
         min: Some(10.0), max: Some(100.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
-        key: "governance.deferGpuPercent", group: "governance", kind: SettingKind::Int,
-        label: "Wait while GPU load is above (%)",
-        description: None,
+        key: "governance.deferGpuPercent", group: "performance", kind: SettingKind::Int,
+        label: "Wait while the whole graphics card is busier than (%)",
+        description: Some("Counts all programs. BetterRecall's own limit is in Auto-rebalancing Advanced Settings."),
         min: Some(10.0), max: Some(100.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
-        key: "governance.gpuYield", group: "governance", kind: SettingKind::Choice,
+        key: "governance.gpuYield", group: "performance", kind: SettingKind::Choice,
         label: "When another program uses the GPU for AI or a game",
         description: Some("Programs that load CUDA, DirectML, OpenVINO or similar and use the graphics card (ComfyUI, Stable Diffusion, local LLMs), and full-screen games that use it, get it first: BetterRecall's models move off the GPU and come back a few minutes after the program stops."),
         min: None, max: None, choices: CHOICES_GPU_YIELD, warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
-        key: "governance.pauseOnBattery", group: "governance", kind: SettingKind::Bool,
+        key: "governance.pauseOnBattery", group: "performance", kind: SettingKind::Bool,
         label: "Pause indexing on battery",
         description: None,
         min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: true,
@@ -1986,6 +2046,12 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         key: "notifications.show.fallbackOther", group: "notifications", kind: SettingKind::Bool,
         label: "Fallback: other",
         description: Some("Another part of BetterRecall keeps failing and runs on a fallback."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
+    },
+    SettingDescriptor {
+        key: "notifications.show.hardware", group: "notifications", kind: SettingKind::Bool,
+        label: "AI models and hardware",
+        description: Some("The AI models need more than this PC may give them, or their device choices were changed by an update."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
@@ -2316,7 +2382,9 @@ pub fn descriptors_in_group(group: &str) -> impl Iterator<Item = &'static Settin
     ALL_SETTINGS.iter().filter(move |d| d.group == group)
 }
 
-pub const AMD_EXPERIMENTAL_KEY: &str = "inference.amdExperimental";
+pub const AMD_MODE_KEY: &str = "inference.amdMode";
+pub const AMD_PACKAGES_KEY: &str = "inference.amdPackages";
+const IMAGE_TOKENS_WARNING: &str = "Changing this changes what is stored for search by picture. Screens saved before keep the old detail until you index them again.";
 
 pub fn has_amd_gpu(gpus: &[GpuInfo]) -> bool {
     gpus.iter()
@@ -2420,6 +2488,14 @@ pub fn adapter_choices(gpus: &[GpuInfo]) -> Vec<String> {
     out
 }
 
+fn amd_mode_shown(s: &Settings) -> &'static str {
+    match s.inference.amd_choice() {
+        br_contracts::AmdMode::Auto => "auto",
+        br_contracts::AmdMode::On => "on",
+        br_contracts::AmdMode::Off => "off",
+    }
+}
+
 fn get_setting_gate_value(s: &Settings, key: &str) -> String {
     if let Some(b) = s.get_bool(key) {
         return if b { "true" } else { "false" }.to_string();
@@ -2462,7 +2538,7 @@ pub fn set_bool(s: &mut Settings, key: &str, v: bool) {
         "privacy.requireTextRecognition" => s.privacy.require_text_recognition = v,
         "ocr.enabled" => s.ocr.enabled = v,
         "inference.fake" => s.inference.fake = v,
-        "inference.amdExperimental" => s.inference.amd_experimental = v,
+        "inference.amdPackages" => s.inference.amd_packages = v,
         "governance.ecoQos" => s.governance.eco_qos = v,
         "governance.pauseOnBattery" => s.governance.pause_on_battery = v,
         "security.excludeOwnWindows" => s.security.exclude_own_windows = v,
@@ -2637,8 +2713,10 @@ pub fn get_string(s: &Settings, key: &str) -> String {
         "privacy.nsfwLevel" => s.privacy.nsfw_level.clone(),
         "privacy.nsfwPrecision" => s.privacy.nsfw_precision.clone(),
         "inference.embeddingModel" => s.inference.embedding_model.clone(),
-        "inference.runtime" => engine_choice::runtime_pair_value(&s.inference.runtime, &s.inference.device),
+        "inference.amdMode" => amd_mode_shown(s).to_string(),
+        "inference.nerPrecision" => s.inference.ner_precision.clone(),
         "privacy.nsfwGpuAdapter" => s.privacy.nsfw_gpu_adapter.clone(),
+        "inference.runtime" => engine_choice::runtime_pair_value(&s.inference.runtime, &s.inference.device),
         "ocr.engine" => s.ocr.engine.clone(),
         "ocr.languages" => s.ocr.languages.clone(),
         "ocr.device" => s.ocr.device.clone(),
@@ -2699,6 +2777,12 @@ pub fn set_string(s: &mut Settings, key: &str, v: String) {
         }
         "privacy.nsfwPrecision" => s.privacy.nsfw_precision = v,
         "inference.embeddingModel" => s.inference.embedding_model = v,
+        "inference.amdMode" => {
+            s.inference.amd_mode = v;
+            s.inference.amd_experimental = false;
+        }
+        "inference.nerPrecision" => s.inference.ner_precision = v,
+        "privacy.nsfwGpuAdapter" => s.privacy.nsfw_gpu_adapter = v,
         "inference.runtime" => {
             let (runtime, device) = engine_choice::split_runtime_pair(&v);
             if device.is_some() || s.inference.runtime != "auto" {
@@ -2706,7 +2790,6 @@ pub fn set_string(s: &mut Settings, key: &str, v: String) {
             }
             s.inference.runtime = runtime;
         }
-        "privacy.nsfwGpuAdapter" => s.privacy.nsfw_gpu_adapter = v,
         "ocr.engine" => s.ocr.engine = v,
         "ocr.languages" => s.ocr.languages = v,
         "ocr.device" => s.ocr.device = v,
@@ -3022,6 +3105,13 @@ impl SettingsEditor {
             let saved = self.original.performance.custom.iter().any(|c| c == key);
             self.working.performance.custom.retain(|c| saved || c != key);
         }
+    }
+
+    pub fn forget_edit(&mut self, d: &'static SettingDescriptor) {
+        copy_setting(&self.original, &mut self.working, d);
+        self.raw_inputs.remove(d.key);
+        self.errors.remove(d.key);
+        self.pinned.retain(|k| *k != d.key);
     }
 
     pub fn refresh(&mut self, fresh: Settings) -> Vec<&'static str> {
@@ -3462,7 +3552,7 @@ mod tests {
 
     #[test]
     fn amd_ep_note_shows_the_driver_state_while_the_toggle_is_on() {
-        let _why = br_testwhy::why!("documented: AgentStatus.amdEp driver states map to info/ready/warning/error notes only while inference.amdExperimental is on (agents.md 3.3, 3.10)");
+        let _why = br_testwhy::why!("documented: AgentStatus.amdEp driver states map to info/ready/warning/error notes only while the AMD packages are allowed (agents.md 3.3, 3.10)");
         use br_contracts::AmdEpStatus;
         let st = |state: &str, detail: Option<&str>| AmdEpStatus::new(state, detail.map(str::to_string));
         let downloading = st(br_contracts::AMD_EP_DOWNLOADING, None);
@@ -3493,16 +3583,18 @@ mod tests {
     }
 
     #[test]
-    fn amd_toggle_is_off_by_default_and_shown_only_where_relevant() {
-        let _why = br_testwhy::why!("documented: inference.amdExperimental defaults to false with Experimental label and shows only when AMD GPU present or already enabled (agents.md 3.10)");
-        let d = find_descriptor(AMD_EXPERIMENTAL_KEY).unwrap();
-        assert_eq!("inference", d.group);
-        assert_eq!(SettingKind::Bool, d.kind);
-        assert_eq!("AMD NPU and GPU (Experimental)", d.label);
+    fn amd_packages_wait_for_a_choice_by_hand_and_show_only_where_relevant() {
+        let _why = br_testwhy::why!("documented: AMD is Automatic by default, the download of AMD packages is off until chosen by hand and needs AMD on; both rows show only when an AMD card is present or the choice was changed (agents.md 3.10)");
+        let mode = find_descriptor(AMD_MODE_KEY).unwrap();
+        let packages = find_descriptor(AMD_PACKAGES_KEY).unwrap();
+        assert_eq!(("performance", "performance"), (mode.group, packages.group));
         let mut s = Settings::default();
-        assert!(!get_bool(&s, AMD_EXPERIMENTAL_KEY));
-        set_bool(&mut s, AMD_EXPERIMENTAL_KEY, true);
-        assert!(s.inference.amd_experimental);
+        assert_eq!("auto", get_string(&s, AMD_MODE_KEY));
+        assert!(!get_bool(&s, AMD_PACKAGES_KEY));
+        assert!(!packages.is_enabled(&s));
+        set_string(&mut s, AMD_MODE_KEY, "on".to_string());
+        assert!(packages.is_enabled(&s));
+        assert!(!get_bool(&s, AMD_PACKAGES_KEY), "on alone is no consent to a download");
         let gpu = |vendor: &str| GpuInfo {
             name: "Adapter".to_string(),
             vendor: vendor.to_string(),
@@ -3524,7 +3616,7 @@ mod tests {
     fn laptop_mode_is_a_choice_card_in_inference() {
         let _why = br_testwhy::why!("documented: inference.laptopMode defaults to npuElseCpu and validates against br_contracts::LAPTOP_MODES (agents.md 3.10)");
         let d = find_descriptor("inference.laptopMode").unwrap();
-        assert_eq!("inference", d.group);
+        assert_eq!("performance", d.group);
         assert_eq!(SettingKind::Choice, d.kind);
         let values: Vec<&str> = d.choices.iter().map(|c| c.value).collect();
         assert_eq!(br_contracts::LAPTOP_MODES.to_vec(), values);
@@ -3539,7 +3631,7 @@ mod tests {
     fn image_tokens_choices_include_automatic_first() {
         let _why = br_testwhy::why!("documented: inference.imageTokens defaults to 0 (Automatic), offers 0/70/140/280, and rejects invalid counts (agents.md 3.10)");
         let d = find_descriptor("inference.imageTokens").unwrap();
-        assert_eq!("inference", d.group);
+        assert_eq!("performance", d.group);
         assert_eq!(SettingKind::IntChoice, d.kind);
         assert_eq!(("0", "Automatic"), (d.choices[0].value, d.choices[0].label));
         let values: Vec<&str> = d.choices.iter().map(|c| c.value).collect();
@@ -3579,7 +3671,7 @@ mod tests {
     fn cpu_threads_is_an_auto_plus_numbers_card_in_inference() {
         let _why = br_testwhy::why!("documented: inference.cpuThreads defaults to 0 (Auto), offers 0..=CPU_THREADS_MAX, and rejects values above 64 (agents.md 3.10)");
         let d = find_descriptor("inference.cpuThreads").unwrap();
-        assert_eq!("inference", d.group);
+        assert_eq!("performance", d.group);
         assert_eq!(SettingKind::IntChoice, d.kind);
         assert_eq!(("0", "Auto (recommended)"), (d.choices[0].value, d.choices[0].label));
         let nums: Vec<i32> = d.choices[1..].iter().map(|c| c.value.parse().unwrap()).collect();
@@ -3668,16 +3760,16 @@ mod tests {
         set_string(&mut s, "inference.runtime", "openvino:gpu".to_string());
         set_string(&mut s, "inference.device", "cpu".to_string());
         assert_eq!(("openvino", "cpu"), (s.inference.runtime.as_str(), s.inference.device.as_str()));
-        assert_eq!(Some("index"), sub_of_key("inference.embeddingModel"));
+        assert_eq!(Some("models"), sub_of_key("inference.embeddingModel"));
         let lite = Settings { inference: br_contracts::InferenceSettings { edition: "lite".into(), ..Default::default() }, ..Default::default() };
         assert!(!find_descriptor("inference.embeddingModel").unwrap().is_enabled(&lite));
     }
 
     #[test]
     fn whisper_row_only_in_full() {
-        let _why = br_testwhy::why!("cde796e: Speech model row must live in Audio with WHISPER_MODELS choices and stay disabled in Lite edition");
+        let _why = br_testwhy::why!("cde796e: Speech model row must live on Models (in Audio before 0.8.0) with WHISPER_MODELS choices and stay disabled in Lite edition");
         let d = find_descriptor("audio.whisperModel").unwrap();
-        assert_eq!("audio", d.group);
+        assert_eq!("models", d.group);
         let values: Vec<_> = d.choices.iter().map(|c| c.value).collect();
         assert_eq!(br_contracts::settings::WHISPER_MODELS.to_vec(), values);
         let mut s = Settings::default();
@@ -3721,20 +3813,22 @@ mod tests {
 
     #[test]
     fn old_ways_into_diagnostic_and_feedback_still_arrive_d75() {
-        let _why = br_testwhy::why!("D-75, verified behavior: the category Diagnostic & Feedback is gone, and its links, page names and searches still open the log controls, the guide, About and Benchmark");
+        let _why = br_testwhy::why!("D-75, verified behavior: the category Diagnostic & Feedback is gone, and its links, page names and searches still open the log controls, the guide and About; Benchmark opens the page that replaced it");
         use crate::args::Page;
         let logs = || Some((Page::Help, Some("feedback#logs-and-diagnostics".to_string())));
         let feedback = || Some((Page::Help, Some("feedback".to_string())));
+        let performance = || Some((Page::Settings, Some("performance".to_string())));
         for (param, to) in [
             ("log", logs()), ("log.level", logs()), ("feedback", feedback()), ("diagnosticFeedback", feedback()),
             ("help", Some((Page::Help, None))), ("userGuide", Some((Page::Help, None))), ("about", Some((Page::About, None))),
-            ("update", Some((Page::About, None))), ("bench", Some((Page::Bench, None))),
+            ("update", Some((Page::About, None))), 
         ] {
             assert_eq!(to, page_of_route(resolve_route(Some(param))), "{param}");
         }
         for (link, to) in [
             ("settings/diagnostic-feedback/log", logs()), ("settings/diagnostic-feedback/log/log.level", logs()), ("settings/diagnostic-feedback", feedback()),
-            ("settings/diagnostic-feedback/bench", Some((Page::Bench, None))), ("settings/inference-performance/bench", Some((Page::Bench, None))),
+            ("settings/diagnostic-feedback/bench", performance()), ("settings/inference-performance/bench", performance()),
+            ("settings/inference-performance/governance", performance()), ("settings/inference-performance/inference", performance()),
             ("settings/diagnostic-feedback/about", Some((Page::About, None))), ("settings/about", Some((Page::About, None))),
             ("settings/diagnostic-feedback/help", Some((Page::Help, None))), ("settings/user-guide", Some((Page::Help, None))),
         ] {
@@ -3812,7 +3906,6 @@ mod tests {
         assert_eq!("Model", first("model").label);
         assert_eq!("Pause indexing on battery", first("battery").label);
         assert_eq!(SettingsRoute::Sub("performance"), first("slow").route);
-        assert_eq!(SettingsRoute::Sub("governance"), search_settings_in("slow", 2, &|en| en)[1].route);
         assert_eq!(SettingsRoute::Sub("audio"), first("sound").route);
         assert_eq!(SettingsRoute::Sub("replay"), first("replay").route, "notification switches rank behind the page");
         assert_eq!("Replay saved", first("replay saved").label, "but an exact name is first");

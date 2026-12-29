@@ -5,7 +5,6 @@ order: 530
 summary: Measure this PC and use the settings that fit it.
 asks: find the best settings for my PC | the test said my PC is too weak | should I apply what the test recommends
 pages: bench
-settings: bench
 related: performance, models
 ---
 The benchmark runs the AI models on your processor, graphics cards and NPU and measures how fast they are. Then it proposes settings. It takes 5 to 30 minutes.

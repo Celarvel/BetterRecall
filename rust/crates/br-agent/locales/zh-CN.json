@@ -249,5 +249,11 @@
  "{0} kept failing on a graphics device and now runs on another device.": "{0} 在某图形设备上持续失败，现已切换到其他设备。",
  "{0} notifications while you were in full screen or presentation mode. Open BetterRecall to see them.": "在你处于全屏或演示模式期间，收到了 {0} 条通知。请打开 BetterRecall 查看。",
  "{0} saved replays from that time were kept.": "保留了该时段的 {0} 个已保存回放。",
- "{0} was refused. Open BetterRecall to allow it or not.": "{0} 已被拒绝。请打开 BetterRecall 决定是否允许它。"
+ "{0} was refused. Open BetterRecall to allow it or not.": "{0} 已被拒绝。请打开 BetterRecall 决定是否允许它。",
+ "Speech to text has been slower than the recording for a day of use. A smaller speech model needs less. BetterRecall does not change it by itself.": "在一天的使用中，语音转文字一直比录音慢。较小的语音模型需要的资源更少。BetterRecall 不会自行更改。",
+ "The AI models do not fit into the memory limit. Raise the limit, choose a higher preset, or use Lite text recognition. BetterRecall does not change this by itself.": "AI 模型超出了内存上限。请提高上限、选择更高的预设，或使用 Lite 文本识别。BetterRecall 不会自行更改。",
+ "Text recognition and search have been too slow for a day of use. Lite text recognition needs less. BetterRecall does not change it by itself.": "在一天的使用中，文本识别和搜索一直过慢。Lite 文本识别需要的资源更少。BetterRecall 不会自行更改。",
+ "The AI models need more than this PC may give them": "AI 模型需要的资源超出了这台电脑可提供的范围",
+ "Device choices are automatic now": "设备现在自动选择",
+ "BetterRecall now chooses where each AI model runs. Your earlier device choices were set to Automatic. You can choose devices again in Settings > Performance and hardware.": "BetterRecall 现在会选择每个 AI 模型的运行位置。你之前的设备选择已改为自动。你可以在“设置 > 性能和硬件”中重新选择设备。"
 }

@@ -182,6 +182,15 @@ pub struct PerformanceSettings {
     pub battery_mode: String,
     #[serde(deserialize_with = "deser_or_default")]
     pub custom: Vec<String>,
+    pub limit_npu: i32,
+    pub limit_graphics: i32,
+    pub limit_cpu: i32,
+    pub limit_memory_mb: i32,
+    #[serde(deserialize_with = "deser_or_default")]
+    pub device_order: Vec<String>,
+    #[serde(deserialize_with = "deser_or_default")]
+    pub devices_off: Vec<String>,
+    pub hardware_moved: bool,
 }
 
 impl Default for PerformanceSettings {
@@ -190,6 +199,13 @@ impl Default for PerformanceSettings {
             mode: "normal".to_string(),
             battery_mode: "low".to_string(),
             custom: Vec::new(),
+            limit_npu: 0,
+            limit_graphics: 0,
+            limit_cpu: 0,
+            limit_memory_mb: 0,
+            device_order: Vec::new(),
+            devices_off: Vec::new(),
+            hardware_moved: true,
         }
     }
 }
@@ -485,6 +501,8 @@ pub struct UiSettings {
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub notices_snoozed: String,
     pub bypass_notice: bool,
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub hardware_notice: String,
 }
 
 impl Default for UiSettings {
@@ -504,6 +522,7 @@ impl Default for UiSettings {
             notices_hidden: String::new(),
             notices_snoozed: String::new(),
             bypass_notice: false,
+            hardware_notice: String::new(),
         }
     }
 }
@@ -1506,6 +1525,15 @@ fn readers_ok(list: &[ReadClient]) -> bool {
             .all(|c| text(&c.key, 512) && text(&c.name, 1024) && !c.key.starts_with("install:"))
 }
 
+fn valid_own_percent(v: i32) -> bool {
+    v == 0 || range_i32(v, crate::performance::LIMIT_PERCENT_MIN, crate::performance::LIMIT_PERCENT_MAX)
+}
+
+fn valid_device_list(list: &[String]) -> bool {
+    list.len() <= crate::performance::DEVICE_LIST_MAX
+        && strings_ok(list, |d| !d.trim().is_empty() && d.len() <= 512 && !d.chars().any(char::is_control))
+}
+
 pub fn validate_settings(s: &Settings) -> Option<&'static str> {
     let rules: &[(&'static str, bool)] = &[
         (
@@ -1699,6 +1727,7 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
             s.ui.notices_snoozed.len() <= 256
                 && s.ui.notices_snoozed.bytes().all(|b| b.is_ascii_alphanumeric() || b == b',' || b == b':'),
         ),
+        ("ui.hardwareNotice", ["", "new", "told"].contains(&s.ui.hardware_notice.as_str())),
         ("ocr.engine", ["onnx", "windows"].contains(&s.ocr.engine.as_str())),
         ("ocr.languages", valid_ocr_languages(&s.ocr.languages)),
         ("ocr.model", crate::ocr_models::OCR_MODELS.contains(&s.ocr.model.as_str())),
@@ -1762,6 +1791,20 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
                 .all(|k| crate::performance::MODE_KEYS.contains(&k.as_str()))
                 && s.performance.custom.len() <= crate::performance::MODE_KEYS.len(),
         ),
+        ("performance.limitNpu", valid_own_percent(s.performance.limit_npu)),
+        ("performance.limitGraphics", valid_own_percent(s.performance.limit_graphics)),
+        ("performance.limitCpu", valid_own_percent(s.performance.limit_cpu)),
+        (
+            "performance.limitMemoryMb",
+            s.performance.limit_memory_mb == 0
+                || range_i32(
+                    s.performance.limit_memory_mb,
+                    crate::performance::LIMIT_MEMORY_MIN_MB,
+                    crate::performance::LIMIT_MEMORY_MAX_MB,
+                ),
+        ),
+        ("performance.deviceOrder", valid_device_list(&s.performance.device_order)),
+        ("performance.devicesOff", valid_device_list(&s.performance.devices_off)),
         (
             "gate.writeFolders",
             s.gate.write_folders.len() <= 20

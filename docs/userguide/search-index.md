@@ -5,17 +5,16 @@ order: 450
 summary: The model that finds pictures and text by what they mean.
 asks: it reads my whole history again | #after-an-update why is it busy after the update | the results have nothing to do with what I typed
 settings: index
-keys: inference.embeddingModel, inference.runtime, index.dim, index.weakMatchBelow, inference.embeddingPrecision
+keys: inference.embeddingModel, index.dim, index.weakMatchBelow, inference.embeddingPrecision
 related: search, models, benchmark, troubleshooting
 ---
 BetterRecall stores a row of numbers for each capture. It describes what the capture is about. That is how a search finds a picture that shows what you typed.
 
-- **Search model**: changing to SigLIP 2 or back makes BetterRecall read your whole history again. Automatic, BetterRecall and Text only share one index. Until that is done, search by meaning finds only the captures that are already done.
-- **Runtime and device**: where the model runs. If your choice does not work on this PC, Automatic is used.
+- **Search model** (Settings > Inference & Performance > Models): changing to SigLIP 2 or back makes BetterRecall read your whole history again. Automatic, BetterRecall and Text only share one index. Until that is done, search by meaning finds only the captures that are already done.
 - **Vector size**: smaller needs less space and is faster but less accurate. A smaller size also shortens what is already stored. Going back up needs the pictures.
 - **Label results below this score as weak matches (0 turns it off)**: only changes the label of a result. Nothing is hidden.
 
-The precision of the model is chosen on the Models page.
+The **Precision of the search model** and its device are chosen under Settings > Inference & Performance > Performance and hardware > Advanced.
 
 ## After an update
 

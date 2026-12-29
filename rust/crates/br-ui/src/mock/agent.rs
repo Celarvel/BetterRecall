@@ -35,6 +35,7 @@ pub struct MockOptions {
     pub reindex: bool,
     pub index_queue: bool,
     pub battery: bool,
+    pub processor_only: bool,
     pub bench_running: bool,
     pub gate_rejected: bool,
     pub gate_callers: bool,
@@ -63,6 +64,7 @@ impl Default for MockOptions {
             reindex: false,
             index_queue: false,
             battery: false,
+            processor_only: false,
             bench_running: false,
             gate_rejected: false,
             gate_callers: false,
@@ -302,6 +304,7 @@ struct MockState {
     reindex_ocr_target: i64,
     reindex_started_at: Option<Instant>,
     battery: bool,
+    processor_only: bool,
     index_queue: bool,
     developer_mode_used: bool,
     dev_machine_flag: bool,
@@ -884,6 +887,7 @@ impl MockAgent {
                 reindex_ocr_target: if options.reindex { 12_345 } else { 0 },
                 index_queue: options.index_queue,
                 battery: options.battery,
+                processor_only: options.processor_only,
                 reindex_started_at: None,
                 developer_mode_used: false,
                 dev_machine_flag: false,
@@ -1263,6 +1267,14 @@ impl AgentApi for MockAgent {
             on_battery: ctx.on_battery,
             has_battery: ctx.has_battery,
         })
+    }
+
+    fn model_measurements(&self) -> Result<br_contracts::ModelMeasurements, AgentError> {
+        let (p, cpu_only) = {
+            let st = self.state.lock().unwrap();
+            (st.settings.performance.clone(), st.processor_only)
+        };
+        Ok(sample_measurements(&p, cpu_only))
     }
 
     fn performance_estimate(&self) -> Result<PerformanceEstimateReply, AgentError> {
@@ -2411,10 +2423,6 @@ impl AgentApi for MockAgent {
         let rep = build_mock_bench(&st.settings, now, st.rows.len() as i64);
         st.last_bench = Some(rep.clone());
         Ok(rep)
-    }
-
-    fn bench_inference(&self) -> Result<BenchResult, AgentError> {
-        Ok(mock_bench_inference())
     }
 
     fn chats(&self) -> Result<Vec<ChatSummary>, AgentError> {
@@ -4208,6 +4216,57 @@ fn has_fresh_presence(st: &MockState) -> bool {
         (a, b) => a.or(b),
     };
     latest.is_some_and(|t| now - t <= Duration::seconds(60))
+}
+
+fn sample_measurements(p: &br_contracts::settings::PerformanceSettings, cpu_only: bool) -> br_contracts::ModelMeasurements {
+    use br_contracts::placement::DeviceId;
+    use br_contracts::placement_plan::{PlacementPlan, PlanState, PlannedMove};
+    use br_contracts::{HardwareRow, HardwareState};
+    let igpu = DeviceId::card(true, r"PCI\VEN_8086&DEV_7D55");
+    let card = DeviceId::card(false, r"PCI\VEN_10DE&DEV_28A1");
+    let row = |device: DeviceId, name: &str, own: Option<f64>, models: &[&str]| HardwareRow {
+        state: if p.devices_off.iter().any(|o| o == device.as_str()) { HardwareState::Off } else { HardwareState::Used },
+        device,
+        name: name.to_string(),
+        own_percent: own,
+        models: models.iter().map(ToString::to_string).collect(),
+    };
+    let mut hardware = vec![
+        row(DeviceId::npu(), "NPU", Some(22.0), &["embedder", "embedderText"]),
+        row(igpu.clone(), "Intel Arc Graphics", Some(31.0), &["ocr"]),
+        row(card, "NVIDIA GeForce RTX 4050 Laptop GPU", None, &[]),
+        row(DeviceId::cpu(), "", Some(6.0), &["nsfw", "ner"]),
+    ];
+    if cpu_only {
+        hardware.drain(..3);
+        hardware[0].models = ["embedder", "ocr", "nsfw", "ner"].map(String::from).to_vec();
+    }
+    hardware.sort_by_key(|r| p.device_order.iter().position(|o| o == r.device.as_str()).unwrap_or(usize::MAX));
+    let moves = vec![PlannedMove {
+        at: chrono::Utc::now().timestamp() - 40 * 60,
+        model: "ocr".into(),
+        from: DeviceId::cpu(),
+        to: igpu,
+        reason: "too slow: cpu needs 130 % of what it may use".into(),
+        now_percent: 130,
+        after_percent: 31,
+    }];
+    br_contracts::ModelMeasurements {
+        on: true,
+        window_seconds: 300.0,
+        worker_memory: Some(br_contracts::usage::ProcMem { ws_mb: 2_450, private_mb: 2_600, ..Default::default() }),
+        plan: Some(PlacementPlan {
+            state: PlanState::Fits,
+            moves: if cpu_only { Vec::new() } else { moves },
+            memory_limit_mb: 4_096,
+            ..Default::default()
+        }),
+        hardware,
+        total_memory_mb: 32_768,
+        worker_running: true,
+        next_in_seconds: Some(170),
+        ..Default::default()
+    }
 }
 
 #[cfg(test)]

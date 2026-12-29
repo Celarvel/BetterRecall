@@ -127,10 +127,6 @@ pub fn key_reason(key: &str, s: &Settings) -> Option<String> {
     key_feature(key).and_then(|f| reason_text(feature(f, s)))
 }
 
-pub fn shows_bench_link(group: &str, s: &Settings) -> bool {
-    group == "inference" || (group == "replay" && edition(s) == Edition::Full)
-}
-
 pub fn audio_models_reason(key: &str, s: &Settings, models_missing: bool) -> Option<String> {
     let audio_key = key == "audio.system" || key == "audio.mic";
     (audio_key && models_missing && hears(s) && !s.get_bool(key).unwrap_or(false))
@@ -169,12 +165,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_replay_page_of_lite_has_no_benchmark_link() {
-        let _why = br_testwhy::why!("0.8.0 Lite sandbox: the Instant replay page of Lite offered 'Open benchmark' above rows that Lite does not have; the benchmark gives no replay advice there (L5)");
-        let mut s = Settings::default();
-        assert!(shows_bench_link("inference", &s) && shows_bench_link("replay", &s) && !shows_bench_link("audio", &s));
-        s.inference.edition = "lite".to_string();
-        assert!(shows_bench_link("inference", &s) && !shows_bench_link("replay", &s));
+    fn no_page_links_to_the_benchmark() {
+        let _why = br_testwhy::why!("0.8.0 Lite sandbox: the Instant replay page of Lite offered 'Open benchmark' above rows that Lite does not have; the benchmark left the navigation, so no page may link to it (L5)");
+        use crate::views::settings_schema::{SETTINGS_NAV_GROUPS, SUB_CATEGORIES, SettingsRoute, resolve_route};
+        assert!(SETTINGS_NAV_GROUPS.iter().all(|g| g.id != "bench"));
+        assert!(SUB_CATEGORIES.iter().all(|s| s.related.iter().all(|(to, _)| *to != "bench")));
+        assert_eq!(SettingsRoute::Sub("performance"), resolve_route(Some("bench")), "the old name opens the page that replaced it");
     }
 
     #[test]

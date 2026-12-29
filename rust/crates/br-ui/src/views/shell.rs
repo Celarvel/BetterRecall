@@ -1446,6 +1446,9 @@ impl MainShell {
     }
 
     fn check_bench_offer(&mut self, cx: &mut Context<Self>) {
+        if !crate::views::bench::BENCH_OFFERED {
+            return;
+        }
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
             let due = cx
@@ -1670,6 +1673,11 @@ impl MainShell {
         self.intro_after_unlock = false;
         self.finish_after_unlock = false;
         crate::views::home::clear_pending_warning();
+        let (page, param) = if page == Page::Bench && !crate::views::bench::BENCH_OFFERED {
+            (Page::Settings, Some("performance".to_string()))
+        } else {
+            (page, param)
+        };
         let page = if page == Page::Replays
             && !crate::views::edition::is_on(
                 br_contracts::Feature::InstantReplay,
@@ -2499,6 +2507,10 @@ impl Render for MainShell {
                         } else if code.starts_with("fallback:amd-") {
                             let agent = this.agent.clone();
                             cx.background_spawn(async move { agent.notice_dismiss("amd-off") }).detach();
+                        } else if code == "fallback:shortage" || code == "fallback:hardware-moved" {
+                            let agent = this.agent.clone();
+                            let id = if code == "fallback:shortage" { "shortage" } else { "hardware-moved" };
+                            cx.background_spawn(async move { agent.notice_dismiss(id) }).detach();
                         } else if code == BYPASS_REPLACED {
                             let agent = this.agent.clone();
                             cx.background_spawn(async move { agent.notice_dismiss(BYPASS_REPLACED) }).detach();
@@ -2594,6 +2606,9 @@ impl Render for MainShell {
                         "fallback:backup-failed" | "fallback:restore-unread" => Some((tr("Open Backup"), "backup")),
                         "fallback:recovery-code" => Some((tr("Create a recovery code"), "security")),
                         "fallback:restored-rules" => Some((tr("Open Recall Gate"), "gate")),
+                        "fallback:shortage" => Some((tr("Open Models"), "models")),
+                        "fallback:hardware-moved" => Some((tr("Open settings"), "performance")),
+                        c if c.starts_with("fallback:device-") => Some((tr("Open settings"), "performance")),
                         _ => None,
                     };
                     if let Some((label, group)) = opens {
@@ -2623,11 +2638,20 @@ impl Render for MainShell {
                             }),
                         );
                     }
-                    if w.code.starts_with("fallback:device-") {
+                    if w.code.starts_with("fallback:amd-") {
                         bar = bar.action(
-                            tr("Open Benchmark"),
+                            tr("Try again"),
                             cx.listener(|this, _, window, cx| {
-                                this.navigate(Page::Settings, Some("bench".to_string()), window, cx);
+                                this.run_agent_call(
+                                    |agent| agent.retry_amd(),
+                                    |this, res, _, _| {
+                                        if let Err(e) = res {
+                                            this.action_bar = Some((InfoBarSeverity::Error, friendly_error_text(e.kind, Some(&e.message))));
+                                        }
+                                    },
+                                    window,
+                                    cx,
+                                );
                             }),
                         );
                     }
@@ -3678,6 +3702,18 @@ fn fallback_model_name(model: &str) -> &'static str {
     }
 }
 
+pub(crate) fn shortage_title() -> &'static str {
+    tr("The AI models need more than this PC may give them")
+}
+
+pub(crate) fn shortage_text(what: &str) -> &'static str {
+    match what {
+        "speech" => tr("Speech to text has been slower than the recording for a day of use. A smaller speech model needs less. BetterRecall does not change it by itself."),
+        "memory" => tr("The AI models do not fit into the memory limit. Raise the limit, choose a higher preset, or use Lite text recognition. BetterRecall does not change this by itself."),
+        _ => tr("Text recognition and search have been too slow for a day of use. Lite text recognition needs less. BetterRecall does not change it by itself."),
+    }
+}
+
 pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningBanner> {
     active
         .iter()
@@ -3711,10 +3747,12 @@ pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningB
                         &[&names.join(", ")],
                     )
                 }
+                "shortage" => shortage_text(&f.fallback).to_string(),
+                "hardware-moved" => tr("BetterRecall now chooses where each AI model runs. Your earlier device choices were set to Automatic. You can choose devices again in Settings > Inference & Performance > Performance and hardware.").to_string(),
                 c if c.starts_with("device-") => {
                     let what = fallback_model_name(&c["device-".len()..]);
                     trf(
-                        "{0} kept failing on a graphics device and now runs on another device, which can be slower. Run the benchmark in Settings to try the first device again.",
+                        "{0} kept failing on a graphics device and now runs on another device, which can be slower. BetterRecall tries the first device again later.",
                         &[&what],
                     )
                 }
@@ -3732,12 +3770,15 @@ pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningB
                 "no-unlock-password" => tr("No unlock password"),
                 "amd-off" => tr("AMD graphics turned off"),
                 "amd-model" => tr("Fault on the AMD graphics"),
+                "shortage" => shortage_title(),
+                "hardware-moved" => tr("Device choices are automatic now"),
                 _ => tr("Running on a fallback"),
             }
             .to_string();
-            let by_user = f.id.starts_with("amd-");
+            let dated = f.id.starts_with("amd-");
+            let by_user = dated || matches!(f.id.as_str(), "shortage" | "hardware-moved");
             WarningBanner {
-                code: if by_user { ["fallback", &f.id, &f.since_unix_ms.to_string()].join(":") } else { format!("fallback:{}", f.id) },
+                code: if dated { ["fallback", &f.id, &f.since_unix_ms.to_string()].join(":") } else { format!("fallback:{}", f.id) },
                 title,
                 message,
                 severity: InfoBarSeverity::Warning,
@@ -4170,10 +4211,9 @@ mod warning_banner_tests {
 
     #[test]
     fn settings_rail_item_covers_every_settings_page_v36() {
-        let _why = br_testwhy::why!("V36 (e3feca7): Settings rail item lost selection on embedded Settings pages; in_settings must cover Settings, Bench, Help, About, Shortcuts and Audit");
+        let _why = br_testwhy::why!("V36 (e3feca7): Settings rail item lost selection on embedded Settings pages; in_settings must cover Settings, Help, About, Shortcuts and Audit");
         for page in [
             Page::Settings,
-            Page::Bench,
             Page::Help,
             Page::About,
             Page::Shortcuts,
@@ -4234,7 +4274,7 @@ mod warning_banner_tests {
     }
 
     #[test]
-    fn nav_menu_reaches_mcp_and_settings_reaches_bench_help_and_about() {
+    fn nav_menu_reaches_mcp_and_settings_reaches_help_and_about() {
         let _why = br_testwhy::why!("U2 (c3a2202): MCP, Bench, Help and About were unreachable from navigation; MCP stays in nav while embedded pages route through Settings");
         let item = NAV_MENU
             .iter()
@@ -4243,7 +4283,6 @@ mod warning_banner_tests {
         assert_eq!(Page::from_nav_id(item.1), Some(Page::Mcp));
         for (page, id) in [
             (Page::Shortcuts, "shortcuts"),
-            (Page::Bench, "bench"),
             (Page::Audit, "audit"),
             (Page::Help, "help"),
             (Page::About, "about"),

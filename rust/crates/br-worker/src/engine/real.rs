@@ -413,6 +413,12 @@ impl RealEngine {
         self
     }
 
+    #[doc(hidden)]
+    pub fn without_auto_placement(self) -> Self {
+        self.state.lock().expect("real engine lock").runs.on = false;
+        self
+    }
+
     pub fn with_power(self, state: PowerState) -> Self {
         {
             let mut st = self.state.lock().expect("real engine lock");
@@ -856,6 +862,7 @@ impl RealState {
         s.ocr_fallback_logged = self.ocr_fallback_logged;
         s.last_ocr_err = self.last_ocr_err.clone();
         s.power = Arc::clone(&self.power);
+        s.runs.on = self.runs.on;
         s.whisper_loading = Arc::clone(&self.whisper_loading);
         s.placement = self.placement.clone();
         s.tests = self.tests.clone();
@@ -1094,9 +1101,11 @@ impl RealState {
             return false;
         }
         let plan = self.power.plan();
-        let wants = plan.paddle_npu_only && (self.paddle_npu_failed || !self.has_npu());
+        let refused = self.runs.on && self.tests.is_bad(br_contracts::model_pick::KIND_OCR, &br_contracts::DeviceId::npu());
+        let failed = self.paddle_npu_failed || refused;
+        let wants = plan.paddle_npu_only && (failed || !self.has_npu());
         let windows = wants && !self.windows_ocr_lacks_language();
-        if windows && self.paddle_npu_failed {
+        if windows && failed {
             self.fallback_on(
                 "ocr-windows",
                 "Windows OCR stands in for BetterRecall OCR after NPU failures".to_string(),

@@ -69,9 +69,11 @@ impl SettingsShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let draft = self.hardware.draft_no();
         self.run_agent_call(
             move |agent| agent.apply_settings(next),
             move |this, res, window, cx| {
+                this.hardware.drop_draft(draft);
                 match res {
                     Ok(saved) => {
                         this.editor.forget_mode_edits(only);
@@ -81,6 +83,7 @@ impl SettingsShellView {
                     }
                     Err(e) => {
                         this.perf_error = Some(friendly_error_text(e.kind, Some(&e.message)));
+                        this.group_scroll.scroll_to_top_of_item(0);
                     }
                 }
                 cx.notify();
@@ -90,7 +93,7 @@ impl SettingsShellView {
         );
     }
 
-    fn choice_tile(
+    pub(super) fn choice_tile(
         &self,
         (id, ix): (&'static str, usize),
         name: SharedString,
@@ -218,7 +221,7 @@ impl SettingsShellView {
                             .w_full()
                             .gap(px(2.0))
                             .child(body_strong(tr("Quality")).text_color(t.text_primary))
-                            .child(caption(tr("Set by the preset or by you.")).text_color(t.text_secondary)),
+                            .child(caption(tr("Set by the preset or by you. Automatic balancing never changes these values.")).text_color(t.text_secondary)),
                     )
                     .children(rows),
             )
@@ -228,7 +231,7 @@ impl SettingsShellView {
     pub(super) fn render_performance_page(
         &self,
         t: &FluentTheme,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         use br_contracts::performance::PerfMode;
@@ -388,7 +391,14 @@ impl SettingsShellView {
 
         cards.push(self.render_quality_card(t, window, cx));
 
-        self.render_page_scroll(cards, t, cx)
+        let scroll_key = self.pending_scroll_key.get();
+        let quality = cards.len() - 1;
+        let mut items = self.render_hardware_items(cards, scroll_key, t, window, cx);
+        if scroll_key.is_some_and(|k| crate::views::settings_schema::QUALITY_KEYS.contains(&k)) {
+            items.scroll_to = Some(quality);
+        }
+        self.scroll_to_setting(items.scroll_to, scroll_key, items.settled, cx);
+        self.render_page_scroll(items.cards, t, cx)
     }
 
     pub(super) fn render_settings_group(
@@ -669,10 +679,6 @@ impl SettingsShellView {
             );
         }
 
-        if crate::views::edition::shows_bench_link(group, &self.agent.settings()) {
-            cards.push(self.render_bench_link_card(t));
-        }
-
         let head_missing = self.agent.status().nsfw_engine.and_then(|e| e.head) == Some(false);
         let scroll_key = scroll_key.map(|k| crate::views::settings_schema::shown_row(k, &self.editor.working));
         for d in descriptors_in_group(group) {
@@ -680,16 +686,6 @@ impl SettingsShellView {
                 continue;
             }
             if !crate::views::settings_schema::nsfw_row_shown(d.key, &self.editor.working) {
-                continue;
-            }
-            if d.key == crate::views::settings_schema::AMD_EXPERIMENTAL_KEY
-                && !crate::views::settings_schema::amd_setting_shown(
-                    self.bench_hints
-                        .amd
-                        .or_else(|| Some(crate::views::settings_schema::amd_adapter_present())),
-                    get_bool(&self.editor.working, d.key),
-                )
-            {
                 continue;
             }
             if d.enabled_when == Some(("ai.provider", "local"))
@@ -728,37 +724,10 @@ impl SettingsShellView {
                 scroll_index = Some(cards.len());
             }
             cards.push(self.render_setting_card(d, t, window, cx));
-            if d.key == crate::views::settings_schema::AMD_EXPERIMENTAL_KEY
-                && let Some((level, text)) = crate::views::settings_schema::amd_ep_note(
-                    self.agent.status().amd_ep.as_ref(),
-                    get_bool(&self.editor.working, d.key),
-                )
-            {
-                use crate::views::settings_schema::AmdNoteLevel;
-                let severity = match level {
-                    AmdNoteLevel::Info => InfoBarSeverity::Informational,
-                    AmdNoteLevel::Ready => InfoBarSeverity::Success,
-                    AmdNoteLevel::Warning => InfoBarSeverity::Warning,
-                    AmdNoteLevel::Error => InfoBarSeverity::Error,
-                };
-                cards.push(
-                    div()
-                        .mt(px(6.0))
-                        .child(
-                            FluentInfoBar::new("settings-amd-ep", severity, "", text)
-                                .closable(false)
-                                .available_width(settings_bar_w),
-                        )
-                        .into_any_element(),
-                );
-            }
         }
 
         if group == "index" {
             cards.push(self.render_reindex_card(t, cx));
-        }
-        if group == "inference" {
-            cards.push(self.render_bench_card(t, cx));
         }
         if group == "security" {
             cards.push(self.render_password_card(t, cx));
@@ -798,20 +767,32 @@ impl SettingsShellView {
             }
         }
 
-        if let Some(i) = scroll_index {
+        self.scroll_to_setting(scroll_index, scroll_key, true, cx);
+        self.render_page_scroll(cards, t, cx)
+    }
+
+    fn scroll_to_setting(
+        &self,
+        index: Option<usize>,
+        key: Option<&'static str>,
+        settled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(i) = index {
             self.group_scroll.scroll_to_item(i);
+            if !settled {
+                return;
+            }
             self.pending_scroll_key.set(None);
-            self.highlight.set(scroll_key.map(|k| (k, std::time::Instant::now())));
+            self.highlight.set(key.map(|k| (k, std::time::Instant::now())));
             cx.spawn(async move |weak, cx| {
                 cx.background_executor().timer(HIGHLIGHT_FOR).await;
                 let _ = weak.update(cx, |_, cx| cx.notify());
             })
             .detach();
-        } else if scroll_key.is_some() {
+        } else if key.is_some() {
             self.pending_scroll_key.set(None);
         }
-
-        self.render_page_scroll(cards, t, cx)
     }
 
     pub(super) fn render_page_scroll(
@@ -971,7 +952,7 @@ impl SettingsShellView {
             });
         if let Some(s) = sub {
             if label.is_none() {
-                card = card.description(crate::views::edition::category_text(s.id, crate::views::settings_schema::shown_description(s.id, s.description), &self.editor.working));
+                card = card.description(crate::views::edition::category_text(s.id, s.description, &self.editor.working));
             }
             if matches!(s.target, SubTarget::MainPage(_)) {
                 card = card.action_glyph(OPEN_IN_NEW);

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::util::AgentLog;
 use crate::worker::amd_gate::AmdRecord;
+use crate::worker::shortage::ShortTime;
 
 const FORMAT: u32 = 1;
 const MAX_BYTES: usize = 64 * 1024;
@@ -21,6 +22,7 @@ const WRITE_EVERY: Duration = Duration::from_secs(60 * 60);
 const KEEP_RUNS: u64 = 400;
 const HINT_RUNS: u64 = 5;
 const MEMORY_RULE: u32 = 1;
+const SHORTAGE_STEP: u64 = 30 * 60;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -193,6 +195,10 @@ struct Saved {
     amd: Option<AmdRecord>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     places: BTreeMap<String, ModelPlacement>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    moved: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shortage: Option<ShortTime>,
 }
 
 #[derive(Debug)]
@@ -203,6 +209,9 @@ pub struct RunFigures {
     amd: Option<AmdRecord>,
     amd_copy: Option<PathBuf>,
     places: BTreeMap<String, ModelPlacement>,
+    moved: Vec<String>,
+    shortage: ShortTime,
+    shortage_written: u64,
     written: Vec<Figure>,
     written_at: Instant,
 }
@@ -227,6 +236,9 @@ impl RunFigures {
             amd: saved.amd,
             amd_copy: None,
             places: saved.places,
+            moved: saved.moved,
+            shortage: saved.shortage.unwrap_or_default(),
+            shortage_written: saved.shortage.unwrap_or_default().seconds,
             written: saved.rows.clone(),
             rows: saved.rows,
             written_at: now,
@@ -266,6 +278,46 @@ impl RunFigures {
     pub fn set_places(&mut self, places: BTreeMap<String, ModelPlacement>, now: Instant) {
         if self.places != places {
             self.places = places;
+            self.write(false, now);
+        }
+    }
+
+    pub fn has_moved(&self, model: &str) -> bool {
+        self.moved.iter().any(|m| m == model)
+    }
+
+    pub fn note_moved(&mut self, model: &str, now: Instant) {
+        if !self.has_moved(model) {
+            self.moved.push(model.to_string());
+            self.write(true, now);
+        }
+    }
+
+    pub fn forget_moved(&mut self, now: Instant) {
+        if !self.moved.is_empty() {
+            self.moved.clear();
+            self.write(true, now);
+        }
+    }
+
+    pub fn forget_figures(&mut self, now: Instant) {
+        self.rows.clear();
+        self.moved.clear();
+        self.shortage = ShortTime::default();
+        self.write(true, now);
+    }
+
+    pub fn shortage(&self) -> ShortTime {
+        self.shortage
+    }
+
+    pub fn set_shortage(&mut self, s: ShortTime, now: Instant) {
+        let important = (self.shortage.told_at, self.shortage.closed_at, self.shortage.what)
+            != (s.told_at, s.closed_at, s.what);
+        let much = s.seconds.abs_diff(self.shortage_written) >= SHORTAGE_STEP;
+        self.shortage = s;
+        if important || much {
+            self.shortage_written = s.seconds;
             self.write(false, now);
         }
     }
@@ -405,6 +457,8 @@ impl RunFigures {
                 memory_rule: MEMORY_RULE,
                 amd: self.amd.clone(),
                 places: self.places.clone(),
+                moved: self.moved.clone(),
+                shortage: Some(self.shortage).filter(|s| *s != ShortTime::default()),
                 rows: self.rows.clone(),
                 doubtful: self.doubtful.clone(),
             };

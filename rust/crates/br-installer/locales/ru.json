@@ -114,7 +114,7 @@
  "Search what you heard": "Поиск по услышанному",
  "Search what you saw": "Поиск по увиденному",
  "Search, OCR and privacy filters; no audio transcription.": "Поиск, OCR и фильтры конфиденциальности, но без расшифровки звука.",
- "Search, OCR, privacy filters and audio transcription. Every version is downloaded; the benchmark keeps the best one for this PC.": "Поиск, OCR, фильтры конфиденциальности и расшифровка звука. Скачиваются все варианты, а тест производительности оставит лучший для этого ПК.",
+ "Search, OCR, privacy filters and audio transcription. Every version is downloaded, so BetterRecall can use the one that fits this PC.": "Поиск, OCR, фильтры конфиденциальности и расшифровка аудио. Загружаются все версии, чтобы BetterRecall мог использовать подходящую для этого ПК.",
  "Security": "Безопасность",
  "Setup Cancelled": "Установка отменена",
  "Setup Failed": "Ошибка установки",

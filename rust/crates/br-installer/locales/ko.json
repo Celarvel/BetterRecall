@@ -114,7 +114,7 @@
  "Search what you heard": "들은 것을 검색",
  "Search what you saw": "본 것을 검색",
  "Search, OCR and privacy filters; no audio transcription.": "검색, OCR, 개인정보 필터. 오디오 텍스트 변환은 포함되지 않습니다.",
- "Search, OCR, privacy filters and audio transcription. Every version is downloaded; the benchmark keeps the best one for this PC.": "검색, OCR, 개인정보 필터, 오디오 텍스트 변환. 모든 버전을 다운로드한 뒤 벤치마크로 이 PC에 가장 적합한 버전만 남깁니다.",
+ "Search, OCR, privacy filters and audio transcription. Every version is downloaded, so BetterRecall can use the one that fits this PC.": "검색, OCR, 개인정보 필터 및 오디오 변환. BetterRecall이 이 PC에 맞는 버전을 사용할 수 있도록 모든 버전을 다운로드합니다.",
  "Security": "보안",
  "Setup Cancelled": "설치가 취소됨",
  "Setup Failed": "설치 실패",

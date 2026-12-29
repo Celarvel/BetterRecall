@@ -354,6 +354,9 @@ impl RealState {
     }
 
     pub(super) fn ocr_pick(&mut self) -> Option<br_contracts::model_pick::ModelPick> {
+        if self.runs.on {
+            return None;
+        }
         let m = ModelCatalog::load(&self.s.model_dir, ModelCatalog::OCR)?;
         let key = self.pick_key(&m.hash)?;
         br_contracts::model_pick::read_pick(
@@ -364,6 +367,9 @@ impl RealState {
     }
 
     pub(super) fn whisper_pick(&mut self, installed: &[WhisperModel]) -> Option<br_contracts::model_pick::ModelPick> {
+        if self.runs.on {
+            return None;
+        }
         let key = self.pick_key("")?;
         let model_dir = self.s.model_dir.clone();
         let installed: Vec<&'static str> = installed.iter().map(|m| m.component_id()).collect();

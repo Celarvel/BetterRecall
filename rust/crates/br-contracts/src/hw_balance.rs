@@ -108,16 +108,32 @@ pub fn ram_budget_mb(total_mb: f64) -> f64 {
 }
 
 pub fn ram_budget_now_mb(total_mb: f64, available_mb: f64, worker_mb: f64) -> f64 {
-    let steady = ram_budget_mb(total_mb);
-    if available_mb <= 0.0 || total_mb <= 0.0 {
-        return steady;
-    }
-    let headroom = HEADROOM_MIN_MB.max(total_mb * HEADROOM_SHARE);
-    let room = worker_mb.max(0.0) + available_mb - headroom;
-    steady.min(room).max(RAM_FLOOR_MB)
+    ram_budget_mb(total_mb).min(room_now_mb(total_mb, available_mb, worker_mb)).max(RAM_FLOOR_MB)
 }
 
-pub fn plan_memory_limit_mb(mode: PerfMode, lite: bool, total_mb: f64, available_mb: f64, worker_mb: f64) -> f64 {
+fn room_now_mb(total_mb: f64, available_mb: f64, worker_mb: f64) -> f64 {
+    if available_mb <= 0.0 || total_mb <= 0.0 {
+        return f64::INFINITY;
+    }
+    let headroom = HEADROOM_MIN_MB.max(total_mb * HEADROOM_SHARE);
+    worker_mb.max(0.0) + available_mb - headroom
+}
+
+pub fn preset_memory_limit_mb(mode: PerfMode, lite: bool, total_mb: f64) -> f64 {
+    plan_memory_limit_mb(mode, lite, 0, total_mb, 0.0, 0.0)
+}
+
+pub fn plan_memory_limit_mb(
+    mode: PerfMode,
+    lite: bool,
+    own_mb: i32,
+    total_mb: f64,
+    available_mb: f64,
+    worker_mb: f64,
+) -> f64 {
+    if own_mb > 0 {
+        return f64::from(own_mb).min(room_now_mb(total_mb, available_mb, worker_mb)).max(RAM_FLOOR_MB);
+    }
     let of_preset = match mode {
         PerfMode::Throttled | PerfMode::Low => 3072.0,
         PerfMode::Normal => 4096.0,

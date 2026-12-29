@@ -129,7 +129,7 @@ fn bench_with(wrong_output: bool, tag: &str) -> (br_contracts::BenchResult, Stri
         dir.path().to_path_buf(),
         Arc::new(AmdFakeBackend::new(wrong_output)),
         Arc::new(OnnxBackend::new(true).unwrap()),
-    );
+    ).without_auto_placement();
     let r = engine.bench().expect("bench");
     let h = engine.hello(768).unwrap();
     (r, h.device)

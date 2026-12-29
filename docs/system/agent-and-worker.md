@@ -4,7 +4,7 @@ The agent is the background program that does all the work, and the worker is it
 
 ## What it does
 
-The agent starts with Windows and shows an icon in the tray. It captures, stores and answers searches. The worker starts when a model is needed and ends when there is nothing to do, so its memory is free again. The user can choose a preset under Performance and Quality Limit, and another one for battery. A benchmark finds good settings for the PC. When another program needs the graphics card, BetterRecall can step aside.
+The agent starts with Windows and shows an icon in the tray. It captures, stores and answers searches. The worker starts when a model is needed and ends when there is nothing to do, so its memory is free again. The user can choose a preset under Performance and Quality Limit, and another one for battery. Since 0.8.0 BetterRecall chooses by itself which part of the PC runs each model. When another program needs the graphics card, BetterRecall can step aside.
 
 ## How it works
 
@@ -27,15 +27,17 @@ The agent starts with Windows and shows an icon in the tray. It captures, stores
 
 **Worker link.** The agent creates a pipe, starts the worker and gives it the settings through standard input. Requests carry an urgency, so a search never waits behind the backlog. The worker runs three lanes side by side: text recognition, search and filter models, and speech. A worker that gives no sign of life for 90 seconds is ended. After a crash the wait before the next start doubles from 1 to 60 seconds. If a job crashed the worker three times, it is given up.
 
-**Performance and Quality Limit.** Called "Performance mode" before 0.8.0. The six presets (modes in the code) set 18 setting keys and internal limits, for example the share of processor time for image encoding. A key that the user changes by hand is listed in `performance.custom` and keeps its value in every preset, until the user resets it or chooses a preset.
+**Performance and Quality Limit.** Called "Performance mode" before 0.8.0. The six presets (modes in the code) set 16 setting keys and internal limits, for example the share of processor time for image encoding. A key that the user changes by hand is listed in `performance.custom` and keeps its value in every preset, until the user resets it or chooses a preset.
 
 **Background work waits** on battery, in full screen, and while the processor or graphics card is busier than the limits. The mode `fullSteam` does not wait.
 
-**Model run times (in development, off).** With the environment variable `BR_AUTO_PLACEMENT=1` the worker counts every finished model run: how often, and how long it took on its device. The time spent waiting for the device is not part of it, and the first run after a load is counted apart. The totals travel with a normal reply, at most every 5 seconds. The agent turns them into a median, the slowest 10 %, the amount of work per minute and the load of each device by BetterRecall and by other programs. It calculates every 30 seconds, and up to every 5 minutes when nothing happens. Each calculation is one line in the log, and the command `performance models` returns the same as JSON.
+**Automatic balancing (0.8.0).** BetterRecall decides which device runs each model and changes it while it works. The parts below describe how: run times, checks, the choice, a move and the limits. It is always on. In debug builds the environment variable `BR_AUTO_PLACEMENT=0` turns it off, to compare with the old choice.
+
+**Model run times.** The worker counts every finished model run: how often, and how long it took on its device. The time spent waiting for the device is not part of it, and the first run after a load is counted apart. The totals travel with a normal reply, at most every 5 seconds. The agent turns them into a median, the slowest 10 %, the amount of work per minute and the load of each device by BetterRecall and by other programs. It calculates every 30 seconds, and up to every 5 minutes when nothing happens. Each calculation is one line in the log, and the command `performance models` returns the same as JSON.
 
 The figures are kept in `cache\live-hw.json`. The file has at most 64 KB and holds no user content, window titles or program names. It is written after a change of 10 % or more, at most once an hour, and when the agent ends normally. A new graphics driver removes the figures of that card. A new runtime version keeps the times as a weak starting point. The times of a check are kept apart from the times of real work.
 
-**Checks of a model on a device (in development, off).** With `BR_AUTO_PLACEMENT=1` the agent can ask whether a model works correctly on a device and how fast it is. The helper program that prepares models does the work, so the worker does not restart. It compiles the model, runs it on built-in test pages and compares the answer with the one made on the processor when the version was built. It never gets a real screen. The result also says which device the runtime used, so a silent switch to the processor counts as an error.
+**Checks of a model on a device.** The agent can ask whether a model works correctly on a device and how fast it is. The helper program that prepares models does the work, so the worker does not restart. It compiles the model, runs it on built-in test pages and compares the answer with the one made on the processor when the version was built. It never gets a real screen. The result also says which device the runtime used, so a silent switch to the processor counts as an error.
 
 | Model | Counts as correct | Measured on good devices |
 |---|---|---|
@@ -49,20 +51,22 @@ A check has a memory limit: the measured need of that model and device plus 20 %
 
 The worker also runs the test page of a model after each load on a device the agent chose, and again after 2 hours of use. After a wrong answer the same request is done again on the processor, and the device is out for that model. The agent notes the time of the last good test, and the work done on that device since then is done again (see "Work done again" below).
 
-**Where each model should run (in development, off).** With `BR_AUTO_PLACEMENT=1` the agent works out after each calculation where every model should run, and moves one model at a time. Without the variable nothing moves and the old memory rules stay.
+**Where each model should run.** The agent works out after each calculation where every model should run, and moves one model at a time.
 
-- Order of the devices: NPU, integrated graphics, graphics cards, processor. AMD cards are left out while they are not allowed (see "AMD graphics" below). A model with a device set by hand stays where it is.
-- Use of a device: the time the models need there for the wanted work, and the load from the Windows counters against the limit of the preset (NPU 100 %, processor 50 % and graphics 60 % times the factor of the preset, at most 95 %). The three lanes of the worker are checked as well, because a lane does one job at a time.
+- Order of the devices: NPU, integrated graphics, graphics cards, processor. The user can sort the list (`performance.deviceOrder`) and switch devices off (`performance.devicesOff`); the processor stays on. After a change of the order each model may move once without waiting. AMD cards are left out while they are not allowed (see "AMD graphics" below). A model with a device set by hand stays where it is.
+- Use of a device: the time the models need there for the wanted work, and the load from the Windows counters against the limit of the preset (NPU 100 %, processor 50 % and graphics 60 % times the factor of the preset, at most 95 %). The user can set each limit by hand. The three lanes of the worker are checked as well, because a lane does one job at a time.
 - Memory: the memory of the PC that the worker uses (see "Memory limit" below) against 3 GB (Throttled, Low), 4 GB (Normal), 5 GB (High) or 6 GB (Highest, Full Steam Ahead), never more than a quarter of the memory above 6 GB, and less when Windows has little free memory. Graphics cards also need room in their own memory.
 - Only two things are a reason to move: too slow or too much memory, on average over 5 minutes and with at least 20 runs. The agent compares all combinations of checked devices. It takes the one nearest to the top of the order that needs at most 90 % of every limit, or one that is at least 20 % better if none fits. Then it names the first single move that does not make anything worse on the way.
 - Too much memory alone never moves a model from the NPU to a graphics card.
-- A model goes back up the order after 30 minutes with room (at most 70 % after the move). The wait doubles each time the model had to leave that device in the last 24 hours. There are at least 10 minutes between two moves and at most 6 moves in 24 hours.
+- A model goes back up the order after 30 minutes with room (at most 70 % after the move). The wait doubles each time the model had to leave that device in the last 24 hours. There are at least 10 minutes between two moves and at most 6 moves in 24 hours. On a PC where no place was ever saved, the first move of a model comes right after its check passed, without these waits.
 - A device that another program uses, that is blocked or that has no passed check is never a target. If such a check could help, the agent asks for it: first the model on its present device, so that both times come from the same test pages, then the other devices in the order. If the present device is too busy for its check, text recognition is planned with twice the time of the test pages, and names and speech stay where they are.
 - The edition of a model, Lite and the image detail are never changed.
 
-Each decision is one line in the log that starts with `placement:`, with the reason, the best place for each model, the use now and after, and the checks that are missing. The command `performance models`, which only the window program may send, returns the same under `plan`, with the last 50 moves that were really made. The plan is kept in memory only; the measured times, the check results and the last places of the models are in `cache\live-hw.json`. At the next start the models begin at those places if the check is still valid. If nothing fits for 24 hours, the plan holds a notice and the log one warning a week. The edition stays the user's choice.
+Each decision is one line in the log that starts with `placement:`, with the reason, the best place for each model, the use now and after, and the checks that are missing. The command `performance models`, which only the window program may send, returns the same under `plan`, with the last 50 moves that were really made. The plan is kept in memory only; the measured times, the check results and the last places of the models are in `cache\live-hw.json`. At the next start the models begin at those places if the check is still valid. The edition stays the user's choice.
 
-**A move (in development, off).** The worker does not restart for a move.
+**When the PC is too small for the models.** If text recognition, search or speech was too slow for 24 hours of use, or the models did not fit into the memory limit for 30 minutes, the window shows a banner that can be closed, and Windows one notification (`hardware`). The banner offers the Lite text recognition or the settings page. The same message comes again after 7 days at the earliest. BetterRecall never changes the model or a quality value by itself.
+
+**A move.** The worker does not restart for a move.
 
 1. The agent sends the new placement with the precision and the runtime of the checked result. No move starts while a replay is saved, while Panic is on, or for the search model within 15 seconds of a search.
 2. The worker loads the model on the new device from its compiled copy, on a thread of its own. The old copy keeps working. With little free memory the old copy goes first, and requests wait for the new one.
@@ -76,7 +80,7 @@ After a model leaves Intel graphics under OpenVINO, the worker restarts in the n
 
 When another program uses a graphics card (`governance.gpuYield`), the models leave that card with a move instead of a restart: to the NPU if they passed the check there, else to the processor. If a program asked for the graphics card by command, all cards are left, and after 30 seconds the worker restarts if a model is still there. A model with a device set by hand goes back when the card is free. The others go back by the rules above.
 
-**AMD graphics (in development, off).** With `BR_AUTO_PLACEMENT=1`, `inference.amdMode` decides whether a model may run on an AMD card. While AMD is not allowed, no part of the worker offers an AMD card, not even its own first choice.
+**AMD graphics.** `inference.amdMode` decides whether a model may run on an AMD card. While AMD is not allowed, no part of the worker offers an AMD card, not even its own first choice.
 
 | `inference.amdMode` | AMD cards |
 |---|---|
@@ -84,7 +88,7 @@ When another program uses a graphics card (`governance.gpuYield`), the models le
 | `on` | Used. A fault blocks only the model that had it, and the switch stays on. |
 | `off` | Never used, and no model is checked there. |
 
-Cards run with DirectML, which is part of BetterRecall. The AMD packages of Windows ML are a separate choice: they are used and downloaded only with `on` and the consent `inference.amdPackages`. The old key `inference.amdExperimental` counts as both.
+Cards run with DirectML, which is part of BetterRecall. The AMD packages of Windows ML are a separate choice: they are used and downloaded only with `on` and the consent `inference.amdPackages`. The old key `inference.amdExperimental` is read once: on becomes `on` with the consent, off becomes `auto`.
 
 A model gets a place on an AMD card only after its check there. What counts as a fault:
 
@@ -105,7 +109,7 @@ In automatic mode the worker makes no choice of its own: a model without a place
 
 In a debug build `BR_ADAPTERS` limits the graphics makers the agent sees, for example `1002` for AMD only, and hides the NPU unless `npu` is in the list. Release builds ignore it.
 
-**Memory limit (in development, off).** With `BR_AUTO_PLACEMENT=1` there is one limit, sent by the agent. The worker no longer unloads models to stay under its own budget. It unloads the model that was not used for the longest time only when Windows has less than 8 % of the memory free (at least 1 GB), three checks in a row.
+**Memory limit.** There is one limit, sent by the agent. The worker does not unload models to stay under its own budget. It unloads the model that was not used for the longest time only when Windows has less than 8 % of the memory free (at least 1 GB), three checks in a row.
 
 What counts is the memory of the PC, measured per device with the counters of Windows while a model was loaded:
 
@@ -117,7 +121,7 @@ What counts is the memory of the PC, measured per device with the counters of Wi
 
 A model that leaves a device frees what its check measured. Without a check of that device, 70 % of the smallest known need of the model is counted.
 
-**Work done again (in development, off).** When a device gave a wrong answer in the built-in test, the work done there since its last good test is in doubt. The agent puts these screens in a list in the database, so a restart does not lose it.
+**Work done again.** When a device gave a wrong answer in the built-in test, the work done there since its last good test is in doubt. The agent puts these screens in a list in the database, so a restart does not lose it.
 
 - Text recognition or names: the picture is read again, private data is masked again in the picture, the text and the title.
 - Filter: the picture is checked again. A screen that the filter would now drop stays visible to the user.
@@ -157,11 +161,12 @@ These screens stay visible in the app and are never deleted because of the test.
 |---|---|---|
 | Resource governance | `rust/crates/br-agent/src/scheduling/governance.rs`, `Governance::decide` | Background work waits on battery, in full screen and above the limits `governance.deferCpuPercent` and `governance.deferGpuPercent`. |
 | GPU load probe | `rust/crates/br-agent/src/scheduling/governance.rs`, `busiest_engine_percent` | Reads the busiest graphics engine of all cards without BetterRecall's own load. |
-| Model run times | `rust/crates/br-agent/src/worker/measure.rs`, `Measure::calculate` | Off without `BR_AUTO_PLACEMENT=1`. The file is handled by `rust/crates/br-agent/src/worker/run_figures.rs`, `RunFigures`. |
-| Checks of a model on a device | `rust/crates/br-agent/src/worker/device_check.rs`, `run_check` | Off without `BR_AUTO_PLACEMENT=1`. Started by `rust/crates/br-agent/src/host/agent_host/checking.rs`. The test pages and the comparison are in `rust/crates/br-worker/src/checks.rs`, the test after a load is `load_tested` in `rust/crates/br-worker/src/engine/real/checks.rs`. |
-| Best place for each model | `rust/crates/br-agent/src/worker/planner.rs`, `Planner::decide` | Off without `BR_AUTO_PLACEMENT=1`. Gets the devices, limits and figures from `rust/crates/br-agent/src/host/agent_host/measuring.rs`, `plan_places`. |
-| AMD graphics allowed or not | `rust/crates/br-agent/src/worker/amd_gate.rs`, `AmdGate` | Off without `BR_AUTO_PLACEMENT=1`. The agent acts on it in `rust/crates/br-agent/src/host/agent_host/amd.rs`, `amd_tick`. The worker keeps to it in `rust/crates/br-worker/src/inference/card_watch.rs`. |
-| Move of a model | `rust/crates/br-agent/src/host/agent_host/moving.rs`, `start_planned_move` | Off without `BR_AUTO_PLACEMENT=1`. The agent follows the move in `rust/crates/br-agent/src/worker/placement_book.rs`, `PlacementBook::start_move`. The worker does it in `rust/crates/br-worker/src/engine/real/moving.rs`, `run_moves`. |
+| Model run times | `rust/crates/br-agent/src/worker/measure.rs`, `Measure::calculate` | The file is handled by `rust/crates/br-agent/src/worker/run_figures.rs`, `RunFigures`. |
+| Checks of a model on a device | `rust/crates/br-agent/src/worker/device_check.rs`, `run_check` | Started by `rust/crates/br-agent/src/host/agent_host/checking.rs`. The test pages and the comparison are in `rust/crates/br-worker/src/checks.rs`, the test after a load is `load_tested` in `rust/crates/br-worker/src/engine/real/checks.rs`. |
+| Best place for each model | `rust/crates/br-agent/src/worker/planner.rs`, `Planner::decide` | Gets the devices, limits and figures from `rust/crates/br-agent/src/host/agent_host/measuring.rs`, `plan_places`. |
+| AMD graphics allowed or not | `rust/crates/br-agent/src/worker/amd_gate.rs`, `AmdGate` | The agent acts on it in `rust/crates/br-agent/src/host/agent_host/amd.rs`, `amd_tick`. The worker keeps to it in `rust/crates/br-worker/src/inference/card_watch.rs`. |
+| Move of a model | `rust/crates/br-agent/src/host/agent_host/moving.rs`, `start_planned_move` | The agent follows the move in `rust/crates/br-agent/src/worker/placement_book.rs`, `PlacementBook::start_move`. The worker does it in `rust/crates/br-worker/src/engine/real/moving.rs`, `run_moves`. |
+| Notice that the PC is too small | `rust/crates/br-agent/src/worker/shortage.rs`, `ShortTime` | Counts the time in use. Ends when the models fit again. |
 | Work of a faulty device done again | `rust/crates/br-core/src/store/encrypted_store/redo.rs`, `EncryptedStore::queue_redo` | Filled by `redo_doubtful_work` in `moving.rs` of the agent. Read again by `rust/crates/br-agent/src/scheduling/reindex/redo.rs`, checked again by the embedding scheduler. |
 | External GPU AI & game scanner | `rust/crates/br-agent/src/scheduling/gpu_apps.rs`, `GpuApps::scan` | Finds other AI programs and games that use the graphics card. |
 | GPU yield coordinator | `rust/crates/br-agent/src/host/gpu_yield.rs`, `GpuYield::tick` | `governance.gpuYield`: moves the models off the graphics card or pauses indexing while another program needs it. See [add-ons](addons.md). |

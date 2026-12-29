@@ -970,7 +970,7 @@ fn device_lost_after_load_is_planned_again_on_the_next_device() {
         dir.path().to_path_buf(),
         Arc::clone(&gpu) as Arc<dyn IInferenceBackend>,
         Arc::new(OnnxBackend::new(true).unwrap()),
-    );
+    ).without_auto_placement();
     assert_eq!("GPU", engine.hello(768).unwrap().device);
     assert!(!engine.embed_text("before", TextKind::Query).unwrap().is_empty());
 
@@ -1156,7 +1156,7 @@ fn run_gpu_failure_replan_case(
             dir.path().to_path_buf(),
             Arc::new(ModelFailBackend::new()),
             Arc::new(OnnxBackend::new(true).unwrap()),
-        );
+        ).without_auto_placement();
         assert_eq!("synthetic/embeddinggemma-2", first.hello(768).unwrap().model);
     }
 
@@ -1167,7 +1167,7 @@ fn run_gpu_failure_replan_case(
             dir.path().to_path_buf(),
             Arc::clone(&b) as Arc<dyn IInferenceBackend>,
             Arc::new(OnnxBackend::new(true).unwrap()),
-        );
+        ).without_auto_placement();
         let h = RequestHandler::new(&engine, || s.clone());
         assert_eq!(
             "synthetic/embeddinggemma-2",
@@ -1236,7 +1236,7 @@ fn replan_switch_and_a5_bench_persist_device_cache() {
         dir.path().to_path_buf(),
         Arc::new(ModelFailBackend::new()),
         Arc::new(OnnxBackend::new(true).unwrap()),
-    );
+    ).without_auto_placement();
     assert_eq!("synthetic/siglip2-base", next.hello(768).unwrap().model);
 
     
@@ -1291,7 +1291,7 @@ fn a5_bench_retests_failed_accelerator_and_updates_device_cache_on_recovery() {
         dir.path().to_path_buf(),
         Arc::clone(&b) as Arc<dyn IInferenceBackend>,
         Arc::new(OnnxBackend::new(true).unwrap()),
-    );
+    ).without_auto_placement();
     assert_eq!("GPU", engine.hello(768).unwrap().device);
 
     b.set_gpu_broken(true);
@@ -1595,7 +1595,7 @@ fn laptop_engine(tag: &str, edit: impl FnOnce(&mut br_contracts::Settings), powe
         dir.path().to_path_buf(),
         Arc::new(FlakyGpuBackend::new()),
         Arc::new(OnnxBackend::new(true).unwrap()),
-    )
+    ).without_auto_placement()
     .with_power(power);
     (dir, engine)
 }

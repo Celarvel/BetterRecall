@@ -18,6 +18,7 @@ pub enum Notification {
     FallbackWhisper,
     FallbackDevice,
     FallbackOther,
+    Hardware,
     RecallGate,
     Panic,
     DeveloperMode,
@@ -50,6 +51,7 @@ pub const NOTIFICATIONS: &[NotificationDef] = &[
     n(Notification::FallbackWhisper, "fallbackWhisper"),
     n(Notification::FallbackDevice, "fallbackDevice"),
     n(Notification::FallbackOther, "fallbackOther"),
+    n(Notification::Hardware, "hardware"),
     n(Notification::RecallGate, "recallGate"),
     n(Notification::Panic, "panic"),
     n(Notification::DeveloperMode, "developerMode"),
@@ -74,6 +76,7 @@ impl Notification {
         match component {
             "ocr-windows" => Self::FallbackOcr,
             "whisper-off" => Self::FallbackWhisper,
+            "shortage" | "hardware-moved" => Self::Hardware,
             c if c.starts_with("device-") || c.starts_with("amd-") => Self::FallbackDevice,
             _ => Self::FallbackOther,
         }
@@ -163,6 +166,7 @@ mod tests {
             | Notification::FallbackWhisper
             | Notification::FallbackDevice
             | Notification::FallbackOther
+            | Notification::Hardware
             | Notification::RecallGate
             | Notification::Panic
             | Notification::DeveloperMode

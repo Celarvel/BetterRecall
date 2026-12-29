@@ -25,6 +25,7 @@ const KEEP_AI_TIMES_MS: i64 = 8 * 24 * 60 * 60 * 1000;
 const NO_START: i64 = 7 * 24 * 60 * 60;
 const SEARCH_REST_MS: i64 = 15_000;
 const YIELD_REASON: &str = "another program uses the graphics card";
+const OFF_REASON: &str = "the device was switched off in the settings";
 
 pub(super) struct Moving {
     started: Instant,
@@ -110,6 +111,7 @@ impl AgentHost {
         let left = match &e.failed {
             None => {
                 AgentLog::info(&format!("{name}: done ({})", e.planned.reason));
+                m.measure.note_moved(&e.planned.model, Instant::now());
                 m.planner().note_moved(Instant::now(), e.planned.clone());
                 keeps_memory(&e.was)
             }
@@ -164,6 +166,27 @@ impl AgentHost {
             m.planner().note_moving(detail);
             self.supervisor.send_placement_if_changed();
         }
+    }
+
+    pub(super) fn leave_switched_off(&self, m: &Measuring) {
+        let placement = self.supervisor.placement();
+        let facts = Facts {
+            rows: m.measure.rows_of_this_version(),
+            unix: Utc::now().timestamp(),
+            barred: m.gate().barred(),
+            ..Facts::default()
+        };
+        for (model, r) in placement.running() {
+            if !m.is_off(&r.device) || placement.is_moving(Some(&model)) {
+                continue;
+            }
+            let npu = facts.place(&model, &DeviceId::npu()).filter(|_| m.has_npu() && !m.is_off(&DeviceId::npu()));
+            let to = npu.unwrap_or(ModelPlacement { device: DeviceId::cpu(), precision: None, runtime: None });
+            let step = planned(&model, &r.device, &to.device, OFF_REASON);
+            AgentLog::info(&format!("moving {model} from {} to {} ({OFF_REASON})", r.device, to.device));
+            placement.start_move(step, to, None, Instant::now());
+        }
+        self.supervisor.send_placement_if_changed();
     }
 
     pub(super) fn leave_used_cards(&self, m: &Measuring, now_please: bool) {

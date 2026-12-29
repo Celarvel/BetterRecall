@@ -10,6 +10,7 @@ pub mod placement_book;
 pub mod planner;
 pub mod prepare_helper;
 pub mod run_figures;
+pub mod shortage;
 pub mod vc_runtime;
 pub mod worker_client;
 pub mod worker_connection;

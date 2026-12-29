@@ -393,7 +393,7 @@ impl Render for ConsentView {
                                 .closable(false),
                         )
                     })
-                    .when(self.consented_here, |col| {
+                    .when(self.consented_here && crate::views::bench::BENCH_OFFERED, |col| {
                         col.child(
                             fluent_card(&t).px(px(16.0)).py(px(12.0)).child(
                                 v_flex()

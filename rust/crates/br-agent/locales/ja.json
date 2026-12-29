@@ -249,5 +249,11 @@
  "{0} kept failing on a graphics device and now runs on another device.": "{0} がグラフィックス デバイスで繰り返し失敗したため、別のデバイスで実行されています。",
  "{0} notifications while you were in full screen or presentation mode. Open BetterRecall to see them.": "全画面表示またはプレゼンテーション モード中に通知が {0} 件ありました。BetterRecall を開いて確認してください。",
  "{0} saved replays from that time were kept.": "その時間帯の保存済みリプレイ {0} 件は残っています。",
- "{0} was refused. Open BetterRecall to allow it or not.": "{0} は拒否されました。許可するかどうかは BetterRecall を開いて選んでください。"
+ "{0} was refused. Open BetterRecall to allow it or not.": "{0} は拒否されました。許可するかどうかは BetterRecall を開いて選んでください。",
+ "Speech to text has been slower than the recording for a day of use. A smaller speech model needs less. BetterRecall does not change it by itself.": "1 日分の使用で、文字起こしが録音より遅い状態が続きました。小さい音声モデルなら負荷が減ります。BetterRecall が自動で変更することはありません。",
+ "The AI models do not fit into the memory limit. Raise the limit, choose a higher preset, or use Lite text recognition. BetterRecall does not change this by itself.": "AI モデルがメモリの上限に収まりません。上限を上げるか、高いプリセットを選ぶか、Lite のテキスト認識を使ってください。BetterRecall が自動で変更することはありません。",
+ "Text recognition and search have been too slow for a day of use. Lite text recognition needs less. BetterRecall does not change it by itself.": "1 日分の使用で、テキスト認識と検索が遅すぎる状態が続きました。Lite のテキスト認識なら負荷が減ります。BetterRecall が自動で変更することはありません。",
+ "The AI models need more than this PC may give them": "AI モデルに必要な量が、この PC で使える量を超えています",
+ "Device choices are automatic now": "デバイスは自動で選ばれるようになりました",
+ "BetterRecall now chooses where each AI model runs. Your earlier device choices were set to Automatic. You can choose devices again in Settings > Performance and hardware.": "各 AI モデルを動かす場所を BetterRecall が選ぶようになりました。以前のデバイスの選択は自動に変更されました。設定 > パフォーマンスとハードウェア でもう一度選べます。"
 }

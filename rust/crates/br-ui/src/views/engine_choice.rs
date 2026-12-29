@@ -23,13 +23,12 @@ pub const NSFW_DOWNLOAD_FAILED: &str = "The filter setting stays as it was.";
 pub const NSFW_DOWNLOAD_SAVED: &str = "The image filter model is downloading. The filter setting changes when it is ready.";
 
 pub const CHOICES_NSFW_PRECISION: &[SettingChoice] = &[
-    SettingChoice { value: "auto", label: "Automatic (benchmark picks)" },
+    SettingChoice { value: "auto", label: "Automatic" },
     SettingChoice { value: "fp32", label: "FP32" },
     SettingChoice { value: "fp16", label: "FP16" },
     SettingChoice { value: "int8", label: "INT8 (smallest, catches a little less)" },
 ];
 
-pub const NSFW_PRECISION_LABEL: &str = "Image filter precision";
 pub const NSFW_THRESHOLD_LABEL: &str = "Sensitivity of the search-vector check";
 pub const NSFW_THRESHOLD_DESC: &str = "0.8 is the tested setting. Lower blocks more.";
 
@@ -83,6 +82,7 @@ pub fn device_name(name: &str, ep: &str) -> String {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn chosen_device_name(chosen: &str, devices: &[crate::mock::BenchDevice]) -> String {
     match devices
         .iter()
@@ -127,6 +127,12 @@ pub const CHOICES_EMBEDDING_MODEL: &[SettingChoice] = &[
     SettingChoice { value: "text", label: "Text only" },
 ];
 
+pub const CHOICES_EMBEDDING_PRECISION: &[SettingChoice] = &[
+    SettingChoice { value: "auto", label: "Automatic" },
+    SettingChoice { value: "fp16", label: "FP16" },
+    SettingChoice { value: "int8", label: "INT8" },
+];
+
 pub fn embedding_space(family: &str) -> &'static str {
     if family == "siglip2" { "siglip2" } else { "betterrecall" }
 }
@@ -165,6 +171,7 @@ pub fn reembed_confirm_text(family: &str, captures: Option<i64>, eta_secs: Optio
 pub const REEMBED_CONFIRM_TITLE: &str = "Re-index your captures?";
 pub const REEMBED_CONFIRM_OK: &str = "Switch and re-index";
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub const CHOICES_RUNTIME: &[SettingChoice] = &[
     SettingChoice { value: "auto", label: "Automatic (benchmark)" },
     SettingChoice { value: "openvino:npu", label: "OpenVINO NPU" },
@@ -291,47 +298,6 @@ pub fn ocr_marked_rows(
             (in_use, recommended)
         })
         .collect()
-}
-
-pub fn bench_picks(r: &crate::mock::BenchReport) -> Vec<(&'static str, String)> {
-    let Some(inf) = r.inference.as_ref() else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    if let Some(o) = inf
-        .ocr
-        .iter()
-        .find(|o| o.picked && o.engine == br_contracts::OCR_BENCH_BR)
-    {
-        if let Some(m) = &o.model {
-            out.push(("ocr.model", m.clone()));
-        }
-        if let Some(p) = &o.precision {
-            out.push(("ocr.precision", p.clone()));
-        }
-        out.push(("ocr.device", o.device.clone()));
-    }
-    if let Some(w) = inf.whisper.iter().find(|w| w.picked) {
-        out.push(("audio.whisperModel", w.model.clone()));
-    }
-    if let Some(n) = inf.ner.iter().find(|n| n.picked) {
-        out.push(("inference.nerPrecision", n.precision.clone()));
-    }
-    if let Some(n) = inf.nsfw.iter().find(|n| n.chosen) {
-        out.push(("privacy.nsfwPrecision", n.precision.clone()));
-    }
-    out
-}
-
-pub fn pick_caption(key: &str, current: &str, picks: &[(&'static str, String)]) -> Option<String> {
-    if current != "auto" {
-        return None;
-    }
-    let (_, value) = picks.iter().find(|(k, _)| *k == key)?;
-    let label = crate::views::settings_schema::find_descriptor(key)
-        .and_then(|d| d.choices.iter().find(|c| c.value == value.as_str()))
-        .map_or_else(|| value.clone(), |c| tr(c.label).to_string());
-    Some(trf("Chosen by the benchmark: {0}", &[&label]))
 }
 
 pub fn over_budget_note(picked: bool, mem_mb: Option<f64>, lite_edition: bool) -> Option<&'static str> {

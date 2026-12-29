@@ -74,5 +74,25 @@ pub struct PlacementPlan {
     pub checks: Vec<PlannedCheck>,
     pub moves: Vec<PlannedMove>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub notice: Option<String>,
+    pub notice: Option<Shortage>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Shortage {
+    Speed,
+    Speech,
+    Memory,
+}
+
+impl Shortage {
+    pub const ALL: [Self; 3] = [Self::Speed, Self::Speech, Self::Memory];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Speed => "speed",
+            Self::Speech => "speech",
+            Self::Memory => "memory",
+        }
+    }
 }

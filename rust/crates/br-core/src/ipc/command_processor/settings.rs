@@ -16,7 +16,14 @@ impl CommandProcessor {
                 let measured = self.d.agent.model_measurements().unwrap_or_default();
                 return Reply::ok(CoreJson::to_string(&measured).unwrap());
             }
-            _ => return Reply::err("Usage: performance estimate|models"),
+            ["check-again"] => {
+                return match self.d.agent.forget_measurements() {
+                    Ok(()) => Reply::ok("null".to_string()),
+                    Err(AgentError::InvalidOperation(msg)) => Reply::err(&msg),
+                    Err(_) => Reply::err("Not supported."),
+                };
+            }
+            _ => return Reply::err("Usage: performance estimate|models|check-again"),
         }
         let since_ms = (Utc::now() - ChronoDuration::hours(24)).timestamp_millis();
         let recent = (self.d.store)()

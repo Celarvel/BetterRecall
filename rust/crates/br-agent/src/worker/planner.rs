@@ -12,14 +12,15 @@ use br_contracts::model_pick::{KIND_EMBEDDER, KIND_NER, KIND_NSFW, KIND_OCR, KIN
 use br_contracts::run_times::RUNS_SEARCH_TEXT;
 use br_contracts::{
     CheckRequest, DeviceClass, DeviceId, MeasuredModel, ModelMeasurements, ModelPlacement, PlacementPlan, PlanState,
-    PlannedCheck, PlannedMove, PlannedPlace, PlannedShare,
+    PlannedCheck, PlannedMove, PlannedPlace, PlannedShare, Shortage,
 };
 
-use crate::util::AgentLog;
 use crate::worker::run_figures::Figure;
 
 const LOOK_BACK: f64 = 300.0;
+const FIRST_LOOK_BACK: f64 = 60.0;
 const MIN_RUNS: f64 = 20.0;
+const FIRST_RUNS: f64 = 3.0;
 const REAL_RUNS: u64 = 20;
 const AIM: f64 = 0.9;
 const GAIN: f64 = 0.8;
@@ -32,8 +33,6 @@ const KEPT_MOVES: usize = 50;
 const SLOWEST_TEXT_MS: u32 = 15_000;
 const CLEAR_LOAD: f64 = 5.0;
 const NOT_COMPARED: f64 = 2.0;
-const SHORT_FOR: Duration = DAY;
-const NOTICE_EVERY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const SAFE_SHARE: f64 = 0.7;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -49,6 +48,7 @@ pub struct Facts {
     pub devices: Vec<PlanDevice>,
     pub fixed: Vec<String>,
     pub barred: Vec<(String, DeviceId)>,
+    pub first: Vec<String>,
     pub memory_limit_mb: f64,
     pub rows: Vec<Figure>,
     pub unix: i64,
@@ -97,6 +97,17 @@ impl Shares {
 
     fn worst(&self) -> f64 {
         self.time().max(self.memory)
+    }
+
+    fn short_of(&self) -> Shortage {
+        let device = self.devices.iter().copied().fold(0.0, f64::max);
+        if self.memory > 1.0 {
+            Shortage::Memory
+        } else if self.lanes[2] >= device && self.lanes[2] >= self.lanes[0].max(self.lanes[1]) {
+            Shortage::Speech
+        } else {
+            Shortage::Speed
+        }
     }
 }
 
@@ -316,10 +327,18 @@ impl<'a> Setting<'a> {
         best.map(|b| (b.1, b.2))
     }
 
-    fn first_step(&self, to: &[usize], at_most: f64) -> Option<(usize, Shares)> {
+    fn is_first(&self, part: usize) -> bool {
+        self.facts.first.contains(&self.parts[part].model)
+    }
+
+    fn first_step(&self, to: &[usize], present: f64, at_most: f64) -> Option<(usize, Shares)> {
+        self.step_of(to, at_most.max(present), |i| self.is_first(i)).or_else(|| self.step_of(to, at_most, |_| true))
+    }
+
+    fn step_of(&self, to: &[usize], at_most: f64, which: impl Fn(usize) -> bool) -> Option<(usize, Shares)> {
         let at = self.now();
         (0..at.len())
-            .filter(|&i| at[i] != to[i])
+            .filter(|&i| at[i] != to[i] && which(i))
             .filter_map(|i| {
                 let mut one = at.clone();
                 one[i] = to[i];
@@ -413,15 +432,22 @@ fn ratio(m: &MeasuredModel, here: Option<&Figure>, there: &Figure) -> Option<f64
 pub struct Planner {
     live: bool,
     next: Option<PlannedMove>,
-    short_since: Option<Instant>,
-    noticed: Option<Instant>,
+    first: Vec<String>,
+    short_of: Option<Shortage>,
+    worked: bool,
     seen: VecDeque<ModelMeasurements>,
     on_battery: bool,
     room_since: Option<Instant>,
-    moved: VecDeque<(Instant, PlannedMove)>,
+    moved: VecDeque<Made>,
     wish: Option<PlannedMove>,
     checks: Vec<CheckRequest>,
     plan: PlacementPlan,
+}
+
+struct Made {
+    at: Instant,
+    step: PlannedMove,
+    first: bool,
 }
 
 struct Decision {
@@ -441,12 +467,18 @@ impl Planner {
 
     pub fn note_moved(&mut self, now: Instant, m: PlannedMove) {
         self.wish = Some(m.clone());
-        self.moved.push_back((now, m));
+        self.keep_move(now, m);
+        self.plan.moves = self.moved.iter().map(|m| m.step.clone()).collect();
+        self.start_again();
+    }
+
+    fn keep_move(&mut self, at: Instant, step: PlannedMove) {
+        let first = self.first.contains(&step.model);
+        self.first.retain(|m| *m != step.model);
+        self.moved.push_back(Made { at, step, first });
         if self.moved.len() > KEPT_MOVES {
             self.moved.pop_front();
         }
-        self.plan.moves = self.moved.iter().map(|m| m.1.clone()).collect();
-        self.start_again();
     }
 
     pub fn note_moving(&mut self, detail: String) {
@@ -456,6 +488,18 @@ impl Planner {
 
     pub fn plan(&self) -> PlacementPlan {
         self.plan.clone()
+    }
+
+    pub fn short_of(&self) -> Option<Shortage> {
+        self.short_of
+    }
+
+    pub fn has_worked(&self) -> bool {
+        self.worked
+    }
+
+    pub fn set_notice(&mut self, notice: Option<Shortage>) {
+        self.plan.notice = notice;
     }
 
     pub fn checks(&self) -> &[CheckRequest] {
@@ -534,12 +578,15 @@ impl Planner {
             ..PlacementPlan::default()
         };
         self.checks.clear();
+        self.first.clone_from(&facts.first);
+        (self.short_of, self.worked) = (None, false);
         let covered = self.covered();
+        let needed = if facts.first.is_empty() { LOOK_BACK } else { FIRST_LOOK_BACK };
         let d = match self.average() {
-            Some(view) if covered >= LOOK_BACK - 1.0 => self.judge(&Setting::new(facts, &view), &mut plan, now),
+            Some(view) if covered >= needed - 1.0 => self.judge(&Setting::new(facts, &view), &mut plan, now),
             _ => Decision {
                 state: PlanState::Measuring,
-                detail: format!("{covered:.0} of {LOOK_BACK:.0} s measured"),
+                detail: format!("{covered:.0} of {needed:.0} s measured"),
                 wish: None,
             },
         };
@@ -554,10 +601,7 @@ impl Planner {
         if self.live {
             self.next = d.wish;
         } else if let Some(w) = d.wish.filter(|_| is_new) {
-            self.moved.push_back((now, w));
-            if self.moved.len() > KEPT_MOVES {
-                self.moved.pop_front();
-            }
+            self.keep_move(now, w);
         }
         let changed = is_new || d.state != self.plan.state;
         plan.state = d.state;
@@ -566,30 +610,11 @@ impl Planner {
             .iter()
             .map(|c| PlannedCheck { model: c.model.clone(), device: c.on.device.clone() })
             .collect();
-        plan.moves = self.moved.iter().map(|m| m.1.clone()).collect();
+        plan.moves = self.moved.iter().map(|m| m.step.clone()).collect();
         plan.detail = d.detail;
-        plan.notice = self.notice(plan.state, now);
+        plan.notice = self.plan.notice;
         self.plan = plan;
         changed.then(|| self.line())
-    }
-
-    fn notice(&mut self, state: PlanState, now: Instant) -> Option<String> {
-        if state != PlanState::NothingBetter {
-            if state != PlanState::Measuring {
-                self.short_since = None;
-            }
-            return None;
-        }
-        let since = *self.short_since.get_or_insert(now);
-        let long = now.saturating_duration_since(since) >= SHORT_FOR;
-        if !long {
-            return None;
-        }
-        if self.noticed.is_none_or(|at| now.saturating_duration_since(at) >= NOTICE_EVERY) {
-            self.noticed = Some(now);
-            AgentLog::warn("placement: the AI models have needed more than this PC may give them for 24 hours; smaller models, such as the Lite edition, are the user's choice");
-        }
-        Some("The AI models have needed more than this PC may give them for a day. The Lite edition needs less.".to_string())
     }
 
     fn line(&self) -> String {
@@ -615,18 +640,21 @@ impl Planner {
 
     fn times_left(&self, model: &str, device: &DeviceId, now: Instant) -> u32 {
         let of = |m: &PlannedMove| m.model == model && m.from.same_device(device);
-        self.moved.iter().filter(|(at, m)| now.saturating_duration_since(*at) < DAY && of(m)).count() as u32
+        self.moved.iter().filter(|m| now.saturating_duration_since(m.at) < DAY && of(&m.step)).count() as u32
     }
 
     fn may_wish(&self, wish: &PlannedMove, now: Instant) -> Result<(), String> {
         if !self.live && self.wish.as_ref().is_some_and(|w| w.is_same(wish)) {
             return Ok(());
         }
-        let since = |at: &Instant| now.saturating_duration_since(*at);
-        if self.moved.back().is_some_and(|(at, _)| since(at) < REST) {
+        if self.first.contains(&wish.model) {
+            return Ok(());
+        }
+        let since = |m: &Made| now.saturating_duration_since(m.at);
+        if self.moved.back().is_some_and(|m| since(m) < REST) {
             return Err("less than 10 minutes since the last move".to_string());
         }
-        if self.moved.iter().filter(|(at, _)| since(at) < DAY).count() >= MOVES_A_DAY {
+        if self.moved.iter().filter(|m| !m.first && since(m) < DAY).count() >= MOVES_A_DAY {
             return Err(format!("{MOVES_A_DAY} moves in 24 hours already"));
         }
         Ok(())
@@ -662,10 +690,12 @@ impl Planner {
         let over = if still_short { AIM } else { 1.0 };
         let short = present.worst() > over;
         let runs: f64 = s.parts.iter().filter(|p| s.on_short_part(&present, p, over)).map(|p| p.runs * minutes).sum();
-        if short && present.memory <= over && runs < MIN_RUNS {
+        self.worked = s.parts.iter().map(|p| p.runs * minutes).sum::<f64>() >= MIN_RUNS;
+        let needed = if (0..s.parts.len()).any(|i| s.is_first(i)) { FIRST_RUNS } else { MIN_RUNS };
+        if short && present.memory <= over && runs < needed {
             self.room_since = None;
             let why = s.why_short(&present);
-            return only(PlanState::Measuring, format!("{why}, but only {runs:.0} of {MIN_RUNS:.0} runs"));
+            return only(PlanState::Measuring, format!("{why}, but only {runs:.0} of {needed:.0} runs"));
         }
         let (limit, step_limit) = if short { (AIM, present.worst()) } else { (ROOM, ROOM) };
         let found = s.best(&present, limit, over).filter(|(places, after)| {
@@ -680,13 +710,16 @@ impl Planner {
             self.checks = s.wanted_checks(short.then_some(&present), over);
         }
         let why = if short { s.why_short(&present) } else { format!("everything fits, {} %", percent(present.worst())) };
-        let step = found.as_ref().filter(|f| f.0 != at).and_then(|f| s.first_step(&f.0, step_limit));
+        let step = found.as_ref().filter(|f| f.0 != at).and_then(|f| s.first_step(&f.0, present.worst(), step_limit));
         let (Some((places, after)), Some((i, after_step))) = (found, step) else {
             self.room_since = None;
             let checking = if self.checks.is_empty() { None } else { Some(PlanState::Checking) };
             return match (short, checking) {
                 (_, Some(state)) => only(state, why),
-                (true, None) => only(PlanState::NothingBetter, format!("{why}; no checked place is clearly better")),
+                (true, None) => {
+                    self.short_of = Some(present.short_of());
+                    only(PlanState::NothingBetter, format!("{why}; no checked place is clearly better"))
+                }
                 (false, None) => only(PlanState::Fits, why),
             };
         };
@@ -701,7 +734,7 @@ impl Planner {
             now_percent: percent(present.worst()),
             after_percent: percent(after_step.worst()),
         };
-        if short {
+        if short || s.is_first(i) {
             self.room_since = None;
         } else {
             let since = *self.room_since.get_or_insert(now);
@@ -803,7 +836,7 @@ mod tests {
             .iter()
             .map(|(id, cap)| PlanDevice { id: id.clone(), cap: *cap, taken: false, card_room_mb: None })
             .collect();
-        Facts { devices, fixed: Vec::new(), memory_limit_mb, rows, unix: 100, barred: Vec::new() }
+        Facts { devices, memory_limit_mb, rows, unix: 100, ..Facts::default() }
     }
 
     fn wide() -> Vec<(DeviceId, f64)> {
@@ -954,5 +987,14 @@ mod tests {
         assert!(p.plan().moves.is_empty(), "{:?}", p.plan());
         assert_eq!((p.checks()[0].model.as_str(), &p.checks()[0].on.device), (KIND_NSFW, &DeviceId::npu()));
         assert_eq!(p.checks()[0].on.precision, None);
+    }
+
+    #[test]
+    fn a_full_memory_limit_is_named_also_while_a_model_is_slow() {
+        let _why = br_testwhy::why!("0.8.0 Auto hardware, seen in a real run: the time over the memory limit started again whenever a model was slower than the memory was full, so the message never came; the memory is named first");
+        let of = |memory, lane| Shares { devices: vec![0.5], lanes: [lane, 0.0, 0.0], memory }.short_of();
+        assert_eq!(Shortage::Memory, of(3.1, 4.0));
+        assert_eq!(Shortage::Memory, of(3.1, 0.2));
+        assert_eq!(Shortage::Speed, of(0.9, 4.0));
     }
 }

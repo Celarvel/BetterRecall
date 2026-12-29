@@ -114,7 +114,7 @@
  "Search what you heard": "Busca lo que oíste",
  "Search what you saw": "Busca lo que viste",
  "Search, OCR and privacy filters; no audio transcription.": "Búsqueda, OCR y filtros de privacidad, sin transcripción de audio.",
- "Search, OCR, privacy filters and audio transcription. Every version is downloaded; the benchmark keeps the best one for this PC.": "Búsqueda, OCR, filtros de privacidad y transcripción de audio. Descarga todas las versiones y la prueba de rendimiento conserva la mejor para este PC.",
+ "Search, OCR, privacy filters and audio transcription. Every version is downloaded, so BetterRecall can use the one that fits this PC.": "Búsqueda, OCR, filtros de privacidad y transcripción de audio. Se descargan todas las versiones para que BetterRecall pueda usar la que se adapte a este PC.",
  "Security": "Seguridad",
  "Setup Cancelled": "Operación cancelada",
  "Setup Failed": "Error en la operación",

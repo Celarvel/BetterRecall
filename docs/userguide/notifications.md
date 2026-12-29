@@ -5,7 +5,7 @@ order: 180
 summary: Choose which Windows notifications BetterRecall may send.
 asks: too many messages in the corner of the screen | don't disturb me while I watch a film | #capture it told me that new screens were dropped | #fallbacks what does this fallback message mean | turn off only one kind of message
 settings: notifications
-keys: notifications.muted, notifications.quietFullscreen, notifications.show.capturePaused, notifications.show.captureStalled, notifications.show.replaySaved, notifications.show.replayFailed, notifications.show.privacy, notifications.show.ocrDropped, notifications.show.fallbackOcr, notifications.show.fallbackWhisper, notifications.show.fallbackDevice, notifications.show.fallbackOther, notifications.show.recallGate, notifications.show.bypassHint, notifications.show.panic, notifications.show.securityUpdate, notifications.show.modelUpdate, notifications.show.updateAvailable, notifications.show.updateInstalled, notifications.show.updateFailed
+keys: notifications.muted, notifications.quietFullscreen, notifications.show.capturePaused, notifications.show.captureStalled, notifications.show.replaySaved, notifications.show.replayFailed, notifications.show.privacy, notifications.show.ocrDropped, notifications.show.fallbackOcr, notifications.show.fallbackWhisper, notifications.show.fallbackDevice, notifications.show.fallbackOther, notifications.show.hardware, notifications.show.recallGate, notifications.show.bypassHint, notifications.show.panic, notifications.show.securityUpdate, notifications.show.modelUpdate, notifications.show.updateAvailable, notifications.show.updateInstalled, notifications.show.updateFailed
 related: troubleshooting, bypass, home
 ---
 Each kind of notification has its own switch. Turning one off stops only the Windows notification. Banners in the window and the state on Home still show the event.
@@ -27,6 +27,7 @@ These tell you that something keeps failing and a second way is in use.
 - **Fallback: speech to text**: the speech model does not load, so sound is not turned into text.
 - **Fallback: graphics device**: an AI model moved to another device.
 - **Fallback: other**: another part runs on a fallback.
+- **AI models and hardware**: the AI models need more than this PC may give them, or an update set your device choices to Automatic.
 
 ## Privacy and security
 

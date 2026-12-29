@@ -249,5 +249,11 @@
  "{0} kept failing on a graphics device and now runs on another device.": "{0} continuou falhando em um dispositivo gráfico e passou a rodar em outro.",
  "{0} notifications while you were in full screen or presentation mode. Open BetterRecall to see them.": "{0} notificações chegaram enquanto você estava em tela cheia ou no modo de apresentação. Abra o BetterRecall para vê-las.",
  "{0} saved replays from that time were kept.": "{0} replays salvos desse período foram mantidos.",
- "{0} was refused. Open BetterRecall to allow it or not.": "{0} foi recusado. Abra o BetterRecall para decidir se deseja permiti-lo."
+ "{0} was refused. Open BetterRecall to allow it or not.": "{0} foi recusado. Abra o BetterRecall para decidir se deseja permiti-lo.",
+ "Speech to text has been slower than the recording for a day of use. A smaller speech model needs less. BetterRecall does not change it by itself.": "A transcrição foi mais lenta que a gravação durante um dia de uso. Um modelo de fala menor exige menos. O BetterRecall não o altera por conta própria.",
+ "The AI models do not fit into the memory limit. Raise the limit, choose a higher preset, or use Lite text recognition. BetterRecall does not change this by itself.": "Os modelos de IA não cabem no limite de memória. Aumente o limite, escolha uma predefinição mais alta ou use o reconhecimento de texto Lite. O BetterRecall não altera isso por conta própria.",
+ "Text recognition and search have been too slow for a day of use. Lite text recognition needs less. BetterRecall does not change it by itself.": "O reconhecimento de texto e a busca ficaram lentos demais durante um dia de uso. O reconhecimento de texto Lite exige menos. O BetterRecall não o altera por conta própria.",
+ "The AI models need more than this PC may give them": "Os modelos de IA precisam de mais do que este PC pode dar a eles",
+ "Device choices are automatic now": "Os dispositivos agora são escolhidos automaticamente",
+ "BetterRecall now chooses where each AI model runs. Your earlier device choices were set to Automatic. You can choose devices again in Settings > Performance and hardware.": "O BetterRecall agora escolhe onde cada modelo de IA é executado. Suas escolhas de dispositivo anteriores foram definidas como Automático. Você pode escolher dispositivos novamente em Configurações > Desempenho e hardware."
 }

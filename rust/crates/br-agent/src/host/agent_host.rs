@@ -2561,6 +2561,7 @@ impl AgentHost {
         if self.measuring.is_some() {
             let keys = WorkerSettingsDiff::all_changed(&old, &s, bench.as_ref());
             self.supervisor.placement().forget_after_change(&keys);
+            self.hardware_settings_changed(&old, &s);
         }
         if stricter {
             // PRIVACY: samples and video recorded before the change lack the redaction that is on now, so neither the history nor a replay saved later may show them (B20-N5, D-15).
@@ -3369,9 +3370,12 @@ impl AgentHost {
     }
 
     fn laptop_power_tick(&self, s: &Settings) {
-        let (_plan, t) = self
+        let (plan, t) = self
             .laptop_power
             .tick(s, self.core.settings().perf_context().on_battery);
+        if let Some(m) = &self.measuring {
+            m.set_power(plan);
+        }
         if t.restart_worker {
             self.supervisor.request_restart("power");
         }

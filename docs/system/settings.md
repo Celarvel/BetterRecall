@@ -9,7 +9,8 @@ The settings are in `settings.json` in the data folder. Most users change them o
 ## How it works
 
 - Changes in the app work at once. Settings of the models restart the worker.
-- The preset under [Performance and Quality Limit](agent-and-worker.md) (before 0.8.0: performance mode) sets 18 keys. They are marked with **M**. A key in `performance.custom` keeps the value of the user.
+- The preset under [Performance and Quality Limit](agent-and-worker.md) (before 0.8.0: performance mode) sets 16 keys. They are marked with **M**. The four limits `performance.limit...` belong to it too: 0 takes the value of the preset. A key in `performance.custom` keeps the value of the user.
+- Since 0.8.0 the device keys (`inference.device`, `inference.runtime`, `inference.gpuAdapter`, `ocr.engine`, `ocr.device`, `privacy.nsfwDevice`, `privacy.nsfwGpuAdapter`) are set to automatic once, at the first start after the update. `performance.hardwareMoved` marks that this is done, so a later choice stays.
 - On a PC without a battery, the window does not show `performance.batteryMode`, `governance.pauseOnBattery` and `inference.laptopMode`. The saved values stay.
 - Keys marked with **P** are protected. A change that lowers privacy needs Windows Hello or the password. If another program does it in the file, BetterRecall takes the change back. See [privacy and exclusions](privacy-and-exclusions.md).
 - The edition can switch functions off without changing the stored value. Lite has no replays, for example.
@@ -105,7 +106,7 @@ The settings are in `settings.json` in the data folder. Most users change them o
 | `privacy.nsfwFilter` | on | Do not save explicit images | P | [Text recognition and models](text-recognition-and-models.md) |
 | `privacy.nsfwLevel` | `fast` (0.7.1: `strongest`) | `fast`, `balanced` or `strongest`. In the app: Normal, High, Strictest | P | [Text recognition and models](text-recognition-and-models.md) |
 | `privacy.nsfwThreshold` | 0.8 | Score at which the search model blocks an image | P | [Text recognition and models](text-recognition-and-models.md) |
-| `privacy.nsfwPrecision` | `auto` | `auto`, `fp32`, `fp16` or `int8` | P | [Text recognition and models](text-recognition-and-models.md) |
+| `privacy.nsfwPrecision` | `auto` | `auto`, `fp32`, `fp16` or `int8`. On an NPU the filter always uses `fp16` | P | [Text recognition and models](text-recognition-and-models.md) |
 | `privacy.nsfwDevice` | `auto` | `auto`, `npu`, `igpu`, `gpu` or `cpu` |  | [Text recognition and models](text-recognition-and-models.md) |
 | `privacy.nsfwGpuAdapter` | `auto` | Graphics card for the filter |  | [Text recognition and models](text-recognition-and-models.md) |
 | `privacy.panicPurgeMinutes` | 0 | Minutes that the second panic press deletes, 0 to 1,440 | P | [Lock and keys](lock-and-keys.md) |
@@ -127,10 +128,10 @@ The settings are in `settings.json` in the data folder. Most users change them o
 | Key | Default | What it does | Marks | Page |
 |---|---|---|---|---|
 | `inference.device` | `auto` | Device of the search model: `auto`, `npu`, `gpu` or `cpu` |  | [Text recognition and models](text-recognition-and-models.md) |
-| `inference.runtime` | `auto` | `auto`, `openvino`, `ort` or `directml` |  | [Text recognition and models](text-recognition-and-models.md) |
+| `inference.runtime` | `auto` | `auto`, `openvino`, `ort` or `directml`. Not shown in the window since 0.8.0 |  | [Text recognition and models](text-recognition-and-models.md) |
 | `inference.gpuAdapter` | `auto` | Graphics card for models |  | [Text recognition and models](text-recognition-and-models.md) |
 | `inference.modelDir` | empty | Another folder for the models |  | [Text recognition and models](text-recognition-and-models.md) |
-| `inference.imageTokens` | 0 | Image detail of the search model: 0 (automatic), 70, 140 or 280 | M | [Text recognition and models](text-recognition-and-models.md) |
+| `inference.imageTokens` | 0 | Image detail of the search model: 0 (automatic, 140 since 0.8.0), 70, 140 or 280 |  | [Text recognition and models](text-recognition-and-models.md) |
 | `inference.idleExitS` | 120 | Seconds without work until the worker ends, 10 to 3,600 | M | [Agent and worker](agent-and-worker.md) |
 | `inference.fake` | off | Test results instead of real ones, only with Developer Mode |  | [Build and tests](build-and-tests.md) |
 | `inference.edition` | `full` | `full` or `lite` | P | [Agent and worker](agent-and-worker.md) |
@@ -140,9 +141,9 @@ The settings are in `settings.json` in the data folder. Most users change them o
 | `inference.embeddingModel` | `auto` | `auto`, `betterrecall`, `siglip2` or `text` |  | [Text recognition and models](text-recognition-and-models.md) |
 | `inference.nerPrecision` | `auto` | Name model: `auto`, `full` or `int8` |  | [Text recognition and models](text-recognition-and-models.md) |
 | `inference.residencyEnabled` | off | Unload models that were not used for long |  | [Agent and worker](agent-and-worker.md) |
-| `inference.amdMode` | auto | AMD graphics: `auto`, `on` or `off`. In development: has an effect only with `BR_AUTO_PLACEMENT=1` |  | [Agent and worker](agent-and-worker.md) |
-| `inference.amdPackages` | off | Allow the AMD packages of Windows ML and their download, together with `inference.amdMode` = `on`. In development, as above |  | [Agent and worker](agent-and-worker.md) |
-| `inference.amdExperimental` | off | Try AMD accelerators and graphics cards. Experimental |  | [Text recognition and models](text-recognition-and-models.md) |
+| `inference.amdMode` | auto | AMD graphics: `auto`, `on` or `off` |  | [Agent and worker](agent-and-worker.md) |
+| `inference.amdPackages` | off | Allow the AMD packages of Windows ML and their download, together with `inference.amdMode` = `on` |  | [Agent and worker](agent-and-worker.md) |
+| `inference.amdExperimental` | off | Before 0.8.0: try AMD devices. Now read only once, see `inference.amdMode` |  | [Text recognition and models](text-recognition-and-models.md) |
 
 ### Background work
 
@@ -226,6 +227,7 @@ The settings are in `settings.json` in the data folder. Most users change them o
 | `ui.searchAlwaysOnTop` | on | Search window above other windows |  | [User interface](user-interface.md) |
 | `ui.startMinimized` | on | Do not open Home when the agent starts |  | [User interface](user-interface.md) |
 | `ui.motion` | `system` | Animations: `system`, `full` or `reduced` |  | [User interface](user-interface.md) |
+| `ui.hardwareNotice` | empty | Internal: `new` until the user was told that device choices are automatic, then `told` |  | [User interface](user-interface.md) |
 | `ui.onboarded` | empty | Internal: version whose first start was finished |  | [User interface](user-interface.md) |
 | `ui.donateShown` | empty | Internal: version that last showed the request for support |  | [User interface](user-interface.md) |
 | `ui.whatsNewSeen` | empty | Internal, new in 0.7.0: version whose changes were shown |  | [User interface](user-interface.md) |
@@ -243,7 +245,7 @@ The settings are in `settings.json` in the data folder. Most users change them o
 | `ocr.engine` | `onnx` | `onnx` (BetterRecall OCR) or `windows` |  | [Text recognition and models](text-recognition-and-models.md) |
 | `ocr.languages` | `auto` | `auto` or a list of language codes |  | [Text recognition and models](text-recognition-and-models.md) |
 | `ocr.device` | `auto` | `auto`, `npu`, `igpu`, `gpu` or `cpu` |  | [Text recognition and models](text-recognition-and-models.md) |
-| `ocr.model` | `auto` | `auto`, `medium` or `lite` | M | [Text recognition and models](text-recognition-and-models.md) |
+| `ocr.model` | `auto` | `auto`, `medium` or `lite`. `auto` is Lite only with the preset Throttled |  | [Text recognition and models](text-recognition-and-models.md) |
 | `ocr.precision` | `auto` | `auto`, `fp32`, `fp16` or `int8` | M | [Text recognition and models](text-recognition-and-models.md) |
 
 ### AI Features
@@ -288,6 +290,13 @@ The settings are in `settings.json` in the data folder. Most users change them o
 | `performance.mode` | `normal` | Preset on mains power |  | [Agent and worker](agent-and-worker.md) |
 | `performance.batteryMode` | `low` | Preset on battery |  | [Agent and worker](agent-and-worker.md) |
 | `performance.custom` | empty | Keys that keep the user's value in every preset; choosing a preset empties it |  | [Agent and worker](agent-and-worker.md) |
+| `performance.limitNpu` | 0 | Highest use of the NPU by BetterRecall in percent, 10 to 100; 0 takes the preset | M | [Agent and worker](agent-and-worker.md) |
+| `performance.limitGraphics` | 0 | The same for each graphics device | M | [Agent and worker](agent-and-worker.md) |
+| `performance.limitCpu` | 0 | The same for the processor | M | [Agent and worker](agent-and-worker.md) |
+| `performance.limitMemoryMb` | 0 | Memory for the models in MB, at least 600; 0 takes the preset | M | [Agent and worker](agent-and-worker.md) |
+| `performance.deviceOrder` | empty | The user's own order of the devices; empty is NPU, Intel graphics, graphics cards, processor |  | [Agent and worker](agent-and-worker.md) |
+| `performance.devicesOff` | empty | Devices the user switched off. The processor cannot be switched off |  | [Agent and worker](agent-and-worker.md) |
+| `performance.hardwareMoved` | off | Internal: the old device choices were set to automatic |  | [Agent and worker](agent-and-worker.md) |
 
 ### Recall Gate
 

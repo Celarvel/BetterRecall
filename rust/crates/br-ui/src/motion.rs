@@ -516,6 +516,10 @@ impl Reveal {
         self.frame != RevealFrame::Hidden
     }
 
+    pub fn is_moving(&self) -> bool {
+        matches!(self.frame, RevealFrame::Moving(_))
+    }
+
     pub fn wrap(self, el: impl IntoElement) -> Div {
         let state = self.state;
         let outer = div().w_full().on_children_prepainted(move |bounds, _, cx| {

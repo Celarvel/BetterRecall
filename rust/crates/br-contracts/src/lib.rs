@@ -77,8 +77,9 @@ pub use crash_trace::CrashTrace;
 pub use placement::{
     DeviceClass, DeviceId, DeviceTrouble, ModelMove, ModelPlacement, Placement, PlacementReport, RunningModel, Trouble,
 };
-pub use placement_plan::{PlacementPlan, PlanState, PlannedCheck, PlannedMove, PlannedPlace, PlannedShare};
+pub use placement_plan::{PlacementPlan, PlanState, PlannedCheck, PlannedMove, PlannedPlace, PlannedShare, Shortage};
 pub use run_times::{
+    HardwareRow, HardwareState,
     MeasuredDevice, MeasuredModel, ModelMeasurements, ModelRuns, ModelSetup, RunTimes, RunTotals,
 };
 pub const PREPARE_MODELS_FLAG: &str = "--prepare-models";

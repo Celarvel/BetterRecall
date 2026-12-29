@@ -2383,6 +2383,15 @@ impl CommandProcessor {
         } else if matches!(args[1], "amd-off" | "amd-model") {
             self.d.agent.dismiss_amd_notice();
             self.d.agent.on_warnings_changed();
+        } else if args[1] == "shortage" {
+            self.d.agent.dismiss_shortage();
+            self.d.agent.on_warnings_changed();
+        } else if args[1] == "hardware-moved" {
+            let patch = serde_json::json!({ "ui": { "hardwareNotice": "" } });
+            if let Some(err) = self.d.settings.try_update(&patch) {
+                return Reply::err(&err);
+            }
+            self.d.agent.on_warnings_changed();
         } else if args[1] == "privacy-restored" {
             self.d.agent.dismiss_privacy_restored_notice();
             self.d.agent.on_warnings_changed();

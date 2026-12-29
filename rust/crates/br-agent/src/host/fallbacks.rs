@@ -103,6 +103,9 @@ pub const SHELL_SURFACE_ID: &str = "shell-surface-stuck";
 pub const AMD_OFF_ID: &str = "amd-off";
 pub const AMD_MODEL_ID: &str = "amd-model";
 
+pub const SHORTAGE_ID: &str = "shortage";
+pub const HARDWARE_MOVED_ID: &str = "hardware-moved";
+
 pub const LOCAL_AI_ID: &str = "local-ai";
 static LOCAL_AI_FAILURES: AtomicU32 = AtomicU32::new(0);
 
@@ -211,6 +214,14 @@ fn model_name(model: &str) -> &'static str {
     }
 }
 
+fn shortage_text(what: &str) -> &'static str {
+    match what {
+        "speech" => "Speech to text has been slower than the recording for a day of use. A smaller speech model needs less. BetterRecall does not change it by itself.",
+        "memory" => "The AI models do not fit into the memory limit. Raise the limit, choose a higher preset, or use Lite text recognition. BetterRecall does not change this by itself.",
+        _ => "Text recognition and search have been too slow for a day of use. Lite text recognition needs less. BetterRecall does not change it by itself.",
+    }
+}
+
 pub fn balloon_text(f: &ActiveFallback) -> (&'static str, String) {
     let body = match f.component.as_str() {
         "ocr-windows" => "BetterRecall OCR keeps failing on the NPU, so Windows OCR reads the screen instead.".to_string(),
@@ -241,6 +252,13 @@ pub fn balloon_text(f: &ActiveFallback) -> (&'static str, String) {
             let names: Vec<&str> = f.fallback.split(',').map(model_name).collect();
             let body = format!("Not working on the AMD graphics: {}. The processor is used instead. BetterRecall tries again after a driver update.", names.join(", "));
             return ("Fault on the AMD graphics", body);
+        }
+        SHORTAGE_ID => return ("The AI models need more than this PC may give them", shortage_text(&f.fallback).to_string()),
+        HARDWARE_MOVED_ID => {
+            return (
+                "Device choices are automatic now",
+                "BetterRecall now chooses where each AI model runs. Your earlier device choices were set to Automatic. You can choose devices again in Settings > Performance and hardware.".to_string(),
+            );
         }
         c if c.starts_with("device-") => {
             let what = model_name(&c["device-".len()..]);

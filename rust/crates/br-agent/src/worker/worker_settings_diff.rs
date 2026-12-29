@@ -59,6 +59,7 @@ impl WorkerSettingsDiff {
 
     pub fn resolved(s: &Settings, bench: Option<&BenchReport>) -> Settings {
         let mut out = s.clone();
+        let bench = bench.filter(|_| !auto_placement_on());
         if s.inference.image_tokens == 0 {
             out.inference.image_tokens = Recommender::resolve_image_tokens(s, bench)
                 .max(s.budget.image_tokens_floor);

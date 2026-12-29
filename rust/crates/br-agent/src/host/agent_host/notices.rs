@@ -117,6 +117,7 @@ impl AgentHost {
                 super::super::fallbacks::clear(id);
             }
         }
+        self.check_hardware_notice();
         let fb_gen = super::super::fallbacks::generation();
         if self.fallback_gen_seen.swap(fb_gen, Ordering::AcqRel) != fb_gen {
             self.raise_status(true);
@@ -147,8 +148,29 @@ impl AgentHost {
             )
         };
         let ids: Vec<&str> = due.iter().map(|f| f.id.as_str()).collect();
-        if self.notify(kind, &title, &body, Some("home")) {
+        let page = match (due.len(), first.id.as_str(), first.fallback.as_str()) {
+            (1, super::super::fallbacks::SHORTAGE_ID, "memory") | (1, super::super::fallbacks::HARDWARE_MOVED_ID, _) => "settings:performance",
+            (1, super::super::fallbacks::SHORTAGE_ID, _) => "settings:models",
+            _ => "home",
+        };
+        if self.notify(kind, &title, &body, Some(page)) {
             AgentLog::info(&format!("fallback tray balloon shown: {}", ids.join(",")));
+        }
+    }
+
+    fn check_hardware_notice(&self) {
+        let notice = self.settings().ui.hardware_notice;
+        if notice.is_empty() {
+            super::super::fallbacks::clear(super::super::fallbacks::HARDWARE_MOVED_ID);
+            return;
+        }
+        let told = notice == "told";
+        super::super::fallbacks::set_once(super::super::fallbacks::HARDWARE_MOVED_ID, "", told);
+        if !told {
+            let patch = serde_json::json!({ "ui": { "hardwareNotice": "told" } });
+            if let Some(e) = self.core.settings().try_update(&patch) {
+                AgentLog::warn_err("hardware notice not saved as shown", &e);
+            }
         }
     }
 
