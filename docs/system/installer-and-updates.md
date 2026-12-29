@@ -83,7 +83,7 @@ The check for free space runs while the old folder is there, so keeping it needs
 | Urgent update hold | `rust/crates/br-agent/src/host/agent_host/updates.rs`, `AgentHost::hold_work_for_update` | New in 0.7.1. An emergency update waits for a running save, export, backup, restore, delete or model download, then refuses new ones until it is done. |
 | Late Setup fence | `rust/crates/br-agent/src/host/setup_fence.rs`, `SetupFence.enter` | New in 0.8.0. If Setup still runs after 10 minutes, work is allowed again. Either the agent or Setup holds the lock, never both. |
 
-### Benchmark, models, updates and approvals in the agent
+### Models, updates and approvals in the agent
 
 | Feature | Code entry point | Notes |
 |---|---|---|
@@ -113,7 +113,7 @@ The check for free space runs while the old folder is there, so keeping it needs
 
 | Feature | Code entry point | Notes |
 |---|---|---|
-| Setup keeps benchmark model choice | `rust/crates/br-installer/src/install.rs`, `keep_benchmark_choice` | An upgrade keeps the models that the benchmark chose. |
+| Setup keeps left-out versions | `rust/crates/br-installer/src/install.rs`, `keep_left_out` | An update does not load versions of a model again that were left out before. The agent gets them when a device needs them. |
 | Installer CLI & Modify dispatch | `rust/crates/br-installer/src/cli.rs`, `run_main` | `/S`, `/modify`, `/uninstall`, `/models=`, `/edition=`, `/norun`, `/auto`, `/deletedata`, `/keepmodels`. The installed copy opens Modify. |
 | Setup window | `rust/crates/br-installer/src/wizard/ui.rs`, `run_wizard` | The window of Setup draws its own controls since 0.7.0. Pages: language, choice, licence, system check, edition, models, ready, progress, finish. |
 | Setup for screen readers | `rust/crates/br-installer/src/wizard/ui/access.rs`, `FluentApp::access_tree` | New in 0.8.0. Screen readers can use Setup. |
@@ -149,7 +149,6 @@ The check for free space runs while the old folder is there, so keeping it needs
 | Running process closer | `rust/crates/br-installer/src/running.rs`, `close_running_report` | Closes the agent and the window before the exchange. |
 | Edition rules & preservation | `rust/crates/br-installer/src/edition.rs`, `resolve_edition` | Lite needs Windows 10 build 19041, Full needs Windows 11 (build 22000). Weak PCs get Lite as the suggestion. |
 | Stage 1 hardware & XDNA check | `rust/crates/br-installer/src/hwcheck/mod.rs`, `evaluate` | Suggests Full from 6 cores, 12 GB of memory and an Intel AI accelerator or a strong graphics card. |
-| Stage 2 opt-in speed bench | `rust/crates/br-installer/src/hwcheck/speed.rs`, `run_bench` | A speed test during Setup, only with the environment variable `BR_SETUP_BENCH=1`. |
 | HKCU registry & shell cleanup | `rust/crates/br-installer/src/registry.rs`, `register` | The entries of the current user in the registry and their removal. |
 | Relay, CLI shim & client cleanup | `rust/crates/br-installer/src/shims.rs`, `place_relay_and_shim` | Puts the MCP relay and the command `betterrecall.cmd` into the data folder. The uninstaller removes the entries in AI programs. |
 | Uninstall TPM key deletion | `rust/crates/br-installer/src/tpm.rs`, `delete_key_for` | Deletes the key in the TPM when the data is deleted. |

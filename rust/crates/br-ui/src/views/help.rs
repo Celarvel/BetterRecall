@@ -25,7 +25,7 @@ use crate::fluent::icons::{
     BACK, CHAT, CHECKLIST, CHECKMARK_GLYPH, CHEVRON_RIGHT, CLOUD, CODE_PROMPT, COLOR_PALETTE, COPY, DELETE,
     DIAGNOSTIC, DISMISS, DOCUMENT, DOWNLOAD, FEEDBACK, FILTER, FLAG, FONT_SIZE, GLOBAL_NAV, GLOBE, HELP, HIDE, HISTORY, HOME,
     INFO, KEY, KEYBOARD, LINK, LOCK, MAIL, MEGAPHONE, MONITOR, NETWORK, OPEN_IN_NEW, REPAIR, RINGER, ROBOT,
-    RULER, SAVE_AS, SEARCH, SHIELD, SHIELD_ALERT, SPEED_HIGH, STOPWATCH, STORAGE, SWITCH, UNLOCK, VIDEO, VOLUME, WARNING,
+    RULER, SAVE_AS, SEARCH, SHIELD, SHIELD_ALERT, SPEED_HIGH, STORAGE, SWITCH, UNLOCK, VIDEO, VOLUME, WARNING,
     glyph_icon,
 };
 use crate::fluent::page::{PAGE_PAD_BOTTOM, PAGE_PAD_TOP, page_column};
@@ -174,7 +174,6 @@ fn page_glyph(page: &WikiPage) -> &'static str {
         "storage" => STORAGE,
         "text-recognition" => FONT_SIZE,
         "performance" => SPEED_HIGH,
-        "benchmark" => STOPWATCH,
         "ai-features" => CLOUD,
         "recall-gate" => CODE_PROMPT,
         "gate-visual" => RULER,

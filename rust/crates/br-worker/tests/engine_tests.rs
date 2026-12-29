@@ -620,7 +620,8 @@ fn openvino_auto_uses_the_npu_when_present() {
         home,
         ov as Arc<dyn IInferenceBackend>,
         Arc::new(OnnxBackend::new(true).unwrap()),
-    );
+    )
+    .without_auto_placement();
     let device = engine.hello(768).expect("hello").device;
     if has_npu {
         assert!(

@@ -50,7 +50,6 @@ The same pages are built into BetterRecall: Settings > User guide. They describe
 
 - [Speed and power](performance.md): How much of the PC BetterRecall may use.
 - [Models](models.md): Download, change and remove the AI models.
-- [Benchmark](benchmark.md): Measure this PC and use the settings that fit it.
 
 ## AI
 

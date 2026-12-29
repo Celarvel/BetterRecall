@@ -63,7 +63,7 @@ At the same time the last minutes of the screen are kept as video in memory. See
 | `replays\` | Saved replays, encrypted |
 | `keys\` | The protected data key, the check value of the unlock password, stored secrets |
 | `models\` | AI models |
-| `cache\` | Compiled models (at most 3 GB, Lite 1 GB; one used in the last week stays), benchmark results, downloaded updates |
+| `cache\` | Compiled models (at most 3 GB, Lite 1 GB; one used in the last week stays), checked devices and precisions, downloaded updates |
 | `gate\` | Recall Gate rules |
 | `restore\` | A restore in progress and the earlier history, new in 0.8.0 |
 | `app\bin\` | MCP relay and `betterrecall.cmd` |
@@ -93,7 +93,7 @@ At the same time the last minutes of the screen are kept as video in memory. See
 
 | Page | Content |
 |---|---|
-| [Agent and worker](agent-and-worker.md) | Start, stop, threads, worker, presets for performance and quality, benchmark |
+| [Agent and worker](agent-and-worker.md) | Start, stop, threads, worker, presets for performance and quality, automatic balancing |
 | [Capture](capture.md) | From the screen to a stored image |
 | [Text recognition and models](text-recognition-and-models.md) | Models, devices, downloads |
 | [Privacy and exclusions](privacy-and-exclusions.md) | What is never saved, redaction, protected settings |

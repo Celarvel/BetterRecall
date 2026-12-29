@@ -1086,7 +1086,8 @@ fn explicit_siglip_is_primary() {
         dir.path().to_path_buf(),
         std::sync::Arc::new(NpuFailForGemmaBackend::new()),
         std::sync::Arc::new(OnnxBackend::new(true).unwrap()),
-    );
+    )
+    .without_auto_placement();
     let h = engine.hello(768).unwrap();
     assert_eq!("NPU", h.device);
     assert_eq!(Some("siglip2"), h.embedding_model.as_deref());

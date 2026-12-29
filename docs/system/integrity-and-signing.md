@@ -29,7 +29,7 @@ Every release contains a signed list of its files. Each program checks the list 
 
 ## Features
 
-### Benchmark, models, updates and approvals in the agent
+### Models, updates and approvals in the agent
 
 | Feature | Code entry point | Notes |
 |---|---|---|

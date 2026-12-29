@@ -31,7 +31,7 @@ The agent starts with Windows and shows an icon in the tray. It captures, stores
 
 **Background work waits** on battery, in full screen, and while the processor or graphics card is busier than the limits. The mode `fullSteam` does not wait.
 
-**Automatic balancing (0.8.0).** BetterRecall decides which device runs each model and changes it while it works. The parts below describe how: run times, checks, the choice, a move and the limits. It is always on. In debug builds the environment variable `BR_AUTO_PLACEMENT=0` turns it off, to compare with the old choice.
+**Automatic balancing (0.8.0).** BetterRecall decides which device runs each model and changes it while it works. The parts below describe how: run times, checks, the choice, a move and the limits. It is always on. In debug builds the environment variable `BR_AUTO_PLACEMENT=0` turns it off, to compare with a fixed order: each model then uses the first device that loads it and passes the test at load.
 
 **Model run times.** The worker counts every finished model run: how often, and how long it took on its device. The time spent waiting for the device is not part of it, and the first run after a load is counted apart. The totals travel with a normal reply, at most every 5 seconds. The agent turns them into a median, the slowest 10 %, the amount of work per minute and the load of each device by BetterRecall and by other programs. It calculates every 30 seconds, and up to every 5 minutes when nothing happens. Each calculation is one line in the log, and the command `performance models` returns the same as JSON.
 
@@ -182,21 +182,21 @@ These screens stay visible in the app and are never deleted because of the test.
 | Worker settings stdin diff | `rust/crates/br-agent/src/worker/worker_settings_diff.rs`, `WorkerSettingsDiff::changed` | Sends 33 settings and the performance limits to the worker when it starts. It restarts when one of them changes. |
 | VC++ runtime probe | `rust/crates/br-agent/src/worker/vc_runtime.rs`, `VcRuntime::probe` | Checks the Visual C++ files before the worker starts. Raises `vc-runtime-missing`. |
 
-### Benchmark, models, updates and approvals in the agent
+### Models, updates and approvals in the agent
 
 | Feature | Code entry point | Notes |
 |---|---|---|
-| Full & encoder benchmark | `rust/crates/br-agent/src/host/bench.rs`, `BenchRunner::run` | Measures the models and the video encoders on this PC and proposes settings. The report is encrypted. Without replay in the edition, the encoder part is skipped. |
+| Benchmark files removed (0.8.0) | `rust/crates/br-agent/src/host/models.rs`, `remove_benchmark_files` | The benchmark was removed in 0.8.0. At the start the agent deletes its result files in `cache\`, by exact name. |
 
 ### Worker process
 
 | Feature | Code entry point | Notes |
 |---|---|---|
-| Worker entry & --bench-once | `rust/crates/br-worker/src/lib.rs`, `run` | Checks its own files, then serves the agent. `--bench-once` is a single test run for Setup. |
+| Worker entry | `rust/crates/br-worker/src/lib.rs`, `run` | Checks its own files, then serves the agent. |
 | Stdin settings parser | `rust/crates/br-worker/src/hosting/settings.rs`, `WorkerSettings::read_agent_input` | Reads its settings from the agent through standard input. Invalid input ends it with code 2. |
 | Binary pipe loop & keepalives | `rust/crates/br-worker/src/protocol/worker_loop.rs`, `WorkerLoop::run` | Three lanes run side by side: text recognition, search and filter models, speech. Other jobs wait until the lanes are free. A sign of life goes out every 20 seconds. |
 | Agent pipe verification | `rust/crates/br-worker/src/protocol/agent_pipe.rs`, `AgentPipe::verify_server` | The worker checks that the pipe belongs to the agent in its own install folder. |
-| Operation router | `rust/crates/br-worker/src/protocol/handler.rs`, `RequestHandler::handle` | Sends each request to the right function: greeting, embeddings, filter, speech, text recognition, benchmark, end. |
+| Operation router | `rust/crates/br-worker/src/protocol/handler.rs`, `RequestHandler::handle` | Sends each request to the right function: greeting, embeddings, filter, speech, text recognition, placement, end. |
 | Worker fallback resend | `rust/crates/br-worker/src/protocol/handler.rs`, `RequestHandler::attach_fallbacks` | Reports parts that run on a fallback. A lost report is sent again. |
 | Process hardening | `rust/crates/br-worker/src/hosting/hardening.rs`, `ProcessHardening::apply` | Runs in efficiency mode with low memory priority. Since 0.8.0 failed protections are reported to the agent. |
 | Hybrid CPU topology & threads | `rust/crates/br-worker/src/hosting/cpu_topology.rs`, `CpuTopology::resolve_threads` | `inference.cpuThreads`, else the measured number, else the efficiency cores. |
@@ -208,7 +208,6 @@ These screens stay visible in the app and are never deleted because of the test.
 
 | Feature | Code entry point | Notes |
 |---|---|---|
-| Benchmark recommender | `rust/crates/br-core/src/recommender.rs`, `Recommender::recommend` | Turns benchmark results into proposals for capture, replay, models and text recognition. |
 | Cancellation timer thread | `rust/crates/br-core/src/cancel.rs`, `CancelSource::with_timeout` | One shared timer thread for all time limits. |
 
 ### Shared types and settings
@@ -228,7 +227,6 @@ These screens stay visible in the app and are never deleted because of the test.
 
 | Feature | Code entry point | Notes |
 |---|---|---|
-| Benchmark page | `rust/crates/br-ui/src/views/bench.rs`, `BenchView::new` | Runs the test, shows the proposals and can undo them. |
 
 ## Settings
 

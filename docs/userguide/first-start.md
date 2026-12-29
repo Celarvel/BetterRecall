@@ -6,7 +6,7 @@ summary: Consent, the guide with the first choices, and the test of your PC.
 asks: I clicked through the first pages too fast, show them again | #consent why is it not recording yet after I installed it | what should I choose at the start
 pages: consent
 keys: capture.consented
-related: privacy, security, benchmark, install
+related: privacy, security, performance, install
 ---
 ## Consent
 
@@ -22,6 +22,6 @@ One page asks for an unlock password when Windows Hello is not set up. Don't ski
 
 To see the guide again, open Settings > User guide and select "Set up BetterRecall again".
 
-## Test the PC
+## No test needed
 
-At the end the guide offers a test. It measures the AI models on your processor, graphics card and NPU and proposes settings. It takes 5 to 30 minutes and changes nothing until you apply the result. See [Benchmark](benchmark.md).
+BetterRecall finds the right part of the PC for each AI model by itself while you use it. See [Where the AI models run](performance.md#where-the-ai-models-run).

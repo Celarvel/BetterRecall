@@ -641,3 +641,11 @@ The seven longest source files are split into smaller ones, without a change of 
 - **Fix: storage estimate** used the figures of the preset, not the user's own quality values.
 - **Fix: sliders** took no keyboard focus after a click, so the arrow keys did nothing.
 - **Fix: `inference.laptopMode`** had no effect on the automatic choice.
+
+## The benchmark is removed (2026-12-29)
+
+- **Gone.** The benchmark in worker and agent, its page, the offers in the first-start guide and on the start page, the suggestions with "Undo", the speed test of Setup (`BR_SETUP_BENCH`) and `--bench-once`, `--dev-bench`, `--selftest-bench`. The command `bench` and the old switches answer that it was removed.
+- **Files.** `bench.json`, `balance.json`, `ocr.json`, `whisper.json`, `ner.json`, `cpu-threads.json`, `amd-checked.json` and `hwcheck.json` in `cache\` are deleted at the next start, by exact name.
+- **Instead.** The checks and the plan of the agent choose the devices. Image detail is 140 when automatic, text recognition is the full model, processor threads are the efficiency cores or half of the processor.
+- **Model versions.** They are no longer deleted after a benchmark. Versions that were left out before stay out, also after an update with Setup, and are downloaded when a device needs them.
+- **Replay settings.** The list of graphics cards came from the last benchmark. It is read from Windows now, so it is there on every PC.

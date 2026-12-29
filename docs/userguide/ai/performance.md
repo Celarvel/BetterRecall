@@ -1,6 +1,6 @@
 ---
 about: modes, devices, battery, load
-full: f39f2416bf67
+full: 42fb9d0ec2f0
 ---
 Settings > Inference & Performance > Performance and hardware.
 
@@ -19,6 +19,7 @@ Automatic: agent measures each model on NPU, graphics, processor, moves one when
 - "Automatic balancing": own use per part, model places, last move, next check. Other programs not counted. "Not known" = no figure yet.
 - `performance.deviceOrder` "Order of the hardware": empty (default) = NPU, Intel graphics, graphics cards, processor. "Your own order" sorts.
 - `performance.devicesOff`: parts switched off, default empty. Processor always on.
+- Benchmark of earlier versions: removed in 0.8.0, not needed, no capture pause for a test.
 - Update to 0.8.0 sets old device choices to Automatic once; later choices stay.
 
 ## Limits

@@ -69,7 +69,7 @@ The server command is `%LOCALAPPDATA%\BetterRecall\app\bin\betterrecall-mcp.exe`
 
 ## System requirements
 
-Estimates from the code's defaults and the dev PC's measurements. The first run's benchmark adjusts settings to the machine; the reasons below say what it changes.
+Estimates from the code's defaults and the dev PC's measurements. BetterRecall chooses the device for each AI model while you use it.
 
 **Minimum**
 
@@ -80,9 +80,9 @@ BetterRecall comes in two editions from the same installer (0.4.2). **Lite** doe
 | OS | Windows 10 2004 (build 19041) or later, x64 | Windows 11 (build 22000) or later, x64 | Capture without the yellow border and Windows Hello for the app window need Windows 11. Below build 19041 Setup refuses; between 19041 and 22000 only Lite installs, with no security promises. Windows on Arm is untested (x64 build only) |
 | Runtime | Nothing to install | Nothing to install | Release builds ship the Microsoft Visual C++ 2015-2022 runtime DLLs next to the agent and worker (app-local). If they are missing, the agent says so instead of starting the worker |
 | CPU | 4 cores, x64 | 4 cores, x64 | Lite runs its text model and OCR on the CPU (OCR is about 1 s of CPU per screen). Full without an NPU or usable GPU also runs image embeddings and speech on the CPU: it works, but indexing lags behind |
-| RAM | 8 GB | 8 GB | Below 8 GB the benchmark cuts the replay to 60 s and, with long retention, the vectors to 512 dimensions. The replay ring stays in RAM (about 90 MB per monitor at the default 120 s and 6 Mbit/s) |
-| GPU | Any DirectX 11 GPU with a WDDM driver | DirectX 11 GPU with a WDDM driver and a hardware video encoder | Screen capture uses Desktop Duplication. Replay needs a hardware encoder (H.264, HEVC or AV1); with none the benchmark turns replay off |
-| Disk | SSD with about 26 GB free | SSD with about 35 GB free | The app takes about 0.6 GB; the model download about 1.0 GB (Lite) or 3.1 GB (Full; 5.4 GB when Setup finds that the NPU needs the second image model). After the benchmark the versions this PC does not use are deleted; Lite then keeps about 0.6 to 0.8 GB. The history may grow to `storage.maxGb` (20 GB by default), and capture pauses under `storage.minFreeGb` (25 GB by default); lower both on a small disk |
+| RAM | 8 GB | 8 GB | With less memory, choose a shorter replay (60 s). The replay ring stays in RAM (about 90 MB per monitor at the default 120 s and 6 Mbit/s) |
+| GPU | Any DirectX 11 GPU with a WDDM driver | DirectX 11 GPU with a WDDM driver and a hardware video encoder | Screen capture uses Desktop Duplication. Replay needs a hardware encoder (H.264, HEVC or AV1); with none, turn instant replay off |
+| Disk | SSD with about 26 GB free | SSD with about 35 GB free | The app takes about 0.6 GB; the model download about 1.0 GB (Lite) or 3.1 GB (Full; 5.4 GB with the optional second search model SigLIP 2). All versions of a model stay on the disk, because a model can move to another device. The history may grow to `storage.maxGb` (20 GB by default), and capture pauses under `storage.minFreeGb` (25 GB by default); lower both on a small disk |
 | Security | TPM 2.0 recommended | TPM 2.0 recommended | Without a TPM BetterRecall runs but makes no security guarantee: the data key is protected by Windows (DPAPI) unless you set a passphrase. Without Windows Hello, an unlock password can guard reads |
 
 **Recommended**

@@ -85,7 +85,7 @@ Exit codes of `ipc`: 0 success, 1 the agent refused, 2 the agent does not run, 3
 |---|---|---|
 | Bypass in tray & notices | `rust/crates/br-agent/src/host/agent_host.rs`, `AgentHost::bypass_tick` | New in 0.8.0. Shows a running bypass in the tray with "Ask again now" and tells the user when it ends. |
 
-### Benchmark, models, updates and approvals in the agent
+### Models, updates and approvals in the agent
 
 | Feature | Code entry point | Notes |
 |---|---|---|
@@ -162,7 +162,7 @@ Exit codes of `ipc`: 0 success, 1 the agent refused, 2 the agent does not run, 3
 | `confirm-presence` | `rust/crates/br-core/src/ipc/command_processor.rs`, `confirm-presence` | Window only. Identity check that holds for 60 seconds. |
 | `consent` | `rust/crates/br-core/src/ipc/command_processor.rs`, `consent` | Window only. Consent to capture. |
 | `panic` | `rust/crates/br-core/src/ipc/command_processor.rs`, `panic` | Window only. Since 0.8.0 the first call locks and a second within 10 seconds deletes. |
-| `bench` | `rust/crates/br-core/src/ipc/command_processor/tasks.rs`, `bench` | Window only. Benchmarks and their last report. |
+| `bench` | `rust/crates/br-core/src/ipc/command_processor.rs`, `BENCH_REMOVED` | Removed in 0.8.0. Every form answers that the benchmark is gone. |
 | `settings` | `rust/crates/br-core/src/ipc/command_processor.rs`, `settings` | Window only. Read, change and reset the settings. |
 | `performance` | `rust/crates/br-core/src/ipc/command_processor.rs`, `performance` | Window only. Estimate of the daily use per preset. |
 | `timeline` | `rust/crates/br-core/src/ipc/command_processor/reading.rs`, `timeline` | Window only. Captures of a time range. Since 0.8.0 also the number per day. |

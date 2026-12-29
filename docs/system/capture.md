@@ -25,7 +25,7 @@ Several causes can pause capture at the same time. Each ends on its own.
 | Cause | Pauses |
 |---|---|
 | No consent yet, key locked or lost, database error | Everything |
-| Lock, panic, benchmark | Capture, replay and sound |
+| Lock, panic | Capture, replay and sound |
 | User, script, AI client | Capture, replay and sound, until the time is over or someone resumes |
 | Full screen | Images and indexing |
 | Storage, battery | Images |
@@ -36,7 +36,7 @@ Several causes can pause capture at the same time. Each ends on its own.
 
 | Feature | Code entry point | Notes |
 |---|---|---|
-| Pauses side by side | `rust/crates/br-agent/src/host/agent_state.rs`, `PauseController::new` | One place decides who paused what: user, scripts, AI client, timer, panic, storage, full screen, battery, benchmark. |
+| Pauses side by side | `rust/crates/br-agent/src/host/agent_state.rs`, `PauseController::new` | One place decides who paused what: user, scripts, AI client, timer, panic, storage, full screen, battery. |
 
 ### Capture
 

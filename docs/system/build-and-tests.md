@@ -93,7 +93,7 @@ These parts of the program exist for tests and development.
 
 | Feature | Code entry point | Notes |
 |---|---|---|
-| Built-in self-tests | `rust/crates/br-agent/src/host/dev_self_test.rs`, `DevSelfTest::bench` | Tests of the codecs, the benchmark, replays and images without a full session. |
+| Built-in self-tests | `rust/crates/br-agent/src/host/dev_self_test.rs`, `DevSelfTest::codec` | Tests of the codecs, replays and images without a full session. |
 | Capture load self-test | `rust/crates/br-agent/src/host/capture_load_run.rs`, `CaptureLoadRun::run` | Artificial load on several screens. Measures the delay per capture step and drops. |
 | Keyframe budget self-test | `rust/crates/br-agent/src/host/keyframe_budget_run.rs`, `KeyframeBudgetRun::run` | Measures the processor share and the text quality of image encoding against the limit. |
 

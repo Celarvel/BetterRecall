@@ -63,7 +63,7 @@ A new key file is read back and compared before it replaces the old one. A new d
 | Windows Hello verification | `rust/crates/br-core/src/crypto/hello_interop.rs`, `HelloInterop::verify_detailed` | The Windows Hello prompt belongs to the BetterRecall window. |
 | Unlock password & throttle | `rust/crates/br-core/src/crypto/unlock_password.rs`, `UnlockPassword::verify` | 6 to 256 characters. After 5 wrong tries the wait starts at 30 seconds and doubles up to 15 minutes. |
 | Memory-locked key & HKDF | `rust/crates/br-core/src/crypto/secure_key.rs`, `SecureKey::new` | The key is in locked memory and encrypted while idle. Each use has its own derived key. |
-| Chunked AES-GCM blob cipher | `rust/crates/br-core/src/crypto/blob_cipher.rs`, `BlobCipher::open_write` | Encrypts saved replays and benchmark reports in blocks. |
+| Chunked AES-GCM blob cipher | `rust/crates/br-core/src/crypto/blob_cipher.rs`, `BlobCipher::open_write` | Encrypts saved replays in blocks. |
 | Key protection guard | `rust/crates/br-core/src/settings_guard.rs`, `SettingsGuard::check_and_reconcile` | The same guard for `security.keyProtection`, compared with the real key file. |
 | DPAPI secret file | `rust/crates/br-core/src/dpapi_file.rs`, `DpapiFile` | New in 0.8.0. One reader for all files that are encrypted for the Windows account. |
 

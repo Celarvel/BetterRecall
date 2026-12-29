@@ -23,7 +23,7 @@ On the Models page you choose the model and its size:
 - **BetterRecall OCR 2.0** reads 41 languages: Latin script with Vietnamese, Chinese, Japanese, Korean, Thai, Arabic, Persian, Urdu, Hindi, Marathi, Nepali, Telugu, Tamil, Greek, Russian, Ukrainian and Bulgarian.
 - **BetterRecall OCR 2.0 Lite** is faster. It reads only Latin script with Vietnamese, Chinese and Japanese. It turns other scripts into wrong letters, so that text can't be found, and private text in it is not hidden.
 
-With "Automatic" the benchmark picks the model that fits your PC. If Lite fits better than 2.0, the Benchmark page suggests it and says which languages you lose. Nothing changes until you tick the suggestion and choose "Apply selected". Smaller versions of a model (half, int8) read faster and make a few more mistakes.
+"Automatic" uses 2.0, and Lite in the Lite edition or with the preset Throttled. BetterRecall never changes to Lite because the PC is slow. Smaller versions of a model (half, int8) read faster and make a few more mistakes.
 
 ## Older captures
 

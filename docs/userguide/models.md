@@ -20,7 +20,7 @@ Uninstalling text recognition has a special effect: private text can't be found 
 
 ## Versions
 
-Some models come in several precisions. Smaller ones are faster and need less space, and some make a few more mistakes. "Automatic" uses the one that fits the device the model runs on. You choose the precision under Performance and hardware > Advanced. After a change, the new file is downloaded and the old one is removed.
+Some models come in several precisions. Smaller ones are faster and need less space, and some make a few more mistakes. "Automatic" uses the one that fits the device the model runs on. You choose the precision under Performance and hardware > Advanced. After a change, the new file is downloaded and the old one is removed. With "Automatic" several versions stay on the disk, because a model can move to another part of the PC.
 
 This also holds for the **Precision of name and address detection**.
 

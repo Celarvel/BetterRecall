@@ -30,6 +30,8 @@ BetterRecall never picks a smaller model or lowers a quality value by itself. If
 
 AMD graphics are used automatically only on a PC without other graphics. You can change this under "Advanced".
 
+The benchmark of earlier versions is gone. It is no longer needed, and capture no longer stops for a test.
+
 After the update to 0.8.0, earlier device choices are set to Automatic once. Choices you make later stay.
 
 ## Limits

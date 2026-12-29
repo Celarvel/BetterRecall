@@ -36,12 +36,12 @@ Minimal is a download choice in Setup and on the Models page. It is not an editi
 
 ## Features
 
-### Benchmark, models, updates and approvals in the agent
+### Models, updates and approvals in the agent
 
 | Feature | Code entry point | Notes |
 |---|---|---|
 | Model catalog & download | `rust/crates/br-agent/src/host/models.rs`, `download_models` | Downloads the model set of the edition or single models. Since 0.8.0 a download by the agent shows its progress and can be stopped. |
-| Edition sizes = download selection | `rust/crates/br-agent/src/host/agent_host/model_files.rs`, `AgentHost::keep_measured_files` | The sizes on the Models page and the download use the same list of files. |
+| Edition sizes = download selection | `rust/crates/br-agent/src/host/agent_host/model_files.rs`, `AgentHost::effective_catalog` | The sizes on the Models page and the download use the same list of files. |
 | Models later after edition change | `rust/crates/br-agent/src/host/agent_host/model_updates.rs`, `AgentHost::apply_setup_models_later` | If the user chose "Install models later" in Setup, the missing set is only offered. |
 | Stale model & edition pruner | `rust/crates/br-agent/src/host/agent_host/model_updates.rs`, `AgentHost::prune_stale_models` | Deletes models and variants that this PC does not use, only after the new set is complete. |
 | Filter model on demand | `rust/crates/br-agent/src/host/agent_host/model_fetch.rs`, `AgentHost::filter_model_lacking` | New in 0.8.0. The model of the explicit-image filter is loaded only when the chosen level needs it. |
@@ -53,16 +53,11 @@ Minimal is a download choice in Setup and on the Models page. It is not an editi
 |---|---|---|
 | Real inference engine | `rust/crates/br-worker/src/engine/real.rs`, `RealEngine::new` | Answers at once and loads the models in the background. After 2 failures in a row a model moves to another device. |
 | OCR/embed run outside engine lock | `rust/crates/br-worker/src/engine/real.rs`, `RealEngine::paddle_read` | Models run without blocking each other. Each device takes one job at a time, text and speech first. |
-| Unbenched device order | `rust/crates/br-worker/src/engine/balance.rs`, `unmeasured_rank` | Order of devices before the first benchmark. Small models first in Lite. |
-| Bench balance rows deferred | `rust/crates/br-worker/src/engine/balance.rs`, `BalanceStore::defer_writes` | Results of a benchmark are saved only when it finishes. |
-| Balance of devices | `rust/crates/br-worker/src/engine/balance.rs`, `pick` | Spreads the models over AI accelerator, graphics card and processor within limits for time and memory. |
-| Device policy & budget pick | `rust/crates/br-worker/src/inference/device_selection.rs`, `DevicePolicy::choose_in_budget` | Takes the fastest device that gives correct results and fits the memory limit. |
-| Chosen device wins | `rust/crates/br-worker/src/inference/device_selection.rs`, `DevicePolicy::preference` | `inference.device`: `auto` prefers the AI accelerator while it is fast enough. A chosen device wins. |
-| Device cache per setting | `rust/crates/br-worker/src/inference/device_selection.rs`, `DeviceCache::merged_for_write` | Remembers up to 6 earlier choices, so going back to an old setting needs no new test. |
+| Device of the search model | `rust/crates/br-worker/src/engine/real/search_model.rs`, `select_embedder` | Loads the search model on the device that the agent names. Without a named device it takes a fixed order: the first device that loads the model and passes the test. |
+| Chosen device wins | `rust/crates/br-worker/src/inference/device_selection.rs`, `DevicePolicy::allowed` | `inference.device`: a chosen device wins over the automatic choice. If it fails, the processor stands in. |
 | OpenVINO C API backend | `rust/crates/br-worker/src/inference/openvino.rs`, `OpenVinoBackend::try_create` | Intel AI accelerator, Intel graphics and processor. |
 | ONNX Runtime backend | `rust/crates/br-worker/src/inference/onnx.rs`, `OnnxBackend::new` | Qualcomm accelerator, graphics cards through DirectML, processor, and AMD as an experiment. |
 | AMD WinML EP catalog | `rust/crates/br-worker/src/inference/winml_catalog.rs`, `amd_providers` | Experimental, `inference.amdExperimental`: AMD devices through Windows ML on Windows 11 24H2 or newer. Not tested on AMD hardware. |
-| AMD CPU-ref cache | `rust/crates/br-worker/src/inference/amd_checked.rs`, `AmdChecked::record` | Each AMD device must give the same results as the processor before it is used. |
 | DXGI adapter & GPU picker | `rust/crates/br-worker/src/inference/gpu_selection.rs`, `GpuSelection::resolve` | `inference.gpuAdapter`: automatic or by name. |
 | Compiled graph cache | `rust/crates/br-worker/src/inference/compile_cache.rs`, `CompileCache::classify` | Compiled models are kept per model, device and driver version. |
 | Needed & used model tracker | `rust/crates/br-worker/src/models/needs.rs`, `need` | `models-needed.json` and `models-used.json` in the cache folder say which files are missing and which are used. |
@@ -80,28 +75,24 @@ Minimal is a download choice in Setup and on the Models page. It is not an editi
 | Fail-closed NSFW gate | `rust/crates/br-worker/src/models/nsfw_gate.rs`, `NsfwGate::load` | `privacy.nsfwFilter` with the levels Normal, High and Strictest (`privacy.nsfwLevel`). If the model is missing or returns nonsense, the screen stays hidden. |
 | Celarvel NSFW CNN filter | `rust/crates/br-worker/src/models/nsfw_filter.rs`, `NsfwFilter::score` | The separate filter model looks at the whole screen in cells (1.1 since 0.8.0). |
 | Embedding 1.2 NSFW head | `rust/crates/br-worker/src/models/nsfw_head.rs`, `NsfwHead::score` | The filter part of the search model. `privacy.nsfwThreshold` acts between 0.3 and 0.95 (0.7.1: from 0.5). |
-| NSFW precision & device picker | `rust/crates/br-worker/src/inference/nsfw_precision.rs`, `pick_device_in_budget` | Picks precision and device of the filter (`privacy.nsfwPrecision`, `privacy.nsfwDevice`). On an NPU only fp16 runs, whatever is set: int8 gave about 0 for every picture there. Without the fp16 file the filter uses another device and the file is asked for. |
+| NSFW precision per device | `rust/crates/br-worker/src/inference/nsfw_precision.rs`, `order` | Precision of the filter (`privacy.nsfwPrecision`), checked against fp32 at each load. On an NPU only fp16 runs, whatever is set: int8 gave about 0 for every picture there. Without the fp16 file the filter uses another device and the file is asked for. |
 | ONNX OCR runner | `rust/crates/br-worker/src/models/ocr/paddle_ocr.rs`, `PaddleOcr::read` | Finds text lines and reads them with BetterRecall OCR or OCR Lite. At most 3,000 lines per screen. |
 | Reading order of right-to-left lines (0.8.0) | `rust/crates/br-worker/src/models/ocr/direction.rs`, `reading_order` | OCR 2.0 returns Arabic, Persian and Urdu as drawn, from left to right. This puts the line into reading order. `OcrLine.edges` then holds the place of each character, and redaction uses it. |
-| Question before Lite (0.8.0) | `rust/crates/br-contracts/src/ocr_models.rs`, `ask_before_lite` | If the benchmark prefers Lite while the full model runs, the full model stays and the Benchmark page suggests Lite with the languages that are lost. |
 | Dictionaries (0.8.0) | `rust/crates/br-contracts/src/ocr_models.rs`, `OcrModel::dict` | `dict-2.txt` for OCR 2.0, `dict-vi.txt` for 2.0 Lite. |
 | OCR geometry, CTC & router | `rust/crates/br-worker/src/models/ocr/ocr_math.rs`, `OcrMath::boxes` | Geometry, decoding and the choice of the model for each script. |
 | Long low lines in parts | `rust/crates/br-worker/src/models/ocr/ocr_math.rs`, `OcrMath::join_parts` | Reads very long lines in overlapping parts and joins them. |
 | Windows WinRT OCR fallback | `rust/crates/br-worker/src/models/ocr/windows_ocr.rs`, `WindowsOcr::read` | `ocr.engine` set to `windows`, or on battery with the matching `inference.laptopMode`. It does not stand in while the other model loads. |
-| OCR benchmark & picker | `rust/crates/br-worker/src/models/ocr/bench.rs`, `measure` | Compares model, precision and device with a known text. |
 | PII NER 1.0 detector | `rust/crates/br-worker/src/models/ner/pii_ner.rs`, `PiiNer::find` | Finds names, addresses, phone numbers, mail addresses, IDs and dates for redaction. |
 | NER failure backoff gate | `rust/crates/br-worker/src/models/ner/ner_gate.rs`, `NerGate::apply` | Pauses the name model for 10 minutes after repeated failures. The text is still returned with a warning. |
 | Silero VAD speech gate | `rust/crates/br-worker/src/audio/silero_vad.rs`, `SileroVad::speech_ms` | Finds out if there is speech at all before the speech model runs. |
 | Speech to text | `rust/crates/br-worker/src/audio/whisper_genai.rs`, `WhisperGenAi::transcribe` | Turns speech into text on the AI accelerator or the processor. |
-| Whisper selector & bench | `rust/crates/br-worker/src/audio/whisper_choice.rs`, `WhisperModel::pick` | `audio.whisperModel`: large-v3-turbo, small or base. |
+| Whisper selector | `rust/crates/br-worker/src/audio/whisper_choice.rs`, `WhisperModel::pick` | `audio.whisperModel`: large-v3-turbo, small or base. Automatic takes the largest size that the preset allows. |
 
 ### Shared types and settings
 
 | Feature | Code entry point | Notes |
 |---|---|---|
-| Whisper keep-up check | `rust/crates/br-contracts/src/whisper_models.rs`, `keeps_up` | A speech model is kept only if it is fast enough. |
-| Model pick & memory budget | `rust/crates/br-contracts/src/model_pick.rs`, `pick_in_budget` | The most accurate model that is fast enough and fits the memory limit. |
-| Hardware load solver | `rust/crates/br-contracts/src/hw_balance.rs`, `solve` | Solves the split of the models over the devices. |
+| Limits of the presets | `rust/crates/br-contracts/src/hw_balance.rs`, `plan_memory_limit_mb` | Memory limit from the preset, the user's own limit and the free memory. The split over the devices is planned in the agent, see [Agent and worker](agent-and-worker.md). |
 | Inference.amdExperimental | `rust/crates/br-contracts/src/settings.rs`, `InferenceSettings.amd_experimental` | Experimental AMD devices. |
 | Privacy.nsfwLevel | `rust/crates/br-contracts/src/settings.rs`, `PrivacySettings.nsfw_level` | `fast`, `balanced` or `strongest`. New installs start with `fast`. An older file without the key keeps `strongest`. |
 | Ocr.model | `rust/crates/br-contracts/src/settings.rs`, `OcrSettings.model` | `auto`, `medium` or `lite`. |
@@ -111,7 +102,7 @@ Minimal is a download choice in Setup and on the Models page. It is not an editi
 | Feature | Code entry point | Notes |
 |---|---|---|
 | Models management page | `rust/crates/br-ui/src/views/models_page.rs`, `ModelsView::new` | Download, choose and remove models, change the edition. |
-| Engine & AMD Experimental UI | `rust/crates/br-ui/src/views/engine_choice.rs`, `runtime_pairs` | Marks the choice of the benchmark and warns before a new index. |
+| Filter and engine choices | `rust/crates/br-ui/src/views/engine_choice.rs`, `switch_needs_reembed` | Texts of the filter levels and precisions; warns before a new index. |
 
 ### Model download
 
