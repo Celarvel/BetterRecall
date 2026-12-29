@@ -111,6 +111,14 @@ impl Shares {
     }
 }
 
+#[derive(Debug, Clone)]
+struct Grown {
+    model: String,
+    from: DeviceId,
+    to: DeviceId,
+    mb: f64,
+}
+
 type Order = (i32, usize, usize, f64);
 
 const LANES: [&str; 3] = ["text recognition", "search and filter", "speech"];
@@ -179,7 +187,7 @@ impl Facts {
 }
 
 impl<'a> Setting<'a> {
-    fn new(facts: &'a Facts, view: &ModelMeasurements) -> Self {
+    fn new(facts: &'a Facts, view: &ModelMeasurements, grown: &[Grown]) -> Self {
         let mut devices = facts.devices.clone();
         for m in &view.models {
             if !devices.iter().any(|d| d.id.same_device(&m.setup.device)) {
@@ -205,7 +213,8 @@ impl<'a> Setting<'a> {
             let mut now = spot_of(row, &m.setup.device, 1.0);
             now.busy = live.unwrap_or(now.busy);
             if row.is_none_or(|r| r.checked.is_none()) {
-                now.memory_mb = facts.least_memory_mb(&m.setup.model);
+                let on_processor = m.setup.device == DeviceId::cpu();
+                now.memory_mb = if on_processor { 0.0 } else { facts.least_memory_mb(&m.setup.model) };
             }
             own_models += done(m) * now.processor;
             let mut spots: Vec<Option<Spot>> = devices
@@ -219,6 +228,12 @@ impl<'a> Setting<'a> {
                 spots.fill(None);
             }
             spots[here] = Some(now);
+            for g in grown.iter().filter(|g| g.model == m.setup.model) {
+                let before = spots[at(&g.from)].filter(|_| devices.iter().any(|d| d.id.same_device(&g.from))).map_or(0.0, |s| s.memory_mb);
+                if let Some(s) = spots[at(&g.to)].as_mut().filter(|_| devices.iter().any(|d| d.id.same_device(&g.to))) {
+                    s.memory_mb = s.memory_mb.max(before + g.mb);
+                }
+            }
             parts.push(Part {
                 model: m.setup.model.clone(),
                 on: ModelPlacement {
@@ -306,13 +321,17 @@ impl<'a> Setting<'a> {
         let at = self.now();
         let key = |places: &[usize], s: &Shares| {
             let moved = places.iter().zip(&at).filter(|(a, b)| a != b).count();
-            if s.worst() <= limit { (0, self.rank(places), moved, s.worst()) } else { (1, 0, 0, s.worst()) }
+            if s.worst() <= limit {
+                (0, self.rank(places), moved, s.worst())
+            } else {
+                (if s.memory <= 1.0 { 1 } else { 2 }, 0, 0, s.worst())
+            }
         };
         let mut best: Option<(Order, Vec<usize>, Shares)> = None;
         let mut idx = vec![0usize; choices.len()];
         loop {
             let places: Vec<usize> = idx.iter().zip(&choices).map(|(&i, c)| c[i]).collect();
-            if let Some(s) = self.shares(&places) {
+            if let Some(s) = self.shares(&places).filter(|s| s.memory <= now.memory.max(1.0)) {
                 let k = key(&places, &s);
                 if best.as_ref().is_none_or(|b| k < b.0) {
                     best = Some((k, places, s));
@@ -331,11 +350,23 @@ impl<'a> Setting<'a> {
         self.facts.first.contains(&self.parts[part].model)
     }
 
-    fn first_step(&self, to: &[usize], present: f64, at_most: f64) -> Option<(usize, Shares)> {
-        self.step_of(to, at_most.max(present), |i| self.is_first(i)).or_else(|| self.step_of(to, at_most, |_| true))
+    fn first_step(&self, to: &[usize], present: &Shares, at_most: f64) -> Option<(usize, Shares)> {
+        if present.memory > 1.0 {
+            let less = |s: &Shares| s.memory < present.memory;
+            return self.step_of(to, |_| true, less, |s| s.memory);
+        }
+        let fits = |most: f64| move |s: &Shares| s.worst() <= most && s.memory <= 1.0;
+        self.step_of(to, |i| self.is_first(i), fits(at_most.max(present.worst())), Shares::worst)
+            .or_else(|| self.step_of(to, |_| true, fits(at_most), Shares::worst))
     }
 
-    fn step_of(&self, to: &[usize], at_most: f64, which: impl Fn(usize) -> bool) -> Option<(usize, Shares)> {
+    fn step_of(
+        &self,
+        to: &[usize],
+        which: impl Fn(usize) -> bool,
+        fits: impl Fn(&Shares) -> bool,
+        cost: impl Fn(&Shares) -> f64,
+    ) -> Option<(usize, Shares)> {
         let at = self.now();
         (0..at.len())
             .filter(|&i| at[i] != to[i] && which(i))
@@ -344,12 +375,12 @@ impl<'a> Setting<'a> {
                 one[i] = to[i];
                 Some((i, self.shares(&one)?))
             })
-            .filter(|(_, s)| s.worst() <= at_most)
-            .min_by(|a, b| a.1.worst().total_cmp(&b.1.worst()))
+            .filter(|(_, s)| fits(s))
+            .min_by(|a, b| cost(&a.1).total_cmp(&cost(&b.1)))
     }
 
     fn why_short(&self, s: &Shares) -> String {
-        if s.memory >= s.time() {
+        if s.memory > 1.0 || s.memory >= s.time() {
             return format!("too much memory: {} % of the limit", percent(s.memory));
         }
         let device = (0..s.devices.len()).max_by(|&a, &b| s.devices[a].total_cmp(&s.devices[b]));
@@ -443,6 +474,10 @@ pub struct Planner {
     room_since: Option<Instant>,
     moved: VecDeque<Made>,
     wish: Option<PlannedMove>,
+    ram_mb: f64,
+    asked: Option<(PlannedMove, f64)>,
+    grows: Option<(PlannedMove, f64)>,
+    grown: Vec<Grown>,
     checks: Vec<CheckRequest>,
     plan: PlacementPlan,
 }
@@ -465,10 +500,13 @@ impl Planner {
     }
 
     pub fn take_wish(&mut self) -> Option<PlannedMove> {
-        self.next.take()
+        let wish = self.next.take()?;
+        self.asked = Some((wish.clone(), self.ram_mb));
+        Some(wish)
     }
 
     pub fn note_moved(&mut self, now: Instant, m: PlannedMove) {
+        self.grows = self.asked.take().filter(|(w, mb)| w.is_same(&m) && *mb > 0.0);
         self.wish = Some(m.clone());
         self.keep_move(now, m);
         self.plan.moves = self.moved.iter().map(|m| m.step.clone()).collect();
@@ -527,6 +565,7 @@ impl Planner {
             self.start_again();
         }
         self.on_battery = on_battery;
+        self.ram_mb = view.worker_memory.map_or(0.0, |m| m.ram_mb() as f64);
         self.seen.push_back(view.clone());
         while self.covered() - self.seen[0].window_seconds >= LOOK_BACK {
             self.seen.pop_front();
@@ -584,9 +623,12 @@ impl Planner {
         self.first.clone_from(&facts.first);
         (self.short_of, self.worked) = (None, false);
         let covered = self.covered();
+        if covered >= FIRST_LOOK_BACK - 1.0 && self.ram_mb > 0.0 {
+            self.keep_growth();
+        }
         let needed = if facts.first.is_empty() { LOOK_BACK } else { FIRST_LOOK_BACK };
         let d = match self.average() {
-            Some(view) if covered >= needed - 1.0 => self.judge(&Setting::new(facts, &view), &mut plan, now),
+            Some(view) if covered >= needed - 1.0 => self.judge(&Setting::new(facts, &view, &self.grown), &mut plan, now),
             _ => Decision {
                 state: PlanState::Measuring,
                 detail: format!("{covered:.0} of {needed:.0} s measured"),
@@ -620,6 +662,14 @@ impl Planner {
         changed.then(|| self.line())
     }
 
+    fn keep_growth(&mut self) {
+        let Some((step, before)) = self.grows.take() else {
+            return;
+        };
+        self.grown.retain(|g| g.model != step.model || !g.to.same_device(&step.to));
+        self.grown.push(Grown { model: step.model, from: step.from, to: step.to, mb: self.ram_mb - before });
+    }
+
     fn line(&self) -> String {
         let p = &self.plan;
         let run = if p.dry_run { ", dry run" } else { "" };
@@ -650,11 +700,11 @@ impl Planner {
         self.own_moves(now).filter(|m| of(&m.step)).count() as u32
     }
 
-    fn may_wish(&self, wish: &PlannedMove, now: Instant) -> Result<(), String> {
+    fn may_wish(&self, wish: &PlannedMove, now: Instant, too_much_memory: bool) -> Result<(), String> {
         if !self.live && self.wish.as_ref().is_some_and(|w| w.is_same(wish)) {
             return Ok(());
         }
-        if self.first.contains(&wish.model) {
+        if too_much_memory || self.first.contains(&wish.model) {
             return Ok(());
         }
         let since = |m: &Made| now.saturating_duration_since(m.at);
@@ -707,7 +757,7 @@ impl Planner {
         let (limit, step_limit) = if short { (AIM, present.worst()) } else { (ROOM, ROOM) };
         let found = s.best(&present, limit, over).filter(|(places, after)| {
             if short {
-                after.worst() <= AIM || after.worst() <= 1.0 || after.worst() <= present.worst() * GAIN
+                (present.memory > 1.0 && after.memory <= 1.0) || after.worst() <= AIM || after.worst() <= 1.0 || after.worst() <= present.worst() * GAIN
             } else {
                 after.worst() <= ROOM && s.rank(places) < s.rank(&at)
             }
@@ -717,7 +767,7 @@ impl Planner {
             self.checks = s.wanted_checks(short.then_some(&present), over);
         }
         let why = if short { s.why_short(&present) } else { format!("everything fits, {} %", percent(present.worst())) };
-        let step = found.as_ref().filter(|f| f.0 != at).and_then(|f| s.first_step(&f.0, present.worst(), step_limit));
+        let step = found.as_ref().filter(|f| f.0 != at).and_then(|f| s.first_step(&f.0, &present, step_limit));
         let (Some((places, after)), Some((i, after_step))) = (found, step) else {
             self.room_since = None;
             let checking = if self.checks.is_empty() { None } else { Some(PlanState::Checking) };
@@ -758,7 +808,7 @@ impl Planner {
                 return only(PlanState::Waiting, format!("{}; room for {have} of {wait} minutes", wish.reason));
             }
         }
-        if let Err(wait) = self.may_wish(&wish, now) {
+        if let Err(wait) = self.may_wish(&wish, now, present.memory > 1.0) {
             return only(PlanState::Waiting, format!("{}; {wait}", wish.reason));
         }
         let detail = format!(
@@ -1039,6 +1089,53 @@ mod tests {
         assert!(p.plan().moves.is_empty(), "{:?}", p.plan());
         assert_eq!((p.checks()[0].model.as_str(), &p.checks()[0].on.device), (KIND_NSFW, &DeviceId::npu()));
         assert_eq!(p.checks()[0].on.precision, None);
+    }
+
+    fn soak_view(ocr: DeviceId, ms: f64, per_minute: f64, private_mb: i64) -> ModelMeasurements {
+        let mut v = view(vec![model(KIND_OCR, ocr, ms, per_minute), model(KIND_EMBEDDER, DeviceId::cpu(), 5000.0, 1.0)], private_mb);
+        v.window_seconds = 300.0;
+        v
+    }
+
+    #[test]
+    fn no_move_goes_over_the_memory_limit_however_slow_a_model_is() {
+        let _why = br_testwhy::why!("0.8.0 soak of round 1, fault 1: text recognition moved to the graphics with 96 % of the memory limit planned and took 138 %, because a processor copy without a check was taken to give back 70 % of what the graphics need; it counts as nothing now, and a move over the limit is never planned");
+        let small = [(igpu(), 0.6), (DeviceId::cpu(), 0.5)];
+        let rows = || vec![row(KIND_OCR, igpu(), 1300, 1518), row(KIND_EMBEDDER, DeviceId::cpu(), 5000, 1200)];
+        let mut p = Planner::live();
+        p.note(&soak_view(DeviceId::cpu(), 14_000.0, 12.0, 2054), false);
+        p.decide(&facts(&small, rows(), 3038.0), Instant::now());
+        assert_eq!(p.take_wish(), None, "{:?}", p.plan());
+        p.decide(&facts(&small, rows(), 6000.0), Instant::now());
+        assert_eq!(p.take_wish().map(|w| w.to), Some(igpu()), "with enough memory it moves: {:?}", p.plan());
+    }
+
+    #[test]
+    fn a_model_that_took_too_much_memory_goes_back_and_stays() {
+        let _why = br_testwhy::why!("0.8.0 soak of round 1, fault 1: the worker stayed over its memory limit for almost four hours, because the graphics were also too slow and only a faster place was accepted; the memory limit decides first now, without the wait between two moves, and the memory a move really took is remembered");
+        let small = [(igpu(), 0.6), (DeviceId::cpu(), 0.5)];
+        let rows = || vec![row(KIND_OCR, igpu(), 1300, 700), row(KIND_OCR, DeviceId::cpu(), 5900, 400), row(KIND_EMBEDDER, DeviceId::cpu(), 5000, 1200)];
+        let limits = facts(&small, rows(), 3038.0);
+        let mut p = Planner::live();
+        let now = Instant::now();
+        p.note(&soak_view(DeviceId::cpu(), 14_000.0, 12.0, 2054), false);
+        p.decide(&limits, now);
+        let there = p.take_wish().expect("a move to the graphics");
+        assert_eq!(there.to, igpu());
+        p.note_moved(now, there);
+
+        p.note(&soak_view(igpu(), 40_000.0, 12.0, 4180), false);
+        p.decide(&limits, now + Duration::from_secs(120));
+        let back = p.take_wish().unwrap_or_else(|| panic!("a move back: {:?}", p.plan()));
+        assert_eq!((back.model.as_str(), &back.to), (KIND_OCR, &DeviceId::cpu()));
+        assert!(back.reason.starts_with("too much memory"), "{}", back.reason);
+        p.note_moved(now + Duration::from_secs(150), back);
+
+        for minute in 5..120 {
+            p.note(&soak_view(DeviceId::cpu(), 14_000.0, 12.0, 2054), false);
+            p.decide(&limits, now + Duration::from_secs(minute * 60));
+            assert_eq!(p.take_wish(), None, "minute {minute}: {:?}", p.plan());
+        }
     }
 
     #[test]

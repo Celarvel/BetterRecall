@@ -21,11 +21,15 @@ const UNLOAD_WAIT: Duration = Duration::from_secs(60);
 pub(super) struct Checks {
     launcher: Arc<ProcessWorkerLauncher>,
     asked: Mutex<Vec<CheckRequest>>,
-    not_before: Mutex<Vec<(CheckRequest, Instant)>>,
+    not_before: Mutex<Vec<(CheckRequest, Instant, u32)>>,
     thread: Mutex<Option<JoinHandle<()>>>,
     helper: AtomicU32,
     waiting_for: Mutex<Vec<(CheckRequest, NotNow)>>,
     loads: Mutex<BTreeMap<DeviceId, Load>>,
+}
+
+fn wait_after(stops_before: u32) -> Duration {
+    TRY_AGAIN * 2u32.pow(stops_before.min(4))
 }
 
 impl Checks {
@@ -56,7 +60,7 @@ impl Checks {
 
     pub fn ask_again_on_amd(&self) {
         self.asked.lock().unwrap_or_else(|e| e.into_inner()).retain(|r| !r.on.device.is_amd_card());
-        self.not_before.lock().unwrap_or_else(|e| e.into_inner()).retain(|(r, _)| !r.on.device.is_amd_card());
+        self.not_before.lock().unwrap_or_else(|e| e.into_inner()).retain(|(r, ..)| !r.on.device.is_amd_card());
     }
 
     pub fn start_again(&self) {
@@ -66,13 +70,14 @@ impl Checks {
 
     fn try_later(&self, req: &CheckRequest) {
         let mut list = self.not_before.lock().unwrap_or_else(|e| e.into_inner());
-        list.retain(|(r, _)| r != req);
-        list.push((req.clone(), Instant::now() + TRY_AGAIN));
+        let before = list.iter().find(|(r, ..)| r == req).map_or(0, |(.., stops)| *stops);
+        list.retain(|(r, ..)| r != req);
+        list.push((req.clone(), Instant::now() + wait_after(before), before + 1));
     }
 
     fn is_early(&self, req: &CheckRequest) -> bool {
         let list = self.not_before.lock().unwrap_or_else(|e| e.into_inner());
-        list.iter().any(|(r, at)| r == req && Instant::now() < *at)
+        list.iter().any(|(r, at, _)| r == req && Instant::now() < *at)
     }
 
     fn waits(&self, req: &CheckRequest, why: NotNow) {
@@ -149,7 +154,7 @@ impl AgentHost {
             other_program: m.is_taken(device, &self.gpu_yield.cards_in_use()),
             full_screen: crate::scheduling::fullscreen::foreground_fullscreen_pid().is_some(),
             others_processor: others(&DeviceId::cpu()),
-            others_device: others(device),
+            others_device: if *device == DeviceId::cpu() { 0.0 } else { others(device) },
             free_memory_mb,
             free_commit_mb,
         }

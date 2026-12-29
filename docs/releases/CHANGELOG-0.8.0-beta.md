@@ -691,3 +691,5 @@ Faults F2 to F16 of the visual check. The larger redesign is separate.
 - Screens that were being read while the AI process stopped for new model files are kept and read again. Before, they were lost.
 - An export or replay that stops because something was deleted no longer says that the whole history was deleted.
 - Rules edited in another editor: Apply no longer asks for the password within a minute after an unlock. The list of changes is still shown.
+- Models no longer move to a device when the AI process would go over its memory limit. If it is over the limit anyway, a model moves back, also when that is slower.
+- The check of a model on the processor is no longer stopped too early and repeated, which slowed down text recognition in the first hour.
