@@ -14,7 +14,7 @@ Both kinds are off until you turn them on. Speech is turned into text on this PC
 - **Transcribe microphone**: what you say.
 - **Language**: "auto", or a code such as en, vi or ja. A fixed language helps when automatic detection is wrong.
 - **Maximum segment (seconds)**: how long a piece of speech can be before it is turned into text.
-- **Speech model**: larger models make fewer mistakes and need more time. Automatic uses the result of the benchmark.
+- **Speech model**: larger models make fewer mistakes and need more time. Automatic uses the large model, and a smaller one with the preset Throttled. You choose it under Settings > Inference & Performance > Models.
 
 Other people in a call are recorded as text too. Ask them first. In many places the law asks for that.
 

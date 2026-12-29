@@ -129,7 +129,7 @@ fn device_with(wrong_output: bool, tag: &str) -> String {
         dir.path().to_path_buf(),
         Arc::new(AmdFakeBackend::new(wrong_output)),
         Arc::new(OnnxBackend::new(true).unwrap()),
-    );
+    ).without_auto_placement();
     engine.hello(768).unwrap().device
 }
 

@@ -26,8 +26,10 @@ If the image filter model is needed but missing, for example because the PC is o
 You see these settings only where they have an effect:
 
 - **Sensitivity of the search-vector check**: for Normal and Strictest. 0.8 is the tested value. Lower drops more.
-- **Image filter precision**: the version of the filter model. Automatic uses the result of the benchmark. The smallest version catches a little less.
-- **Filter device**: where the filter model runs. If the device fails, the processor is used.
-- **Graphics card for the filter**: which card to use when you chose "Graphics card".
+- **Image filter precision**: the version of the filter model. Automatic uses the version that fits the device. The smallest version catches a little less. On an NPU, the filter always uses fp16.
+- **Device for the image filter**: where the filter model runs. Automatic lets BetterRecall choose. If the device fails, the processor is used.
+- **Graphics card for the image filter**: which card to use when you chose "Graphics card".
+
+The last three are under Settings > Inference & Performance > Performance and hardware > Advanced.
 
 The filter makes mistakes. It can miss an image or drop a harmless screen. Choose a lower level if pages are missing from your history.

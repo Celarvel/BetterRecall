@@ -48,6 +48,8 @@ struct RecRow {
     error: Option<String>,
 }
 
+pub const BENCH_OFFERED: bool = false;
+
 pub struct BenchView {
     agent: Arc<dyn AgentApi>,
     on_settings_changed: SettingsChangedCallback,
@@ -976,6 +978,11 @@ pub(crate) fn runtime_device_patch(patch: &[(String, String)], current_device: &
 }
 
 fn patch_setting(s: &mut Settings, key: &str, literal: &str) -> bool {
+    if key == "inference.runtime" {
+        let v = serde_json::from_str::<String>(literal).unwrap_or_else(|_| literal.to_string());
+        crate::views::settings_schema::set_string(s, key, v);
+        return true;
+    }
     let Some(d) = find_descriptor(key) else {
         return false;
     };

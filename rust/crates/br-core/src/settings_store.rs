@@ -710,6 +710,48 @@ impl SettingsStore {
         had
     }
 
+    // PRIVACY: moves only the device a model runs on. The precision of the image filter and every switch for what is hidden stay as they were.
+    pub fn migrate_hardware_080(obj: &mut Map<String, Value>) -> bool {
+        let had_performance = matches!(obj.get("performance"), Some(Value::Object(_)));
+        if had_performance && obj["performance"].get("hardwareMoved").is_some() {
+            return false;
+        }
+        if had_performance {
+            keep_only_own_model_choices(obj);
+        } else {
+            let mut perf = Map::new();
+            for (k, v) in [("mode", "normal"), ("batteryMode", "low")] {
+                perf.insert(k.to_string(), Value::from(v));
+            }
+            perf.insert("custom".to_string(), Value::from(br_contracts::performance::differing_mode_keys(obj)));
+            obj.insert("performance".to_string(), Value::Object(perf));
+        }
+        let mut moved = Vec::new();
+        for (sec, key) in OLD_DEVICE_CHOICES {
+            let Some(value) = obj.get_mut(sec).and_then(Value::as_object_mut).and_then(|s| s.get_mut(key)) else {
+                continue;
+            };
+            if value.as_str().is_some_and(|v| !matches!(v.trim(), "" | "auto")) {
+                *value = Value::from("auto");
+                moved.push(format!("{sec}.{key}"));
+            }
+        }
+        if let Some(Value::Object(inf)) = obj.get_mut("inference")
+            && !inf.contains_key("amdMode")
+            && inf.get("amdExperimental").and_then(Value::as_bool) == Some(true)
+        {
+            inf.insert("amdMode".to_string(), Value::from("on"));
+            inf.insert("amdPackages".to_string(), Value::Bool(true));
+            inf.insert("amdExperimental".to_string(), Value::Bool(false));
+        }
+        if !moved.is_empty() {
+            section_of(obj, "ui").insert("hardwareNotice".to_string(), Value::from("new"));
+            Log::info(&format!("settings: old device choices are automatic now ({}, 0.8.0)", moved.join(", ")));
+        }
+        section_of(obj, "performance").insert("hardwareMoved".to_string(), Value::Bool(true));
+        true
+    }
+
     pub fn migrate_gate_enabled_070(obj: &mut Map<String, Value>, rules_exist: bool) -> bool {
         if !matches!(obj.get("gate"), Some(Value::Object(_))) {
             obj.insert("gate".to_string(), Value::Object(Map::new()));
@@ -856,6 +898,41 @@ impl SettingsStore {
         }
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         crate::atomic_file::write(&self.path, json.as_bytes())
+    }
+}
+
+const OLD_DEVICE_CHOICES: [(&str, &str); 6] = [
+    ("ocr", "device"),
+    ("inference", "device"),
+    ("inference", "runtime"),
+    ("inference", "gpuAdapter"),
+    ("privacy", "nsfwDevice"),
+    ("privacy", "nsfwGpuAdapter"),
+];
+
+fn section_of<'a>(obj: &'a mut Map<String, Value>, name: &str) -> &'a mut Map<String, Value> {
+    let section = obj.entry(name.to_string()).or_insert_with(|| Value::Object(Map::new()));
+    if !section.is_object() {
+        *section = Value::Object(Map::new());
+    }
+    section.as_object_mut().expect("section is an object")
+}
+
+fn keep_only_own_model_choices(obj: &mut Map<String, Value>) {
+    for (sec, key, auto) in [("ocr", "model", Value::from("auto")), ("inference", "imageTokens", Value::from(0))] {
+        let full = format!("{sec}.{key}");
+        let custom = obj.get_mut("performance").and_then(|p| p.get_mut("custom")).and_then(Value::as_array_mut);
+        let own = custom.is_some_and(|c| {
+            let before = c.len();
+            c.retain(|k| k.as_str() != Some(full.as_str()));
+            c.len() < before
+        });
+        if !own
+            && let Some(Value::Object(s)) = obj.get_mut(sec)
+            && s.contains_key(key)
+        {
+            s.insert(key.to_string(), auto);
+        }
     }
 }
 
@@ -1050,6 +1127,11 @@ fn merge_and_validate(
             }
         }
     }
+    let performance = parsed.performance.clone();
+    parsed.performance.custom.retain(|k| {
+        !br_contracts::performance::LIMIT_KEYS.contains(&k.as_str())
+            || br_contracts::performance::own_limit(&performance, k) != 0
+    });
     if let Some(mut bad) = SettingsStore::validate(&parsed) {
         if bad == "ipc.defaultResults"
             && !touched.iter().any(|t| t == bad)
@@ -1063,7 +1145,8 @@ fn merge_and_validate(
 }
 
 fn load_lenient(obj: &mut Map<String, Value>) -> (Settings, bool) {
-    let mut changed = SettingsStore::migrate_legacy(obj);
+    let mut changed = SettingsStore::migrate_hardware_080(obj);
+    changed |= SettingsStore::migrate_legacy(obj);
     changed |= SettingsStore::migrate_nsfw_046(obj);
     changed |= SettingsStore::migrate_ocr_original_050(obj);
     changed |= SettingsStore::migrate_ipc_work_while_locked_060(obj);

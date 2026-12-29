@@ -29,7 +29,10 @@ impl SettingsShellView {
                 && d.kind != SettingKind::Bool);
         let has_desc = d.description.is_some();
         let err_text = self.editor.errors.get(d.key).cloned();
-        let source_caption = self.mode_source_caption(d.key);
+        let own = crate::views::settings_schema::ADVANCED_ROWS.contains(&d.key)
+            && crate::views::settings_schema::is_own_choice(d, &self.editor.original);
+        let source_caption =
+            if own { Some(tr("Set by you").to_string()) } else { self.mode_source_caption(d.key) };
         let gate_reason = crate::views::edition::key_reason(d.key, &self.editor.working)
             .filter(|_| crate::views::edition::group_banner(d.group, &self.editor.working).is_none())
             .or(audio_reason);
@@ -68,14 +71,6 @@ impl SettingsShellView {
             .when_some(dev_caption, |col, why| {
                 col.child(caption(why).text_color(t.text_secondary))
             })
-            .when_some(
-                crate::views::engine_choice::pick_caption(
-                    d.key,
-                    &crate::views::settings_schema::get_string(&self.editor.working, d.key),
-                    &self.bench_hints.picks,
-                ),
-                |col, text| col.child(caption(text).text_color(t.text_secondary)),
-            )
             .when(d.key == "audio.whisperModel" && self.bench_hints.whisper_slow, |col| {
                 col.child(
                     caption(tr(
@@ -88,6 +83,14 @@ impl SettingsShellView {
                 col.child(caption(err).text_color(t.system_critical))
             });
 
+        let reset = own.then(|| {
+            FluentButton::new(key_id("set-reset", d.key))
+                .label(tr("Reset"))
+                .accessible_name(trf("Reset {0}", &[&tr(d.label)]))
+                .subtle()
+                .disabled(self.agent_busy)
+                .on_click(cx.listener(move |this, _, window, cx| this.reset_to_default(d, window, cx)))
+        });
         let control = self.render_setting_control(d, enabled, 160.0, t, window, cx);
 
         let mut card = fluent_card(t);
@@ -110,7 +113,7 @@ impl SettingsShellView {
                     .w_full()
                     .gap(px(8.0))
                     .child(text_col)
-                    .child(control),
+                    .child(h_flex().w_full().gap(px(8.0)).items_center().child(control).children(reset)),
             )
             .into_any_element()
         } else {
@@ -120,6 +123,7 @@ impl SettingsShellView {
                     .gap(px(16.0))
                     .items_center()
                     .child(text_col)
+                    .children(reset)
                     .child(control),
             )
             .into_any_element()
@@ -537,32 +541,6 @@ impl SettingsShellView {
         }
     }
 
-    pub(super) fn render_bench_link_card(&self, t: &FluentTheme) -> AnyElement {
-        let on_nav = self.on_navigate.clone();
-        fluent_card(t)
-            .px(px(16.0))
-            .py(px(12.0))
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap(px(16.0))
-                    .items_center()
-                    .child(
-                        body(tr("Measure this PC to get recommended settings."))
-                            .text_color(t.text_primary)
-                            .flex_1()
-                            .min_w_0(),
-                    )
-                    .child(
-                        FluentHyperlinkButton::new("settings-open-bench", tr("Open benchmark"))
-                            .on_click(move |_, window, cx| {
-                                on_nav(Page::Bench, None, window, cx);
-                            }),
-                    ),
-            )
-            .into_any_element()
-    }
-
     pub(super) fn render_reindex_card(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         let st = self.agent.status();
         let entity_start = cx.entity().downgrade();
@@ -619,92 +597,6 @@ impl SettingsShellView {
             }),
             t,
         )
-    }
-
-    pub(super) fn bench_running(&self) -> bool {
-        self.bench_busy || self.agent.status().pause_reason.as_deref() == Some("bench")
-    }
-
-    pub(super) fn run_bench(&mut self, cx: &mut Context<Self>) {
-        if self.bench_running() {
-            return;
-        }
-        self.bench_busy = true;
-        self.bench_result = None;
-        cx.notify();
-        let agent = self.agent.clone();
-        cx.spawn(async move |weak, cx| {
-            let res = cx
-                .background_spawn(async move { agent.bench_inference().map_err(|e| e.message) })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                this.bench_busy = false;
-                this.bench_result = Some(res);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(super) fn render_bench_card(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
-        let running = self.bench_running();
-        fluent_card(t)
-            .px(px(16.0))
-            .py(px(12.0))
-            .child(
-                v_flex()
-                    .w_full()
-                    .gap(px(8.0))
-                    .child(action_card_header(
-                        "Device benchmark",
-                        "Times each allowed device on the real model and keeps the fastest one whose output matches the CPU. Takes up to a minute.",
-                        t,
-                    ))
-                    .child(
-                        h_flex().gap(px(8.0)).items_center().child(
-                            FluentButton::new("settings-run-bench")
-                                .label(if running { tr("Running") } else { tr("Run benchmark") })
-                                .disabled(running)
-                                .on_click(cx.listener(|this, _, _, cx| this.run_bench(cx))),
-                        ),
-                    )
-                    .when_some(self.bench_result.as_ref(), |col, res| match res {
-                        Ok(r) => {
-                            let chosen = crate::views::engine_choice::chosen_device_name(&r.chosen, &r.devices);
-                            col.child(
-                                v_flex()
-                                    .gap(px(4.0))
-                                    .child(
-                                        body_strong(trf("Chosen device: {0}", &[&chosen]))
-                                            .text_color(t.text_primary),
-                                    )
-                                    .children(r.devices.iter().map(|dev| {
-                                        let name = crate::views::engine_choice::device_name(&dev.device, &dev.ep);
-                                        let line = if dev.ok {
-                                            trf(
-                                                "{0} ({1}): image {2} ms, text {3} ms, match {4}",
-                                                &[
-                                                    &name,
-                                                    &crate::views::engine_choice::ep_label(&dev.ep),
-                                                    &crate::i18n::decimal(dev.image_ms, 1),
-                                                    &crate::i18n::decimal(dev.text_ms, 1),
-                                                    &crate::i18n::decimal(dev.cosine, 4),
-                                                ],
-                                            )
-                                        } else {
-                                            trf(
-                                                "{0} ({1}): failed. {2}",
-                                                &[&name, &crate::views::engine_choice::ep_label(&dev.ep), &dev.error.as_deref().unwrap_or("")],
-                                            )
-                                        };
-                                        body(line).text_color(t.text_primary)
-                                    })),
-                            )
-                        }
-                        Err(err) => col.child(body(err.clone()).text_color(t.system_critical)),
-                    }),
-            )
-            .into_any_element()
     }
 
     pub(super) fn render_protections_card(&self, t: &FluentTheme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

@@ -2195,7 +2195,7 @@ mod tests {
             super::NOTICE_GATE_LOCKED,
             crate::views::home::NOTICE_BENCH_OFFER,
             crate::views::home::NOTICE_BENCH_REPLAY,
-            crate::views::models_page::NOTICE_EMB_PRECISION,
+            "embPrecision",
             crate::views::shell::NOTICE_CAPTURE_BORDER,
         ];
         let mut s = br_contracts::settings::Settings::default();

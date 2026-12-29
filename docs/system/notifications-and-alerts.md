@@ -17,6 +17,7 @@ There are three ways: Windows notifications, banners in the main window and the 
 | `privacy` | A protection was lowered or restored |
 | `ocrDropped` | Screens are not saved because their text cannot be read |
 | `fallbackOcr`, `fallbackWhisper`, `fallbackDevice`, `fallbackOther` | A fallback runs |
+| `hardware` | The AI models need more than the PC may give them, or an update set the device choices to automatic (0.8.0) |
 | `recallGate` | Messages about rules |
 | `panic` | Panic key |
 | `developerMode` | Developer Mode |

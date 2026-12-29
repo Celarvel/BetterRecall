@@ -27,15 +27,40 @@ pub const MODE_KEYS: &[&str] = &[
     "replay.bitrateKbps",
     "replay.scalePercent",
     "replay.sampleSeconds",
-    "ocr.model",
     "ocr.precision",
-    "inference.imageTokens",
     "inference.idleExitS",
     "inference.cpuThreads",
     "governance.deferCpuPercent",
     "governance.deferGpuPercent",
     "governance.ecoQos",
+    "performance.limitNpu",
+    "performance.limitGraphics",
+    "performance.limitCpu",
+    "performance.limitMemoryMb",
 ];
+
+pub const LIMIT_KEYS: &[&str] = &[
+    "performance.limitNpu",
+    "performance.limitGraphics",
+    "performance.limitCpu",
+    "performance.limitMemoryMb",
+];
+
+pub const LIMIT_PERCENT_MIN: i32 = 10;
+pub const LIMIT_PERCENT_MAX: i32 = 100;
+pub const LIMIT_MEMORY_MIN_MB: i32 = 600;
+pub const LIMIT_MEMORY_MAX_MB: i32 = 1_048_576;
+pub const DEVICE_LIST_MAX: usize = 16;
+
+pub fn own_limit(p: &PerformanceSettings, key: &str) -> i32 {
+    match key {
+        "performance.limitNpu" => p.limit_npu,
+        "performance.limitGraphics" => p.limit_graphics,
+        "performance.limitCpu" => p.limit_cpu,
+        "performance.limitMemoryMb" => p.limit_memory_mb,
+        _ => 0,
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum PerfMode {
@@ -91,15 +116,22 @@ pub fn quality_factor(quality: i32) -> f64 {
 }
 
 pub fn estimate_per_day(recent: &RecentUse, current: &Settings, target: PerfMode) -> Option<u64> {
+    let mut wanted = current.clone();
+    wanted.performance.mode = target.as_str().to_string();
+    apply(&mut wanted, &PerfContext::default());
+    estimate_for(recent, current, &wanted)
+}
+
+pub fn estimate_for(recent: &RecentUse, current: &Settings, wanted: &Settings) -> Option<u64> {
     if recent.hours_covered < 1.0 || recent.captures <= 0 || recent.keyframe_bytes < 0 {
         return None;
     }
-    let (tv, _) = table(target);
     let w_c = f64::from(current.capture.max_width.max(1));
-    let w_t = f64::from(tv.capture_max_width.max(1));
-    let size_ratio = (w_t / w_c).powi(2) * (quality_factor(tv.keyframes_quality) / quality_factor(current.keyframes.quality).max(0.01));
+    let w_t = f64::from(wanted.capture.max_width.max(1));
+    let size_ratio =
+        (w_t / w_c).powi(2) * (quality_factor(wanted.keyframes.quality) / quality_factor(current.keyframes.quality).max(0.01));
     let int_c = f64::from(current.capture.interval_ms.max(1));
-    let int_t = f64::from(tv.capture_interval_ms.max(1));
+    let int_t = f64::from(wanted.capture.interval_ms.max(1));
     let timer_share = if current.capture.event_triggers { 0.65 } else { 1.0 };
     let interval_ratio = (1.0 - timer_share) + timer_share * (int_c / int_t);
     let bytes_per_capture = recent.keyframe_bytes as f64 / recent.captures as f64;
@@ -692,7 +724,8 @@ pub fn resolve_ocr_precision(want: &str, installed: &[String]) -> &'static str {
 pub fn apply(s: &mut Settings, ctx: &PerfContext) {
     let mode = active_mode(&s.performance, ctx);
     let (vals, mut budget) = table(mode);
-    let has = |k: &str| s.performance.custom.iter().any(|c| c == k);
+    let custom = s.performance.custom.clone();
+    let has = |k: &str| custom.iter().any(|c| c == k);
 
     if !has("capture.intervalMs") {
         s.capture.interval_ms = vals.capture_interval_ms;
@@ -728,7 +761,7 @@ pub fn apply(s: &mut Settings, ctx: &PerfContext) {
     if !has("replay.sampleSeconds") {
         s.replay.sample_seconds = vals.replay_sample_seconds;
     }
-    if !has("ocr.model") {
+    if ocr_model_is_auto(s) {
         s.ocr.model = resolve_ocr_model(vals.ocr_model, &ctx.installed_ocr).to_string();
     }
     if !has("ocr.precision") {
@@ -737,7 +770,7 @@ pub fn apply(s: &mut Settings, ctx: &PerfContext) {
     } else {
         budget.ocr_precision_best = false;
     }
-    if !has("inference.imageTokens") {
+    if s.inference.image_tokens == 0 {
         s.inference.image_tokens = vals.inference_image_tokens;
     } else {
         budget.image_tokens_floor = 0;
@@ -765,8 +798,24 @@ pub fn apply(s: &mut Settings, ctx: &PerfContext) {
         budget.agent_eco_qos = s.governance.eco_qos;
         budget.worker_eco_qos = s.governance.eco_qos;
     }
+    if !has("performance.limitNpu") {
+        s.performance.limit_npu = 0;
+    }
+    if !has("performance.limitGraphics") {
+        s.performance.limit_graphics = 0;
+    }
+    if !has("performance.limitCpu") {
+        s.performance.limit_cpu = 0;
+    }
+    if !has("performance.limitMemoryMb") {
+        s.performance.limit_memory_mb = 0;
+    }
 
     s.budget = budget;
+}
+
+fn ocr_model_is_auto(s: &Settings) -> bool {
+    matches!(s.ocr.model.trim(), "" | "auto")
 }
 
 pub fn sources(
@@ -794,6 +843,9 @@ pub fn sources(
     } else {
         Source::Mode(mode)
     };
+    let auto_src = |auto: bool| if auto { Source::Mode(mode) } else { Source::User };
+    let ocr_model_src = auto_src(ocr_model_is_auto(stored));
+    let tokens_src = auto_src(stored.inference.image_tokens == 0);
     let b = &effective.budget;
     let opt_f64 = |v: Option<f64>| v.map_or_else(|| "none".to_string(), |x| x.to_string());
 
@@ -808,14 +860,18 @@ pub fn sources(
         ("replay.bitrateKbps".into(), effective.replay.bitrate_kbps.to_string(), key_src("replay.bitrateKbps")),
         ("replay.scalePercent".into(), effective.replay.scale_percent.to_string(), key_src("replay.scalePercent")),
         ("replay.sampleSeconds".into(), effective.replay.sample_seconds.to_string(), key_src("replay.sampleSeconds")),
-        ("ocr.model".into(), effective.ocr.model.clone(), key_src("ocr.model")),
+        ("ocr.model".into(), effective.ocr.model.clone(), ocr_model_src),
         ("ocr.precision".into(), effective.ocr.precision.clone(), key_src("ocr.precision")),
-        ("inference.imageTokens".into(), effective.inference.image_tokens.to_string(), key_src("inference.imageTokens")),
+        ("inference.imageTokens".into(), effective.inference.image_tokens.to_string(), tokens_src),
         ("inference.idleExitS".into(), effective.inference.idle_exit_s.to_string(), key_src("inference.idleExitS")),
         ("inference.cpuThreads".into(), effective.inference.cpu_threads.to_string(), key_src("inference.cpuThreads")),
         ("governance.deferCpuPercent".into(), effective.governance.defer_cpu_percent.to_string(), key_src("governance.deferCpuPercent")),
         ("governance.deferGpuPercent".into(), effective.governance.defer_gpu_percent.to_string(), key_src("governance.deferGpuPercent")),
         ("governance.ecoQos".into(), effective.governance.eco_qos.to_string(), key_src("governance.ecoQos")),
+        ("performance.limitNpu".into(), effective.performance.limit_npu.to_string(), key_src("performance.limitNpu")),
+        ("performance.limitGraphics".into(), effective.performance.limit_graphics.to_string(), key_src("performance.limitGraphics")),
+        ("performance.limitCpu".into(), effective.performance.limit_cpu.to_string(), key_src("performance.limitCpu")),
+        ("performance.limitMemoryMb".into(), effective.performance.limit_memory_mb.to_string(), key_src("performance.limitMemoryMb")),
         ("budget.encodeAvgPct".into(), opt_f64(b.encode_avg_pct), Source::Mode(mode)),
         ("budget.encodePeakPct".into(), opt_f64(b.encode_peak_pct), Source::Mode(mode)),
         ("budget.recCpuLimitPct".into(), opt_f64(b.rec_cpu_limit_pct), Source::Mode(mode)),
@@ -829,7 +885,7 @@ pub fn sources(
         ("budget.eventGapMs".into(), b.event_gap_ms.to_string(), Source::Mode(mode)),
         ("budget.avifSpeed".into(), b.avif_speed.to_string(), Source::Mode(mode)),
         ("budget.avifThreads".into(), b.avif_threads.to_string(), Source::Mode(mode)),
-        ("budget.imageTokensFloor".into(), b.image_tokens_floor.to_string(), key_src("inference.imageTokens")),
+        ("budget.imageTokensFloor".into(), b.image_tokens_floor.to_string(), tokens_src),
         ("budget.ocrPrecisionBest".into(), b.ocr_precision_best.to_string(), key_src("ocr.precision")),
         ("budget.batchActive".into(), format!("{}/{}ms", b.batch_active.0, b.batch_active.1), Source::Mode(mode)),
         ("budget.batchIdle".into(), format!("{}/{}ms", b.batch_idle.0, b.batch_idle.1), Source::Mode(mode)),
@@ -950,7 +1006,7 @@ mod tests {
 
     #[test]
     fn table_matches_plan() {
-        let _why = br_testwhy::why!("documented: 6 performance modes set the 18 MODE_KEYS and internal resource budgets per table (agents.md 3.5, v0.4.6-plan 9.5)");
+        let _why = br_testwhy::why!("documented: 6 performance modes set the values of the preset table and internal resource budgets per table (agents.md 3.5, v0.4.6-plan 9.5)");
         let ctx = full_ctx();
         let mut s_all = Vec::new();
         for m in PerfMode::ALL {
@@ -1081,6 +1137,7 @@ mod tests {
             mode: "high".to_string(),
             battery_mode: "throttled".to_string(),
             custom: Vec::new(),
+            ..Default::default()
         };
         assert_eq!(
             PerfMode::High,
@@ -1231,7 +1288,7 @@ mod tests {
         let Some(root) = v.as_object_mut() else {
             return;
         };
-        for &full_key in MODE_KEYS {
+        for &full_key in MODE_KEYS.iter().chain(&["ocr.model", "inference.imageTokens"]) {
             if let Some((sec, field)) = full_key.split_once('.')
                 && let Some(obj) = root.get_mut(sec).and_then(Value::as_object_mut)
             {

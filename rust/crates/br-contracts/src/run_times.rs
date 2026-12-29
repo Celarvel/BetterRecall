@@ -181,6 +181,37 @@ pub struct ModelMeasurements {
     pub worker_memory: Option<ProcMem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<PlacementPlan>,
+    #[serde(default)]
+    pub hardware: Vec<HardwareRow>,
+    #[serde(default)]
+    pub total_memory_mb: u32,
+    #[serde(default)]
+    pub worker_running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_in_seconds: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareRow {
+    pub device: DeviceId,
+    pub name: String,
+    pub state: HardwareState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_percent: Option<f64>,
+    pub models: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HardwareState {
+    #[default]
+    Used,
+    Off,
+    SavesPower,
+    Taken,
+    AmdOff,
+    AmdFault,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -59,6 +59,11 @@ impl Checks {
         self.not_before.lock().unwrap_or_else(|e| e.into_inner()).retain(|(r, _)| !r.on.device.is_amd_card());
     }
 
+    pub fn start_again(&self) {
+        self.asked.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.not_before.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
     fn try_later(&self, req: &CheckRequest) {
         let mut list = self.not_before.lock().unwrap_or_else(|e| e.into_inner());
         list.retain(|(r, _)| r != req);
@@ -103,6 +108,7 @@ impl AgentHost {
                 if placement.move_off(&t.setup.model, &t.setup.device) {
                     let to = DeviceId::cpu();
                     let step = super::moving::planned(&t.setup.model, &t.setup.device, &to, "wrong answer in the built-in test");
+                    m.measure.note_moved(&t.setup.model, Instant::now());
                     m.planner().note_moved(Instant::now(), step);
                 }
                 AgentLog::warn(&format!(
@@ -242,6 +248,7 @@ impl AgentHost {
         match outcome {
             Outcome::Answered(r) if r.verdict == CheckVerdict::Correct && r.setup.is_some() => {
                 m.measure.note_check(&r, peak, now, Instant::now());
+                self.plan_first_move(m, &req.model);
             }
             Outcome::Stopped(_) => c.try_later(req),
             _ => c.asked.lock().unwrap_or_else(|e| e.into_inner()).push(req.clone()),

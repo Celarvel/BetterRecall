@@ -24,7 +24,7 @@ Minimal is a download choice in Setup and on the Models page. It is not an editi
 
 **Download.** The list of files is part of the program: names, sizes and hashes for one fixed version of the model repository on Hugging Face. Only files that this PC can use are loaded. A download goes on after a break. Every file is checked before it is used. A new version is loaded beside the old one and put in place in one step. Only one program at a time may change the model folder.
 
-**Devices.** Intel devices run through OpenVINO, graphics cards through DirectML, Qualcomm accelerators through QNN and the processor through ONNX Runtime or OpenVINO. `auto` prefers the AI accelerator while it is fast enough. The benchmark measures speed, memory and accuracy and saves the choice per model. If a model fails twice in a row, it moves to another device until the worker restarts.
+**Devices.** Intel devices run through OpenVINO, graphics cards through DirectML, Qualcomm accelerators through QNN and the processor through ONNX Runtime or OpenVINO. With `auto` the agent chooses the device and may change it while the app runs (0.8.0, see "Automatic balancing" in [Agent and worker](agent-and-worker.md)). If a model fails twice in a row, it moves to another device until the worker restarts.
 
 **Text recognition.** A first model finds the lines, a second one reads them. Text in other scripts goes to the model for that script. Windows' own text recognition can be chosen instead.
 

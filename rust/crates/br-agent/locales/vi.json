@@ -249,5 +249,11 @@
  "{0} kept failing on a graphics device and now runs on another device.": "{0} liên tục lỗi trên một thiết bị đồ họa nên đã chuyển sang thiết bị khác.",
  "{0} notifications while you were in full screen or presentation mode. Open BetterRecall to see them.": "Có {0} thông báo đến khi bạn ở chế độ toàn màn hình hoặc trình chiếu. Mở BetterRecall để xem.",
  "{0} saved replays from that time were kept.": "Đã giữ lại {0} bản phát lại đã lưu trong khoảng thời gian đó.",
- "{0} was refused. Open BetterRecall to allow it or not.": "{0} đã bị từ chối. Mở BetterRecall để quyết định xem bạn có muốn cho phép không."
+ "{0} was refused. Open BetterRecall to allow it or not.": "{0} đã bị từ chối. Mở BetterRecall để quyết định xem bạn có muốn cho phép không.",
+ "Speech to text has been slower than the recording for a day of use. A smaller speech model needs less. BetterRecall does not change it by itself.": "Chuyển giọng nói thành văn bản đã chậm hơn bản ghi trong một ngày sử dụng. Mô hình giọng nói nhỏ hơn cần ít tài nguyên hơn. BetterRecall không tự thay đổi.",
+ "The AI models do not fit into the memory limit. Raise the limit, choose a higher preset, or use Lite text recognition. BetterRecall does not change this by itself.": "Các mô hình AI không vừa giới hạn bộ nhớ. Hãy tăng giới hạn, chọn thiết lập sẵn cao hơn hoặc dùng nhận dạng văn bản Lite. BetterRecall không tự thay đổi.",
+ "Text recognition and search have been too slow for a day of use. Lite text recognition needs less. BetterRecall does not change it by itself.": "Nhận dạng văn bản và tìm kiếm đã quá chậm trong một ngày sử dụng. Nhận dạng văn bản Lite cần ít tài nguyên hơn. BetterRecall không tự thay đổi.",
+ "The AI models need more than this PC may give them": "Các mô hình AI cần nhiều hơn mức PC này có thể cấp",
+ "Device choices are automatic now": "Thiết bị giờ được chọn tự động",
+ "BetterRecall now chooses where each AI model runs. Your earlier device choices were set to Automatic. You can choose devices again in Settings > Performance and hardware.": "BetterRecall giờ tự chọn nơi chạy từng mô hình AI. Các lựa chọn thiết bị trước đây đã chuyển về Tự động. Bạn có thể chọn lại thiết bị trong Cài đặt > Hiệu năng và phần cứng."
 }

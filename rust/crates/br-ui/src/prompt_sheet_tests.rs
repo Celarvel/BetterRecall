@@ -103,7 +103,7 @@ impl Stage {
         self.settle(frames);
     }
 
-    fn key(&mut self, key: &str) {
+    pub(crate) fn key(&mut self, key: &str) {
         self.cx
             .update_window(self.win, |_, w, cx| {
                 w.dispatch_keystroke(gpui::Keystroke::parse(key).expect("key"), cx);

@@ -629,3 +629,15 @@ The seven longest source files are split into smaller ones, without a change of 
 - **No notice about the capture method.** Report of a tester with 0.7.1: on a laptop with two graphics chips Windows refuses desktop duplication (`0x887A0004`) at every start, Windows screen capture takes over after about 3 seconds, and every start showed a banner and a notification that called it a failure. The entry `capture-wgc` is gone from the fallback list, from the warnings in `status` and from Diagnostics, with its texts and the switch `notifications.show.fallbackCapture`. The log names the reason once per start and screen. Capture that really stops still shows its own warning. A Recall Gate trigger `model` with `kind = "capture"` still loads, but never fires.
 - **Result of an update.** Automatic updates are silent (`/S /AUTO`), and a notification reports the result once per version: `updateInstalled` after the first saved screen, `updateFailed` with the tried and the running version. If a new version does not start after a silent update, Setup puts the old one back (exit code 13), and that version is not installed by itself again; exit code 12 means that this failed too. The last result is in the update status and on the About page. New Recall Gate trigger `update` with `result` and `changelog`; the short changelog and the picture come from the installed files `RELEASE-NOTES.md` and `WHATS-NEW.png`.
 - **"What's new" shows every version since the last look**, not only the newest.
+
+## Auto hardware: settings pages and switched on (2026-12-29)
+
+- **On by default.** The agent decides where each model runs. `BR_AUTO_PLACEMENT=0` turns it off in debug builds only.
+- **Pages.** "Inference & Performance" has three pages: Performance and hardware, Models, AI Features. Moved settings keep their keys, and the old places keep a line that links to the new one. The benchmark page is out of the navigation.
+- **New keys.** `performance.limitNpu`, `limitGraphics`, `limitCpu`, `limitMemoryMb`, `deviceOrder`, `devicesOff`. They work without a restart.
+- **Migration.** Old device choices are set to automatic once (`performance.hardwareMoved`), with a banner and one notification only if something changed. `inference.amdExperimental` = on becomes `inference.amdMode` = `on` with `inference.amdPackages`.
+- **Shortage.** 24 hours of use too slow, or 30 minutes over the memory limit, give a banner and one notification. No quality value or model is changed.
+- **First start.** Without a saved place, the first move of a model comes right after its check, without the waiting times.
+- **Fix: storage estimate** used the figures of the preset, not the user's own quality values.
+- **Fix: sliders** took no keyboard focus after a click, so the arrow keys did nothing.
+- **Fix: `inference.laptopMode`** had no effect on the automatic choice.

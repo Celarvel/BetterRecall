@@ -1,6 +1,6 @@
 ---
 about: switches per kind, quiet in full screen
-full: 39b33e248c9b
+full: 2e4d50203f33
 ---
 Settings > Appearance & Behavior > Notifications. One switch per kind. Off stops only the Windows notification; banners and Home still show it. Stored: ids of switched-off kinds in `notifications.muted` (default empty).
 
@@ -18,6 +18,7 @@ Settings > Appearance & Behavior > Notifications. One switch per kind. Off stops
 - `notifications.show.fallbackWhisper`: default on. Speech model does not load, no speech to text.
 - `notifications.show.fallbackDevice`: default on. AI model moved to other device.
 - `notifications.show.fallbackOther`: default on. Another part.
+- `notifications.show.hardware`: default on. AI models need more than the PC may give, or an update set device choices to Automatic.
 
 ## Privacy and security
 - `notifications.show.privacy`: default on. Privacy setting changed outside BetterRecall and put back, or protection lowered.

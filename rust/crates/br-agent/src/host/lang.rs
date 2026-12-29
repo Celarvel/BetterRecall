@@ -208,6 +208,12 @@ mod tests {
             out.push(title.to_string());
             out.push(body);
         }
+        for (id, what) in [("shortage", "slow"), ("shortage", "speech"), ("shortage", "memory"), ("hardware-moved", "")] {
+            let f = ActiveFallback { id: id.to_string(), component: id.to_string(), fallback: what.to_string(), device: None, failures: 1, since_unix_ms: 0 };
+            let (title, body) = crate::host::fallbacks::balloon_text(&f);
+            out.push(title.to_string());
+            out.push(body);
+        }
         for (images, unreadable) in [(0, true), (1, false), (7, false), (7, true)] {
             out.push(CommandProcessor::images_left_text(images, unreadable));
         }

@@ -249,5 +249,11 @@
  "{0} kept failing on a graphics device and now runs on another device.": "{0}: постоянные сбои на графическом устройстве, теперь используется другое устройство.",
  "{0} notifications while you were in full screen or presentation mode. Open BetterRecall to see them.": "Уведомлений во время полноэкранного режима или режима презентации: {0}. Откройте BetterRecall, чтобы посмотреть их.",
  "{0} saved replays from that time were kept.": "Оставлено сохранённых повторов за это время: {0}.",
- "{0} was refused. Open BetterRecall to allow it or not.": "Отказано: {0}. Откройте BetterRecall, чтобы решить, разрешить ли доступ."
+ "{0} was refused. Open BetterRecall to allow it or not.": "Отказано: {0}. Откройте BetterRecall, чтобы решить, разрешить ли доступ.",
+ "Speech to text has been slower than the recording for a day of use. A smaller speech model needs less. BetterRecall does not change it by itself.": "В течение дня работы распознавание речи шло медленнее записи. Меньшая модель речи требует меньше ресурсов. BetterRecall не меняет её сам.",
+ "The AI models do not fit into the memory limit. Raise the limit, choose a higher preset, or use Lite text recognition. BetterRecall does not change this by itself.": "Модели ИИ не помещаются в предел памяти. Увеличьте предел, выберите более высокий набор или используйте распознавание текста Lite. BetterRecall не меняет это сам.",
+ "Text recognition and search have been too slow for a day of use. Lite text recognition needs less. BetterRecall does not change it by itself.": "В течение дня работы распознавание текста и поиск были слишком медленными. Распознавание текста Lite требует меньше ресурсов. BetterRecall не меняет это сам.",
+ "The AI models need more than this PC may give them": "Моделям ИИ нужно больше, чем этот ПК может им дать",
+ "Device choices are automatic now": "Устройства теперь выбираются автоматически",
+ "BetterRecall now chooses where each AI model runs. Your earlier device choices were set to Automatic. You can choose devices again in Settings > Performance and hardware.": "Теперь BetterRecall сам выбирает, где работает каждая модель ИИ. Ваш прежний выбор устройств сброшен на автоматический. Выбрать устройства снова можно в разделе Настройки > Производительность и оборудование."
 }

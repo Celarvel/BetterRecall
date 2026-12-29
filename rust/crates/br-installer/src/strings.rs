@@ -381,7 +381,7 @@ pub fn ready_lite_models_summary(
 pub fn model_mode_description(mode: ModelMode) -> &'static str {
     match mode {
         ModelMode::Full => {
-            "Search, OCR, privacy filters and audio transcription. Every version is downloaded; the benchmark keeps the best one for this PC."
+            "Search, OCR, privacy filters and audio transcription. Every version is downloaded, so BetterRecall can use the one that fits this PC."
         }
         ModelMode::Minimal => {
             "Search, OCR and privacy filters; no audio transcription."

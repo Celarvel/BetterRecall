@@ -228,6 +228,7 @@ impl LaunchArgs {
             reindex: self.mock_reindex,
             index_queue: self.mock_index_queue,
             battery: false,
+            processor_only: false,
             bench_running: self.mock_bench_running,
             gate_rejected: self.mock_gate_rejected,
             gate_callers: self.mock_gate_callers,
@@ -241,7 +242,7 @@ pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|
     [--replays] [--settings] [--hidden] [--mock-capturable] [--mock-locked] [--mock-password] [--mock-passphrase] \
     [--mock-firstrun] [--mock-storage] [--mock-reindex] [--mock-index-queue] [--mock-bench-running] [--mock-gate-rejected] [--mock-gate-callers] [--mock-access] [--mock-bypass] [--mock-program-ask a1|a2|over] [--mock-approval-prompt hello|password] 
 [--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-update VERSION] [--mock-ocr failing|no-models|ner|behind|starting] [--mock-capture-border allowed|off-device|off-user|off-desktop|off-policy]
- [--mock-onboarding 1-9|new] [--mock-page <route>] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-gate-editor] [--mock-calendar] [--mock-dialog] [--mock-whats-new] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
+ [--mock-onboarding 1-8|new] [--mock-page <route>] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-gate-editor] [--mock-calendar] [--mock-dialog] [--mock-whats-new] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
     [--motion system|full|limited] [--assets <abs-path>] [--stats] [--mock-mcp-home <abs-path>] \
     [--mock-no-shell] [--mock-days-used <n>] [--mock-tips] [--mock-theme <ui.theme>] [--mock-accent <name>] [--mock-lang <code>]";
 
@@ -657,9 +658,9 @@ mod tests {
         assert!(mp.mock && mp.page_explicit);
         assert_eq!((mp.page, mp.settings_group.as_deref()), (Page::Settings, Some("redaction")));
         let mb = parse_slice(&["--mock-page", "settings/diagnostic-feedback/bench"]).unwrap();
-        assert_eq!((mb.page, mb.settings_group), (Page::Bench, None));
+        assert_eq!((mb.page, mb.settings_group.as_deref()), (Page::Settings, Some("performance")));
         assert!(parse_slice(&["--mock-page", "settings/nowhere"]).is_err());
-        assert!(parse_slice(&["--mock-onboarding", "9"]).is_ok());
+        assert!(parse_slice(&["--mock-onboarding", "8"]).is_ok());
         assert!(parse_slice(&["--mock-onboarding", "10"]).is_err());
         let br = parse_slice(&["--mock-bench-running"]).unwrap();
         assert!(br.mock && br.mock_options().bench_running);
@@ -769,7 +770,7 @@ mod tests {
 
     #[test]
     fn usage_matches_mock_onboarding_range_s19_a16() {
-        let _why = br_testwhy::why!("S19-A-16: --help said --mock-onboarding 1-8 while 9 pages parse; USAGE text now says 1-9");
+        let _why = br_testwhy::why!("S19-A-16: --help said --mock-onboarding 1-8 while 9 pages parse; USAGE follows the number of pages");
         let pages = crate::views::onboarding::MOCK_PAGES.len();
         assert!(USAGE.contains(&format!("--mock-onboarding 1-{pages}|new")));
     }
@@ -787,7 +788,6 @@ mod tests {
         let _why = br_testwhy::why!("first page: --page settings:shortcuts as the first page stayed on Settings, so the shell never loaded the Shortcuts page and it showed the default shortcuts; the section now opens as its own page, as it does later from inside the app");
         for (spec, page) in [
             ("settings:shortcuts", Page::Shortcuts),
-            ("settings:bench", Page::Bench),
             ("settings:audit", Page::Audit),
             ("settings:gateRules", Page::Gate),
             ("settings:mcpClients", Page::Mcp),

@@ -290,6 +290,8 @@ impl SettingsShellView {
                 self.drop_older_level_choice(&saved, cx);
                 let new_theme = saved.ui.clone();
                 let done_text = saved_text(&self.editor.original, &saved);
+                let builds = ["inference.embeddingPrecision", "inference.nerPrecision", "ocr.precision"];
+                let build = builds.into_iter().find(|k| get_string(&self.editor.original, k) != get_string(&saved, k));
                 let sent = sent.unwrap_or_else(|| self.editor.clone());
                 let pending = self.editor.load_saved(saved, sent);
                 self.sync_inputs_skipping(&pending, None, window, cx);
@@ -301,6 +303,9 @@ impl SettingsShellView {
                 }
                 crate::i18n::apply_language_setting(&new_theme.language, cx);
                 crate::motion::apply_setting(&new_theme.motion, cx);
+                if let Some(key) = build {
+                    self.models_view.update(cx, |v, cx| v.precision_saved(key, cx));
+                }
                 if let Some(target) = ocr_download_needed {
                     self.models_view
                         .update(cx, |v, cx| v.execute_download(target, cx));

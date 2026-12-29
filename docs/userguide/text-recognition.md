@@ -12,9 +12,9 @@ related: redaction, search, models, performance
 
 ## Engine and languages
 
-- **Engine**: BetterRecall OCR reads the languages of the chosen model, see below. For other languages choose "Windows", and add the language in the Windows settings. Windows can miss lines, for example some card numbers. What it misses is not hidden.
+- **Text recognition engine**: BetterRecall OCR reads the languages of the chosen model, see below. For other languages choose "Windows", and add the language in the Windows settings. Windows can miss lines, for example some card numbers. What it misses is not hidden.
 - **Languages**: used by Windows. "auto" takes the display languages of Windows.
-- **Device**: where the model runs. If the device fails, the processor is used.
+- **Device for text recognition** and **Precision of text recognition**: where the model runs and in which version. Automatic lets BetterRecall choose. If the device fails, the processor is used. Both are under Settings > Inference & Performance > Performance and hardware > Advanced. The engine is on the page Models.
 
 ## The model
 

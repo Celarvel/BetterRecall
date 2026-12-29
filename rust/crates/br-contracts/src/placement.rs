@@ -17,7 +17,7 @@ pub const PLACEMENT_OP: &str = "placement";
 pub const AUTO_PLACEMENT_ENV: &str = "BR_AUTO_PLACEMENT";
 
 pub fn auto_placement_on() -> bool {
-    std::env::var_os(AUTO_PLACEMENT_ENV).is_some_and(|v| v == "1")
+    !cfg!(debug_assertions) || std::env::var_os(AUTO_PLACEMENT_ENV).is_none_or(|v| v != "0")
 }
 
 pub fn models_set_by_hand(text: &str, search: &str, filter: &str) -> Vec<&'static str> {
@@ -62,6 +62,10 @@ impl DeviceId {
     pub fn card(integrated: bool, instance: &str) -> Self {
         let class = if integrated { IGPU } else { GPU };
         Self(format!("{class}:{}", instance.to_uppercase()))
+    }
+
+    pub fn from_setting(id: &str) -> Self {
+        Self(id.trim().to_string())
     }
 
     pub fn as_str(&self) -> &str {

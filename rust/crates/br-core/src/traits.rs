@@ -135,6 +135,12 @@ pub trait AgentControl: Send + Sync {
 
     fn dismiss_amd_notice(&self) {}
 
+    fn dismiss_shortage(&self) {}
+
+    fn forget_measurements(&self) -> Result<(), AgentError> {
+        Err(AgentError::NotSupported)
+    }
+
     fn retry_amd(&self) -> Result<(), AgentError> {
         Err(AgentError::NotSupported)
     }

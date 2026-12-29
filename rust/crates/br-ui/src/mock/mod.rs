@@ -587,7 +587,6 @@ pub trait AgentApi: Send + Sync {
     fn bench_run_ct(&self, _ct: &CancelToken) -> Result<BenchReport, AgentError> {
         self.bench_run()
     }
-    fn bench_inference(&self) -> Result<BenchResult, AgentError>;
     fn bench_cancel(&self) {}
     fn bench_remember(&self, _undo: serde_json::Value) -> Result<(), AgentError> {
         Ok(())
@@ -676,6 +675,15 @@ pub trait AgentApi: Send + Sync {
     }
     fn passphrase_rescue(&self, _pass: &str) -> Result<(), AgentError> {
         Err(AgentError::server("Not supported."))
+    }
+    fn retry_amd(&self) -> Result<(), AgentError> {
+        Ok(())
+    }
+    fn model_measurements(&self) -> Result<br_contracts::ModelMeasurements, AgentError> {
+        Ok(br_contracts::ModelMeasurements::default())
+    }
+    fn check_hardware_again(&self) -> Result<(), AgentError> {
+        Ok(())
     }
     fn notice_dismiss(&self, _code: &str) {}
     fn capture_recheck(&self) -> Result<br_contracts::CaptureRecheck, AgentError> {

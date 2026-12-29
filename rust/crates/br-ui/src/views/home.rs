@@ -21,7 +21,7 @@ use crate::fluent::controls::{
 };
 use crate::fluent::icons::{
     CHAT, CHEVRON_RIGHT, CLOUD, CODE_PROMPT, DIAGNOSTIC, FONT_SIZE, HISTORY, MICROPHONE, MONITOR,
-    ROBOT, SEARCH, SETTINGS, SHIELD, SPEED_HIGH, SYNC, VIDEO, VOLUME, WARNING, glyph_icon,
+    ROBOT, SEARCH, SETTINGS, SHIELD, SYNC, VIDEO, VOLUME, WARNING, glyph_icon,
 };
 use crate::fluent::page::{page_column, row_width};
 use crate::fluent::tokens::{FillStyle, FluentTheme};
@@ -44,14 +44,13 @@ pub fn clear_pending_warning() {
     PENDING_WARNING.with(|p| *p.borrow_mut() = None);
 }
 
-const TILES: [(&str, &str, Option<Page>); 10] = [
+const TILES: [(&str, &str, Option<Page>); 9] = [
     (SEARCH, "Search", None),
     (HISTORY, "Timeline", Some(Page::Timeline)),
     (VIDEO, "Replays", Some(Page::Replays)),
     (CODE_PROMPT, "Recall Gate", Some(Page::Gate)),
     (ROBOT, "MCP", Some(Page::Mcp)),
     (CHAT, "AI Ask", Some(Page::Chat)),
-    (SPEED_HIGH, "Benchmark", Some(Page::Bench)),
     (DIAGNOSTIC, "Audit log", Some(Page::Audit)),
     (WARNING, "Danger zone", Some(Page::Danger)),
     (SETTINGS, "Settings", Some(Page::Settings)),
@@ -174,7 +173,8 @@ fn gate_item(s: &Settings) -> StatusItem {
 
 fn fallback_item(active: &[br_contracts::ActiveFallback]) -> StatusItem {
     let off = active.iter().filter(|f| f.component.starts_with("isolation-")).count() as i64;
-    let parts = active.len() as i64 - off;
+    let notes = active.iter().filter(|f| matches!(f.component.as_str(), "shortage" | "hardware-moved")).count() as i64;
+    let parts = active.len() as i64 - off - notes;
     let mut lines = Vec::new();
     if off > 0 {
         lines.push(trn(off, "1 protection could not be turned on", "{0} protections could not be turned on"));
@@ -882,6 +882,7 @@ mod tests {
         assert_eq!("None active", text(&[]));
         assert_eq!("1 protection could not be turned on", text(&["isolation-wer"]));
         assert_eq!("2 parts run on a fallback", text(&["device-ocr", "whisper-off"]));
+        assert_eq!("None active", text(&["shortage", "hardware-moved"]), "0.8.0 Auto hardware: two messages were counted as parts on a fallback");
         assert_eq!("1 protection could not be turned on · 1 part runs on a fallback", text(&["device-ocr", "isolation-wer"]));
     }
 

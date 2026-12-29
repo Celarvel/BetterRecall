@@ -1,6 +1,6 @@
 ---
 about: nudity filter, strength, device
-full: c8938004dafa
+full: efeb9e59a23e
 ---
 `privacy.nsfwFilter` "Filter explicit images": default on. Explicit screen deleted before it appears in history or search. Check on this PC. Never deletes a screen already visible in history, also after change of level, model, edition. Settings > Privacy & Security > Explicit images.
 
@@ -18,8 +18,8 @@ Model needed but missing (offline): new screens stored, not shown in Timeline an
 
 Shown only where they have an effect:
 - `privacy.nsfwThreshold` "Sensitivity of the search-vector check": default 0.8, 0.3 to 0.95. Normal, Strictest. Lower drops more.
-- `privacy.nsfwPrecision` "Image filter precision": default `auto` (benchmark), `fp32`, `fp16`, `int8` (smallest, catches a little less).
-- `privacy.nsfwDevice` "Filter device": default `auto`, `npu`, `igpu`, `gpu`, `cpu`. Failure: processor.
-- `privacy.nsfwGpuAdapter` "Graphics card for the filter": default `auto`. Only with `gpu`.
+- `privacy.nsfwPrecision` "Image filter precision": default `auto` (fits the device), `fp32`, `fp16`, `int8` (smallest, catches a little less). On an NPU always `fp16`.
+- `privacy.nsfwDevice` "Device for the image filter": default `auto`, `npu`, `igpu`, `gpu`, `cpu`. Failure: processor.
+- `privacy.nsfwGpuAdapter` "Graphics card for the image filter": default `auto`. Only with `gpu`. These three: Settings > Inference & Performance > Performance and hardware > Advanced.
 
 Makes mistakes: misses images, drops harmless screens. Pages missing: lower level.

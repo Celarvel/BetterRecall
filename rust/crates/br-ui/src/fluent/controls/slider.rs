@@ -24,6 +24,9 @@ pub struct FluentSlider {
     height_px: f32,
     on_change: Option<SliderValueHandler>,
     on_release: Option<SliderValueHandler>,
+    on_key_value: Option<SliderValueHandler>,
+    page_steps: u16,
+    name: Option<SharedString>,
 }
 
 impl FluentSlider {
@@ -39,11 +42,29 @@ impl FluentSlider {
             height_px: 32.0,
             on_change: None,
             on_release: None,
+            on_key_value: None,
+            page_steps: 10,
+            name: None,
         }
     }
 
     pub fn step(mut self, step: f32) -> Self {
         self.step = step.max(0.0);
+        self
+    }
+
+    pub fn page_steps(mut self, steps: u16) -> Self {
+        self.page_steps = steps.max(1);
+        self
+    }
+
+    pub fn accessible_name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    pub fn on_key_value(mut self, f: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self {
+        self.on_key_value = Some(Rc::new(f));
         self
     }
 
@@ -258,6 +279,7 @@ impl RenderOnce for FluentSlider {
             .aria_numeric_value(f64::from(value))
             .aria_min_numeric_value(f64::from(min))
             .aria_max_numeric_value(f64::from(max))
+            .when_some(self.name, |d, name| d.aria_label(name))
             .w_full()
             .h(px(self.height_px))
             .rounded(px(4.0))
@@ -276,7 +298,7 @@ impl RenderOnce for FluentSlider {
             let on_release_move = self.on_release.clone();
             let on_release_up = self.on_release.clone();
             let on_release_out = self.on_release.clone();
-            let on_release_key = self.on_release;
+            let on_release_key = self.on_key_value.or(self.on_release);
 
             let bounds_down = bounds_cell.clone();
             let bounds_move = bounds_cell;
@@ -286,6 +308,9 @@ impl RenderOnce for FluentSlider {
             } else {
                 (max - min) / 20.0
             };
+
+            let page = key_step * f32::from(self.page_steps);
+            let focus_down = focus_handle.clone();
 
             root = root
                 .cursor_pointer()
@@ -300,6 +325,7 @@ impl RenderOnce for FluentSlider {
                     });
                 })
                 .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, cx| {
+                    window.focus(&focus_down, cx);
                     let v = slider_value_from_x(ev.position.x, bounds_down.get(), min, max, step);
                     state_down.update(cx, |st, cx| {
                         st.dragging = true;
@@ -367,6 +393,8 @@ impl RenderOnce for FluentSlider {
                     let next = match ev.keystroke.key.as_str() {
                         "left" | "down" => Some((value - key_step).clamp(min, max)),
                         "right" | "up" => Some((value + key_step).clamp(min, max)),
+                        "pagedown" => Some((value - page).clamp(min, max)),
+                        "pageup" => Some((value + page).clamp(min, max)),
                         "home" => Some(min),
                         "end" => Some(max),
                         _ => None,

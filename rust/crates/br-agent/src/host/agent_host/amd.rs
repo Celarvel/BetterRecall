@@ -76,6 +76,10 @@ impl AgentHost {
             });
         });
         let s = self.core.settings().effective();
+        m.set_choice(&s.performance);
+        let mode = br_contracts::LaptopMode::parse(&s.inference.laptop_mode);
+        let on_battery = self.core.settings().perf_context().on_battery;
+        m.set_power(br_contracts::PowerPlan::of(mode, self.laptop_power.state_of(on_battery)));
         let placement = self.supervisor.placement();
         let allowed = {
             let mut gate = m.gate();
@@ -89,7 +93,7 @@ impl AgentHost {
         }
         let here = |d: &DeviceId| {
             let present = cards.iter().any(|c| c.id.same_device(d)) || (*d == DeviceId::npu() && m.has_npu());
-            present && (allowed || !d.is_amd_card())
+            present && !m.is_off(d) && (allowed || !d.is_amd_card())
         };
         let (barred, hand) = (m.gate().barred(), set_by_hand(&s));
         let mut places = m.measure.places_to_restore(Utc::now().timestamp(), here);
@@ -182,6 +186,7 @@ impl AgentHost {
 
     fn move_off_after(&self, m: &Measuring, model: &str, device: &DeviceId, why: &str) {
         if self.supervisor.placement().move_off(model, device) {
+            m.measure.note_moved(model, Instant::now());
             m.planner().note_moved(Instant::now(), super::moving::planned(model, device, &DeviceId::cpu(), why));
         }
     }

@@ -30,7 +30,6 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption};
 use crate::mock::{AgentApi, AgentError, ModelsList, friendly_error_text};
 use crate::i18n::{tr, trf};
-use crate::views::notices::{hide_notice, notice_is_hidden};
 use crate::views::presence::{PresenceCall, PresencePrompt};
 use crate::views::settings_schema::{
     download_size_for, format_decimal_size, has_enough_space, missing_space_bytes, transfer_text, short_revision,
@@ -38,9 +37,8 @@ use crate::views::settings_schema::{
 use crate::views::templates::TransferRate;
 use crate::views::update_page::busy_poll_delay;
 use br_contracts::edition::{Edition, InstallChoice, install_choice, unavailable};
-use br_contracts::embedding_models::{COMPONENT_FULL, COMPONENT_LITE, EMBEDDING_PRECISIONS};
-use br_contracts::ner_models::NER_PRECISIONS;
-use br_contracts::ocr_models::{OCR_MODELS, OCR_PRECISIONS, OcrModel};
+use br_contracts::embedding_models::{COMPONENT_FULL, COMPONENT_LITE};
+use br_contracts::ocr_models::{OCR_MODELS, OcrModel};
 
 const COMBO_POPUP_GAP: f32 = 4.0;
 
@@ -64,7 +62,7 @@ fn ocr_model_choice(value: &str) -> Option<(&'static str, &'static str)> {
     match value {
         "auto" => Some((
             tr("Automatic"),
-            tr("The benchmark picks what fits this PC. You are asked before it changes from 2.0 to 2.0 Lite."),
+            tr("BetterRecall OCR 2.0, and 2.0 Lite with the preset Throttled."),
         )),
         "medium" => Some((
             ocr_model_name(OcrModel::Medium),
@@ -78,66 +76,7 @@ fn ocr_model_choice(value: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
-fn ocr_precision_choice(value: &str) -> Option<(&'static str, &'static str)> {
-    match value {
-        "auto" => Some((
-            tr("Automatic"),
-            tr("int8 on the processor, Full on Intel NPU and graphics, Half on other graphics cards."),
-        )),
-        "fp32" => Some((
-            tr("Full (fp32)"),
-            tr("Most accurate. Largest download."),
-        )),
-        "fp16" => Some((
-            tr("Half (fp16)"),
-            tr("Half the download, almost the same accuracy. The processor uses Full instead."),
-        )),
-        "int8" => Some((
-            tr("int8"),
-            tr("Fastest on the processor, smallest download. About 0.5 to 1.7 points less accurate on screen text, up to 4.9 on photos. Processor only."),
-        )),
-        _ => None,
-    }
-}
-
-fn embedding_precision_choice(value: &str) -> Option<&'static str> {
-    match value {
-        "auto" => Some(tr("Automatic")),
-        "fp16" => Some(tr("FP16")),
-        "int8" => Some(tr("INT8")),
-        _ => None,
-    }
-}
-
-pub(crate) fn embedding_precision_banner() -> (&'static str, &'static str) {
-    (
-        tr("INT8 or FP16?"),
-        tr("These are two builds of the same model. Both pass the same accuracy tests, so neither one is \"better quality\". BetterRecall picks the one that runs fastest on your hardware. INT8 runs on the processor; FP16 also runs on Intel NPUs and graphics."),
-    )
-}
-
-pub(crate) const NOTICE_EMB_PRECISION: &str = "embPrecision";
 const CHOICES_OCR: &str = "ocr";
-const CHOICES_EMBEDDING: &str = "embedding";
-const CHOICES_NER: &str = "ner";
-
-fn ner_precision_choice(value: &str) -> Option<(&'static str, &'static str)> {
-    match value {
-        "auto" => Some((
-            tr("Automatic"),
-            tr("INT8 on the processor, Full on graphics."),
-        )),
-        "full" => Some((
-            tr("Full"),
-            tr("The full model, on the processor or on graphics."),
-        )),
-        "int8" => Some((
-            tr("INT8"),
-            tr("Smaller and faster with the same accuracy in our tests. Processor only."),
-        )),
-        _ => None,
-    }
-}
 
 fn not_enough_space_text(size: i64, free: i64) -> String {
     trf(
@@ -294,10 +233,10 @@ pub struct ModelsView {
     open_dropdown: Option<&'static str>,
     dropdown_hi: Option<usize>,
     choices_open: Vec<&'static str>,
-    notice_closed: bool,
     combo_bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     focus_handle: FocusHandle,
     on_open_setting: Option<OpenSettingFn>,
+    choices: Option<gpui::AnyView>,
 }
 
 pub type OpenSettingFn = Rc<dyn Fn(&'static str, &mut Window, &mut gpui::App)>;
@@ -306,16 +245,7 @@ pub fn chosen_in(component: &str) -> Option<(&'static str, &'static str)> {
     if component == br_contracts::nsfw::FILTER_COMPONENT {
         return Some((
             "privacy.nsfwPrecision",
-            "Chosen in Settings > Privacy & Security > Explicit images",
-        ));
-    }
-    if component.starts_with("whisper-") {
-        return Some(("audio.whisperModel", "Chosen in Settings > Capture & Search > Audio"));
-    }
-    if component == COMPONENT_FULL || component == COMPONENT_LITE || component == "embedder" || component == "siglip2-base" {
-        return Some((
-            "inference.embeddingModel",
-            "Chosen in Settings > Capture & Search > Search and index",
+            "Chosen in Settings > Inference & Performance > Performance and hardware",
         ));
     }
     None
@@ -419,8 +349,8 @@ impl ModelsView {
             open_dropdown: None,
             dropdown_hi: None,
             on_open_setting: None,
+            choices: None,
             choices_open: Vec::new(),
-            notice_closed: false,
             combo_bounds: Rc::new(RefCell::new(HashMap::new())),
             focus_handle: cx.focus_handle().tab_stop(true),
         }
@@ -542,9 +472,6 @@ impl ModelsView {
         let s = self.agent.settings();
         let current = match key {
             "ocr.model" => s.ocr.model.as_str(),
-            "ocr.precision" => s.ocr.precision.as_str(),
-            "inference.embeddingPrecision" => s.inference.embedding_precision.as_str(),
-            "inference.nerPrecision" => s.inference.ner_precision.as_str(),
             _ => "",
         };
         if current == value && !self.ocr_picks.is_saving() {
@@ -581,14 +508,7 @@ impl ModelsView {
                         if let Some((next_k, next_v)) = this.ocr_picks.finish_one(true) {
                             this.save_ocr_pick(next_k, next_v, cx);
                         } else {
-                            let target = if key == "inference.embeddingPrecision" {
-                                embedding_download_target(this.edition() == Edition::Lite)
-                            } else if key == "inference.nerPrecision" {
-                                "ner"
-                            } else {
-                                "ocr"
-                            };
-                            this.execute_download(target, cx);
+                            this.execute_download("ocr", cx);
                         }
                     }
                     Err(e) => {
@@ -615,140 +535,9 @@ impl ModelsView {
         .inset_0()
     }
 
-    fn render_embedding_choices(&self, t: &FluentTheme, is_busy: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn choices_summary(&self) -> &'static str {
         let s = self.agent.settings();
-        let prec_val = s.inference.embedding_precision.as_str();
-        let prec_label = embedding_precision_choice(prec_val).unwrap_or_else(|| tr("Automatic"));
-        let prec_choices: Vec<SharedString> = EMBEDDING_PRECISIONS
-            .iter()
-            .filter_map(|v| embedding_precision_choice(v).map(SharedString::new_static))
-            .collect();
-        let (banner_title, banner_body) = embedding_precision_banner();
-        let notice_hidden = self.notice_closed || notice_is_hidden(&s.ui.notices_hidden, NOTICE_EMB_PRECISION);
-
-        v_flex()
-            .w_full()
-            .gap(px(10.0))
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap(px(12.0))
-                    .items_center()
-                    .child(body(tr("Build to run")).text_color(t.text_primary).flex_1().min_w_0())
-                    .child(
-                        div()
-                            .relative()
-                            .child(
-                                self.keyed_dropdown(FluentDropdownButton::new("models-embedding-precision", prec_label), "inference.embeddingPrecision", cx)
-                                    .min_w(px(160.0))
-                                    .fit_choices(prec_choices)
-                                    .disabled(is_busy)
-                                    .open(self.open_dropdown == Some("inference.embeddingPrecision"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_dropdown = if this.open_dropdown
-                                            == Some("inference.embeddingPrecision")
-                                        {
-                                            None
-                                        } else {
-                                            Some("inference.embeddingPrecision")
-                                        };
-                                        this.dropdown_hi = None;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(self.combo_bounds_probe("inference.embeddingPrecision")),
-                    ),
-            )
-            .when(!notice_hidden, |col| {
-                col.child(
-                    FluentInfoBar::new(
-                        "models-embedding-precision-info",
-                        InfoBarSeverity::Informational,
-                        banner_title,
-                        banner_body,
-                    )
-                    .closable(true)
-                    .on_close(cx.listener(|this, _, _, cx| this.close_notice(NOTICE_EMB_PRECISION, cx))),
-                )
-            })
-            .into_any_element()
-    }
-
-    fn close_notice(&mut self, id: &'static str, cx: &mut Context<Self>) {
-        self.notice_closed = true;
-        cx.notify();
-        let agent = self.agent.clone();
-        cx.background_spawn(async move {
-            let _ = hide_notice(&*agent, id);
-        })
-        .detach();
-    }
-
-    fn render_ner_choices(&self, t: &FluentTheme, is_busy: bool, cx: &mut Context<Self>) -> AnyElement {
-        let s = self.agent.settings();
-        let (label, caption_text) = ner_precision_choice(s.inference.ner_precision.as_str())
-            .unwrap_or_else(|| ner_precision_choice("auto").unwrap());
-        let choices: Vec<SharedString> = NER_PRECISIONS
-            .iter()
-            .filter_map(|v| ner_precision_choice(v).map(|(l, _)| SharedString::new_static(l)))
-            .collect();
-        v_flex()
-            .w_full()
-            .gap(px(4.0))
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap(px(12.0))
-                    .items_center()
-                    .child(body(tr("Build to run")).text_color(t.text_primary).flex_1().min_w_0())
-                    .child(
-                        div()
-                            .relative()
-                            .child(
-                                self.keyed_dropdown(FluentDropdownButton::new("models-ner-precision", label), "inference.nerPrecision", cx)
-                                    .min_w(px(160.0))
-                                    .fit_choices(choices)
-                                    .disabled(is_busy)
-                                    .open(self.open_dropdown == Some("inference.nerPrecision"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_dropdown = if this.open_dropdown
-                                            == Some("inference.nerPrecision")
-                                        {
-                                            None
-                                        } else {
-                                            Some("inference.nerPrecision")
-                                        };
-                                        this.dropdown_hi = None;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(self.combo_bounds_probe("inference.nerPrecision")),
-                    ),
-            )
-            .child(caption(caption_text).text_color(t.text_secondary))
-            .into_any_element()
-    }
-
-    fn choices_summary(&self, id: &str) -> String {
-        let s = self.agent.settings();
-        match id {
-            CHOICES_OCR => {
-                let (m, _) = ocr_model_choice(&s.ocr.model)
-                    .unwrap_or_else(|| ocr_model_choice("auto").unwrap());
-                let p = ocr_precision_choice(&s.ocr.precision)
-                    .unwrap_or_else(|| ocr_precision_choice("auto").unwrap())
-                    .0;
-                format!("{m}  ·  {p}")
-            }
-            CHOICES_EMBEDDING => embedding_precision_choice(&s.inference.embedding_precision)
-                .unwrap_or_else(|| tr("Automatic"))
-                .to_string(),
-            CHOICES_NER => ner_precision_choice(&s.inference.ner_precision)
-                .unwrap_or_else(|| ner_precision_choice("auto").unwrap())
-                .0
-                .to_string(),
-            _ => String::new(),
-        }
+        ocr_model_choice(&s.ocr.model).unwrap_or_else(|| ocr_model_choice("auto").unwrap()).0
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -763,19 +552,14 @@ impl ModelsView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = self.choices_open.contains(&id);
-        let summary = self.choices_summary(id);
+        let summary = self.choices_summary();
         let reveal = crate::motion::Reveal::track(
             gpui::ElementId::Name(format!("models-choices-reveal-{id}").into()),
             open,
             window,
             cx,
         );
-        let row_id: gpui::ElementId = SharedString::new_static(match id {
-            CHOICES_OCR => "models-choices-ocr",
-            CHOICES_NER => "models-choices-ner",
-            _ => "models-choices-embedding",
-        })
-        .into();
+        let row_id: gpui::ElementId = SharedString::new_static("models-choices-ocr").into();
         let focus = keyed_focus_handle(window, cx, &row_id, "models-choices-focus");
         v_flex()
             .w_full()
@@ -825,28 +609,20 @@ impl ModelsView {
     fn render_ocr_choices(&self, t: &FluentTheme, is_busy: bool, cx: &mut Context<Self>) -> AnyElement {
         let ocr = self.agent.settings().ocr;
         let model_val = ocr.model.as_str();
-        let precision_val = ocr.precision.as_str();
         let (model_label, model_caption) =
             ocr_model_choice(model_val).unwrap_or_else(|| ocr_model_choice("auto").unwrap());
-        let (precision_label, precision_caption) = ocr_precision_choice(precision_val)
-            .unwrap_or_else(|| ocr_precision_choice("auto").unwrap());
         let model_disabled = is_busy || !ocr.enabled;
-        let precision_disabled = model_disabled;
 
         let model_choices: Vec<SharedString> = OCR_MODELS
             .iter()
             .filter_map(|v| ocr_model_choice(v).map(|(l, _)| SharedString::new_static(l)))
-            .collect();
-        let precision_choices: Vec<SharedString> = OCR_PRECISIONS
-            .iter()
-            .filter_map(|v| ocr_precision_choice(v).map(|(l, _)| SharedString::new_static(l)))
             .collect();
 
         v_flex()
             .w_full()
             .gap(px(10.0))
             .child(
-                caption(tr("Smaller and int8 models read faster but make a few more mistakes."))
+                caption(tr("The smaller model reads faster but makes a few more mistakes."))
                     .text_color(t.text_secondary),
             )
             .child(
@@ -883,42 +659,6 @@ impl ModelsView {
                             ),
                     )
                     .child(caption(model_caption).text_color(t.text_secondary)),
-            )
-            .child(
-                v_flex()
-                    .w_full()
-                    .gap(px(4.0))
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .gap(px(12.0))
-                            .items_center()
-                            .child(body(tr("Quantization")).text_color(t.text_primary).flex_1().min_w_0())
-                            .child(
-                                div()
-                                    .relative()
-                                    .child(
-                                        self.keyed_dropdown(FluentDropdownButton::new("models-ocr-precision", precision_label), "ocr.precision", cx)
-                                            .min_w(px(160.0))
-                                            .fit_choices(precision_choices)
-                                            .disabled(precision_disabled)
-                                            .open(self.open_dropdown == Some("ocr.precision"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.open_dropdown = if this.open_dropdown
-                                                    == Some("ocr.precision")
-                                                {
-                                                    None
-                                                } else {
-                                                    Some("ocr.precision")
-                                                };
-                                                this.dropdown_hi = None;
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(self.combo_bounds_probe("ocr.precision")),
-                            ),
-                    )
-                    .child(caption(precision_caption).text_color(t.text_secondary)),
             )
             .into_any_element()
     }
@@ -985,43 +725,6 @@ impl ModelsView {
                     .unwrap_or(0);
                 (&OCR_MODELS, items, idx)
             }
-            "ocr.precision" => {
-                let items = OCR_PRECISIONS
-                    .iter()
-                    .filter_map(|v| {
-                        ocr_precision_choice(v).map(|(l, _)| SharedString::new_static(l))
-                    })
-                    .collect();
-                let idx = OCR_PRECISIONS
-                    .iter()
-                    .position(|v| *v == ocr.precision.as_str())
-                    .unwrap_or(0);
-                (&OCR_PRECISIONS, items, idx)
-            }
-            "inference.embeddingPrecision" => {
-                let items = EMBEDDING_PRECISIONS
-                    .iter()
-                    .filter_map(|v| {
-                        embedding_precision_choice(v).map(SharedString::new_static)
-                    })
-                    .collect();
-                let idx = EMBEDDING_PRECISIONS
-                    .iter()
-                    .position(|v| *v == s.inference.embedding_precision.as_str())
-                    .unwrap_or(0);
-                (&EMBEDDING_PRECISIONS, items, idx)
-            }
-            "inference.nerPrecision" => {
-                let items = NER_PRECISIONS
-                    .iter()
-                    .filter_map(|v| ner_precision_choice(v).map(|(l, _)| SharedString::new_static(l)))
-                    .collect();
-                let idx = NER_PRECISIONS
-                    .iter()
-                    .position(|v| *v == s.inference.ner_precision.as_str())
-                    .unwrap_or(0);
-                (&NER_PRECISIONS, items, idx)
-            }
             _ => return None,
         })
     }
@@ -1038,7 +741,7 @@ impl ModelsView {
         }
         let s = self.agent.settings();
         let ocr = &s.ocr;
-        if (key == "ocr.model" || key == "ocr.precision") && !ocr.enabled {
+        if key == "ocr.model" && !ocr.enabled {
             return None;
         }
         let (values, items, selected_idx) = self.ocr_dropdown_entries(key)?;
@@ -1339,6 +1042,44 @@ impl ModelsView {
         });
         self.reload(cx);
         cx.notify();
+    }
+
+    pub fn set_choices(&mut self, view: gpui::AnyView) {
+        self.choices = Some(view);
+    }
+
+    pub fn precision_saved(&mut self, key: &str, cx: &mut Context<Self>) {
+        let target = match key {
+            "inference.embeddingPrecision" => embedding_download_target(self.edition() == Edition::Lite),
+            "inference.nerPrecision" => "ner",
+            "ocr.precision" => "ocr",
+            _ => return,
+        };
+        self.execute_download(target, cx);
+    }
+
+    fn render_shortage(&self, cx: &mut Context<Self>) -> Option<FluentInfoBar> {
+        let what = self.agent.status().fallbacks.iter().find(|f| f.component == "shortage")?.fallback.clone();
+        let bar = FluentInfoBar::new(
+            "models-shortage-bar",
+            InfoBarSeverity::Warning,
+            crate::views::shell::shortage_title(),
+            crate::views::shell::shortage_text(&what),
+        )
+        .closable(true)
+        .on_close(cx.listener(|this, _, _, cx| {
+            let agent = this.agent.clone();
+            cx.background_spawn(async move { agent.notice_dismiss("shortage") }).detach();
+        }));
+        let lite = OcrModel::resolve(&self.agent.settings().ocr.model, self.edition() == Edition::Lite) == OcrModel::Lite;
+        Some(if what == "speech" || lite {
+            bar
+        } else {
+            bar.action(
+                tr("Use Lite text recognition"),
+                cx.listener(|this, _, _, cx| this.select_ocr_setting("ocr.model", "lite", cx)),
+            )
+        })
     }
 
     pub fn set_on_open_setting(&mut self, f: OpenSettingFn) {
@@ -1699,18 +1440,13 @@ impl Render for ModelsView {
                 let show_dl = c.state != "complete" && !out_of_edition;
                 let show_rm = c.state == "complete" || c.state == "partial";
                 let choices = if c.id == "ocr" {
-                    Some((CHOICES_OCR, tr("Model and quantization"), self.render_ocr_choices(&t, is_busy, cx)))
-                } else if c.id == "ner" {
-                    Some((CHOICES_NER, tr("Quantization"), self.render_ner_choices(&t, is_busy, cx)))
-                } else if c.id == embedding_download_target(lite) || c.id == "embedder" {
-                    Some((CHOICES_EMBEDDING, tr("Precision"), self.render_embedding_choices(&t, is_busy, cx)))
+                    Some((CHOICES_OCR, tr("Model"), self.render_ocr_choices(&t, is_busy, cx)))
                 } else {
                     None
                 };
                 let choices = choices
                     .map(|(id, label, body_el)| {
-                        let n = if id == CHOICES_EMBEDDING { note } else { None };
-                        self.render_choices_expander(&t, id, label, n, body_el, window, cx)
+                        self.render_choices_expander(&t, id, label, None, body_el, window, cx)
                     });
                 let chosen = chosen_in(&c.id).zip(self.on_open_setting.clone());
                 let loaded = if c.id == br_contracts::nsfw::FILTER_COMPONENT {
@@ -1983,6 +1719,8 @@ impl Render for ModelsView {
                                         })),
                                 )
                             })
+                            .children(self.render_shortage(cx))
+                            .children(self.choices.clone())
                             .child(actions_card)
                             .child(edition_card)
                             .child(crate::motion::enter(
@@ -2327,7 +2065,8 @@ mod edition_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{OcrPickQueue, ocr_model_choice, ocr_precision_choice};
+    use super::{OcrPickQueue, ocr_model_choice};
+    use crate::views::settings_schema::find_descriptor;
     use br_contracts::ocr_models::{OCR_MODELS, OCR_PRECISIONS};
 
     #[test]
@@ -2363,7 +2102,7 @@ mod tests {
 
     #[test]
     fn every_ocr_model_and_precision_has_label_and_caption() {
-        let _why = br_testwhy::why!("documented: Models page OCR pickers must cover every br_contracts OCR_MODELS and OCR_PRECISIONS setting value (agents.md 3.10)");
+        let _why = br_testwhy::why!("documented: the OCR pickers (model on Models, precision under Advanced since 0.8.0) must cover every br_contracts OCR_MODELS and OCR_PRECISIONS setting value (agents.md 3.10)");
         for v in OCR_MODELS {
             let (label, caption) = ocr_model_choice(v)
                 .unwrap_or_else(|| panic!("missing ocr model choice for {v}"));
@@ -2371,10 +2110,11 @@ mod tests {
             assert!(!caption.is_empty(), "empty caption for model {v}");
         }
         for v in OCR_PRECISIONS {
-            let (label, caption) = ocr_precision_choice(v)
-                .unwrap_or_else(|| panic!("missing ocr precision choice for {v}"));
+            let label = find_descriptor("ocr.precision")
+                .and_then(|d| d.choices.iter().find(|c| c.value == v))
+                .unwrap_or_else(|| panic!("missing ocr precision choice for {v}"))
+                .label;
             assert!(!label.is_empty(), "empty label for precision {v}");
-            assert!(!caption.is_empty(), "empty caption for precision {v}");
         }
     }
 
@@ -2384,11 +2124,7 @@ mod tests {
         let captions = OCR_MODELS
             .iter()
             .filter_map(|v| ocr_model_choice(v).map(|(_, c)| c))
-            .chain(
-                OCR_PRECISIONS
-                    .iter()
-                    .filter_map(|v| ocr_precision_choice(v).map(|(_, c)| c)),
-            );
+            .chain(find_descriptor("ocr.precision").and_then(|d| d.description));
         for cap in captions {
             let lower = cap.to_ascii_lowercase();
             assert!(
@@ -2439,20 +2175,23 @@ mod tests {
     }
 
     #[test]
-    fn embedding_precision_picker_maps_to_setting_and_banner_is_shown() {
+    fn embedding_precision_picker_maps_to_setting_and_says_what_the_builds_are() {
         let _why = br_testwhy::why!("documented: embedding precision picker covers all br_contracts EMBEDDING_PRECISIONS values and maps to inference.embeddingPrecision (c629c26, agents.md 3.10)");
-        use super::{embedding_precision_banner, embedding_precision_choice};
+        let choice = |v: &str| {
+            let d = find_descriptor("inference.embeddingPrecision").expect("row");
+            d.choices.iter().find(|c| c.value == v).map(|c| c.label)
+        };
         use crate::mock::{AgentApi, MockAgent};
         use br_contracts::embedding_models::EMBEDDING_PRECISIONS;
 
         for v in EMBEDDING_PRECISIONS {
-            let label = embedding_precision_choice(v)
+            let label = choice(v)
                 .unwrap_or_else(|| panic!("missing embedding precision choice for {v}"));
             assert!(!label.is_empty());
         }
-        assert_eq!(Some("Automatic"), embedding_precision_choice("auto"));
-        assert_eq!(Some("FP16"), embedding_precision_choice("fp16"));
-        assert_eq!(Some("INT8"), embedding_precision_choice("int8"));
+        assert_eq!(Some("Automatic"), choice("auto"));
+        assert_eq!(Some("FP16"), choice("fp16"));
+        assert_eq!(Some("INT8"), choice("int8"));
 
         let agent = MockAgent::new(crate::mock::MockOptions::default());
         assert_eq!("auto", agent.settings().inference.embedding_precision);
@@ -2465,8 +2204,7 @@ mod tests {
             .expect("save fp16");
         assert_eq!("fp16", agent.settings().inference.embedding_precision);
 
-        let (title, body) = embedding_precision_banner();
-        assert_eq!("INT8 or FP16?", title);
+        let body = find_descriptor("inference.embeddingPrecision").and_then(|d| d.description).unwrap_or_default();
         assert!(body.contains("same accuracy tests"));
         assert!(body.contains("INT8 runs on the processor"));
     }

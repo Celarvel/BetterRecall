@@ -39,7 +39,6 @@
  "Replay videos you exported were kept. They are not encrypted. Look in these folders and delete the ones you no longer need:": "The replay videos you exported were kept. They are not encrypted. Look in these folders and delete the videos you no longer need:",
  "Run Setup again (Apps > Installed apps > Modify) or open Settings > Models in the app to try again.": "To try again, run Setup again (Apps > Installed apps > Modify) or open Settings > Inference & Performance > Models in the app.",
  "Search, OCR and privacy filters; no audio transcription.": "Search, OCR and privacy filters, but no audio transcription.",
- "Search, OCR, privacy filters and audio transcription. Every version is downloaded; the benchmark keeps the best one for this PC.": "Search, OCR, privacy filters and audio transcription. This downloads every version, and the benchmark keeps the best one for this PC.",
  "Setup and BetterRecall use this language. You can change it later in Settings.": "Setup and BetterRecall will speak this language. You can change it later in Settings.",
  "Some files were not created by BetterRecall, so {0} was kept.": "Some files do not come from BetterRecall, so {0} was kept.",
  "Speech from your mic and your PC's sound is transcribed on this PC, so you can search what was said. Off until you turn it on.": "Speech from your mic and your PC's sound is turned into text on this PC, so you can search what was said. This is off until you turn it on.",

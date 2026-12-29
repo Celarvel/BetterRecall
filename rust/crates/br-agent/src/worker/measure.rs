@@ -15,6 +15,7 @@ use br_contracts::{CheckResult, DeviceId, MeasuredDevice, MeasuredModel, ModelMe
 
 use crate::worker::amd_gate::AmdRecord;
 use crate::worker::run_figures::{Block, Checked, Doubtful, Figure, RunFigures};
+use crate::worker::shortage::ShortTime;
 
 pub const LOOK_EVERY: Duration = Duration::from_secs(30);
 const SLEPT: Duration = Duration::from_secs(90);
@@ -127,6 +128,12 @@ impl Measure {
         self.state().now.clone()
     }
 
+    pub fn next_in(&self, now: Instant) -> Option<Duration> {
+        let s = self.state();
+        let quiet = s.quiet_since.map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
+        s.since.map(|at| interval(quiet).saturating_sub(now.saturating_duration_since(at)))
+    }
+
     pub fn rows(&self) -> Vec<Figure> {
         self.figures().rows().to_vec()
     }
@@ -180,6 +187,30 @@ impl Measure {
 
     pub fn save_places(&self, places: BTreeMap<String, ModelPlacement>, now: Instant) {
         self.figures().set_places(places, now);
+    }
+
+    pub fn has_moved(&self, model: &str) -> bool {
+        self.figures().has_moved(model)
+    }
+
+    pub fn note_moved(&self, model: &str, now: Instant) {
+        self.figures().note_moved(model, now);
+    }
+
+    pub fn forget_moved(&self, now: Instant) {
+        self.figures().forget_moved(now);
+    }
+
+    pub fn forget_figures(&self, now: Instant) {
+        self.figures().forget_figures(now);
+    }
+
+    pub fn shortage(&self) -> ShortTime {
+        self.figures().shortage()
+    }
+
+    pub fn set_shortage(&self, s: ShortTime, now: Instant) {
+        self.figures().set_shortage(s, now);
     }
 
     pub fn start_amd_cards_again(&self, now: Instant) {
@@ -336,6 +367,7 @@ impl Measure {
             waiting_speech_seconds: work.speech_waiting_ms as f64 / 1000.0,
             worker_memory: s.memory,
             plan: None,
+            ..ModelMeasurements::default()
         };
         Some(s.now.summary())
     }

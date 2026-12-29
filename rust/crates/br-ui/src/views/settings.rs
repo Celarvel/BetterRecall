@@ -8,6 +8,7 @@
 mod ai_cards;
 mod cards;
 mod dialogs;
+mod hardware;
 mod outside;
 mod pages;
 mod saving;
@@ -48,7 +49,7 @@ use crate::fluent::tokens::{FillStyle, FluentTheme, ThemeVariant};
 use crate::fluent::typography::{body, body_strong, caption, subtitle};
 use crate::i18n::{tr, trf, trn};
 use crate::mock::{
-    AgentApi, AgentErrorKind, AgentErrors, AiStatus, BenchResult, GateCallerAnswer, GateCallersReply, LocalApiState,
+    AgentApi, AgentErrorKind, AgentErrors, AiStatus, GateCallerAnswer, GateCallersReply, LocalApiState,
     PasswordStatus, format_int_commas, format_relative_time, friendly_error_text,
     gate_caller_key_label, gate_outside_result_label, provider_display_name,
 };
@@ -444,8 +445,6 @@ pub struct SettingsShellView {
     bench_hints: BenchHints,
     reembed_confirmed: Option<String>,
     filter_model: FilterModel,
-    bench_result: Option<Result<BenchResult, String>>,
-    bench_busy: bool,
     reindex_busy: bool,
     reindex_error: Option<String>,
 
@@ -492,6 +491,7 @@ pub struct SettingsShellView {
     perf_error: Option<String>,
     perf_side: Option<bool>,
     perf_preview: Option<crate::mock::Settings>,
+    hardware: hardware::HardwarePage,
     suppressing_input_sync: bool,
     focus_handle: FocusHandle,
     last_lang: &'static str,
@@ -628,8 +628,6 @@ impl SettingsShellView {
             bench_hints,
             reembed_confirmed: None,
             filter_model: FilterModel::Unknown,
-            bench_result: None,
-            bench_busy: false,
             reindex_busy: false,
             reindex_error: None,
             pw_status,
@@ -664,6 +662,7 @@ impl SettingsShellView {
             perf_error: None,
             perf_side: None,
             perf_preview: None,
+            hardware: hardware::HardwarePage::default(),
             suppressing_input_sync: false,
             focus_handle,
             last_lang: crate::i18n::current(),
@@ -686,6 +685,12 @@ impl SettingsShellView {
             cx,
         );
         view._subscriptions.push(outside_enter);
+        if let SettingsRoute::Setting { key, .. } = route {
+            view.hardware.open_for(key);
+        }
+        let me = cx.entity().downgrade();
+        let top = cx.new(|_| hardware::ModelsTop(me));
+        view.models_view.update(cx, |v, _| v.set_choices(top.into()));
         view.load_perf_state(window, cx);
         view.ensure_group_inputs(window, cx);
         let enter = cx.subscribe_in(
@@ -844,6 +849,7 @@ impl SettingsShellView {
         if self.route.sub() != to.sub() {
             self.perf_side = None;
             self.perf_preview = None;
+            self.save_draft(window, cx);
             self.cancel_page_presence(window, cx);
         }
         self.route = to;
@@ -853,6 +859,9 @@ impl SettingsShellView {
             _ => None,
         };
         self.pending_scroll_key.set(scroll_key);
+        if let Some(key) = scroll_key {
+            self.hardware.open_for(key);
+        }
         if changed {
             self.group_scroll.set_offset(gpui::point(px(0.0), px(0.0)));
             if scroll_key.is_none() {
@@ -935,7 +944,12 @@ impl SettingsShellView {
         }
         self.load_security_status(cx);
         if self.active_group == "models" {
+            self.rebase_on(self.agent.settings(), window, cx);
+            self.ensure_group_inputs(window, cx);
+            self.load_perf_state(window, cx);
             self.models_view.update(cx, |v, cx| v.reload(cx));
+            self.pending_scroll_key.set(None);
+            self.mark_setting(to, cx);
         } else if self.active_group == "osIntegrity" {
             self.os_integrity_view.update(cx, |v, cx| v.reload(cx));
         } else if self.active_group == "backup" {
@@ -1586,9 +1600,9 @@ impl SettingsShellView {
             crate::views::settings_schema::note_battery(eff.has_battery);
         }
         let side = self.shown_battery_side();
-        self.perf_preview = self.effective.as_ref().filter(|_| side != self.on_battery_now()).map(|eff| {
+        self.perf_preview = self.effective.as_ref().filter(|_| side != self.on_battery_now()).map(|_| {
             let ctx = br_contracts::performance::PerfContext { has_battery: true, on_battery: side, ..Default::default() };
-            let mut shown = eff.settings.clone();
+            let mut shown = self.editor.original.clone();
             br_contracts::performance::apply(&mut shown, &ctx);
             shown
         });
@@ -1835,7 +1849,12 @@ impl Render for SettingsShellView {
             SettingsRoute::Category(cat) => self.render_category_page(cat, &t, cx),
             _ => match self.active_group.as_str() {
                 "performance" => self.render_performance_page(&t, window, cx),
-                "models" => self.models_view.clone().into_any_element(),
+                "models" => v_flex()
+                    .size_full()
+                    .min_h_0()
+                    .child(div().flex_1().w_full().min_h_0().child(self.models_view.clone()))
+                    .children(self.render_footer(&t, cx))
+                    .into_any_element(),
                 "osIntegrity" => self.os_integrity_view.clone().into_any_element(),
                 "backup" => self.backup_view.clone().into_any_element(),
                 "help" => {
@@ -2457,7 +2476,6 @@ struct BenchHints {
     runtime_pairs: Option<Vec<String>>,
     recommended: Vec<(String, String)>,
     whisper_slow: bool,
-    picks: Vec<(&'static str, String)>,
     amd: Option<bool>,
 }
 
@@ -2476,7 +2494,6 @@ fn bench_hints(r: &crate::mock::BenchReport) -> BenchHints {
             .inference
             .as_ref()
             .is_some_and(|i| br_contracts::whisper_models::cannot_keep_up(&i.whisper)),
-        picks: crate::views::engine_choice::bench_picks(r),
         amd: Some(crate::views::settings_schema::has_amd_gpu(&r.hardware.gpus)),
     }
 }
@@ -2492,6 +2509,7 @@ impl SettingsShellView {
     fn shown_label(&self, key: &str, c: &crate::views::settings_schema::SettingChoice) -> String {
         let recommended = self.bench_hints.recommended.iter().any(|(k, v)| {
             k == key
+                && !crate::views::settings_schema::ADVANCED_ROWS.contains(&key)
                 && (v == c.value
                     || (key == "inference.runtime"
                         && crate::views::engine_choice::split_runtime_pair(c.value).0 == *v))
@@ -2783,7 +2801,9 @@ mod password_text_tests {
         use crate::views::settings_schema::{SUB_CATEGORIES, SettingsRoute, resolve_route};
         for s in SUB_CATEGORIES {
             for &(param, label) in s.related {
-                assert_eq!(resolve_route(Some(param)), SettingsRoute::Sub(param), "related link {label} ({param}) in {} goes elsewhere", s.id);
+                let there = resolve_route(Some(param));
+                let same = matches!(there, SettingsRoute::Setting { key, .. } if key == param);
+                assert!(same || there == SettingsRoute::Sub(param), "related link {label} ({param}) in {} goes elsewhere", s.id);
             }
         }
         assert_eq!(

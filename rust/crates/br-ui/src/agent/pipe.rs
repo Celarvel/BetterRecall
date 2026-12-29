@@ -825,6 +825,8 @@ impl PipeAgent {
         next.ipc.read_clients = orig.ipc.read_clients.clone();
         next.ipc.read_blocked = orig.ipc.read_blocked.clone();
         next.ui.bypass_notice = orig.ui.bypass_notice;
+        next.ui.hardware_notice = orig.ui.hardware_notice.clone();
+        next.performance.hardware_moved = orig.performance.hardware_moved;
         let orig_val =
             serde_json::to_value(&orig).map_err(|e| AgentError::server(e.to_string()))?;
         let next_val =
@@ -1498,14 +1500,6 @@ impl AgentApi for PipeAgent {
         res
     }
 
-    fn bench_inference(&self) -> Result<ui::BenchResult, AgentError> {
-        let ct = self.ct();
-        let run = self.new_run_client();
-        let res = WireAgentApi::new(&run).bench(&ct);
-        run.close();
-        res
-    }
-
     fn bench_cancel(&self) {
         let ct = self.ct();
         let _ = WireAgentApi::new(&*self.main_client).bench_cancel(&ct);
@@ -1894,6 +1888,21 @@ impl AgentApi for PipeAgent {
             let _ = self.refresh_settings();
         }
         res
+    }
+
+    fn retry_amd(&self) -> Result<(), AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).retry_amd(&ct)
+    }
+
+    fn model_measurements(&self) -> Result<br_contracts::ModelMeasurements, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).model_measurements(&ct)
+    }
+
+    fn check_hardware_again(&self) -> Result<(), AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).check_hardware_again(&ct)
     }
 
     fn notice_dismiss(&self, code: &str) {

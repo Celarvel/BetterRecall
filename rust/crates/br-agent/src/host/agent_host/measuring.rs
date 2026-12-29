@@ -9,7 +9,9 @@ use br_contracts::hw_balance::{DeviceClass, load_cap, plan_memory_limit_mb, tota
 use br_contracts::placement::models_set_by_hand;
 use br_contracts::performance::PerfMode;
 use br_contracts::usage::{ProcMem, cpu_ms, is_npu_adapter};
-use br_contracts::{AmdMode, DataPaths, DeviceId, GraphicsCard, ModelMeasurements, Settings};
+use br_contracts::{
+    AmdMode, DataPaths, DeviceId, GraphicsCard, HardwareRow, HardwareState, ModelMeasurements, PerformanceSettings, PowerPlan, RunningModel, Settings,
+};
 
 use super::amd::{cards_of_this_pc, is_shown};
 use super::checking::Checks;
@@ -34,6 +36,43 @@ pub(super) struct Measuring {
     planner: Mutex<Planner>,
     disturbed: AtomicBool,
     gate: Mutex<AmdGate>,
+    choice: Mutex<OwnChoice>,
+    power: Mutex<PowerPlan>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct OwnChoice {
+    order: Vec<DeviceId>,
+    off: Vec<DeviceId>,
+}
+
+impl OwnChoice {
+    fn of(p: &PerformanceSettings) -> Self {
+        let ids = |list: &[String]| list.iter().map(|d| DeviceId::from_setting(d)).collect();
+        Self { order: ids(&p.device_order), off: ids(&p.devices_off) }
+    }
+
+    fn is_off(&self, d: &DeviceId) -> bool {
+        *d != DeviceId::cpu() && self.off.iter().any(|o| o.same_device(d))
+    }
+
+    fn sort<T>(&self, rows: Vec<T>, id: impl Fn(&T) -> &DeviceId) -> Vec<T> {
+        let place = |d: &DeviceId| self.order.iter().position(|o| o.same_device(d));
+        let cpu_last = self.order.last().is_none_or(|d| *d == DeviceId::cpu());
+        let unknown = if cpu_last { self.order.len().saturating_sub(1) } else { self.order.len() };
+        let mut keyed: Vec<((usize, usize), T)> = rows
+            .into_iter()
+            .map(|r| {
+                let key = match place(id(&r)) {
+                    Some(at) => (at, usize::from(cpu_last && at == unknown)),
+                    None => (unknown, 0),
+                };
+                (key, r)
+            })
+            .collect();
+        keyed.sort_by_key(|k| k.0);
+        keyed.into_iter().map(|k| k.1).collect()
+    }
 }
 
 struct Counters {
@@ -65,11 +104,87 @@ impl Measuring {
             planner: Mutex::new(Planner::live()),
             moving: Moving::default(),
             disturbed: AtomicBool::new(false),
+            choice: Mutex::default(),
+            power: Mutex::new(PowerPlan::UNRESTRICTED),
         }
     }
 
-    pub fn view(&self) -> ModelMeasurements {
-        ModelMeasurements { plan: Some(self.planner().plan()), ..self.measure.view() }
+    pub fn view(&self, models: &BTreeMap<String, RunningModel>, used: &HashSet<u64>, worker_running: bool) -> ModelMeasurements {
+        let seen = self.measure.view();
+        let hardware = self.hardware(&seen, models, used, worker_running);
+        ModelMeasurements {
+            plan: Some(self.planner().plan()),
+            hardware,
+            total_memory_mb: total_ram_mb() as u32,
+            worker_running,
+            next_in_seconds: self.measure.next_in(Instant::now()).filter(|_| worker_running).map(|d| d.as_secs()),
+            worker_memory: seen.worker_memory.filter(|_| worker_running),
+            ..seen
+        }
+    }
+
+    fn hardware(
+        &self,
+        seen: &ModelMeasurements,
+        models: &BTreeMap<String, RunningModel>,
+        used: &HashSet<u64>,
+        worker_running: bool,
+    ) -> Vec<HardwareRow> {
+        let choice = self.choice();
+        let (amd, amd_fault, barred) = {
+            let gate = self.gate();
+            (gate.is_allowed(), gate.record().off, gate.barred())
+        };
+        let row = |device: DeviceId, name: String| {
+            let state = if choice.is_off(&device) {
+                HardwareState::Off
+            } else if self.saves_power(&device) {
+                HardwareState::SavesPower
+            } else if device.is_amd_card() && !amd {
+                if amd_fault { HardwareState::AmdFault } else { HardwareState::AmdOff }
+            } else if device.is_amd_card() && barred.iter().any(|b| b.1.same_device(&device)) {
+                HardwareState::AmdFault
+            } else if self.is_taken(&device, used) {
+                HardwareState::Taken
+            } else {
+                HardwareState::Used
+            };
+            let own = seen.devices.iter().find(|d| d.device.same_device(&device)).and_then(|d| d.own_percent);
+            let here = models.iter().filter(|(_, r)| r.device.same_device(&device)).map(|m| m.0.clone()).collect();
+            HardwareRow { device, name, state, own_percent: own.filter(|_| worker_running), models: here }
+        };
+        let mut out = Vec::new();
+        if self.has_npu() {
+            out.push(row(DeviceId::npu(), "NPU".to_string()));
+        }
+        let mut cards = self.cards();
+        cards.sort_by_key(|c| !c.integrated);
+        out.extend(cards.into_iter().map(|c| row(c.id, c.name)));
+        out.push(row(DeviceId::cpu(), String::new()));
+        choice.sort(out, |r| &r.device)
+    }
+
+    pub fn choice(&self) -> OwnChoice {
+        self.choice.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn set_choice(&self, p: &PerformanceSettings) -> bool {
+        let new = OwnChoice::of(p);
+        let mut old = self.choice.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::replace(&mut *old, new.clone()) != new
+    }
+
+    pub fn is_off(&self, device: &DeviceId) -> bool {
+        self.saves_power(device) || self.choice.lock().unwrap_or_else(|e| e.into_inner()).is_off(device)
+    }
+
+    pub fn set_power(&self, plan: PowerPlan) {
+        *self.power.lock().unwrap_or_else(|e| e.into_inner()) = plan;
+    }
+
+    fn saves_power(&self, device: &DeviceId) -> bool {
+        let plan = *self.power.lock().unwrap_or_else(|e| e.into_inner());
+        !plan.igpu_allowed && device.class() == Some(br_contracts::placement::DeviceClass::Igpu)
     }
 
     pub fn planner(&self) -> MutexGuard<'_, Planner> {
@@ -85,6 +200,9 @@ impl Measuring {
     }
 
     pub fn may_use(&self, model: &str, device: &DeviceId) -> bool {
+        if self.is_off(device) {
+            return false;
+        }
         let gate = self.gate();
         !device.is_amd_card() || (gate.is_allowed() && !gate.barred().iter().any(|(m, d)| m == model && d.same_device(device)))
     }
@@ -110,16 +228,17 @@ impl Measuring {
         self.cards().iter().any(|c| c.id.same_device(device) && used.contains(&c.luid))
     }
 
-    fn devices(&self, mode: PerfMode, view: &ModelMeasurements, used: &HashSet<u64>) -> Vec<PlanDevice> {
+    fn devices(&self, mode: PerfMode, own: &PerformanceSettings, view: &ModelMeasurements, used: &HashSet<u64>) -> Vec<PlanDevice> {
         let memory = self.counters.lock().unwrap_or_else(|e| e.into_inner()).memory.clone();
         let device = |id: DeviceId, cap: f64, card_room_mb: Option<f64>| {
             let others = view.devices.iter().find(|d| d.device == id).and_then(|d| d.others_percent);
             let busy = id != DeviceId::cpu() && others.is_some_and(|o| o >= MAX_FOREIGN_CARD);
             PlanDevice { taken: busy || self.is_taken(&id, used), id, cap, card_room_mb }
         };
+        let share = |own: i32, preset: f64| if own > 0 { f64::from(own) / 100.0 } else { preset };
         let mut out = Vec::new();
         if self.has_npu() {
-            out.push(device(DeviceId::npu(), 1.0, None));
+            out.push(device(DeviceId::npu(), share(own.limit_npu, 1.0), None));
         }
         let mut cards = self.cards();
         let amd = self.gate().is_allowed();
@@ -127,15 +246,17 @@ impl Measuring {
         cards.sort_by_key(|c| !c.integrated);
         for c in cards {
             if c.integrated {
-                out.push(device(c.id, load_cap(DeviceClass::IntegratedGpu, mode), None));
+                out.push(device(c.id, share(own.limit_graphics, load_cap(DeviceClass::IntegratedGpu, mode)), None));
             } else {
-                let (own, others) = memory.get(&c.luid).copied().unwrap_or_default();
-                let room = f64::from(c.memory_mb) * CARD_SHARE - own - others;
-                out.push(device(c.id, load_cap(DeviceClass::DiscreteGpu, mode), Some(room)));
+                let (ours, others) = memory.get(&c.luid).copied().unwrap_or_default();
+                let room = f64::from(c.memory_mb) * CARD_SHARE - ours - others;
+                out.push(device(c.id, share(own.limit_graphics, load_cap(DeviceClass::DiscreteGpu, mode)), Some(room)));
             }
         }
-        out.push(device(DeviceId::cpu(), load_cap(DeviceClass::Cpu, mode), None));
-        out
+        out.push(device(DeviceId::cpu(), share(own.limit_cpu, load_cap(DeviceClass::Cpu, mode)), None));
+        let choice = self.choice();
+        out.retain(|d| !self.is_off(&d.id));
+        choice.sort(out, |d| &d.id)
     }
 
     pub fn note_memory(&self, worker: Option<ProcMem>) {
@@ -206,6 +327,7 @@ impl AgentHost {
         m.checks.note_loads(&loads);
         self.amd_tick(m);
         self.end_moves(m);
+        self.leave_switched_off(m);
         self.move_as_asked(m);
         self.act_on_tests(m);
         self.redo_doubtful_work(m);
@@ -236,13 +358,74 @@ impl AgentHost {
         }
     }
 
+    pub(super) fn hardware_settings_changed(&self, old: &Settings, new: &Settings) {
+        let Some(m) = &self.measuring else { return };
+        let (a, b) = (&old.performance, &new.performance);
+        if m.set_choice(b) {
+            m.measure.forget_moved(Instant::now());
+            m.planner().start_again();
+            self.leave_switched_off(m);
+        }
+        let limits = |p: &PerformanceSettings| (p.limit_npu, p.limit_graphics, p.limit_cpu, p.limit_memory_mb);
+        let need = |s: &Settings| (s.ocr.model.clone(), s.ocr.engine.clone(), s.inference.edition.clone(), s.audio.whisper_model.clone());
+        if limits(a) != limits(b) || a.mode != b.mode || a.battery_mode != b.battery_mode || need(old) != need(new) {
+            let mut short = m.measure.shortage();
+            short.start_again();
+            m.measure.set_shortage(short, Instant::now());
+            self.show_shortage(m);
+        }
+        self.send_memory_limit();
+        self.supervisor.send_placement_if_changed();
+    }
+
+    pub(super) fn forget_measurements(&self) -> Result<(), String> {
+        let Some(m) = &self.measuring else {
+            return Err("automatic hardware use is off".to_string());
+        };
+        AgentLog::info("run times and checks of the models forgotten, asked for by the user");
+        m.measure.forget_figures(Instant::now());
+        m.checks.start_again();
+        m.planner().start_again();
+        self.show_shortage(m);
+        Ok(())
+    }
+
+    pub(super) fn measured_now(&self) -> Option<ModelMeasurements> {
+        let m = self.measuring.as_ref()?;
+        let running = self.supervisor.placement().running();
+        Some(m.view(&running, &self.gpu_yield.cards_in_use(), self.memory_report_worker_pid().is_some()))
+    }
+
+    fn show_shortage(&self, m: &Measuring) {
+        let now = Utc::now().timestamp();
+        let mut short = m.measure.shortage();
+        m.planner().set_notice(short.is_long());
+        match short.notice(now) {
+            Some(what) => {
+                let tell = short.tell(now);
+                super::super::fallbacks::set_once(super::super::fallbacks::SHORTAGE_ID, what.id(), !tell);
+                m.measure.set_shortage(short, Instant::now());
+            }
+            None => super::super::fallbacks::clear(super::super::fallbacks::SHORTAGE_ID),
+        }
+    }
+
+    pub(super) fn close_shortage(&self) {
+        if let Some(m) = &self.measuring {
+            let mut short = m.measure.shortage();
+            short.close(Utc::now().timestamp());
+            m.measure.set_shortage(short, Instant::now());
+            self.show_shortage(m);
+        }
+    }
+
     fn send_memory_limit(&self) {
         let ctx = self.core.settings().perf_context();
         let s = self.core.settings().effective();
         let mode = br_contracts::performance::active_mode(&s.performance, &ctx);
         let lite = br_contracts::Edition::parse(&s.inference.edition) == br_contracts::Edition::Lite;
         let total = total_ram_mb();
-        self.supervisor.placement().set_memory_limit(plan_memory_limit_mb(mode, lite, total, total, 0.0) as u32);
+        self.supervisor.placement().set_memory_limit(plan_memory_limit_mb(mode, lite, s.performance.limit_memory_mb, total, total, 0.0) as u32);
     }
 
     fn plan_places(&self, m: &Measuring) {
@@ -250,6 +433,16 @@ impl AgentHost {
         if m.disturbed.swap(m.checks.is_running() || moving, Ordering::AcqRel) || moving {
             return;
         }
+        self.decide_places(m);
+    }
+
+    pub(super) fn plan_first_move(&self, m: &Measuring, model: &str) {
+        if !m.measure.has_moved(model) && !self.supervisor.placement().is_moving(None) {
+            self.decide_places(m);
+        }
+    }
+
+    fn decide_places(&self, m: &Measuring) {
         let ctx = self.core.settings().perf_context();
         let s = self.core.settings().effective();
         let mode = br_contracts::performance::active_mode(&s.performance, &ctx);
@@ -257,10 +450,14 @@ impl AgentHost {
         let used = self.gpu_yield.cards_in_use();
         let worker = view.worker_memory.map_or(0.0, |w| w.ram_mb() as f64);
         let lite = br_contracts::Edition::parse(&s.inference.edition) == br_contracts::Edition::Lite;
+        let fixed = set_by_hand(&s);
+        let models = view.models.iter().map(|x| &x.setup.model);
+        let first = models.filter(|x| !fixed.contains(x) && !m.measure.has_moved(x)).cloned().collect();
         let facts = Facts {
-            devices: m.devices(mode, &view, &used),
-            fixed: set_by_hand(&s),
-            memory_limit_mb: plan_memory_limit_mb(mode, lite, total_ram_mb(), f64::from(Situation::memory().0), worker),
+            devices: m.devices(mode, &s.performance, &view, &used),
+            first,
+            fixed,
+            memory_limit_mb: plan_memory_limit_mb(mode, lite, s.performance.limit_memory_mb, total_ram_mb(), f64::from(Situation::memory().0), worker),
             rows: m.measure.rows_of_this_version(),
             unix: Utc::now().timestamp(),
             barred: m.gate().barred(),
@@ -269,7 +466,12 @@ impl AgentHost {
         planner.note(&view, ctx.on_battery);
         let line = planner.decide(&facts, Instant::now());
         let wish = planner.take_wish();
+        let (state, short_of, worked) = (planner.plan().state, planner.short_of(), planner.has_worked());
         drop(planner);
+        let mut short = m.measure.shortage();
+        short.note(state, short_of, worked, view.window_seconds);
+        m.measure.set_shortage(short, Instant::now());
+        self.show_shortage(m);
         if let Some(line) = line {
             AgentLog::info(&line);
         }

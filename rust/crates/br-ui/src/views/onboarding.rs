@@ -403,8 +403,7 @@ pub const MOCK_PAGES: &[(usize, &str)] = &[
     (5, "lock"),
     (6, "audio"),
     (7, "connections"),
-    (8, "bench"),
-    (9, "protections"),
+    (8, "protections"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -435,7 +434,8 @@ pub fn steps(mode: OnboardingMode, onboarded: &str, audio_ready: bool) -> Vec<St
             .enumerate()
             .filter(|(_, p)| p.id != "audio" || audio_ready)
             .map(|(i, _)| Step::Page(i))
-            .chain([Step::Bench, Step::Protections])
+            .chain(crate::views::bench::BENCH_OFFERED.then_some(Step::Bench))
+            .chain([Step::Protections])
             .collect(),
         OnboardingMode::WhatsNew => {
             let mut v = Vec::new();
@@ -1493,15 +1493,6 @@ impl OnboardingView {
                     .flex_wrap()
                     .gap(px(8.0))
                     .child(
-                        FluentHyperlinkButton::new("onb-bench", tr("Run the benchmark"))
-                            .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                            .on_click(move |_, window, cx| {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.finish(Page::Bench, Some("run".to_string()), window, cx)
-                                });
-                            }),
-                    )
-                    .child(
                         FluentHyperlinkButton::new("onb-backup", tr("Back up and restore the history"))
                             .padding(px(0.0), px(0.0), px(0.0), px(16.0))
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -2333,7 +2324,7 @@ mod tests {
 
     #[test]
     fn steps_audio_only_when_ready_and_protections_last() {
-        let _why = br_testwhy::why!("documented: onboarding includes Audio only when Whisper is ready, runs Bench before Protections, ends on Protections, and omits Bench in What's new (agents.md 3.12)");
+        let _why = br_testwhy::why!("documented: onboarding includes Audio only when Whisper is ready, ends on Protections, and offers no benchmark since the hardware is balanced automatically (agents.md 3.12)");
         let audio = PAGES.iter().position(|p| p.id == "audio").unwrap();
         let without = steps(OnboardingMode::Full, "", false);
         let with = steps(OnboardingMode::Full, "", true);
@@ -2342,7 +2333,7 @@ mod tests {
         assert_eq!(with.len(), without.len() + 1);
         assert_eq!(Some(&Step::Protections), with.last());
         assert_eq!(Some(&Step::Protections), without.last());
-        assert_eq!(Some(&Step::Bench), with.get(with.len() - 2), "the bench screen comes before the summary");
+        assert!(!with.contains(&Step::Bench));
         assert!(!steps(OnboardingMode::WhatsNew, "0.4.1", false).contains(&Step::Bench));
         assert_eq!(BenchStepOutcome { advance: true, start_bench: false }, bench_step_outcome(false));
         assert_eq!(BenchStepOutcome { advance: true, start_bench: true }, bench_step_outcome(true));

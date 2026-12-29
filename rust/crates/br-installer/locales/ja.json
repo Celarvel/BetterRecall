@@ -114,7 +114,7 @@
  "Search what you heard": "聞いたことを検索",
  "Search what you saw": "見たものを検索",
  "Search, OCR and privacy filters; no audio transcription.": "検索、OCR、プライバシー フィルター。音声の文字起こしは含まれません。",
- "Search, OCR, privacy filters and audio transcription. Every version is downloaded; the benchmark keeps the best one for this PC.": "検索、OCR、プライバシー フィルター、音声の文字起こし。すべてのバージョンをダウンロードし、ベンチマークでこの PC に最適なものだけを残します。",
+ "Search, OCR, privacy filters and audio transcription. Every version is downloaded, so BetterRecall can use the one that fits this PC.": "検索、OCR、プライバシー フィルター、音声の文字起こし。BetterRecall がこの PC に合うものを使えるよう、すべてのバージョンをダウンロードします。",
  "Security": "セキュリティ",
  "Setup Cancelled": "セットアップはキャンセルされました",
  "Setup Failed": "セットアップに失敗しました",

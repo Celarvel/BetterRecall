@@ -2099,7 +2099,7 @@ fn paddle_ocr_takes_the_igpu_first_only_when_power_allows() {
             inner: Arc::clone(&mock),
             devices: vec![common::dev_igpu(), common::dev_cpu()],
         });
-        let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), main, mock)
+        let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), main, mock).without_auto_placement()
             .with_power(power);
         let hello = engine.hello(768).unwrap();
         assert_eq!(Some(want), hello.ocr_device.as_deref(), "{mode} {power:?}");
@@ -2168,7 +2168,7 @@ fn npu_only_paddle_ocr_that_fails_on_the_npu_leaves_windows_ocr_reading() {
         inner: Arc::clone(&mock),
         devices: vec![common::dev_npu(), common::dev_cpu()],
     });
-    let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), main, mock).with_power(
+    let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), main, mock).without_auto_placement().with_power(
         br_contracts::PowerState {
             power_limited: true,
             on_battery: false,
@@ -2547,7 +2547,7 @@ fn npu_else_windows_ocr_with_only_int8_falls_back_to_windows_ocr() {
         inner: Arc::clone(&cpu_b),
         devices: vec![common::dev_npu(), common::dev_cpu()],
     });
-    let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), main, cpu_b).with_power(
+    let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), main, cpu_b).without_auto_placement().with_power(
         br_contracts::PowerState {
             power_limited: true,
             on_battery: false,
