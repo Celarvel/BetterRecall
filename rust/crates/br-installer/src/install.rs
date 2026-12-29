@@ -722,23 +722,16 @@ where
         let free_files = || free_model_files(ctx, progress, &early);
         let (result, downloaded_files) =
             download_models_set(&ctx.home, cat, set, progress, &free_files);
-        let measure = setup_bench_requested() && downloaded_files > 0 && result == ModelsResult::Complete;
         let opened_meanwhile = early.get().is_some() || (downloaded_files > 0 && agent_running(ctx));
         if ctx.start_after && opened_meanwhile {
             progress.step(Step::Closing);
             let _mutex = acquire_setup_mutex(&ctx.home)?;
             let closed = close_running_hooked_report(ctx)?;
-            if measure {
-                check_speed(ctx, set, progress);
-            }
             start_agent(ctx)?;
             if ui_was_open || closed.ui_visible || early.get() == Some(true) {
                 start_ui(ctx);
             }
         } else {
-            if measure {
-                check_speed(ctx, set, progress);
-            }
             if ctx.start_after {
                 start_agent(ctx)?;
                 if ui_was_open {
@@ -2073,61 +2066,6 @@ fn leftovers(path: &Path, keep: Option<&Path>, out: &mut Vec<PathBuf>) {
     }
 }
 
-pub fn setup_bench_requested() -> bool {
-    std::env::var_os(SETUP_BENCH_ENV).is_some_and(|v| v == "1")
-}
-
-pub const SETUP_BENCH_ENV: &str = "BR_SETUP_BENCH";
-
-fn check_speed<P: Progress + ?Sized>(ctx: &Ctx, set: ModelSet, progress: &P) -> bool {
-    use crate::hwcheck::speed;
-    if set == ModelSet::Lite {
-        log_line(&ctx.home, "hwcheck stage 2 skipped: the Lite set has no image model");
-        return false;
-    }
-    let whisper = set == ModelSet::Full;
-    let worker = speed::worker_exe(&ctx.install_dir);
-    if !worker.is_file() {
-        return false;
-    }
-    progress.step(Step::CheckingSpeed);
-    let tokens = configured_image_tokens(&ctx.home);
-    let skip = || progress.stop_models_requested();
-    match speed::run_bench(&worker, &ctx.home, speed::BENCH_TIMEOUT, &skip) {
-        Ok(bench) => {
-            match speed::evaluate_speed(&bench, tokens, whisper) {
-                Some(check) => {
-                    speed::save_verdict(&ctx.home, &check);
-                    log_line(&ctx.home, &check.log_line());
-                    progress.speed_checked(&check);
-                }
-                None => log_line(
-                    &ctx.home,
-                    &format!(
-                        "hwcheck stage 2: no verdict (chosen={}, tokens={tokens})",
-                        bench.chosen
-                    ),
-                ),
-            }
-            let need = speed::npu_rejects_embedder(&bench)
-                && !resolve_models_dir(&ctx.home)
-                    .join(br_fetch::selection::SIGLIP)
-                    .join("manifest.json")
-                    .is_file();
-            if need {
-                log_line(
-                    &ctx.home,
-                    "hwcheck stage 2: EmbeddingGemma 2 failed on the NPU; downloading SigLIP 2",
-                );
-            }
-            need
-        }
-        Err(e) => {
-            log_line(&ctx.home, &format!("hwcheck stage 2 skipped: {e}"));
-            false
-        }
-    }
-}
 
 fn write_model_selection(home: &Path, lite: bool, catalog: Option<&Catalog>) {
     let models_dir = resolve_models_dir(home);
@@ -2142,12 +2080,11 @@ fn write_model_selection(home: &Path, lite: bool, catalog: Option<&Catalog>) {
             owned_cat.as_ref()
         }
     };
-    let benched = cat.map(|c| benchmarked_components(home, &models_dir, c)).unwrap_or_default();
     let mut kept = Vec::new();
     match br_fetch::Selection::update(&models_dir, |sel| {
         let prior = sel.clone();
         apply_setup_selection(sel, &profile, cat, siglip_present);
-        kept = keep_benchmark_choice(sel, &prior, &benched, &models_dir, cat);
+        kept = keep_left_out(sel, &prior, &models_dir, cat);
         plan_filter_model(sel, &models_dir, cat, filter_model_planned(home, lite));
     }) {
         Ok(sel) => log_line(
@@ -2175,12 +2112,12 @@ fn write_model_selection(home: &Path, lite: bool, catalog: Option<&Catalog>) {
     if !kept.is_empty() {
         log_line(
             home,
-            &format!("model selection: kept the benchmark's choice for {}", kept.join(", ")),
+            &format!("model selection: still left out: versions of {}", kept.join(", ")),
         );
     }
 }
 
-fn bench_kind(id: &str) -> Option<&'static str> {
+fn model_kind(id: &str) -> Option<&'static str> {
     use br_contracts::model_pick::{KIND_EMBEDDER, KIND_NER, KIND_NSFW, KIND_OCR, KIND_WHISPER};
     match id {
         "embeddinggemma-2" | br_fetch::catalog::LITE_EMBEDDER => Some(KIND_EMBEDDER),
@@ -2192,67 +2129,24 @@ fn bench_kind(id: &str) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn benchmarked_components(
-    home: &Path,
-    models_dir: &Path,
-    catalog: &Catalog,
-) -> std::collections::BTreeSet<String> {
-    let mut out = std::collections::BTreeSet::new();
-    let path = DataPaths::balance_cache(home);
-    let mtime = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
-    let Some(bench_at) = mtime(&path) else {
-        return out;
-    };
-    let Some(rows) = fs::read_to_string(&path)
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .and_then(|v| v.get("rows").and_then(|r| r.as_array().cloned()))
-    else {
-        return out;
-    };
-    let kinds: std::collections::BTreeSet<String> = rows
-        .iter()
-        .filter_map(|r| r.get("kind").and_then(|k| k.as_str()).map(str::to_string))
-        .collect();
-    let comps_of = |kind: &str| {
-        catalog
-            .components
-            .iter()
-            .filter(move |c| bench_kind(&c.id) == Some(kind))
-            .map(|c| c.id.clone())
-            .collect::<Vec<_>>()
-    };
-    for kind in &kinds {
-        let ids = comps_of(kind);
-        let newer_install = ids.iter().any(|id| {
-            mtime(&models_dir.join(id).join("manifest.json")).is_some_and(|at| at > bench_at)
-        });
-        if !newer_install {
-            out.extend(ids);
-        }
-    }
-    out
-}
-
-pub(crate) fn keep_benchmark_choice(
+pub(crate) fn keep_left_out(
     sel: &mut br_fetch::Selection,
     prior: &br_fetch::Selection,
-    benched: &std::collections::BTreeSet<String>,
     models_dir: &Path,
     catalog: Option<&Catalog>,
 ) -> Vec<String> {
     let installed = |id: &str| models_dir.join(id).join("manifest.json").is_file();
     let mut kept = Vec::new();
-    for id in benched {
-        if id == br_fetch::selection::SIGLIP {
+    for id in catalog.iter().flat_map(|c| &c.components).map(|c| &c.id) {
+        if model_kind(id).is_none() || id == br_fetch::selection::SIGLIP {
             continue;
         }
         if prior.exclude_components.contains(id) {
-            let kind = bench_kind(id);
+            let kind = model_kind(id);
             let sibling_installed = catalog.is_some_and(|c| {
                 c.components.iter().any(|o| {
                     o.id != *id
-                        && bench_kind(&o.id) == kind
+                        && model_kind(&o.id) == kind
                         && !prior.exclude_components.contains(&o.id)
                         && installed(&o.id)
                 })
@@ -2358,9 +2252,8 @@ pub(crate) fn planned_selection(
     let mut sel = br_fetch::Selection::load(models_dir);
     let prior = sel.clone();
     apply_setup_selection(&mut sel, profile, cat, siglip_present);
-    if let Some(c) = cat {
-        let benched = benchmarked_components(home, models_dir, c);
-        keep_benchmark_choice(&mut sel, &prior, &benched, models_dir, cat);
+    if cat.is_some() {
+        keep_left_out(&mut sel, &prior, models_dir, cat);
         plan_filter_model(&mut sel, models_dir, cat, filter_model_planned(home, lite));
     }
     sel
@@ -2380,27 +2273,6 @@ pub fn set_download_bytes(
     }
 }
 
-fn configured_image_tokens(home: &Path) -> i32 {
-    fs::read_to_string(DataPaths::settings_file(home))
-        .map(|raw| image_tokens_from_settings(&raw))
-        .unwrap_or(br_contracts::IMAGE_TOKEN_FALLBACK)
-}
-
-const IMAGE_TOKEN_BUDGETS: [i32; 3] = br_contracts::IMAGE_TOKEN_BUDGETS;
-
-pub fn image_tokens_from_settings(raw: &str) -> i32 {
-    let fallback = br_contracts::IMAGE_TOKEN_FALLBACK;
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&strip_jsonc(raw)) else {
-        return fallback;
-    };
-    value
-        .get("inference")
-        .and_then(|inf| inf.get("imageTokens"))
-        .and_then(serde_json::Value::as_i64)
-        .and_then(|t| i32::try_from(t).ok())
-        .filter(|t| IMAGE_TOKEN_BUDGETS.contains(t))
-        .unwrap_or(fallback)
-}
 
 fn read_settings(home: &Path) -> Option<Settings> {
     let raw = fs::read_to_string(DataPaths::settings_file(home)).ok()?;
@@ -2813,22 +2685,6 @@ mod tests {
     }
     use zip::CompressionMethod;
     use zip::write::{SimpleFileOptions, ZipWriter};
-
-    #[test]
-    fn image_tokens_read_leniently_like_the_worker_c5() {
-        let _why = br_testwhy::why!("8d46ade (C5): wrong-typed key in settings.json reset imageTokens to 140 causing false weak-PC notes; parse JSONC leniently like worker");
-        let raw = r#"{"capture": {"intervalMs": "2000"}, "inference": {"imageTokens": 280}}"#;
-        assert_eq!(image_tokens_from_settings(raw), 280);
-        assert_eq!(image_tokens_from_settings(r#"{"inference": {"imageTokens": 70}}"#), 70);
-        assert_eq!(image_tokens_from_settings(r#"{"inference": {"imageTokens": 0}}"#), 140);
-        assert_eq!(image_tokens_from_settings(r#"{"inference": {"imageTokens": 99}}"#), 140);
-        assert_eq!(image_tokens_from_settings(r#"{"inference": {"imageTokens": "x"}}"#), 140);
-        assert_eq!(image_tokens_from_settings("not json"), 140);
-        assert_eq!(
-            image_tokens_from_settings("{\n // c\n \"inference\": {\"imageTokens\": 280,},\n}"),
-            280
-        );
-    }
 
     #[test]
     fn separate_volume_models_dir_checks_each_volume_s7_8() {

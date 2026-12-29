@@ -6,7 +6,6 @@ pub mod ai_text;
 pub mod bypass;
 pub mod program_access;
 pub mod audit;
-pub mod bench;
 pub mod capture_actions;
 pub mod chat;
 pub mod chat_model;

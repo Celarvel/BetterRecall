@@ -71,14 +71,6 @@ impl SettingsShellView {
             .when_some(dev_caption, |col, why| {
                 col.child(caption(why).text_color(t.text_secondary))
             })
-            .when(d.key == "audio.whisperModel" && self.bench_hints.whisper_slow, |col| {
-                col.child(
-                    caption(tr(
-                        "Transcription cannot keep up on this PC. Turn off system audio and keep only the microphone.",
-                    ))
-                    .text_color(t.text_secondary),
-                )
-            })
             .when_some(err_text, |col, err| {
                 col.child(caption(err).text_color(t.system_critical))
             });
@@ -253,14 +245,14 @@ impl SettingsShellView {
                         .choices
                         .iter()
                         .find(|c| c.value == cur_val)
-                        .map(|c| if control_w < 160.0 { choice_label(d.key, c).to_string() } else { self.shown_label(d.key, c) })
+                        .map(|c| choice_label(d.key, c).to_string())
                         .unwrap_or_else(|| cur_val.clone());
                     let ctx = self.offer_ctx();
                     let choices = d
                         .choices
                         .iter()
                         .filter(|c| choice_offered(d.key, c.value, &cur_val, &ctx))
-                        .map(|c| SharedString::from(self.shown_label(d.key, c)))
+                        .map(|c| SharedString::new_static(choice_label(d.key, c)))
                         .collect();
                     (cur_label, choices)
                 };

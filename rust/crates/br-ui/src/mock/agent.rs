@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Deterministic in-process `MockAgent` ported from `MockAgent.cs` and `MockBench.cs`.
+//! Deterministic in-process `MockAgent` ported from `MockAgent.cs`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -36,7 +36,6 @@ pub struct MockOptions {
     pub index_queue: bool,
     pub battery: bool,
     pub processor_only: bool,
-    pub bench_running: bool,
     pub gate_rejected: bool,
     pub gate_callers: bool,
     pub access: bool,
@@ -65,7 +64,6 @@ impl Default for MockOptions {
             index_queue: false,
             battery: false,
             processor_only: false,
-            bench_running: false,
             gate_rejected: false,
             gate_callers: false,
             access: false,
@@ -263,7 +261,6 @@ struct MockState {
     audit: Vec<AuditEntry>,
     history: Vec<HistoryEntry>,
     chats: HashMap<String, ChatDetail>,
-    last_bench: Option<BenchReport>,
     locked: bool,
     unlocked_until: Option<DateTime<Utc>>,
     paused: bool,
@@ -581,9 +578,7 @@ impl MockAgent {
 
         let locked = options.start_locked;
         let key_lost = matches!(options.key_state.as_deref(), Some("keylost" | "wrong-account"));
-        let (paused, pause_reason) = if options.bench_running {
-            (true, Some("bench".to_string()))
-        } else if options.storage_paused {
+        let (paused, pause_reason) = if options.storage_paused {
             (true, Some("storage".to_string()))
         } else if key_lost {
             (true, Some("keylost".to_string()))
@@ -816,12 +811,6 @@ impl MockAgent {
             },
         );
 
-        let last_bench = if !options.first_run {
-            Some(build_mock_bench(&settings, now - Duration::days(2), rows.len() as i64))
-        } else {
-            None
-        };
-
         Self {
             state: Mutex::new(MockState {
                 clock_base: now,
@@ -832,7 +821,6 @@ impl MockAgent {
                 audit,
                 history,
                 chats,
-                last_bench,
                 locked,
                 unlocked_until,
                 paused,
@@ -992,12 +980,6 @@ impl MockAgent {
                 },
             }),
         }
-    }
-
-    #[cfg(test)]
-    pub fn resolved_image_tokens(&self) -> i32 {
-        let st = self.state.lock().unwrap();
-        resolve_ui_image_tokens(&st.settings, st.last_bench.as_ref())
     }
 }
 
@@ -1299,8 +1281,6 @@ impl AgentApi for MockAgent {
             per_mode,
             hours: recent.hours_covered,
             captures: recent.captures,
-            hwcheck_weak: false,
-            bench_duty: None,
         })
     }
 
@@ -2379,50 +2359,6 @@ impl AgentApi for MockAgent {
         let now = st.now();
         check_data_unlocked(&mut st, now)?;
         Ok(st.audit.iter().take(limit.max(1)).cloned().collect())
-    }
-
-    fn bench_cancel(&self) {
-        let mut st = self.state.lock().unwrap();
-        if st.pause_reason.as_deref() == Some("bench") {
-            st.paused = false;
-            st.pause_reason = None;
-        }
-    }
-
-    fn bench_last(&self) -> Result<Option<BenchReport>, AgentError> {
-        Ok(self.state.lock().unwrap().last_bench.clone())
-    }
-
-    fn bench_remember(&self, undo: serde_json::Value) -> Result<(), AgentError> {
-        let mut st = self.state.lock().unwrap();
-        if let Some(rep) = st.last_bench.as_mut() {
-            rep.undo = Some(match rep.undo.take() {
-                Some(prev) => br_core::recommender::merge_undo(prev, undo),
-                None => undo,
-            });
-        }
-        Ok(())
-    }
-
-    fn bench_undo(&self) -> Result<(), AgentError> {
-        let mut st = self.state.lock().unwrap();
-        let Some(undo) = st.last_bench.as_mut().and_then(|r| r.undo.take()) else {
-            return Ok(());
-        };
-        let current = serde_json::to_value(&st.settings).unwrap_or(serde_json::Value::Null);
-        let merged = br_core::recommender::merge_undo(undo, current);
-        if let Ok(s) = serde_json::from_value(merged) {
-            st.settings = s;
-        }
-        Ok(())
-    }
-
-    fn bench_run(&self) -> Result<BenchReport, AgentError> {
-        let mut st = self.state.lock().unwrap();
-        let now = st.now();
-        let rep = build_mock_bench(&st.settings, now, st.rows.len() as i64);
-        st.last_bench = Some(rep.clone());
-        Ok(rep)
     }
 
     fn chats(&self) -> Result<Vec<ChatSummary>, AgentError> {
@@ -3514,463 +3450,10 @@ const ARC: &str = "Intel(R) Arc(TM) Graphics";
 const RX: &str = "AMD Radeon RX 6600";
 const RTX: &str = "NVIDIA GeForce RTX 3050";
 
-fn mock_hardware() -> HardwareInfo {
-    HardwareInfo {
-        cpu: "Intel(R) Core(TM) Ultra 7 265K".to_string(),
-        cores: 20,
-        threads: 20,
-        ram_mb: 32_768,
-        has_battery: false,
-        gpus: vec![
-            GpuInfo {
-                name: ARC.to_string(),
-                vendor: "Intel".to_string(),
-                integrated: true,
-                vram_mb: 128,
-                luid: "0x0000D3A1".to_string(),
-                driver: "32.0.101.8132".to_string(),
-                codecs: vec!["av1".to_string(), "hevc".to_string(), "h264".to_string()],
-            },
-            GpuInfo {
-                name: RX.to_string(),
-                vendor: "AMD".to_string(),
-                integrated: false,
-                vram_mb: 8_176,
-                luid: "0x00011F42".to_string(),
-                driver: "32.0.21025.1024".to_string(),
-                codecs: vec!["hevc".to_string(), "h264".to_string()],
-            },
-            GpuInfo {
-                name: RTX.to_string(),
-                vendor: "NVIDIA".to_string(),
-                integrated: false,
-                vram_mb: 8_192,
-                luid: "0x00012A07".to_string(),
-                driver: "581.57".to_string(),
-                codecs: vec!["hevc".to_string(), "h264".to_string()],
-            },
-        ],
-        npu: Some(NpuInfo {
-            name: "Intel(R) AI Boost".to_string(),
-            driver: "32.0.100.4297".to_string(),
-        }),
-        monitors: vec![
-            MonitorInfo {
-                index: 0,
-                width: 2560,
-                height: 1440,
-                refresh_hz: 165,
-                adapter: RX.to_string(),
-            },
-            MonitorInfo {
-                index: 1,
-                width: 1920,
-                height: 1080,
-                refresh_hz: 60,
-                adapter: RX.to_string(),
-            },
-            MonitorInfo {
-                index: 2,
-                width: 1920,
-                height: 1080,
-                refresh_hz: 75,
-                adapter: RTX.to_string(),
-            },
-        ],
-        os: "Windows 11 Pro 10.0.29704".to_string(),
-    }
-}
-
-fn mock_bench_inference() -> BenchResult {
-    BenchResult {
-        chosen: "NPU".to_string(),
-        devices: vec![
-            BenchDevice {
-                device: "NPU".to_string(),
-                ep: "OpenVINO".to_string(),
-                ok: true,
-                image_ms: 388.4,
-                text_ms: 14.1,
-                cosine: 0.9996,
-                error: None,
-                model: Some("embeddinggemma-2".to_string()),
-                compile_ms: Some(41_200.0),
-                adapter: None,
-                mem_mb: None,
-            },
-            BenchDevice {
-                device: "GPU".to_string(),
-                ep: "OpenVINO".to_string(),
-                ok: true,
-                image_ms: 94.7,
-                text_ms: 6.2,
-                cosine: 0.9999,
-                error: None,
-                model: Some("embeddinggemma-2".to_string()),
-                compile_ms: Some(18_900.0),
-                adapter: None,
-                mem_mb: None,
-            },
-            BenchDevice {
-                device: "CPU".to_string(),
-                ep: "OpenVINO".to_string(),
-                ok: true,
-                image_ms: 1_212.0,
-                text_ms: 37.5,
-                cosine: 1.0,
-                error: None,
-                model: Some("embeddinggemma-2".to_string()),
-                compile_ms: None,
-                adapter: None,
-                mem_mb: None,
-            },
-        ],
-        tokens: vec![
-            TokenBench { device: "NPU".to_string(), image_tokens: 70, image_ms: 206.3 },
-            TokenBench { device: "NPU".to_string(), image_tokens: 140, image_ms: 388.4 },
-            TokenBench { device: "NPU".to_string(), image_tokens: 280, image_ms: 771.9 },
-            TokenBench { device: "GPU".to_string(), image_tokens: 70, image_ms: 51.8 },
-            TokenBench { device: "GPU".to_string(), image_tokens: 140, image_ms: 94.7 },
-            TokenBench { device: "GPU".to_string(), image_tokens: 280, image_ms: 181.0 },
-            TokenBench { device: "CPU".to_string(), image_tokens: 70, image_ms: 640.2 },
-            TokenBench { device: "CPU".to_string(), image_tokens: 140, image_ms: 1_212.0 },
-            TokenBench { device: "CPU".to_string(), image_tokens: 280, image_ms: 2_377.5 },
-        ],
-        nsfw: ["fp32", "fp16", "int8"]
-            .iter()
-            .zip([21.4, 14.8, 9.6])
-            .map(|(p, ms)| br_contracts::NsfwBenchRow {
-                device: "cpu".to_string(),
-                ep: "OpenVINO".to_string(),
-                precision: p.to_string(),
-                ok: true,
-                ms,
-                diff: None,
-                error: None,
-                chosen: *p == "fp16",
-                mem_mb: None,
-            })
-            .collect(),
-        ocr: vec![
-            br_contracts::OcrBenchRow {
-                engine: "br".to_string(),
-                model: Some("lite".to_string()),
-                precision: Some("int8".to_string()),
-                device: "cpu".to_string(),
-                ms: 6_020.0,
-                picked: true,
-                mem_mb: Some(310.0),
-                ok: true,
-                error: None,
-                languages_covered: true,
-                ..Default::default()
-            },
-            br_contracts::OcrBenchRow {
-                engine: "br".to_string(),
-                model: Some("lite".to_string()),
-                precision: Some("fp32".to_string()),
-                device: "igpu".to_string(),
-                ms: 13_100.0,
-                mem_mb: Some(1_450.0),
-                ok: true,
-                error: None,
-                languages_covered: true,
-                ..Default::default()
-            },
-            br_contracts::OcrBenchRow {
-                engine: "windows".to_string(),
-                model: Some("en-US".to_string()),
-                device: "CPU".to_string(),
-                ms: 186.0,
-                mem_mb: Some(42.0),
-                ok: true,
-                error: None,
-                languages_covered: true,
-                ..Default::default()
-            },
-        ],
-        whisper: vec![
-            br_contracts::WhisperBenchRow {
-                model: "large-v3-turbo".to_string(),
-                device: "CPU".to_string(),
-                rtf: 7.4,
-                ms: 74_000.0,
-                mem_mb: Some(1_900.0),
-                ok: true,
-                checked: true,
-                ..Default::default()
-            },
-            br_contracts::WhisperBenchRow {
-                model: "small".to_string(),
-                device: "CPU".to_string(),
-                rtf: 1.3,
-                ms: 13_000.0,
-                mem_mb: Some(620.0),
-                ok: true,
-                checked: true,
-                picked: true,
-                ..Default::default()
-            },
-        ],
-        ner: vec![
-            br_contracts::NerBenchRow {
-                precision: "int8".to_string(),
-                device: "cpu".to_string(),
-                ms: 38.0,
-                mem_mb: Some(140.0),
-                ok: true,
-                meets_target: true,
-                ..Default::default()
-            },
-            br_contracts::NerBenchRow {
-                precision: "full".to_string(),
-                device: "cpu".to_string(),
-                ms: 96.0,
-                mem_mb: Some(410.0),
-                ok: true,
-                meets_target: true,
-                picked: true,
-                ..Default::default()
-            },
-        ],
-    }
-}
-
-fn cost_per_mp(adapter: &str, codec: &str) -> Option<f64> {
-    match (adapter, codec) {
-        (ARC, "av1") => Some(0.75),
-        (ARC, "hevc") => Some(0.65),
-        (ARC, "h264") => Some(0.55),
-        (RX, "hevc") => Some(0.90),
-        (RX, "h264") => Some(0.70),
-        (RTX, "hevc") => Some(0.80),
-        (RTX, "h264") => Some(0.60),
-        _ => None,
-    }
-}
-
-fn mock_encoders() -> Vec<EncoderBench> {
-    let sizes = [
-        ("composited", 6400, 1440, 9.22),
-        ("composited", 4800, 1080, 5.18),
-        ("perMonitor", 2560, 1440, 8.83),
-        ("perMonitor", 1920, 1080, 4.97),
-    ];
-    let mut list = Vec::new();
-    for adapter in [ARC, RX, RTX] {
-        for codec in ["av1", "hevc", "h264"] {
-            for (layout, w, h, mp) in sizes {
-                for fps in [30, 60, 165] {
-                    let api = if adapter == ARC && codec == "av1" {
-                        "vpl"
-                    } else {
-                        "mf"
-                    };
-                    let Some(cost) = cost_per_mp(adapter, codec) else {
-                        list.push(EncoderBench {
-                            adapter: adapter.to_string(),
-                            codec: codec.to_string(),
-                            api: api.to_string(),
-                            layout: layout.to_string(),
-                            width: w,
-                            height: h,
-                            fps,
-                            ok: false,
-                            encode_ms_p95: 0.0,
-                            cpu_percent: 0.0,
-                            working_set_mb: 0,
-                            error: Some("No hardware AV1 encoder on this adapter.".to_string()),
-                        });
-                        continue;
-                    };
-                    let p95 = (mp
-                        * cost
-                        * if layout == "perMonitor" { 1.15 } else { 1.0 }
-                        * (1.0 + f64::from(fps) / 1000.0)
-                        * 10.0)
-                        .round()
-                        / 10.0;
-                    let cpu = ((if layout == "composited" {
-                        0.3 + f64::from(fps) * 0.006
-                    } else {
-                        0.5 + f64::from(fps) * 0.012
-                    }) * 100.0)
-                        .round()
-                        / 100.0;
-                    let mb = (if layout == "composited" {
-                        70.0 + f64::from(fps) * 0.5
-                    } else {
-                        110.0 + f64::from(fps) * 0.9
-                    }) as i64;
-                    let error = if adapter == RTX && layout == "perMonitor" && fps == 165 && w == 2560
-                    {
-                        Some("Encoder session limit reached (MF_E_HW_MFT_FAILED_START_STREAMING).".to_string())
-                    } else if adapter == RX
-                        && codec == "hevc"
-                        && layout == "composited"
-                        && w == 6400
-                        && fps == 165
-                    {
-                        Some("Encoder fell behind and was stopped.".to_string())
-                    } else {
-                        None
-                    };
-                    list.push(EncoderBench {
-                        adapter: adapter.to_string(),
-                        codec: codec.to_string(),
-                        api: api.to_string(),
-                        layout: layout.to_string(),
-                        width: w,
-                        height: h,
-                        fps,
-                        ok: error.is_none(),
-                        encode_ms_p95: if error.is_none() { p95 } else { 0.0 },
-                        cpu_percent: if error.is_none() { cpu } else { 0.0 },
-                        working_set_mb: if error.is_none() { mb } else { 0 },
-                        error,
-                    });
-                }
-            }
-        }
-    }
-    list
-}
-
-fn format_one_decimal(v: f64) -> String {
-    let s = format!("{v:.1}");
-    if let Some(stripped) = s.strip_suffix(".0") {
-        stripped.to_string()
-    } else {
-        s
-    }
-}
-
-fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchReport {
-    let inference = mock_bench_inference();
-    let encoders = mock_encoders();
-    let mut recs = Vec::new();
-
-    let av1 = encoders
-        .iter()
-        .find(|e| e.adapter == ARC && e.codec == "av1" && e.layout == "composited" && e.width == 6400 && e.fps == 60)
-        .unwrap();
-
-    let interval = f64::from(settings.capture.interval_ms.max(200));
-    let kps = 3.0 * 0.3 / (interval / 1000.0);
-    if settings.inference.image_tokens != 0 {
-        for tok in [280i32, 140, 70] {
-            if let Some(tb) = inference
-                .tokens
-                .iter()
-                .find(|x| x.device == "NPU" && x.image_tokens == tok)
-                && (tb.image_ms / 1000.0) * kps <= 0.5
-            {
-                if settings.inference.image_tokens != tok {
-                    let kps_r = (kps * 1000.0).round() / 1000.0;
-                    let load_r = ((tb.image_ms / 1000.0) * kps * 100.0 * 10.0).round() / 10.0;
-                    recs.push(Recommendation {
-                        key: "inference.imageTokens".to_string(),
-                        value: tok.to_string(),
-                        current: settings.inference.image_tokens.to_string(),
-                        reason: "R_tokens_budget".to_string(),
-                        args: vec![
-                            tok.to_string(),
-                            format_one_decimal(tb.image_ms),
-                            format_one_decimal(kps_r),
-                            format_one_decimal(load_r),
-                        ],
-                        needs_confirm: false,
-                    });
-                }
-                break;
-            }
-        }
-    }
-
-    let frame_ms = format_one_decimal((1000.0_f64 / 60.0 * 10.0).round() / 10.0);
-    if settings.replay.encoder != "av1" {
-        recs.push(Recommendation {
-            key: "replay.encoder".to_string(),
-            value: "\"av1\"".to_string(),
-            current: format!("\"{}\"", settings.replay.encoder),
-            reason: "R_encoder_realtime".to_string(),
-            args: vec![
-                "AV1".to_string(),
-                ARC.to_string(),
-                format_one_decimal(av1.encode_ms_p95),
-                frame_ms.clone(),
-            ],
-            needs_confirm: false,
-        });
-    }
-    if settings.replay.encoder_adapter != ARC {
-        recs.push(Recommendation {
-            key: "replay.encoderAdapter".to_string(),
-            value: format!("\"{ARC}\""),
-            current: format!("\"{}\"", settings.replay.encoder_adapter),
-            reason: "R_encoder_realtime".to_string(),
-            args: vec![
-                "AV1".to_string(),
-                ARC.to_string(),
-                format_one_decimal(av1.encode_ms_p95),
-                frame_ms.clone(),
-            ],
-            needs_confirm: false,
-        });
-    }
-    if settings.replay.fps != 60 {
-        recs.push(Recommendation {
-            key: "replay.fps".to_string(),
-            value: "60".to_string(),
-            current: settings.replay.fps.to_string(),
-            reason: "R_fps_headroom".to_string(),
-            args: vec![
-                "60".to_string(),
-                format_one_decimal(av1.encode_ms_p95),
-                frame_ms,
-                format_one_decimal(av1.cpu_percent),
-            ],
-            needs_confirm: false,
-        });
-    }
-    if settings.replay.bitrate_kbps != 19_500 {
-        recs.push(Recommendation {
-            key: "replay.bitrateKbps".to_string(),
-            value: "19500".to_string(),
-            current: settings.replay.bitrate_kbps.to_string(),
-            reason: "R_bitrate_quality".to_string(),
-            args: vec![
-                "19500".to_string(),
-                "6400".to_string(),
-                "1440".to_string(),
-                "60".to_string(),
-                "0.035".to_string(),
-            ],
-            needs_confirm: false,
-        });
-    }
-
-    BenchReport {
-        ts,
-        took_ms: 214_000,
-        hardware: mock_hardware(),
-        inference: Some(inference),
-        encoders,
-        replay_skipped: false,
-        capture: Some(CaptureBench {
-            tick_ms: 0.8,
-            keyframe_encode_ms: 6.4,
-            cross_adapter_ms: 3.1,
-            keyframe_encoder: Some("oneVPL AV1 VDENC on Intel(R) Graphics".to_string()),
-        }),
-        search: Some(SearchBench {
-            rows,
-            vector_ms: 38.5,
-            hybrid_ms: 61.2,
-        }),
-        recommendations: recs,
-        undo: None,
-    }
+pub fn mock_gpus() -> Vec<GpuInfo> {
+    [(ARC, "Intel"), (RX, "AMD"), (RTX, "NVIDIA")]
+        .map(|(name, vendor)| GpuInfo { name: name.to_string(), vendor: vendor.to_string() })
+        .to_vec()
 }
 
 const MOCK_OSI_CHECKS: [(&str, &str, &str); 22] = [
@@ -4334,20 +3817,15 @@ mod tests {
     }
 
     #[test]
-    fn mock_accepts_automatic_image_tokens_and_resolves_from_bench() {
+    fn mock_accepts_automatic_image_tokens() {
         let _why = br_testwhy::why!("documented: inference.imageTokens defaults to 0 (Auto), resolves from bench device, and rejects out-of-set values like 35 (752cf13, agents.md 3.10)");
         let agent = MockAgent::new(MockOptions::default());
         assert_eq!(agent.settings().inference.image_tokens, 0);
-        assert_eq!(agent.resolved_image_tokens(), 280);
-        let bench = agent.bench_last().unwrap().unwrap();
-        assert!(!bench.recommendations.iter().any(|r| r.key == "inference.imageTokens"));
-
         let mut s = agent.settings();
         s.inference.device = "cpu".to_string();
         s.inference.image_tokens = 0;
         let saved = agent.apply_settings(s).unwrap();
         assert_eq!(saved.inference.image_tokens, 0);
-        assert_eq!(agent.resolved_image_tokens(), 70);
 
         let mut bad = agent.settings();
         bad.inference.image_tokens = 35;

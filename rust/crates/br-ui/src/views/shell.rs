@@ -42,7 +42,6 @@ use br_contracts::notices::NAMES_READABLE;
 use crate::views::presence::PresencePrompt;
 use crate::views::donate::DonateFocus;
 use crate::views::audit::AuditView;
-use crate::views::bench::BenchView;
 use crate::views::chat::ChatPageView;
 use crate::views::consent::ConsentView;
 use crate::views::danger::DangerZoneView;
@@ -93,7 +92,7 @@ fn in_settings(page: Page) -> bool {
 fn is_data_page(page: Page) -> bool {
     matches!(
         page,
-        Page::Timeline | Page::Chat | Page::Replays | Page::Bench | Page::Danger | Page::Audit | Page::Gate
+        Page::Timeline | Page::Chat | Page::Replays | Page::Danger | Page::Audit | Page::Gate
     )
 }
 
@@ -158,7 +157,6 @@ pub struct MainShell {
     timeline_view: Entity<TimelineView>,
     chat_view: Entity<ChatPageView>,
     replays_view: Entity<ReplaysView>,
-    bench_view: Entity<BenchView>,
     danger_view: Entity<DangerZoneView>,
     audit_view: Entity<AuditView>,
     settings_view: Entity<SettingsShellView>,
@@ -185,12 +183,6 @@ pub struct MainShell {
     donate_checked: bool,
     donate_deferred: bool,
     donate_after_onboarding: bool,
-    bench_was_running: bool,
-    bench_offer: Option<&'static str>,
-    bench_after_unlock: bool,
-    bench_asked: bool,
-    bench_download: Option<String>,
-    wizard_bench_after_unlock: bool,
     intro_after_unlock: bool,
     finish_after_unlock: bool,
     no_shell: bool,
@@ -286,8 +278,6 @@ impl MainShell {
             )
         });
 
-        let bench_view =
-            cx.new(|cx| BenchView::new(agent.clone(), on_settings_changed_shell.clone(), cx));
 
         let weak_for_wipe_cancel = cx.entity().downgrade();
         let danger_view = cx.new(|cx| {
@@ -354,13 +344,11 @@ impl MainShell {
         let shortcuts_view =
             cx.new(|cx| ShortcutsView::new(agent.clone(), on_settings_changed_shell.clone(), cx));
 
-        let nav_consent = make_nav_cb(cx);
         let hide_main_hook: HideMainHook = Rc::new(std::cell::RefCell::new(None));
         let hook_consent = hide_main_hook.clone();
         let consent_view = cx.new(|cx| {
             ConsentView::new(
                 agent.clone(),
-                nav_consent,
                 Rc::new(move |window, cx| {
                     let hook = hook_consent.borrow().clone();
                     match hook {
@@ -440,7 +428,6 @@ impl MainShell {
         let program_access_view = cx.new(|cx| ProgramAccessView::new(agent.clone(), window, cx));
         settings_view.update(cx, |v, _| {
             v.set_page_view("shortcuts", shortcuts_view.clone().into());
-            v.set_page_view("bench", bench_view.clone().into());
             v.set_page_view("audit", audit_view.clone().into());
             v.set_page_view("help", help_view.clone().into());
             v.set_page_view("about", about_view.clone().into());
@@ -478,14 +465,6 @@ impl MainShell {
                     this.maybe_show_donate(true, window, cx);
                     cx.notify();
                 }
-                OnboardingEvent::RunBench => {
-                    if this.agent.status().locked {
-                        this.wizard_bench_after_unlock = true;
-                    } else {
-                        this.bench_view.update(cx, |v, cx| v.run_benchmark(cx));
-                    }
-                    cx.notify();
-                }
                 OnboardingEvent::NeedsUnlock => {
                     this.show_intro_wizard = false;
                     this.whats_new_checked = true;
@@ -496,9 +475,6 @@ impl MainShell {
         ));
         subscriptions.push(cx.observe_in(&settings_view, window, |this, _, window, cx| {
             this.drop_left_prompts(window, cx);
-        }));
-        subscriptions.push(cx.observe_in(&bench_view, window, |this, _, window, cx| {
-            this.on_bench_changed(window, cx);
         }));
         subscriptions.push(cx.subscribe_in(
             &consent_view,
@@ -599,7 +575,6 @@ impl MainShell {
             .mock_onboarding
             .as_deref()
             .and_then(|v| v.parse::<usize>().ok());
-        cx.defer_in(window, |this: &mut Self, _window, cx| this.check_bench_offer(cx));
         cx.defer_in(window, move |this: &mut Self, window, cx| match mock_onboarding_page {
             Some(n) => {
                 this.onboarding_view.update(cx, |v, _| v.set_show_all_pages(true));
@@ -663,7 +638,6 @@ impl MainShell {
             timeline_view,
             chat_view,
             replays_view,
-            bench_view,
             danger_view,
             audit_view,
             settings_view,
@@ -690,12 +664,6 @@ impl MainShell {
             donate_checked: false,
             donate_deferred: false,
             donate_after_onboarding: false,
-            bench_was_running: false,
-            bench_offer: None,
-            bench_after_unlock: false,
-            bench_asked: false,
-            bench_download: None,
-            wizard_bench_after_unlock: false,
             intro_after_unlock: false,
             finish_after_unlock: false,
             no_shell,
@@ -735,7 +703,6 @@ impl MainShell {
             Page::Timeline => self.timeline_view.update(cx, |v, cx| v.reload(cx)),
             Page::Chat => self.chat_view.update(cx, |v, cx| v.reload(cx)),
             Page::Replays => self.replays_view.update(cx, |v, cx| v.reload(cx)),
-            Page::Bench => self.bench_view.update(cx, |v, cx| v.reload(cx)),
             Page::Danger => self
                 .danger_view
                 .update(cx, |v, cx| v.reload(self.danger_wipe_mode, window, cx)),
@@ -754,7 +721,6 @@ impl MainShell {
     fn after_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.explicit_unlock_overlay = false;
         self.reload_active_data_page(window, cx);
-        self.run_bench_after_unlock(cx);
         self.run_intro_after_unlock(window, cx);
         (self.on_settings_changed)(window, cx);
         self.maybe_show_deferred_donate(window, cx);
@@ -857,7 +823,6 @@ impl MainShell {
             self.settings_view.update(cx, |v, cx| v.reload_backup(cx));
         }
         self.refresh_bypass(cx);
-        self.on_bench_changed(window, cx);
         self.maybe_show_deferred_donate(window, cx);
         self.refresh_gate_callers(cx);
         cx.notify();
@@ -984,7 +949,6 @@ impl MainShell {
                 self.about_view.update(cx, |v, cx| v.reload(cx));
             }
         }
-        self.check_bench_offer(cx);
         cx.notify();
     }
 
@@ -1013,10 +977,8 @@ impl MainShell {
             self.unlock_view.update(cx, |v, cx| v.wipe_inputs(window, cx));
             self.close_recovery(window, cx);
             self.reload_active_data_page(window, cx);
-            self.run_bench_after_unlock(cx);
             self.run_intro_after_unlock(window, cx);
             self.maybe_show_deferred_donate(window, cx);
-            self.check_bench_offer(cx);
         }
         cx.notify();
     }
@@ -1085,21 +1047,6 @@ impl MainShell {
                 self.player_view.update(cx, |p, cx| p.on_leave(cx));
             }
             self.start_onboarding(OnboardingMode::Full, 0, window, cx);
-        }
-    }
-
-    fn run_bench_after_unlock(&mut self, cx: &mut Context<Self>) {
-        if self.wizard_bench_after_unlock && !self.agent.status().locked {
-            self.wizard_bench_after_unlock = false;
-            self.bench_after_unlock = false;
-            self.bench_view.update(cx, |v, cx| v.run_benchmark(cx));
-            return;
-        }
-        if std::mem::take(&mut self.bench_after_unlock)
-            && self.active_page == Page::Bench
-            && !self.agent.status().locked
-        {
-            self.bench_view.update(cx, |v, cx| v.run_benchmark(cx));
         }
     }
 
@@ -1407,7 +1354,6 @@ impl MainShell {
             recovery_open: self.recovery_open,
             reset_confirm_open: self.reset_confirm_open,
             border_dialog_open: self.border_dialog.is_some(),
-            bench_running: self.bench_running(cx),
         };
         if !donate_prompt_allowed(gate) {
             self.donate_deferred = true;
@@ -1424,64 +1370,6 @@ impl MainShell {
         self.open_donate(true, window, cx);
     }
 
-    fn bench_running(&self, cx: &App) -> bool {
-        self.bench_view.read(cx).is_running()
-            || self.agent.status().pause_reason.as_deref() == Some("bench")
-    }
-
-    fn on_bench_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let running = self.bench_running(cx);
-        if self.bench_was_running && !running {
-            self.maybe_show_deferred_donate(window, cx);
-        }
-        self.bench_was_running = running;
-        let asks = self.bench_view.read(cx).asks_to_download();
-        let bench = self.bench_view.read(cx);
-        let download = bench.download_text().or_else(|| bench.download_error());
-        if self.bench_asked != asks || self.bench_download != download {
-            self.bench_asked = asks;
-            self.bench_download = download;
-            cx.notify();
-        }
-    }
-
-    fn check_bench_offer(&mut self, cx: &mut Context<Self>) {
-        if !crate::views::bench::BENCH_OFFERED {
-            return;
-        }
-        let agent = self.agent.clone();
-        cx.spawn(async move |weak, cx| {
-            let due = cx
-                .background_spawn(async move {
-                    let has_replay =
-                        crate::views::edition::is_on(br_contracts::Feature::InstantReplay, &agent.settings());
-                    crate::views::home::bench_offer(
-                        agent.status().store.oldest,
-                        chrono::Utc::now(),
-                        agent.bench_last().ok().flatten().as_ref(),
-                        has_replay,
-                        &agent.settings().ui.notices_hidden,
-                    )
-                })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                this.bench_offer = due;
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn hide_bench_offer(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.bench_offer.take() else { return };
-        let agent = self.agent.clone();
-        cx.background_spawn(async move {
-            let _ = hide_notice(&*agent, id);
-        })
-        .detach();
-        cx.notify();
-    }
-
     fn ignore_readable_names(&mut self, cx: &mut Context<Self>) {
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
@@ -1494,13 +1382,6 @@ impl MainShell {
             });
         })
         .detach();
-    }
-
-    fn cancel_bench(&mut self, cx: &mut Context<Self>) {
-        self.bench_view.update(cx, |v, cx| v.cancel_run(cx));
-        let agent = self.agent.clone();
-        cx.background_spawn(async move { agent.bench_cancel() }).detach();
-        cx.notify();
     }
 
     fn maybe_show_deferred_donate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1609,9 +1490,6 @@ impl MainShell {
         if page != Page::Gate && (!in_settings(page) || self.settings_view.read(cx).route().sub() != Some("gate")) {
             self.settings_view.read(cx).gate_view().update(cx, |v, cx| v.drop_prompts(window, cx));
         }
-        if page != Page::Bench {
-            self.bench_view.update(cx, |v, cx| v.drop_prompts(cx));
-        }
         if page != Page::Shortcuts {
             self.shortcuts_view.update(cx, |v, cx| v.drop_prompts(cx));
         }
@@ -1673,11 +1551,6 @@ impl MainShell {
         self.intro_after_unlock = false;
         self.finish_after_unlock = false;
         crate::views::home::clear_pending_warning();
-        let (page, param) = if page == Page::Bench && !crate::views::bench::BENCH_OFFERED {
-            (Page::Settings, Some("performance".to_string()))
-        } else {
-            (page, param)
-        };
         let page = if page == Page::Replays
             && !crate::views::edition::is_on(
                 br_contracts::Feature::InstantReplay,
@@ -1744,7 +1617,6 @@ impl MainShell {
         }
         let locked = self.agent.status().locked;
         if locked && is_data_page(page) && !self.danger_wipe_mode {
-            self.bench_after_unlock = page == Page::Bench && param.as_deref() == Some("run");
             self.unlock_view
                 .update(cx, |v, cx| v.refresh(true, window, cx));
             cx.notify();
@@ -1771,18 +1643,6 @@ impl MainShell {
                     }
                 });
                 let h = self.replays_view.read(cx).focus_handle();
-                window.focus(&h, cx);
-            }
-            Page::Bench => {
-                let run_now = param.as_deref() == Some("run");
-                self.bench_view.update(cx, |v, cx| {
-                    if run_now {
-                        v.run_benchmark(cx);
-                    } else {
-                        v.reload(cx);
-                    }
-                });
-                let h = self.bench_view.read(cx).focus_handle();
                 window.focus(&h, cx);
             }
             Page::Danger => {
@@ -2244,7 +2104,6 @@ impl Render for MainShell {
                 Page::Replays => self.replays_view.clone().into_any_element(),
                 Page::Danger => self.danger_view.clone().into_any_element(),
                 Page::Settings
-                | Page::Bench
                 | Page::Help
                 | Page::About
                 | Page::Audit
@@ -2257,28 +2116,12 @@ impl Render for MainShell {
         };
 
         let bar_avail_w = (content_width - 48.0).max(240.0);
-        let bench_running = self.bench_running(cx);
         let banner_stack = v_flex()
             .id("content-banners")
             .w_full()
             .min_h_0()
             .scroll_y()
             .track_scroll(&self.banner_scroll)
-            .when(bench_running && show_banners, |d| {
-                let bar = FluentInfoBar::new(
-                    "main-bench-bar",
-                    InfoBarSeverity::Warning,
-                    "",
-                    tr("Capture is paused while BetterRecall tests this PC. It resumes when the test is done. The proposed settings are used only after you apply them."),
-                )
-                .closable(false)
-                .available_width(bar_avail_w)
-                .action(
-                    tr("Cancel test"),
-                    cx.listener(|this, _, _window, cx| this.cancel_bench(cx)),
-                );
-                d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
-            })
             .when_some(self.danger_view.read(cx).panic_ask(), |d, minutes| {
                 let danger = self.danger_view.clone();
                 let bar = FluentInfoBar::new(
@@ -2294,37 +2137,6 @@ impl Render for MainShell {
                 });
                 d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
             })
-            .when_some(
-                self.bench_view
-                    .read(cx)
-                    .download_text()
-                    .filter(|_| show_banners && self.active_page != Page::Bench),
-                |d, text| {
-                    let bar = FluentInfoBar::new("main-bench-download-bar", InfoBarSeverity::Informational, "", text)
-                        .closable(false)
-                        .available_width(bar_avail_w)
-                        .action(
-                            tr("Cancel"),
-                            cx.listener(|this, _, _window, cx| this.cancel_bench(cx)),
-                        );
-                    d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
-                },
-            )
-            .when_some(
-                self.bench_view
-                    .read(cx)
-                    .download_error()
-                    .filter(|_| show_banners && self.active_page != Page::Bench),
-                |d, text| {
-                    let bar = FluentInfoBar::new("main-bench-download-failed-bar", InfoBarSeverity::Error, "", text)
-                        .closable(true)
-                        .available_width(bar_avail_w)
-                        .on_close(cx.listener(|this, _, _window, cx| {
-                            this.bench_view.update(cx, |v, cx| v.dismiss_download_error(cx));
-                        }));
-                    d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
-                },
-            )
             .when(is_offline && show_banners && !self.offline_bar_closed, |d| {
                 let title = friendly_error_text(conn, None);
                 let msg = if conn == AgentErrorKind::NotRunning {
@@ -2794,33 +2606,6 @@ impl Render for MainShell {
                     )
                 },
             )
-            .when(
-                self.bench_offer.is_some() && self.active_page == Page::Home && show_banners && !show_unlock,
-                |d| {
-                    let bar = FluentInfoBar::new(
-                        "home-bench-offer",
-                        InfoBarSeverity::Informational,
-                        "",
-                        tr("Run a test so BetterRecall can pick the fastest settings for this PC."),
-                    )
-                    .closable(true)
-                    .available_width(bar_avail_w)
-                    .on_close(cx.listener(|this, _, _window, cx| this.hide_bench_offer(cx)))
-                    .action(
-                        tr("Run the test"),
-                        cx.listener(|this, _, window, cx| {
-                            this.hide_bench_offer(cx);
-                            this.navigate(Page::Bench, None, window, cx);
-                            if this.agent.status().locked {
-                                this.bench_after_unlock = true;
-                            } else {
-                                this.bench_view.update(cx, |v, cx| v.run_benchmark(cx));
-                            }
-                        }),
-                    );
-                    d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
-                },
-            )
             .when(show_storage_bar, |d| {
                 d.child(
                     div().pb(px(9.0)).px(px(24.0)).child(
@@ -2863,15 +2648,7 @@ impl Render for MainShell {
                     ),
                 )
             });
-        let bench_question = bench_question_shown(
-            self.bench_view.read(cx).asks_to_download(),
-            st.locked || show_unlock,
-            self.recovery_open || self.reset_confirm_open || self.border_dialog.is_some(),
-        )
-        .then(|| self.bench_view.update(cx, |v, cx| v.render_prep_dialog(&t, cx)))
-        .flatten();
         let donate = self.donate_open
-            && bench_question.is_none()
             && !self.show_intro_wizard
             && !show_unlock
             && !self.recovery_open
@@ -2911,7 +2688,6 @@ impl Render for MainShell {
                 }
                 d.child(self.render_donate(&t, cx))
             })
-            .when_some(bench_question, |d, q| d.child(q))
             .child({
                 let shell = cx.entity().downgrade();
                 gpui::canvas(
@@ -4093,7 +3869,6 @@ struct DonateGate {
     recovery_open: bool,
     reset_confirm_open: bool,
     border_dialog_open: bool,
-    bench_running: bool,
 }
 
 fn donate_prompt_allowed(g: DonateGate) -> bool {
@@ -4112,10 +3887,6 @@ fn setting_names(keys: &str) -> String {
         }
     }
     names.join(", ")
-}
-
-fn bench_question_shown(asks: bool, locked: bool, other_dialog: bool) -> bool {
-    asks && !locked && !other_dialog
 }
 
 #[cfg(test)]
@@ -4196,17 +3967,7 @@ mod warning_banner_tests {
             assert!(!reload_now(false, page));
             assert!(reload_now(true, page));
         }
-        assert!(reload_now(false, Page::Bench));
         assert!(reload_now(false, Page::Settings));
-    }
-
-    #[test]
-    fn bench_question_shows_over_any_page_b1() {
-        let _why = br_testwhy::why!("B1: Run the test in the first-start guide did nothing when a model version was missing, because the question was drawn only on the Bench page; the shell draws it, and waits while locked or behind another dialog");
-        assert!(bench_question_shown(true, false, false));
-        assert!(!bench_question_shown(false, false, false));
-        assert!(!bench_question_shown(true, true, false));
-        assert!(!bench_question_shown(true, false, true));
     }
 
     #[test]
@@ -4597,27 +4358,22 @@ mod warning_banner_tests {
 
     #[test]
     fn donate_prompt_waits_for_unlock_and_shell_dialogs() {
-        let _why = br_testwhy::why!("34a9d96: auto donate prompt opened over unlock screen, dialogs or running bench; DonateGate must hold prompt until all blockers clear");
+        let _why = br_testwhy::why!("34a9d96: auto donate prompt opened over unlock screen, or dialogs; DonateGate must hold prompt until all blockers clear");
         let clear = DonateGate::default();
         assert!(donate_prompt_allowed(clear));
-        let each: [fn(&mut DonateGate); 7] = [
+        let each: [fn(&mut DonateGate); 6] = [
             |g| g.onboarding = true,
             |g| g.locked = true,
             |g| g.unlock_shown = true,
             |g| g.recovery_open = true,
             |g| g.reset_confirm_open = true,
             |g| g.border_dialog_open = true,
-            |g| g.bench_running = true,
         ];
         for set in each {
             let mut g = clear;
             set(&mut g);
             assert!(!donate_prompt_allowed(g), "{g:?}");
         }
-        let mut after_onboarding = DonateGate { bench_running: true, ..clear };
-        assert!(!donate_prompt_allowed(after_onboarding), "a running bench holds the prompt");
-        after_onboarding.bench_running = false;
-        assert!(donate_prompt_allowed(after_onboarding), "the prompt opens once the bench ends");
     }
 
     #[test]

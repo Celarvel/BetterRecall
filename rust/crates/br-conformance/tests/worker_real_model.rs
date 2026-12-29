@@ -2,7 +2,7 @@
 // Copyright (c) Celarvel
 
 //! Port of tests/BetterRecall.Worker.Tests/RealModelTests.cs: the built worker with the real
-//! models under br-fake-agent `--real` (hello, bench, two text embeds, a 1280x720 image, optional
+//! models under br-fake-agent `--real` (hello, two text embeds, a 1280x720 image, optional
 //! WAV transcripts, a silent transcript, shutdown).
 
 use std::fs;

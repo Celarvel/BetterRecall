@@ -40,21 +40,10 @@ impl CommandProcessor {
                 );
             }
         }
-        let hwcheck_weak = self
-            .d
-            .home
-            .as_ref()
-            .map(|h| DataPaths::hwcheck_cache(h))
-            .and_then(|p| fs::read(p).ok())
-            .and_then(|b| {
-                serde_json::from_slice::<br_contracts::performance::HwCheckVerdict>(&b).ok()
-            })
-            .is_some_and(|v| v.weak);
         let payload = serde_json::json!({
             "perMode": per_mode,
             "hours": recent.hours_covered,
             "captures": recent.captures,
-            "hwcheckWeak": hwcheck_weak,
         });
         Reply::ok(CoreJson::to_string(&payload).unwrap())
     }

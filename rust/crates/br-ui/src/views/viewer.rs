@@ -217,7 +217,7 @@ pub fn viewer_rows(
         if i.is_switch {
             rows.push(("Change", tr("Switched app").to_string()));
         } else if let Some(pct) = i.change_pct {
-            let shown = crate::views::bench::format_one_dec(pct.clamp(0.0, 100.0));
+            let shown = format_one_dec(pct.clamp(0.0, 100.0));
             rows.push(("Change", trf("{0} % of the screen changed", &[&shown])));
         }
     }
@@ -716,6 +716,10 @@ fn render_details(
                 }),
         )
         .into_any_element()
+}
+
+fn format_one_dec(v: f64) -> String {
+    crate::i18n::decimal(v, usize::from(!format!("{v:.1}").ends_with(".0")))
 }
 
 #[cfg(test)]

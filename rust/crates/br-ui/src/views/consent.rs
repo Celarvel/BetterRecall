@@ -19,7 +19,6 @@ use gpui_component::{h_flex, v_flex};
 use br_contracts::edition::Feature;
 
 use crate::fluent::scroll_line::ScrollLines as _;
-use crate::args::Page;
 use crate::fluent::controls::{
     FluentButton, FluentInfoBar, InfoBarSeverity, fluent_card, render_content_dialog_async,
     render_fluent_text_box,
@@ -31,7 +30,6 @@ use crate::mock::{
     AgentApi, AgentError, EffectiveUnlockMode, effective_unlock_mode, friendly_error_text,
 };
 use crate::views::presence::{DialogEpoch, DialogTicket, HelloPresenceOutcome, classify_hello_presence};
-use crate::views::settings::SettingsNavigateCb;
 
 pub type ConsentHideCb = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -43,7 +41,6 @@ impl gpui::EventEmitter<ConsentEvent> for ConsentView {}
 
 pub struct ConsentView {
     agent: Arc<dyn AgentApi>,
-    on_navigate: SettingsNavigateCb,
     on_not_now: ConsentHideCb,
     consented_here: bool,
     agree_busy: bool,
@@ -59,7 +56,6 @@ pub struct ConsentView {
 impl ConsentView {
     pub fn new(
         agent: Arc<dyn AgentApi>,
-        on_navigate: SettingsNavigateCb,
         on_not_now: ConsentHideCb,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -67,7 +63,6 @@ impl ConsentView {
         let agree_focus_handle = cx.focus_handle().tab_stop(true);
         Self {
             agent,
-            on_navigate,
             on_not_now,
             consented_here: false,
             agree_busy: false,
@@ -279,8 +274,6 @@ impl Render for ConsentView {
         let t = FluentTheme::of(cx);
         let on_not_now = self.on_not_now.clone();
         let epoch = self.epoch.clone();
-        let on_nav_bench = self.on_navigate.clone();
-        let on_nav_skip = self.on_navigate.clone();
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
         let col_w = viewport_w;
         let inner_card_w = (col_w - 48.0).max(240.0);
@@ -391,48 +384,6 @@ impl Render for ConsentView {
                         col.child(
                             FluentInfoBar::new("consent-err-bar", InfoBarSeverity::Error, "", err)
                                 .closable(false),
-                        )
-                    })
-                    .when(self.consented_here && crate::views::bench::BENCH_OFFERED, |col| {
-                        col.child(
-                            fluent_card(&t).px(px(16.0)).py(px(12.0)).child(
-                                v_flex()
-                                    .w_full()
-                                    .gap(px(8.0))
-                                    .child(
-                                        body_strong(tr("Tune BetterRecall for this PC?"))
-                                            .text_color(t.text_primary),
-                                    )
-                                    .child(
-                                        body(tr("A benchmark measures your graphics adapters and AI devices and proposes settings. It takes 5 to 30 minutes, depending on the PC, and changes nothing until you apply."))
-                                            .text_color(t.text_primary),
-                                    )
-                                    .child(
-                                        h_flex()
-                                            .flex_wrap()
-                                            .gap(px(8.0))
-                                            .child(
-                                                FluentButton::new("consent-bench-run")
-                                                    .accent()
-                                                    .label(tr("Run benchmark now"))
-                                                    .on_click(move |_, window, cx| {
-                                                        on_nav_bench(
-                                                            Page::Bench,
-                                                            Some("run".to_string()),
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    }),
-                                            )
-                                            .child(
-                                                FluentButton::new("consent-bench-skip")
-                                                    .label(tr("Skip"))
-                                                    .on_click(move |_, window, cx| {
-                                                        on_nav_skip(Page::Home, None, window, cx);
-                                                    }),
-                                            ),
-                                    ),
-                            ),
                         )
                     }),
                     ),

@@ -6,13 +6,11 @@
 
 mod gpu_table;
 mod npu;
-pub mod speed;
 
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 use windows::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory;
 
 pub use gpu_table::{theoretical_tflops, theoretical_tflops_with_vram};
-pub use speed::SpeedCheck;
 
 pub const MIN_CORES: u32 = 6;
 pub const MIN_RAM_GB: u64 = 12;

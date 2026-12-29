@@ -27,10 +27,6 @@ pub fn worker_share_mb(lite_edition: bool) -> f64 {
     worker_share_for(lite_edition, crate::hw_balance::total_ram_mb())
 }
 
-pub fn over_budget(mem_mb: Option<f64>, budget_mb: f64) -> bool {
-    mem_mb.is_some_and(|m| m > budget_mb)
-}
-
 pub fn headroom_ok(available_mb: f64, total_mb: f64) -> bool {
     if available_mb <= 0.0 || total_mb <= 0.0 {
         return true;

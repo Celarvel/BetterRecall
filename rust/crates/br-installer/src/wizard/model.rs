@@ -306,7 +306,7 @@ impl WizardModel {
             return false;
         }
         match self.current_step {
-            Some(Step::DownloadingModels | Step::CheckingSpeed) => true,
+            Some(Step::DownloadingModels) => true,
             _ => !self.swap_started,
         }
     }
@@ -395,7 +395,6 @@ impl WizardModel {
                 cancel_label: match self.current_step {
                     _ if self.work_done => None,
                     Some(Step::DownloadingModels) => Some(strings::BTN_STOP_DOWNLOAD),
-                    Some(Step::CheckingSpeed) => Some(strings::BTN_SKIP_CHECK),
                     _ => None,
                 },
             },
@@ -904,7 +903,7 @@ mod tests {
 
     #[test]
     fn progress_cancel_allowed_until_swap_and_finish_only_finish() {
-        let _why = br_testwhy::why!("a120a1a (F4): Cancel disables at Swapping point of no return, becomes Stop download / Skip check during models/speed, Finish hides Cancel");
+        let _why = br_testwhy::why!("a120a1a (F4): Cancel disables at Swapping point of no return, becomes Stop download during models/speed, Finish hides Cancel");
         let mut m = WizardModel::new(WizardInit::default());
         m.on_step(Step::Verifying);
         assert!(m.can_cancel());
@@ -927,13 +926,6 @@ mod tests {
         assert_eq!(
             m.buttons_for(PageId::Progress).cancel_label,
             Some(strings::BTN_STOP_DOWNLOAD)
-        );
-
-        m.on_step(Step::CheckingSpeed);
-        assert!(m.can_cancel());
-        assert_eq!(
-            m.buttons_for(PageId::Progress).cancel_label,
-            Some(strings::BTN_SKIP_CHECK)
         );
 
         m.on_step(Step::Done);

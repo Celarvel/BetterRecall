@@ -117,17 +117,6 @@ pub fn hw_issue_line(issue: &HwIssue) -> String {
     format!("\u{2022} {text}")
 }
 
-pub fn speed_weak_note(check: &crate::hwcheck::SpeedCheck) -> String {
-    tf(
-        "Measured on this PC: the AI would keep the {0} about {1} % busy with the default settings (BetterRecall aims for {2} % or less). Expect a performance impact while it records and searches.",
-        &[
-            &check.device,
-            &format!("{:.0}", check.share * 100.0),
-            &format!("{:.0}", hwcheck::GPU_SHARE * 100.0),
-        ],
-    )
-}
-
 pub fn hw_issue_lines(issues: &[HwIssue]) -> String {
     issues.iter().map(hw_issue_line).collect::<Vec<_>>().join("\r\n")
 }
@@ -209,8 +198,6 @@ pub const BTN_BACK: &str = "Back";
 pub const BTN_FINISH: &str = "Finish";
 pub const BTN_CANCEL: &str = "Cancel";
 pub const BTN_STOP_DOWNLOAD: &str = "Stop download";
-pub const BTN_SKIP_CHECK: &str = "Skip check";
-pub const PROGRESS_SKIPPING_CHECK: &str = "Skipping the speed check...";
 
 pub const FINISH_MODIFIED: &str = "Model selection has been saved.";
 pub const FINISH_UNINSTALLED: &str = "BetterRecall has been uninstalled.";
@@ -545,7 +532,6 @@ pub fn step_label(step: Step) -> &'static str {
         Step::DownloadingModels => "Downloading models...",
         Step::StagingModels => "Downloading the new models. BetterRecall keeps running...",
         Step::RemovingModels => "Removing unused models...",
-        Step::CheckingSpeed => "Measuring how fast this PC runs the AI models...",
         Step::SavingSettings => "Saving model selection...",
         Step::Unregistering => "Removing registration...",
         Step::RemovingFiles => "Removing installed files...",

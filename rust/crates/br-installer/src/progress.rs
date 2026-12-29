@@ -18,7 +18,6 @@ pub enum Step {
     Done = 10,
     DownloadingModels = 11,
     RemovingModels = 12,
-    CheckingSpeed = 13,
     StagingModels = 14,
 }
 
@@ -37,7 +36,6 @@ impl Step {
             10 => Some(Self::Done),
             11 => Some(Self::DownloadingModels),
             12 => Some(Self::RemovingModels),
-            13 => Some(Self::CheckingSpeed),
             14 => Some(Self::StagingModels),
             _ => None,
         }
@@ -51,7 +49,6 @@ pub trait Progress {
     fn commit(&self) -> bool {
         !self.cancelled()
     }
-    fn speed_checked(&self, _check: &crate::hwcheck::SpeedCheck) {}
     fn stop_models_requested(&self) -> bool {
         self.cancelled()
     }
@@ -115,7 +112,7 @@ impl CancelGate {
 
     pub fn on_step(&self, step: Step) {
         self.downloading.store(
-            matches!(step, Step::DownloadingModels | Step::CheckingSpeed),
+            matches!(step, Step::DownloadingModels),
             std::sync::atomic::Ordering::SeqCst,
         );
     }
@@ -170,16 +167,5 @@ mod tests {
         assert!(!g.cancelled());
         g.on_step(Step::Closing);
         assert_eq!(g.press(), Press::Ignored);
-    }
-
-    #[test]
-    fn press_while_checking_speed_skips_only_the_check() {
-        let _why = br_testwhy::why!("8d46ade (C2): stage 2 speed check had no skip path; pressing Skip during CheckingSpeed sets stop_models without failing install");
-        let g = CancelGate::new();
-        assert!(g.commit());
-        g.on_step(Step::CheckingSpeed);
-        assert_eq!(g.press(), Press::StopDownload);
-        assert!(g.stop_models_requested());
-        assert!(!g.cancelled());
     }
 }

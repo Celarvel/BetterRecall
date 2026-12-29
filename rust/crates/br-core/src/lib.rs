@@ -25,7 +25,6 @@ pub mod ipc;
 pub mod log_export;
 pub mod native_dll;
 pub mod privacy_log;
-pub mod recommender;
 pub mod release_notes;
 pub mod retention_memory;
 pub mod settings_guard;
@@ -46,7 +45,6 @@ pub use ai::{
     ToolOutput, ToolSpec, TransportError, UreqTransport,
 };
 pub use cancel::{CancelReg, CancelSource, CancelToken, ListenerGuard};
-pub use recommender::Recommender;
 pub use zeroize::Zeroizing;
 pub use core_host::CoreHost;
 pub use core_json::{

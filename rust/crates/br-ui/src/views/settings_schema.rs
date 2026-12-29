@@ -2397,13 +2397,8 @@ pub fn amd_setting_shown(amd_hardware: Option<bool>, on: bool) -> bool {
 
 pub const AMD_PCI_VENDOR: u32 = 0x1002;
 
-pub fn amd_adapter_present() -> bool {
-    static PRESENT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *PRESENT.get_or_init(|| adapter_vendors().contains(&AMD_PCI_VENDOR))
-}
-
 #[cfg(windows)]
-fn adapter_vendors() -> Vec<u32> {
+pub fn pc_gpus() -> Vec<GpuInfo> {
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
     let mut out = Vec::new();
     // SAFETY: CreateDXGIFactory1 has no pointer preconditions and returns a fresh DXGI factory.
@@ -2416,14 +2411,18 @@ fn adapter_vendors() -> Vec<u32> {
         i += 1;
         // SAFETY: `adapter` is a live IDXGIAdapter1 returned by EnumAdapters1.
         if let Ok(d) = unsafe { adapter.GetDesc1() } {
-            out.push(d.VendorId);
+            let len = d.Description.iter().position(|c| *c == 0).unwrap_or(d.Description.len());
+            out.push(GpuInfo {
+                name: String::from_utf16_lossy(&d.Description[..len]).trim().to_string(),
+                vendor: if d.VendorId == AMD_PCI_VENDOR { "AMD".to_string() } else { format!("{:#06x}", d.VendorId) },
+            });
         }
     }
     out
 }
 
 #[cfg(not(windows))]
-fn adapter_vendors() -> Vec<u32> {
+pub fn pc_gpus() -> Vec<GpuInfo> {
     Vec::new()
 }
 
@@ -3598,11 +3597,6 @@ mod tests {
         let gpu = |vendor: &str| GpuInfo {
             name: "Adapter".to_string(),
             vendor: vendor.to_string(),
-            integrated: true,
-            vram_mb: 512,
-            luid: String::new(),
-            driver: String::new(),
-            codecs: Vec::new(),
         };
         assert!(has_amd_gpu(&[gpu("Intel"), gpu("AMD")]));
         assert!(!has_amd_gpu(&[gpu("Intel"), gpu("NVIDIA")]));

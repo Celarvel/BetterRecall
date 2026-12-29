@@ -442,7 +442,7 @@ impl DataPaths {
         home.join("cache").join("models-used.json")
     }
 
-    pub fn benchmark_files(home: &Path) -> [PathBuf; 7] {
+    pub fn benchmark_files(home: &Path) -> [PathBuf; 8] {
         [
             Self::bench_report(home),
             Self::balance_cache(home),
@@ -451,6 +451,7 @@ impl DataPaths {
             Self::ner_cache(home),
             Self::cpu_threads_cache(home),
             Self::amd_checked(home),
+            Self::hwcheck_cache(home),
         ]
     }
 

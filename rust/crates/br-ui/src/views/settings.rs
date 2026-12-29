@@ -63,7 +63,7 @@ use crate::views::presence::{
 };
 use crate::views::settings_schema::{
     SETTINGS_CATEGORIES, SETTINGS_NAV_GROUPS, SearchHit, SettingDescriptor, SettingKind,
-    SettingsEditor, SettingsRoute, SubTarget, adapter_choices, category_label, descriptors_in_group,
+    SettingsEditor, SettingsRoute, SubTarget, adapter_choices, has_amd_gpu, pc_gpus, category_label, descriptors_in_group,
     find_descriptor, format_num, format_setting_for_input, get_bool, get_double, get_int,
     dev_mode_locks, get_string, get_string_list, group_label, shown_bool, state_text, resolve_route, sub_category,
     subs_for,
@@ -442,7 +442,7 @@ pub struct SettingsShellView {
     on_unlock: Option<SettingsChangedCallback>,
 
     gpu_adapters: Vec<String>,
-    bench_hints: BenchHints,
+    amd_gpu: bool,
     reembed_confirmed: Option<String>,
     filter_model: FilterModel,
     reindex_busy: bool,
@@ -531,16 +531,8 @@ impl SettingsShellView {
         let backup_view = cx.new(|cx| BackupView::new(agent.clone(), window, cx));
         let gate_view = cx.new(|cx| GateView::new(agent.clone(), window, cx));
 
-        let (gpu_adapters, bench_hints) = if agent.is_live() {
-            (Vec::new(), BenchHints::default())
-        } else {
-            agent
-                .bench_last()
-                .ok()
-                .flatten()
-                .map(|r| (adapter_choices(&r.hardware.gpus), bench_hints(&r)))
-                .unwrap_or_default()
-        };
+        let gpus = if agent.is_live() { Vec::new() } else { crate::mock::agent::mock_gpus() };
+        let (gpu_adapters, amd_gpu) = (adapter_choices(&gpus), has_amd_gpu(&gpus));
         let pw_status = agent.password_status();
         let ai_status = agent.ai_status();
 
@@ -625,7 +617,7 @@ impl SettingsShellView {
             save_locked: false,
             on_unlock: None,
             gpu_adapters,
-            bench_hints,
+            amd_gpu,
             reembed_confirmed: None,
             filter_model: FilterModel::Unknown,
             reindex_busy: false,
@@ -1221,23 +1213,13 @@ impl SettingsShellView {
         if !self.agent.is_live() {
             return;
         }
-        let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
-            let gpus = cx
-                .background_spawn(async move {
-                    agent
-                        .bench_last()
-                        .ok()
-                        .flatten()
-                        .map(|r| (adapter_choices(&r.hardware.gpus), bench_hints(&r)))
-                })
-                .await;
+            let gpus = cx.background_spawn(async move { pc_gpus() }).await;
             let _ = weak.update(cx, |this, cx| {
-                if let Some((g, hints)) = gpus
-                    && (g != this.gpu_adapters || hints != this.bench_hints)
-                {
-                    this.gpu_adapters = g;
-                    this.bench_hints = hints;
+                let (names, amd) = (adapter_choices(&gpus), has_amd_gpu(&gpus));
+                if names != this.gpu_adapters || amd != this.amd_gpu {
+                    this.gpu_adapters = names;
+                    this.amd_gpu = amd;
                     cx.notify();
                 }
             });
@@ -2456,68 +2438,22 @@ pub(crate) fn is_store_locked(err: &crate::mock::AgentError) -> bool {
     err.kind == crate::mock::AgentErrorKind::Locked || err.message == AgentErrors::STORE_LOCKED
 }
 
-fn choice_offered(key: &str, value: &str, current: &str, ctx: &OfferCtx<'_>) -> bool {
+fn choice_offered(key: &str, value: &str, current: &str, ctx: &OfferCtx) -> bool {
     match key {
         "inference.cpuThreads" => cpu_threads_offered(value, current, logical_processors()),
-        "inference.runtime" => {
-            crate::views::engine_choice::runtime_offered(value, current, ctx.runtime_pairs)
-        }
         _ => !(key == "security.unlockMethod" && value == "hello" && !ctx.hello_available),
     }
 }
 
-struct OfferCtx<'a> {
+struct OfferCtx {
     hello_available: bool,
-    runtime_pairs: Option<&'a [String]>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq)]
-struct BenchHints {
-    runtime_pairs: Option<Vec<String>>,
-    recommended: Vec<(String, String)>,
-    whisper_slow: bool,
-    amd: Option<bool>,
-}
-
-fn bench_hints(r: &crate::mock::BenchReport) -> BenchHints {
-    BenchHints {
-        runtime_pairs: r
-            .inference
-            .as_ref()
-            .map(|i| crate::views::engine_choice::runtime_pairs(&i.devices)),
-        recommended: r
-            .recommendations
-            .iter()
-            .map(|x| (x.key.clone(), crate::views::engine_choice::recommended_value(&x.value)))
-            .collect(),
-        whisper_slow: r
-            .inference
-            .as_ref()
-            .is_some_and(|i| br_contracts::whisper_models::cannot_keep_up(&i.whisper)),
-        amd: Some(crate::views::settings_schema::has_amd_gpu(&r.hardware.gpus)),
-    }
 }
 
 impl SettingsShellView {
-    fn offer_ctx(&self) -> OfferCtx<'_> {
+    fn offer_ctx(&self) -> OfferCtx {
         OfferCtx {
             hello_available: self.pw_status.hello_available,
-            runtime_pairs: self.bench_hints.runtime_pairs.as_deref(),
         }
-    }
-
-    fn shown_label(&self, key: &str, c: &crate::views::settings_schema::SettingChoice) -> String {
-        let recommended = self.bench_hints.recommended.iter().any(|(k, v)| {
-            k == key
-                && !crate::views::settings_schema::ADVANCED_ROWS.contains(&key)
-                && (v == c.value
-                    || (key == "inference.runtime"
-                        && crate::views::engine_choice::split_runtime_pair(c.value).0 == *v))
-        });
-        crate::views::engine_choice::recommended_suffix(
-            crate::views::settings_schema::choice_label(key, c),
-            recommended,
-        )
     }
 }
 
@@ -2665,19 +2601,6 @@ mod password_text_tests {
     }
 
     #[test]
-    fn slow_whisper_bench_flags_the_audio_setting() {
-        let _why = br_testwhy::why!("documented: slow Whisper benchmark (RTF over threshold) flags the audio setting hint via cannot_keep_up (agents.md 3.3, 3.10)");
-        use crate::mock::{AgentApi, MockAgent, MockOptions};
-        let agent = MockAgent::new(MockOptions::default());
-        let mut rep = agent.bench_run().unwrap();
-        assert!(super::bench_hints(&rep).whisper_slow);
-        if let Some(inf) = rep.inference.as_mut() {
-            inf.whisper[1].rtf = 0.4;
-        }
-        assert!(!super::bench_hints(&rep).whisper_slow);
-    }
-
-    #[test]
     fn cpu_thread_counts_stop_at_the_logical_processors() {
         let _why = br_testwhy::why!("documented: inference.cpuThreads choices cap at logical processors while keeping the stored value (agents.md 3.10)");
         use super::cpu_threads_offered;
@@ -2691,17 +2614,13 @@ mod password_text_tests {
     fn hello_choice_and_password_warning_follow_the_pc() {
         let _why = br_testwhy::why!("W9 (86e9aac): Settings offered Windows Hello without Hello hardware and showed stale password warning; choice_offered and shown_choice must follow PC capabilities");
         use super::{OfferCtx, choice_offered, setting_warning};
-        let ctx = |hello_available| OfferCtx { hello_available, runtime_pairs: None };
+        let ctx = |hello_available| OfferCtx { hello_available };
         assert!(!choice_offered("security.unlockMethod", "hello", "password", &ctx(false)));
         assert!(!choice_offered("security.unlockMethod", "hello", "hello", &ctx(false)));
         assert_eq!(super::shown_choice("security.unlockMethod", "hello", false), "password");
         assert_eq!(super::shown_choice("security.unlockMethod", "hello", true), "hello");
         assert!(choice_offered("security.unlockMethod", "hello", "password", &ctx(true)));
         assert!(choice_offered("security.unlockMethod", "password", "hello", &ctx(false)));
-        let pairs = vec!["ort:cpu".to_string()];
-        let rt = OfferCtx { hello_available: true, runtime_pairs: Some(&pairs) };
-        assert!(choice_offered("inference.runtime", "ort:cpu", "auto", &rt));
-        assert!(!choice_offered("inference.runtime", "openvino:npu", "auto", &rt));
 
         let w = Some("A password is less secure than Windows Hello. Set the password below before choosing it.");
         assert_eq!(setting_warning("security.unlockMethod", w, false, true), w);

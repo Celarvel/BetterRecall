@@ -613,7 +613,7 @@ impl SettingsShellView {
         crate::views::settings_schema::nsfw_row_shown(d.key, &self.editor.working)
             && (!amd
                 || crate::views::settings_schema::amd_setting_shown(
-                    Some(self.bench_hints.amd == Some(true) || crate::views::settings_schema::amd_adapter_present()),
+                    Some(self.amd_gpu),
                     get_string(&self.editor.working, AMD_MODE_KEY) != "auto",
                 ))
     }

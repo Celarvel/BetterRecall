@@ -114,7 +114,7 @@ impl SettingsShellView {
                     .collect();
                 let labels: Vec<SharedString> = offered
                     .iter()
-                    .map(|c| self.shown_label(key, c).into())
+                    .map(|c| crate::views::settings_schema::choice_label(key, c).into())
                     .collect();
                 let vals: Vec<String> = offered.iter().map(|c| c.value.to_string()).collect();
                 let idx = vals.iter().position(|v| v == &cur).unwrap_or(0);

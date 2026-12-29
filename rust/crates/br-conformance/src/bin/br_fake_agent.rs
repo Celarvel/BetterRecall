@@ -275,7 +275,6 @@ fn run(
         s.send(req("shutdown"), &[])?;
     } else if args.space {
         s.send(req("hello"), &[])?;
-        s.send(req("bench"), &[])?;
         s.send(embed_text("hello world", "document"), &[])?;
         s.send(req("shutdown"), &[])?;
     } else if !args.real {
@@ -291,7 +290,6 @@ fn run(
         s.send(req("shutdown"), &[])?;
     } else {
         s.send(req("hello"), &[])?;
-        s.send(req("bench"), &[])?;
         s.send(embed_text("quarterly sales figures", "query"), &[])?;
         s.send(
             embed_text(

@@ -217,9 +217,9 @@ fn a_slow_request_does_not_block_the_next_one_on_the_main_client() {
     let t = std::thread::spawn(move || slow.send("slow", &none()).ok);
     std::thread::sleep(Duration::from_millis(200));
     let started = std::time::Instant::now();
-    assert!(main.send("bench cancel", &none()).ok);
+    assert!(main.send("short", &none()).ok);
     assert!(started.elapsed() < Duration::from_secs(5));
-    assert!(server.received().iter().any(|l| l == "bench cancel"));
+    assert!(server.received().iter().any(|l| l == "short"));
     assert!(t.join().unwrap());
     assert!(server.connections() >= 2);
 }
@@ -229,7 +229,7 @@ fn purge_lines_stay_on_the_main_connection() {
     let _why = br_testwhy::why!("394bb2d: purge commands must stay session-bound on the main pipe connection so per-connection confirmation tokens remain valid");
     assert!(AgentClient::is_session_bound("purge confirm abc"));
     assert!(AgentClient::is_session_bound("purge all"));
-    assert!(!AgentClient::is_session_bound("bench cancel"));
+    assert!(!AgentClient::is_session_bound("status"));
     assert!(!AgentClient::is_session_bound("settings set {}"));
 }
 
@@ -364,19 +364,6 @@ fn every_no_unlock_method_answer_opens_the_delete_everything_fallback() {
 }
 
 #[test]
-fn missing_bench_report_is_none_from_the_wire_error_not_the_shown_text() {
-    let _why = br_testwhy::why!("E-7 (df0a35a): translated UI error text broke bench_last; missing report detection must match raw wire Not found.");
-    let server = FakeLineServer::new(|_| Some(Envelope::error("Not found.")));
-    let c = server.client();
-    assert!(WireAgentApi::new(&c).bench_last(&none()).unwrap().is_none());
-    assert_eq!(server.received(), ["bench last"]);
-    let other = FakeLineServer::new(|_| Some(Envelope::error("Internal error.")));
-    let c = other.client();
-    let e = WireAgentApi::new(&c).bench_last(&none()).unwrap_err();
-    assert_eq!(e.kind, AgentErrorKind::Server);
-}
-
-#[test]
 fn one_shot_fallback_reports_the_pid_of_the_connection_that_answered_s17_5_02() {
     let _why = br_testwhy::why!("S17-5-02 (bcd1132): UI quit after agent restart because search watched max pid; OneShotClient must report the answering connection's pid");
     let server = FakeLineServer::new(|_| ok(r#"{"count":0,"truncated":false,"tookMs":1,"results":[]}"#));
@@ -462,19 +449,6 @@ fn pages_load_again_when_the_store_opens_later() {
     assert_eq!(1, retries());
     agent.refresh_status();
     assert_eq!(0, retries(), "once per failed load");
-    agent.shutdown();
-}
-
-#[test]
-fn bench_undo_refreshes_cached_settings_s17_5_04() {
-    let _why = br_testwhy::why!("S17-5-04 (bcd1132): Bench Undo left UI cached settings stale; bench_undo must follow with settings get");
-    let server = FakeLineServer::new(|_| ok("{}"));
-    let (tx, _rx) = async_channel::unbounded();
-    let agent = PipeAgent::with_pipe(server.name.clone(), PipeTrust::OwnProcess, std::path::PathBuf::new(), tx);
-    agent.bench_undo().unwrap();
-    let received = server.received();
-    let undo = received.iter().position(|l| l == "bench undo").expect("bench undo sent");
-    assert!(received[undo + 1..].iter().any(|l| l == "settings get"), "{received:?}");
     agent.shutdown();
 }
 

@@ -1470,15 +1470,6 @@ impl AgentApi for PipeAgent {
         res
     }
 
-    fn bench_run_ct(&self, ct: &CancelToken) -> Result<ui::BenchReport, AgentError> {
-        let source = br_core::CancelSource::linked2(&self.ct(), ct);
-        let ct = source.token();
-        let run = self.new_run_client();
-        let res = WireAgentApi::new(&run).bench_full(&ct);
-        run.close();
-        res
-    }
-
     fn audit(&self, limit: usize) -> Result<Vec<ui::AuditEntry>, AgentError> {
         let ct = self.ct();
         WireAgentApi::new(&*self.main_client)
@@ -1486,37 +1477,6 @@ impl AgentApi for PipeAgent {
             .inspect_err(|e| {
                 self.on_classified(e.kind, self.main_client.server_pid());
             })
-    }
-
-    fn bench_last(&self) -> Result<Option<ui::BenchReport>, AgentError> {
-        WireAgentApi::new(&*self.main_client).bench_last(&self.ct())
-    }
-
-    fn bench_run(&self) -> Result<ui::BenchReport, AgentError> {
-        let ct = self.ct();
-        let run = self.new_run_client();
-        let res = WireAgentApi::new(&run).bench_full(&ct);
-        run.close();
-        res
-    }
-
-    fn bench_cancel(&self) {
-        let ct = self.ct();
-        let _ = WireAgentApi::new(&*self.main_client).bench_cancel(&ct);
-    }
-
-    fn bench_remember(&self, undo: serde_json::Value) -> Result<(), AgentError> {
-        WireAgentApi::new(&*self.main_client).bench_remember(&undo, &self.ct())
-    }
-
-    fn bench_undo(&self) -> Result<(), AgentError> {
-        WireAgentApi::new(&*self.main_client)
-            .bench_undo(&self.ct())
-            .inspect_err(|e| {
-                self.on_classified(e.kind, self.main_client.server_pid());
-            })?;
-        let _ = self.refresh_settings();
-        Ok(())
     }
 
     fn chats(&self) -> Result<Vec<ui::ChatSummary>, AgentError> {

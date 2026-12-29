@@ -30,7 +30,7 @@ use br_contracts::mcp_prompt::RedactionLevel;
 use br_contracts::gate_names::{GATE_RULE_NAME_ERROR, gate_rule_and_payload, gate_rule_arg};
 use br_contracts::{
     AgentStatus, AiDefaults, AiStatus, AuditEntry, CaptureDetail, CaptureKind,
-    CaptureMeta, ChatDetail, ChatEvent as WireChatEvent, ChatSummary, DataPaths, DescribePreview,
+    CaptureMeta, ChatDetail, ChatEvent as WireChatEvent, ChatSummary, DescribePreview,
     Envelope, ExportRequest, FacetsReply, GpuReply, HistoryEntry, ItemsReply, LineError, LineProtocol,
     ModelsProgress, PurgeConfirmReply, PurgeNotice, PurgeResult, PurgeScope, QueueState,
     RecoveryCodeReply, RecoveryStatus, RemovedEvent, ReplayClip, SearchMode,

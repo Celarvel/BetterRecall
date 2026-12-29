@@ -410,21 +410,7 @@ pub const MOCK_PAGES: &[(usize, &str)] = &[
 pub enum Step {
     Page(usize),
     WhatsNew,
-    Bench,
     Protections,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BenchStepOutcome {
-    pub advance: bool,
-    pub start_bench: bool,
-}
-
-pub const fn bench_step_outcome(run: bool) -> BenchStepOutcome {
-    BenchStepOutcome {
-        advance: true,
-        start_bench: run,
-    }
 }
 
 pub fn steps(mode: OnboardingMode, onboarded: &str, audio_ready: bool) -> Vec<Step> {
@@ -434,7 +420,6 @@ pub fn steps(mode: OnboardingMode, onboarded: &str, audio_ready: bool) -> Vec<St
             .enumerate()
             .filter(|(_, p)| p.id != "audio" || audio_ready)
             .map(|(i, _)| Step::Page(i))
-            .chain(crate::views::bench::BENCH_OFFERED.then_some(Step::Bench))
             .chain([Step::Protections])
             .collect(),
         OnboardingMode::WhatsNew => {
@@ -527,7 +512,7 @@ fn has_unlock_card(step: Step, onboarded: &str) -> bool {
     match step {
         Step::Page(i) => PAGES[i].cards.iter().any(unlock),
         Step::WhatsNew => whats_new_since(onboarded).into_iter().any(unlock),
-        Step::Bench | Step::Protections => false,
+        Step::Protections => false,
     }
 }
 
@@ -554,7 +539,6 @@ pub fn refind_page(steps: &[Step], page: usize, cur: Option<Step>) -> usize {
 
 pub enum OnboardingEvent {
     Done(Page, Option<String>),
-    RunBench,
     NeedsUnlock,
 }
 
@@ -1133,16 +1117,6 @@ impl OnboardingView {
             });
         })
         .detach();
-    }
-
-    fn bench_step(&mut self, run: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let out = bench_step_outcome(run);
-        if out.start_bench {
-            cx.emit(OnboardingEvent::RunBench);
-        }
-        if out.advance {
-            self.go(1, window, cx);
-        }
     }
 
     fn sync_page(&mut self, steps: &[Step]) {
@@ -1743,12 +1717,6 @@ impl Render for OnboardingView {
                 whats_new_since(&self.settings.ui.onboarded).into_iter().copied().collect(),
                 Art::New,
             ),
-            Step::Bench => (
-                tr("Find what works best on this PC").to_string(),
-                tr("A test measures each AI model on this PC and picks the fastest settings it can run well. It takes 5 to 30 minutes, depending on the PC. You can keep going while it runs.").to_string(),
-                Vec::new(),
-                Art::New,
-            ),
             Step::Protections => (
                 tr("Your moments are protected").to_string(),
                 tr("With the choices you made, this is what protects your history.").to_string(),
@@ -1820,10 +1788,7 @@ impl Render for OnboardingView {
             }))
         });
 
-        let bench_step = step == Step::Bench;
-        let next_label = if bench_step {
-            tr("Run the test")
-        } else if last {
+        let next_label = if last {
             tr("Finish")
         } else {
             tr("Next")
@@ -2064,19 +2029,9 @@ impl Render for OnboardingView {
                     } else {
                         FluentButton::new("onb-skip")
                             .label(tr("Skip"))
-                            .accessible_name(if bench_step {
-                                tr("Skip the test")
-                            } else {
-                                tr("Skip the rest and keep the defaults")
-                            })
+                            .accessible_name(tr("Skip the rest and keep the defaults"))
                             .disabled(self.finish_busy)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if bench_step {
-                                    this.bench_step(false, window, cx);
-                                } else {
-                                    this.done(Page::Home, None, cx);
-                                }
-                            }))
+                            .on_click(cx.listener(|this, _, _, cx| this.done(Page::Home, None, cx)))
                             .into_any_element()
                     })
 
@@ -2099,13 +2054,7 @@ impl Render for OnboardingView {
                                         .accent()
                                         .label(next_label)
                                         .disabled(self.finish_busy)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            if bench_step {
-                                                this.bench_step(true, window, cx);
-                                            } else {
-                                                this.go(1, window, cx);
-                                            }
-                                        })),
+                                        .on_click(cx.listener(|this, _, window, cx| this.go(1, window, cx))),
                                 ),
                         )
                     }),
@@ -2309,7 +2258,6 @@ mod tests {
         pw.hello_available = false;
         assert!(asks_about_no_password(unlock_page, &s, &pw, false));
         assert!(!asks_about_no_password(unlock_page, &s, &pw, true));
-        assert!(!asks_about_no_password(Step::Bench, &s, &pw, false));
         assert!(!asks_about_no_password(Step::Protections, &s, &pw, false));
         pw.hello_available = true;
         s.security.unlock_method = "auto".to_string();
@@ -2333,17 +2281,12 @@ mod tests {
         assert_eq!(with.len(), without.len() + 1);
         assert_eq!(Some(&Step::Protections), with.last());
         assert_eq!(Some(&Step::Protections), without.last());
-        assert!(!with.contains(&Step::Bench));
-        assert!(!steps(OnboardingMode::WhatsNew, "0.4.1", false).contains(&Step::Bench));
-        assert_eq!(BenchStepOutcome { advance: true, start_bench: false }, bench_step_outcome(false));
-        assert_eq!(BenchStepOutcome { advance: true, start_bench: true }, bench_step_outcome(true));
         assert_eq!(MOCK_PAGES.len(), with.len());
         for (i, (n, id)) in MOCK_PAGES.iter().enumerate() {
             assert_eq!(*n, i + 1);
             let shown = match with[i] {
                 Step::Page(p) => PAGES[p].id,
                 Step::Protections => "protections",
-                Step::Bench => "bench",
                 Step::WhatsNew => "whatsnew",
             };
             assert_eq!(*id, shown, "page {n}");

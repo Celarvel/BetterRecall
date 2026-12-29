@@ -820,127 +820,6 @@ pub struct ChatDetail {
 pub struct GpuInfo {
     pub name: String,
     pub vendor: String,
-    pub integrated: bool,
-    pub vram_mb: i64,
-    pub luid: String,
-    pub driver: String,
-    pub codecs: Vec<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct NpuInfo {
-    pub name: String,
-    pub driver: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct MonitorInfo {
-    pub index: i32,
-    pub width: i32,
-    pub height: i32,
-    pub refresh_hz: i32,
-    pub adapter: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct HardwareInfo {
-    pub cpu: String,
-    pub cores: i32,
-    pub threads: i32,
-    pub ram_mb: i64,
-    pub has_battery: bool,
-    pub gpus: Vec<GpuInfo>,
-    pub npu: Option<NpuInfo>,
-    pub monitors: Vec<MonitorInfo>,
-    pub os: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct BenchDevice {
-    pub device: String,
-    pub ep: String,
-    pub ok: bool,
-    pub image_ms: f64,
-    pub text_ms: f64,
-    pub cosine: f64,
-    pub error: Option<String>,
-    pub model: Option<String>,
-    pub compile_ms: Option<f64>,
-    pub adapter: Option<String>,
-    pub mem_mb: Option<f64>,
-}
-
-#[derive(Debug, Clone)]
-pub struct TokenBench {
-    pub device: String,
-    pub image_tokens: i32,
-    pub image_ms: f64,
-}
-
-#[derive(Debug, Clone)]
-pub struct BenchResult {
-    pub chosen: String,
-    pub devices: Vec<BenchDevice>,
-    pub tokens: Vec<TokenBench>,
-    pub nsfw: Vec<br_contracts::NsfwBenchRow>,
-    pub ocr: Vec<br_contracts::OcrBenchRow>,
-    pub whisper: Vec<br_contracts::WhisperBenchRow>,
-    pub ner: Vec<br_contracts::NerBenchRow>,
-}
-
-#[derive(Debug, Clone)]
-pub struct EncoderBench {
-    pub adapter: String,
-    pub codec: String,
-    pub api: String,
-    pub layout: String,
-    pub width: i32,
-    pub height: i32,
-    pub fps: i32,
-    pub ok: bool,
-    pub encode_ms_p95: f64,
-    pub cpu_percent: f64,
-    pub working_set_mb: i64,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct CaptureBench {
-    pub tick_ms: f64,
-    pub keyframe_encode_ms: f64,
-    pub cross_adapter_ms: f64,
-    pub keyframe_encoder: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct SearchBench {
-    pub rows: i64,
-    pub vector_ms: f64,
-    pub hybrid_ms: f64,
-}
-
-#[derive(Debug, Clone)]
-pub struct Recommendation {
-    pub key: String,
-    pub value: String,
-    pub current: String,
-    pub reason: String,
-    pub args: Vec<String>,
-    pub needs_confirm: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct BenchReport {
-    pub ts: DateTime<Utc>,
-    pub took_ms: i64,
-    pub hardware: HardwareInfo,
-    pub inference: Option<BenchResult>,
-    pub encoders: Vec<EncoderBench>,
-    pub replay_skipped: bool,
-    pub capture: Option<CaptureBench>,
-    pub search: Option<SearchBench>,
-    pub recommendations: Vec<Recommendation>,
-    pub undo: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -1054,57 +933,6 @@ pub struct UpdateStatus {
     pub last_result: Option<br_contracts::models::LastUpdate>,
 }
 
-pub fn resolve_ui_image_tokens(settings: &Settings, report: Option<&BenchReport>) -> i32 {
-    if matches!(settings.inference.image_tokens, 70 | 140 | 280) {
-        return settings.inference.image_tokens;
-    }
-    let Some(rep) = report else {
-        return br_contracts::IMAGE_TOKEN_FALLBACK;
-    };
-    let Some(ref inf) = rep.inference else {
-        return br_contracts::IMAGE_TOKEN_FALLBACK;
-    };
-    let dev_setting = settings.inference.device.trim();
-    let device = if dev_setting.is_empty() || dev_setting.eq_ignore_ascii_case("auto") {
-        inf.chosen.as_str()
-    } else {
-        dev_setting
-    };
-    if device.trim().is_empty() || device.eq_ignore_ascii_case("none") {
-        return br_contracts::IMAGE_TOKEN_FALLBACK;
-    }
-    let all_monitors = (rep.hardware.monitors.len() as i32).max(1);
-    let monitors = if settings.capture.monitors.is_empty() {
-        all_monitors
-    } else {
-        let distinct: std::collections::HashSet<i32> =
-            settings.capture.monitors.iter().copied().collect();
-        let n = if !rep.hardware.monitors.is_empty() {
-            distinct
-                .iter()
-                .filter(|&&i| rep.hardware.monitors.iter().any(|m| m.index == i))
-                .count() as i32
-        } else {
-            distinct.len() as i32
-        };
-        n.max(1)
-    };
-    let kps = br_core::Recommender::expected_keyframes_per_second(
-        monitors,
-        settings.capture.interval_ms,
-    );
-    let rows: Vec<br_contracts::TokenBench> = inf
-        .tokens
-        .iter()
-        .map(|t| br_contracts::TokenBench {
-            device: t.device.clone(),
-            image_tokens: t.image_tokens,
-            image_ms: t.image_ms,
-        })
-        .collect();
-    br_core::Recommender::pick_image_tokens(&rows, device, kps)
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct McpStandingApproval {
@@ -1201,8 +1029,6 @@ pub struct PerformanceEstimateReply {
     pub per_mode: std::collections::HashMap<String, u64>,
     pub hours: f64,
     pub captures: i64,
-    pub hwcheck_weak: bool,
-    pub bench_duty: Option<f64>,
 }
 
 pub fn format_int_commas(n: i64) -> String {
@@ -1245,7 +1071,6 @@ pub fn pause_reason_text(reason: Option<&str>) -> &'static str {
         "consent" => tr("waiting for your consent"),
         "denylist" => tr("private window"),
         "fullscreen" => tr("full-screen app"),
-        "bench" => tr("testing this PC"),
         "restore" => tr("until you close the message about the restore"),
         "ipc" => tr("by a script"),
         "mcp" => tr("by an AI app"),

@@ -11,9 +11,9 @@ use std::fs;
 
 use br_conformance::worker::repo_root;
 use br_contracts::{
-    AgentStatus, AudioState, BenchDevice, BenchResult, CaptureKind, Envelope, ModelComponent,
+    AgentStatus, AudioState, CaptureKind, Envelope, ModelComponent,
     ModelsList, ModelsProgress, OcrEntity, OcrLine, OcrResult, QueueState, SearchHit,
-    SearchResponse, Settings, StoreStats, TokenBench, TranscribeResult, TranscriptSegment,
+    SearchResponse, Settings, StoreStats, TranscribeResult, TranscriptSegment,
     UpdateProgress, UpdateStatus, WorkerHello, WorkerRequest, WorkerResponse, to_json_string,
 };
 use chrono::{DateTime, TimeZone, Utc};
@@ -82,23 +82,6 @@ fn compare(fixtures: &[(&str, String)]) {
 fn mcp_tool_list_fixture_matches_tools_json() {
     let _why = br_testwhy::why!("documented: MCP TOOLS_JSON wire schema must match tests/fixtures/contracts/McpToolList.json byte for byte (agents.md 3.8)");
     compare(&[("McpToolList", mcp_tool_list())]);
-}
-
-fn bench_gpu() -> BenchDevice {
-    BenchDevice {
-        device: "GPU".into(),
-        ep: "OpenVINO".into(),
-        ok: true,
-        image_ms: 0.0,
-        text_ms: 3.5,
-        cosine: 1.0,
-        error: None,
-        model: Some("embeddinggemma-2".into()),
-        text_device: Some("CPU".into()),
-        compile_ms: Some(420.0),
-        adapter: Some("Intel(R) Arc(TM) Graphics".into()),
-        adapter_auto: true, mem_mb: None 
-    }
 }
 
 fn entity() -> OcrEntity {
@@ -202,48 +185,6 @@ fn worker_contract_fixtures_match_contracts_json() {
                 segments: vec![segment()],
                 ms: 45,
                 speech_ms: 1720,
-            }),
-        ),
-        ("BenchDevice", ser(&bench_gpu())),
-        (
-            "TokenBench",
-            ser(&TokenBench {
-                device: "NPU".into(),
-                image_tokens: 140,
-                image_ms: 12.3,
-            }),
-        ),
-        (
-            "BenchResult",
-            ser(&BenchResult {
-                chosen: "GPU".into(),
-                devices: vec![
-                    bench_gpu(),
-                    BenchDevice {
-                        device: "NPU".into(),
-                        ep: "OpenVINO".into(),
-                        ok: false,
-                        image_ms: 0.0,
-                        text_ms: 0.0,
-                        cosine: 0.0,
-                        error: Some("NPU compile failed.".into()),
-                        model: Some("embeddinggemma-2".into()),
-                        text_device: None,
-                        compile_ms: None,
-                        adapter: None,
-                        adapter_auto: false, mem_mb: None 
-                    },
-                ],
-                tokens: Some(vec![TokenBench {
-                    device: "GPU".into(),
-                    image_tokens: 140,
-                    image_ms: 12.3,
-                }]),
-                chosen_adapter: Some("Intel(R) Arc(TM) Graphics".into()),
-                nsfw: None,
-                ocr: None,
-                whisper: None,
-                ner: None,
             }),
         ),
         ("OcrEntity", ser(&entity())),

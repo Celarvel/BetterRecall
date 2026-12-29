@@ -5,7 +5,6 @@
 
 use crate::model_pick::{self, PickSource};
 use crate::performance::WhisperRule;
-use crate::WhisperBenchRow;
 
 pub const LARGE: &str = "large-v3-turbo";
 pub const SMALL: &str = "small";
@@ -58,11 +57,6 @@ pub fn cap_rank(cap: WhisperRule) -> i32 {
 
 pub fn cap_allows(cap: WhisperRule, model: &str) -> bool {
     class_rank(model) <= cap_rank(cap)
-}
-
-pub fn cannot_keep_up(rows: &[WhisperBenchRow]) -> bool {
-    let mut ok = rows.iter().filter(|r| r.ok).peekable();
-    ok.peek().is_some() && ok.all(|r| r.rtf > 1.0)
 }
 
 pub fn largest_allowed(cap: WhisperRule) -> &'static str {

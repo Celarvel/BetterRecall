@@ -183,7 +183,7 @@ fn worker_exe_fake_mode_end_to_end_with_hardening() {
         &["--space", "--settings", agent_keys],
         Duration::from_secs(90),
     );
-    assert_eq!(5, space.len(), "{space:#?}");
+    assert_eq!(4, space.len(), "{space:#?}");
     assert!(space[0].contains(r#""ep":"fake""#), "{}", space[0]);
     assert!(space[0].contains(r#""dim":512"#), "{}", space[0]);
     assert!(
@@ -191,15 +191,9 @@ fn worker_exe_fake_mode_end_to_end_with_hardening() {
         "{}",
         space[1]
     );
-    assert!(space[1].contains(r#""device":"CPU""#), "{}", space[1]);
-    assert!(
-        space[2].contains(r#""model":"fake/embeddinggemma-2""#),
-        "{}",
-        space[2]
-    );
-    assert!(space[2].contains(r#""revision":"fake-1""#), "{}", space[2]);
-    assert!(space[2].ends_with("payload=2048"), "{}", space[2]);
-    assert_eq!("exit=0", space[4]);
+    assert!(space[1].contains(r#""revision":"fake-1""#), "{}", space[1]);
+    assert!(space[1].ends_with("payload=2048"), "{}", space[1]);
+    assert_eq!("exit=0", space[3]);
     let space_log = single_log_text(&space_home);
     assert!(space_log.contains("start settings=agent "), "{space_log}");
     assert!(space_log.contains(" fake=True "), "{space_log}");

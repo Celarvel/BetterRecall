@@ -19,8 +19,6 @@
  "Installs again and lets you choose the edition and the models. Your data and settings are kept.": "Installs BetterRecall again. You can choose the edition and the models, and your data and settings are kept.",
  "Let Claude, Cursor and other AI tools search your history through MCP, only when you allow it. Off until you turn it on.": "Let Claude, Cursor and other AI tools search your history through MCP, but only when you allow it. This is off until you turn it on.",
  "Licence text not found in this installer.": "The licence text is missing from this installer.",
- "Measured on this PC: the AI would keep the {0} about {1} % busy with the default settings (BetterRecall aims for {2} % or less). Expect a performance impact while it records and searches.": "We measured this PC: with the default settings, the AI would keep the {0} about {1} % busy (BetterRecall aims for {2} % or less). Expect your PC to be slower while BetterRecall records and searches.",
- "Measuring how fast this PC runs the AI models...": "Giving the AI models a test run to see how fast this PC is...",
  "Missed something? Save the last minutes of your screen and sound with one key, then play it inside BetterRecall.": "Missed something? Save the last minutes of your screen and sound with one key, then watch them inside BetterRecall.",
  "Model download did not finish ({0}). BetterRecall is installed; run Setup again (Apps > Installed apps > Modify) or open Settings > Models in the app to try again.": "The model download did not finish ({0}). BetterRecall is installed. To try again, run Setup again (Apps > Installed apps > Modify) or open Settings > Inference & Performance > Models in the app.",
  "Model selection has been saved.": "Your choice of models is saved.",

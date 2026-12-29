@@ -319,10 +319,6 @@ impl SettingsShellView {
             .as_ref()
             .filter(|e| e.hours >= 1.0)
             .and_then(|e| e.per_mode.get(preset.as_str()).copied());
-        let weak_pc = self
-            .perf_estimate
-            .as_ref()
-            .is_some_and(|e| e.hwcheck_weak || e.bench_duty.is_some_and(|d| d > 0.20));
         let est_gb = est_bytes.and_then(crate::views::settings_schema::day_estimate_gb);
 
         let notice = match preset {
@@ -333,7 +329,7 @@ impl SettingsShellView {
             PerfMode::Low | PerfMode::Normal => None,
             PerfMode::High | PerfMode::Highest => {
                 let mode_name = crate::views::settings_schema::perf_mode_label(preset);
-                let mut msg = match &est_gb {
+                let msg = match &est_gb {
                     Some(gb) => trf(
                         "{0} uses more processor, graphics and memory than Normal. Other apps may feel slower, and captures use more disk space (about {1} GB a day here).",
                         &[&mode_name, gb],
@@ -343,10 +339,6 @@ impl SettingsShellView {
                         &[&mode_name],
                     ),
                 };
-                if weak_pc {
-                    msg.push(' ');
-                    msg.push_str(tr("This PC may not keep up; captures can be delayed."));
-                }
                 Some((InfoBarSeverity::Warning, msg))
             }
             PerfMode::FullSteam => {
@@ -360,10 +352,6 @@ impl SettingsShellView {
                 if battery {
                     msg.push(' ');
                     msg.push_str(tr("On battery, this drains the battery fast."));
-                }
-                if weak_pc {
-                    msg.push(' ');
-                    msg.push_str(tr("This PC may not keep up; captures can be delayed."));
                 }
                 Some((InfoBarSeverity::Error, msg))
             }

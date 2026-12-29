@@ -73,16 +73,6 @@ pub enum PerfMode {
     FullSteam,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HwCheckVerdict {
-    pub weak: bool,
-    pub share: f64,
-    pub device: String,
-    pub model: String,
-    pub image_ms: f64,
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecentUse {

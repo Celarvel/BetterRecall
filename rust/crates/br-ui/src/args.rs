@@ -16,7 +16,6 @@ pub enum Page {
     Timeline,
     Chat,
     Replays,
-    Bench,
     Danger,
     Audit,
     Shortcuts,
@@ -36,7 +35,6 @@ impl Page {
             "timeline" => Self::Timeline,
             "chat" => Self::Chat,
             "replays" => Self::Replays,
-            "bench" => Self::Bench,
             "danger" => Self::Danger,
             "audit" => Self::Audit,
             "shortcuts" => Self::Shortcuts,
@@ -55,6 +53,9 @@ impl Page {
         let spec = spec.trim().trim_matches('"');
         let mut parts = spec.splitn(2, ':');
         let key = parts.next().unwrap_or("").to_ascii_lowercase();
+        if key == "bench" {
+            return (Self::Settings, Some("performance".to_string()));
+        }
         let page = Self::from_nav_id(&key).unwrap_or(Self::Home);
         let sub = parts.next().filter(|s| !s.is_empty()).map(|s| {
             if page == Self::Replays {
@@ -97,7 +98,6 @@ pub struct LaunchArgs {
     pub mock_storage: bool,
     pub mock_reindex: bool,
     pub mock_index_queue: bool,
-    pub mock_bench_running: bool,
     pub mock_gate_rejected: bool,
     pub mock_gate_callers: bool,
     pub mock_access: bool,
@@ -155,7 +155,6 @@ impl Default for LaunchArgs {
             mock_storage: false,
             mock_reindex: false,
             mock_index_queue: false,
-            mock_bench_running: false,
             mock_gate_rejected: false,
             mock_gate_callers: false,
             mock_access: false,
@@ -229,7 +228,6 @@ impl LaunchArgs {
             index_queue: self.mock_index_queue,
             battery: false,
             processor_only: false,
-            bench_running: self.mock_bench_running,
             gate_rejected: self.mock_gate_rejected,
             gate_callers: self.mock_gate_callers,
             access: self.mock_access || self.mock_bypass || self.mock_program_ask.is_some(),
@@ -238,9 +236,9 @@ impl LaunchArgs {
     }
 }
 
-pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|bench|danger|audit|shortcuts|consent|settings[:category|group|key]|player|mcp|about|help] \
+pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|danger|audit|shortcuts|consent|settings[:category|group|key]|player|mcp|about|help] \
     [--replays] [--settings] [--hidden] [--mock-capturable] [--mock-locked] [--mock-password] [--mock-passphrase] \
-    [--mock-firstrun] [--mock-storage] [--mock-reindex] [--mock-index-queue] [--mock-bench-running] [--mock-gate-rejected] [--mock-gate-callers] [--mock-access] [--mock-bypass] [--mock-program-ask a1|a2|over] [--mock-approval-prompt hello|password] 
+    [--mock-firstrun] [--mock-storage] [--mock-reindex] [--mock-index-queue] [--mock-gate-rejected] [--mock-gate-callers] [--mock-access] [--mock-bypass] [--mock-program-ask a1|a2|over] [--mock-approval-prompt hello|password] 
 [--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-update VERSION] [--mock-ocr failing|no-models|ner|behind|starting] [--mock-capture-border allowed|off-device|off-user|off-desktop|off-policy]
  [--mock-onboarding 1-8|new] [--mock-page <route>] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-gate-editor] [--mock-calendar] [--mock-dialog] [--mock-whats-new] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
     [--motion system|full|limited] [--assets <abs-path>] [--stats] [--mock-mcp-home <abs-path>] \
@@ -349,10 +347,6 @@ impl LaunchArgs {
                 "--mock-index-queue" => {
                     args.mock = true;
                     args.mock_index_queue = true;
-                }
-                "--mock-bench-running" => {
-                    args.mock = true;
-                    args.mock_bench_running = true;
                 }
                 "--mock-gate-rejected" => {
                     args.mock = true;
@@ -622,7 +616,8 @@ mod tests {
         assert_eq!(parse_slice(&["--page", "timeline"]).unwrap().page, Page::Timeline);
         assert_eq!(parse_slice(&["--page", "chat"]).unwrap().page, Page::Chat);
         assert_eq!(parse_slice(&["--page", "replays"]).unwrap().page, Page::Replays);
-        assert_eq!(parse_slice(&["--page", "bench"]).unwrap().page, Page::Bench);
+        let old = parse_slice(&["--page", "bench"]).unwrap();
+        assert_eq!((old.page, old.settings_group.as_deref()), (Page::Settings, Some("performance")));
         assert_eq!(parse_slice(&["--page", "danger"]).unwrap().page, Page::Danger);
         assert_eq!(parse_slice(&["--page", "audit"]).unwrap().page, Page::Audit);
         assert_eq!(parse_slice(&["--page", "shortcuts"]).unwrap().page, Page::Shortcuts);
@@ -662,8 +657,6 @@ mod tests {
         assert!(parse_slice(&["--mock-page", "settings/nowhere"]).is_err());
         assert!(parse_slice(&["--mock-onboarding", "8"]).is_ok());
         assert!(parse_slice(&["--mock-onboarding", "10"]).is_err());
-        let br = parse_slice(&["--mock-bench-running"]).unwrap();
-        assert!(br.mock && br.mock_options().bench_running);
 
         let su = parse_slice(&["--page", "settings:update"]).unwrap();
         assert_eq!(su.page, Page::About);

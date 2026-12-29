@@ -199,17 +199,10 @@ struct WizardProgress {
     gate: Arc<CancelGate>,
     bytes_done: Arc<AtomicU64>,
     bytes_total: Arc<AtomicU64>,
-    speed: Arc<std::sync::Mutex<Option<hwcheck::SpeedCheck>>>,
     last_pos: AtomicU64,
 }
 
 impl Progress for WizardProgress {
-    fn speed_checked(&self, check: &hwcheck::SpeedCheck) {
-        if let Ok(mut s) = self.speed.lock() {
-            *s = Some(check.clone());
-        }
-    }
-
     fn step(&self, step: Step) {
         self.gate.on_step(step);
         let hwnd = HWND(self.hwnd as *mut c_void);
@@ -296,7 +289,6 @@ struct FluentApp {
     windows_build: u32,
     installed_version: Option<String>,
     incoming_version: Option<String>,
-    speed: Arc<std::sync::Mutex<Option<hwcheck::SpeedCheck>>>,
     tour: Option<TourPlayer>,
 
     progress_status: String,
@@ -584,7 +576,6 @@ impl FluentApp {
         let gate = Arc::clone(&self.gate);
         let bytes_done = Arc::clone(&self.bytes_done);
         let bytes_total = Arc::clone(&self.bytes_total);
-        let speed = Arc::clone(&self.speed);
         let dev_catalog = self.dev_catalog.clone();
         let language = lang::current();
         let new_language = (language != self.first_language).then_some(LANGUAGES[language].0);
@@ -596,7 +587,6 @@ impl FluentApp {
                 gate,
                 bytes_done,
                 bytes_total,
-                speed,
                 last_pos: AtomicU64::new(u64::MAX),
             };
             if action == Action::Install {
@@ -751,11 +741,6 @@ impl FluentApp {
             if self.model.can_cancel() && !self.cancel_pending {
                 // LOCK: CancelGate atomically coordinates UI cancel clicks against the worker's point-of-no-return commit.
                 let label = match self.gate.press() {
-                    Press::StopDownload
-                        if self.model.current_step == Some(Step::CheckingSpeed) =>
-                    {
-                        Some(strings::PROGRESS_SKIPPING_CHECK)
-                    }
                     Press::StopDownload => Some(strings::PROGRESS_STOPPING_DOWNLOAD),
                     Press::Cancel => Some(strings::PROGRESS_CANCELLING),
                     Press::Ignored => None,
@@ -948,16 +933,6 @@ impl FluentApp {
                 {
                     msg.summary =
                         strings::finish_installed_as(Edition::Lite.product_name(), version);
-                }
-                if let Some(check) = self.speed.lock().ok().and_then(|s| s.clone())
-                    && check.weak
-                {
-                    let note = strings::speed_weak_note(&check);
-                    msg.detail = if msg.detail.is_empty() {
-                        note
-                    } else {
-                        format!("{}\r\n\r\n{note}", msg.detail)
-                    };
                 }
                 self.finish_message = Some(msg);
             }
@@ -3272,7 +3247,6 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         windows_build,
         installed_version,
         incoming_version,
-        speed: Arc::new(std::sync::Mutex::new(None)),
         tour: None,
         progress_status: String::new(),
         progress_detail: String::new(),
@@ -3857,7 +3831,6 @@ mod tests {
             windows_build: 26100,
             installed_version: None,
             incoming_version: None,
-            speed: Arc::new(std::sync::Mutex::new(None)),
             tour: None,
             progress_status: String::new(),
             progress_detail: String::new(),

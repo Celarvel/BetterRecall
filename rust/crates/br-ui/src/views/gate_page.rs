@@ -2193,8 +2193,6 @@ mod tests {
         let _why = br_testwhy::why!("S18-4-01: notice id gate-locked failed ui.noticesHidden validation, so OK never stuck and Turn off never cleared ipc.workWhileLocked; ids are alphanumeric now");
         let ids = [
             super::NOTICE_GATE_LOCKED,
-            crate::views::home::NOTICE_BENCH_OFFER,
-            crate::views::home::NOTICE_BENCH_REPLAY,
             "embPrecision",
             crate::views::shell::NOTICE_CAPTURE_BORDER,
         ];

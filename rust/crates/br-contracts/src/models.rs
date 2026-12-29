@@ -1103,86 +1103,6 @@ pub struct HardwareInfo {
     pub os: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EncoderBench {
-    pub adapter: String,
-    pub codec: String,
-    pub api: String,
-    pub layout: String,
-    pub width: i32,
-    pub height: i32,
-    pub fps: i32,
-    pub ok: bool,
-    #[serde(serialize_with = "dotnet_float::ser_f64")]
-    pub encode_ms_p95: f64,
-    #[serde(serialize_with = "dotnet_float::ser_f64")]
-    pub cpu_percent: f64,
-    pub working_set_mb: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resolution: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CaptureBench {
-    #[serde(serialize_with = "dotnet_float::ser_f64")]
-    pub tick_ms: f64,
-    #[serde(serialize_with = "dotnet_float::ser_f64")]
-    pub keyframe_encode_ms: f64,
-    #[serde(serialize_with = "dotnet_float::ser_f64")]
-    pub cross_adapter_ms: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub keyframe_encoder: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SearchBench {
-    pub rows: i64,
-    #[serde(serialize_with = "dotnet_float::ser_f64")]
-    pub vector_ms: f64,
-    #[serde(serialize_with = "dotnet_float::ser_f64")]
-    pub hybrid_ms: f64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Recommendation {
-    pub key: String,
-    pub value: String,
-    pub current: String,
-    pub reason: String,
-    pub args: Vec<String>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub needs_confirm: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BenchReport {
-    #[serde(with = "utc_timestamp")]
-    pub ts: DateTime<Utc>,
-    pub took_ms: i64,
-    pub hardware: HardwareInfo,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inference: Option<BenchResult>,
-    pub encoders: Vec<EncoderBench>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub replay_skipped: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub capture: Option<CaptureBench>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub search: Option<SearchBench>,
-    pub recommendations: Vec<Recommendation>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cpu_threads: Option<crate::cpu_threads::CpuThreadsBench>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub undo: Option<serde_json::Value>,
-}
-
 #[derive(Debug, Error)]
 #[error("Capture at {} is inside a purged window.", utc_timestamp::format_utc(.0))]
 pub struct PurgedWindowError(pub DateTime<Utc>);
@@ -1381,177 +1301,6 @@ pub struct TranscribeResult {
     pub speech_ms: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BenchDevice {
-    pub device: String,
-    pub ep: String,
-    pub ok: bool,
-    #[serde(serialize_with = "dotnet_float::ser_f64")]
-    pub image_ms: f64,
-    #[serde(serialize_with = "dotnet_float::ser_f64")]
-    pub text_ms: f64,
-    #[serde(serialize_with = "dotnet_float::ser_f64")]
-    pub cosine: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text_device: Option<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "dotnet_float::ser_opt_f64"
-    )]
-    pub compile_ms: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub adapter: Option<String>,
-    #[serde(default)]
-    pub adapter_auto: bool,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "dotnet_float::ser_opt_f64"
-    )]
-    pub mem_mb: Option<f64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TokenBench {
-    pub device: String,
-    pub image_tokens: i32,
-    #[serde(serialize_with = "dotnet_float::ser_f64")]
-    pub image_ms: f64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NsfwBenchRow {
-    pub device: String,
-    pub ep: String,
-    pub precision: String,
-    pub ok: bool,
-    #[serde(serialize_with = "dotnet_float::ser_f64")]
-    pub ms: f64,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "dotnet_float::ser_opt_f64"
-    )]
-    pub diff: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub chosen: bool,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "dotnet_float::ser_opt_f64"
-    )]
-    pub mem_mb: Option<f64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BenchResult {
-    pub chosen: String,
-    pub devices: Vec<BenchDevice>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tokens: Option<Vec<TokenBench>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chosen_adapter: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub nsfw: Option<Vec<NsfwBenchRow>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ocr: Option<Vec<OcrBenchRow>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub whisper: Option<Vec<WhisperBenchRow>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ner: Option<Vec<NerBenchRow>>,
-}
-
-pub const OCR_BENCH_BR: &str = "br";
-pub const OCR_BENCH_WINDOWS: &str = "windows";
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OcrBenchRow {
-    pub engine: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub precision: Option<String>,
-    pub device: String,
-    #[serde(serialize_with = "dotnet_float::ser_f64")]
-    pub ms: f64,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "dotnet_float::ser_opt_f64"
-    )]
-    pub mem_mb: Option<f64>,
-    pub ok: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    #[serde(default)]
-    pub languages_covered: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub meets_target: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub picked: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub advised: bool,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NerBenchRow {
-    pub precision: String,
-    pub device: String,
-    #[serde(serialize_with = "dotnet_float::ser_f64")]
-    pub ms: f64,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "dotnet_float::ser_opt_f64"
-    )]
-    pub mem_mb: Option<f64>,
-    pub ok: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub meets_target: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub picked: bool,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WhisperBenchRow {
-    pub model: String,
-    pub device: String,
-    #[serde(serialize_with = "dotnet_float::ser_f64")]
-    pub rtf: f64,
-    #[serde(serialize_with = "dotnet_float::ser_f64")]
-    pub ms: f64,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "dotnet_float::ser_opt_f64"
-    )]
-    pub mem_mb: Option<f64>,
-    pub ok: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub checked: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub meets_target: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub picked: bool,
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1660,8 +1409,6 @@ pub struct WorkerResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript: Option<TranscribeResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bench: Option<BenchResult>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ocr: Option<OcrResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -1669,8 +1416,6 @@ pub struct WorkerResponse {
     pub revision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cpu_threads: Option<crate::cpu_threads::CpuThreadsBench>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nsfw_scores: Option<NsfwScores>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1692,12 +1437,10 @@ impl WorkerResponse {
             dropped: None,
             hello: None,
             transcript: None,
-            bench: None,
             ocr: None,
             model: None,
             revision: None,
             device: None,
-            cpu_threads: None,
             nsfw_scores: None,
             fallbacks: None,
             index_version: None,
@@ -1715,12 +1458,10 @@ impl WorkerResponse {
             dropped: None,
             hello: None,
             transcript: None,
-            bench: None,
             ocr: None,
             model: None,
             revision: None,
             device: None,
-            cpu_threads: None,
             nsfw_scores: None,
             fallbacks: None,
             index_version: None,

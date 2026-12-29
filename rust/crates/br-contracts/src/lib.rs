@@ -54,7 +54,7 @@ pub mod whisper_languages;
 pub mod whisper_models;
 pub mod worker_lanes;
 
-pub use cpu_threads::{CPU_THREADS_MAX, CpuThreadsBench, CpuThreadsRun};
+pub use cpu_threads::CPU_THREADS_MAX;
 pub use edition::{Availability, Edition, Feature, InstallChoice};
 pub use framing::{
     BinaryFrame, Envelope, ErrorReply, Frame, FrameError, LineError, LineBuffer,
@@ -95,18 +95,18 @@ pub use models::{
     DROPPED_NOT_LOADED, EmbedWordsReply, KIND_QUERY_IF_LOADED,
     FILTER_MODEL_MISSING, HISTORY_UNREADABLE, PAUSE_HISTORY_NEWER, SEARCH_MODEL_MISSING, SEARCH_MODEL_UNFIT,
     AMD_EP_DOWNLOADED, AMD_EP_DOWNLOADING, AMD_EP_FAILED, AMD_EP_READY, AMD_EP_UNAVAILABLE,
-    AMD_EP_UNSUPPORTED, ActiveFallback, WorkerFallbacks, AgentStatus, AiStatus, AmdEpStatus, AiUsage, AudioState, AuditEntry, BenchDevice, BenchReport, BenchResult,
-    CaptureBench, CaptureDetail, CaptureDrops, CaptureInfo, INDEX_QUEUE_CLEAR_SECS, INDEX_QUEUE_LONG_COUNT, INDEX_QUEUE_LONG_SECS, IndexQueueStatus, index_queue_long, CaptureKind, CaptureMeta, CaptureRecheck, ChatApprovalItem, ChatDetail, ChatEvent,
+    AMD_EP_UNSUPPORTED, ActiveFallback, WorkerFallbacks, AgentStatus, AiStatus, AmdEpStatus, AiUsage, AudioState, AuditEntry, 
+    CaptureDetail, CaptureDrops, CaptureInfo, INDEX_QUEUE_CLEAR_SECS, INDEX_QUEUE_LONG_COUNT, INDEX_QUEUE_LONG_SECS, IndexQueueStatus, index_queue_long, CaptureKind, CaptureMeta, CaptureRecheck, ChatApprovalItem, ChatDetail, ChatEvent,
     ChatMessage, ChatRecord, ChatSource, ChatStep, ChatSummary, ChatWork, CoreHostOptions, DescribePreview,
-    DescribeResult, EmbeddingInfo, EmbeddingSwitchEstimate, EncoderBench, ExportRequest, ExportResult, FacetCount,
+    DescribeResult, EmbeddingInfo, EmbeddingSwitchEstimate, ExportRequest, ExportResult, FacetCount,
     FacetsReply, GpuInfo, HardwareInfo, HistoryEntry, ItemsReply, ModelComponent, ModelsList,
     AgentDownload, ModelsProgress, MonitorInfo, NeededModel, NewAudioCapture, NewReplayFrame, NewScreenCapture,
-    NpuInfo, NsfwBenchRow, NsfwEngineStatus, OCR_BENCH_BR, OCR_BENCH_WINDOWS, OcrBenchRow, NerBenchRow, WhisperBenchRow, NsfwScores, OcrEntity, OcrLine, OcrResult, OcrRetry, OsIntegrityFinding, OsIntegrityRow,
+    NpuInfo, NsfwEngineStatus, NsfwScores, OcrEntity, OcrLine, OcrResult, OcrRetry, OsIntegrityFinding, OsIntegrityRow,
     OsIntegrityState, PasswordStatus, PauseSpan, PendingJob, PurgeConfirmReply, PurgeNotice,
-    PurgeResult, PurgeScope, PurgedWindowError, QueueState, Recommendation, RecoveryCodeReply,
+    PurgeResult, PurgeScope, PurgedWindowError, QueueState, RecoveryCodeReply,
     RecoveryStatus, ReindexStatus, RemovedEvent, ReplayClip, ReplayTextReason, ReplayTextStatus,
-    SearchBench, SearchHit, SearchMode, SearchRequest,
-    SearchResponse, REPLAY_PART_BYTES, ReplayPart, StorageUse, StoreStats, ThumbData, TokenBench, TranscribeResult,
+    SearchHit, SearchMode, SearchRequest,
+    SearchResponse, REPLAY_PART_BYTES, ReplayPart, StorageUse, StoreStats, ThumbData, TranscribeResult,
     TranscriptSegment, UnlockReply, UpdateOffer, UpdateProgress, UpdateStatus, UrgentUpdate, VersionReply, WorkerHello,
     WorkerRequest, WorkerResponse,
 };

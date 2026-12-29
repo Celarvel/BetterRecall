@@ -2,7 +2,7 @@
 // Copyright (c) Celarvel
 
 //! Agent API abstraction (`AgentApi`) and deterministic in-process `MockAgent` ported from
-//! `src/BetterRecall.UI/Logic/Mock/MockAgent.cs` and `MockBench.cs`.
+//! `src/BetterRecall.UI/Logic/Mock/MockAgent.cs`.
 
 #[cfg(any(test, mock_agent))]
 mod access;
@@ -582,19 +582,6 @@ pub trait AgentApi: Send + Sync {
     }
 
     fn audit(&self, limit: usize) -> Result<Vec<AuditEntry>, AgentError>;
-    fn bench_last(&self) -> Result<Option<BenchReport>, AgentError>;
-    fn bench_run(&self) -> Result<BenchReport, AgentError>;
-    fn bench_run_ct(&self, _ct: &CancelToken) -> Result<BenchReport, AgentError> {
-        self.bench_run()
-    }
-    fn bench_cancel(&self) {}
-    fn bench_remember(&self, _undo: serde_json::Value) -> Result<(), AgentError> {
-        Ok(())
-    }
-    fn bench_undo(&self) -> Result<(), AgentError> {
-        Ok(())
-    }
-
     fn chats(&self) -> Result<Vec<ChatSummary>, AgentError>;
     fn chat_detail(&self, id: &str) -> Result<ChatDetail, AgentError>;
     fn chat_send(&self, chat_id: Option<&str>, text: &str) -> Result<ChatDetail, AgentError>;

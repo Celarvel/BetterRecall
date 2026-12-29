@@ -29,7 +29,6 @@ const READ_ONLY_LINES: &[&str] = &[
     "ai",
     "settings get",
     "replay list",
-    "bench last",
     "chat list",
     "models list",
     "update status",
@@ -777,37 +776,6 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
             let r: c::ItemsReply<c::AuditEntry> =
                 serde_json::from_value(d.clone()).map_err(|_| ())?;
             Ok(r.items.into_iter().map(convert::to_ui_audit).collect())
-        })
-    }
-
-    pub fn bench_last(&self, ct: &CancelToken) -> Result<Option<ui::BenchReport>, AgentError> {
-        let raw = self.client.send("bench last", ct);
-        if raw.kind == AgentErrorKind::Server && raw.error.as_deref() == Some(AgentErrors::NOT_FOUND) {
-            return Ok(None);
-        }
-        raw.into_typed(|d| {
-            let rep: c::BenchReport = serde_json::from_value(d.clone()).map_err(|_| ())?;
-            Ok(Some(convert::to_ui_bench_report(rep)))
-        })
-    }
-
-    pub fn bench_cancel(&self, ct: &CancelToken) -> Result<(), AgentError> {
-        self.client.send("bench cancel", ct).into_unit()
-    }
-
-    pub fn bench_remember(&self, undo: &serde_json::Value, ct: &CancelToken) -> Result<(), AgentError> {
-        let json = serde_json::to_string(undo).unwrap_or_else(|_| "{}".to_string());
-        self.client.send(&format!("bench remember {json}"), ct).into_unit()
-    }
-
-    pub fn bench_undo(&self, ct: &CancelToken) -> Result<(), AgentError> {
-        self.client.send("bench undo", ct).into_unit()
-    }
-
-    pub fn bench_full(&self, ct: &CancelToken) -> Result<ui::BenchReport, AgentError> {
-        self.client.send("bench full", ct).into_typed(|d| {
-            let rep: c::BenchReport = serde_json::from_value(d.clone()).map_err(|_| ())?;
-            Ok(convert::to_ui_bench_report(rep))
         })
     }
 

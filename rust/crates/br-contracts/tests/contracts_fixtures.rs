@@ -8,10 +8,10 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use br_contracts::{
-    AgentStatus, BenchDevice, BenchResult, BinaryFrame, DataPaths, Envelope, ErrorReply,
+    AgentStatus, BinaryFrame, DataPaths, Envelope, ErrorReply,
     FrameError, HotkeySettings, InstallLayout, LineBuffer, LineError, LineProtocol,
     ModelsList, ModelsProgress, OcrEntity, OcrLine, OcrResult, PipeNames, PurgeResult,
-    ReindexStatus, SearchResponse, Settings, ThumbData, TokenBench, TranscribeResult,
+    ReindexStatus, SearchResponse, Settings, ThumbData, TranscribeResult,
     TranscriptSegment, UpdateProgress, UpdateStatus, WhisperLanguages, WorkerHello, WorkerRequest,
     WorkerResponse, full_path, hotkey_ok, to_json_string, valid_ai_endpoint,
 };
@@ -105,9 +105,6 @@ fn contract_fixtures_round_trip_identically() {
     assert_fixture_roundtrip::<WorkerHello>("WorkerHello");
     assert_fixture_roundtrip::<TranscriptSegment>("TranscriptSegment");
     assert_fixture_roundtrip::<TranscribeResult>("TranscribeResult");
-    assert_fixture_roundtrip::<BenchDevice>("BenchDevice");
-    assert_fixture_roundtrip::<TokenBench>("TokenBench");
-    assert_fixture_roundtrip::<BenchResult>("BenchResult");
     assert_fixture_roundtrip::<OcrEntity>("OcrEntity");
     assert_fixture_roundtrip::<OcrLine>("OcrLine");
     assert_fixture_roundtrip::<OcrResult>("OcrResult");
@@ -773,33 +770,5 @@ fn index_queue_long_rule() {
     assert_eq!(r#"{"waitingNew":7,"backlog":2,"long":false}"#, j);
     let back: br_contracts::IndexQueueStatus = serde_json::from_str(&j).unwrap();
     assert_eq!(q, back);
-}
-
-#[test]
-fn ocr_bench_rows_round_trip_and_old_json_reads() {
-    let _why = br_testwhy::why!("documented: BenchResult.ocr OcrBenchRow wire/cache JSON format and backward compatibility with old BenchResult JSON (agents.md 2.3, 3.5)");
-    let row = br_contracts::OcrBenchRow {
-        engine: "br".into(),
-        model: Some("lite".into()),
-        precision: Some("int8".into()),
-        device: "cpu".into(),
-        ms: 6_020.5,
-        mem_mb: Some(310.0),
-        ok: true,
-        error: None,
-        languages_covered: true,
-        meets_target: false,
-        picked: true,
-        advised: false,
-    };
-    let j = serde_json::to_string(&row).unwrap();
-    assert!(j.contains("\"languagesCovered\":true") && j.contains("\"memMb\""), "{j}");
-    assert!(!j.contains("meetsTarget"), "{j}");
-    let back: br_contracts::OcrBenchRow = serde_json::from_str(&j).unwrap();
-    assert_eq!(row, back);
-    let old = r#"{"chosen":"CPU","devices":[]}"#;
-    let b: br_contracts::BenchResult = serde_json::from_str(old).unwrap();
-    assert!(b.ocr.is_none());
-    assert!(!br_contracts::to_json_string(&b).unwrap().contains("ocr"));
 }
 
