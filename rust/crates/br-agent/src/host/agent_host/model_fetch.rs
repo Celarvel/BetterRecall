@@ -712,11 +712,6 @@ impl AgentHost {
             } else if catalog.component(target).is_some() {
                 sel.include(&catalog, target, None);
             }
-            if !target.eq_ignore_ascii_case("needed")
-                || needed_ids.iter().any(|id| crate::host::models::put_off(&needed_list, id))
-            {
-                self.keep_measured_files(sel, &models_dir, &catalog, &live_settings);
-            }
         })
         .map_err(|e| AgentError::Other(format!("selection.json: {e}")))?;
         if let Err(e) = br_contracts::ModelFileList::update(&DataPaths::models_used(&self.opt.home), |used| {
@@ -765,51 +760,6 @@ impl AgentHost {
         if res.is_ok() {
             if ["lite", "full"].iter().any(|t| target.eq_ignore_ascii_case(t)) {
                 self.prune_stale_models();
-            } else if target.eq_ignore_ascii_case("ocr")
-                && self.measured_kinds(&models_dir).iter().any(|k| k == br_contracts::model_pick::KIND_OCR)
-            {
-                let cur = self.core.settings().current();
-                let keep = self.ocr_keep(&models_dir, &cur);
-                if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
-                    sel.keep_only_in("ocr", &br_contracts::ocr_models::choice_files(), &keep);
-                }) {
-                    AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
-                }
-                self.tidy_models(&models_dir, &catalog);
-            } else if target.eq_ignore_ascii_case("ner")
-                && self.measured_kinds(&models_dir).iter().any(|k| k == br_contracts::model_pick::KIND_NER)
-            {
-                let cur = self.core.settings().current();
-                let keep = self.ner_keep(&models_dir, &catalog, &cur);
-                if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
-                    sel.keep_only_in("ner", &br_contracts::ner_models::choice_files(), &keep);
-                }) {
-                    AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
-                }
-                self.tidy_models(&models_dir, &catalog);
-            } else if (target.eq_ignore_ascii_case(br_contracts::embedding_models::COMPONENT_FULL)
-                || target.eq_ignore_ascii_case(br_contracts::embedding_models::COMPONENT_LITE))
-                && self
-                    .measured_kinds(&models_dir)
-                    .iter()
-                    .any(|k| k == br_contracts::model_pick::KIND_EMBEDDER)
-            {
-                let cur = self.core.settings().current();
-                let lite = target.eq_ignore_ascii_case(br_contracts::embedding_models::COMPONENT_LITE);
-                if let Some((cid, ref keep)) =
-                    self.embedding_keep(&models_dir, &catalog, &cur, lite)
-                {
-                    if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
-                        sel.keep_only_in(
-                            cid,
-                            &br_contracts::embedding_models::choice_files(lite),
-                            keep,
-                        );
-                    }) {
-                        AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
-                    }
-                    self.tidy_models(&models_dir, &catalog);
-                }
             }
             if target.eq_ignore_ascii_case("full") {
                 self.queue_vectorless_screens_in_full();

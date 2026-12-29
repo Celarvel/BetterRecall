@@ -71,7 +71,6 @@ pub struct KeyframeRequest {
     pub secrets: Option<Vec<Rect>>,
     pub bounds: Rect,
     pub mask_only: bool,
-    pub bench: bool,
     pub foreground: bool,
 }
 
@@ -263,7 +262,6 @@ struct SharedCapture {
     pending_keyframe: Mutex<Option<QueuedKeyframe>>,
     retry_keyframe: AtomicBool,
     replay_poll_fps: AtomicI32,
-    grab_override: Mutex<Option<GrabCallback>>,
     state: Mutex<String>,
     feed_dirty: Mutex<Rect>,
     dev_shared: Mutex<Option<Arc<GpuDevice>>>,
@@ -296,7 +294,6 @@ struct SharedCapture {
     drop_device_changed: AtomicU64,
     drop_map_failed: AtomicU64,
     drop_rotation_blocked: AtomicU64,
-    drop_bench_orphan: AtomicU64,
     drop_guard: AtomicU64,
     wgc_blocked: AtomicU8,
     wgc_failed: AtomicBool,
@@ -565,7 +562,6 @@ impl OutputCapture {
                 pending_keyframe: Mutex::new(None),
                 retry_keyframe: AtomicBool::new(false),
                 replay_poll_fps: AtomicI32::new(0),
-                grab_override: Mutex::new(None),
                 state: Mutex::new("starting".to_string()),
                 feed_dirty: Mutex::new(Rect::default()),
                 dev_shared: Mutex::new(None),
@@ -598,7 +594,6 @@ impl OutputCapture {
                 drop_device_changed: AtomicU64::new(0),
                 drop_map_failed: AtomicU64::new(0),
                 drop_rotation_blocked: AtomicU64::new(0),
-                drop_bench_orphan: AtomicU64::new(0),
                 drop_guard: AtomicU64::new(0),
                 wgc_blocked: AtomicU8::new(0),
                 wgc_failed: AtomicBool::new(false),
@@ -648,7 +643,7 @@ impl OutputCapture {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         *slot = match (slot.take(), next) {
-            (Some(mut prev), Some(mut next)) if !prev.req.bench && !next.req.bench => {
+            (Some(mut prev), Some(mut next)) => {
                 let (p, n) = (&mut prev.req, &mut next.req);
                 if !p.mask_only && n.mask_only {
                     p.force |= n.force;
@@ -665,20 +660,16 @@ impl OutputCapture {
                     Some(next)
                 }
             }
-            (Some(prev), Some(next)) if !prev.req.bench && next.req.bench => Some(prev),
             (_, next) => next,
         };
     }
 
     pub fn clear_pending_capture_keyframe(&self) {
-        let mut slot = self
+        *self
             .shared
             .pending_keyframe
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if slot.as_ref().is_some_and(|q| !q.req.bench) {
-            *slot = None;
-        }
+            .unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     pub fn discard_pending_keyframe(&self) {
@@ -698,17 +689,6 @@ impl OutputCapture {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .map(|q| q.req.clone())
-    }
-
-    pub fn clear_pending_bench_keyframe(&self) {
-        let mut slot = self
-            .shared
-            .pending_keyframe
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if slot.as_ref().is_some_and(|q| q.req.bench) {
-            *slot = None;
-        }
     }
 
     pub fn retry_keyframe(&self) {
@@ -780,14 +760,6 @@ impl OutputCapture {
         self.shared.grab_ticks.load(Ordering::Acquire)
     }
 
-    pub fn set_grab_override(&self, cb: Option<GrabCallback>) {
-        *self
-            .shared
-            .grab_override
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = cb;
-    }
-
     pub fn skipped_no_change(&self) -> u64 {
         self.shared.skipped_no_change.load(Ordering::Acquire)
     }
@@ -806,10 +778,6 @@ impl OutputCapture {
 
     pub fn drop_rotation_blocked(&self) -> u64 {
         self.shared.drop_rotation_blocked.load(Ordering::Acquire)
-    }
-
-    pub fn drop_bench_orphan(&self) -> u64 {
-        self.shared.drop_bench_orphan.load(Ordering::Acquire)
     }
 
     pub fn drop_guard(&self) -> u64 {
@@ -2418,7 +2386,7 @@ impl CaptureWorker {
             self.finish_grab();
         }
         let stamp = KeyframePipeline::next_stamp();
-        if !req.bench && self.shared.retry_keyframe.swap(false, Ordering::AcqRel) {
+        if self.shared.retry_keyframe.swap(false, Ordering::AcqRel) {
             self.keyframe_gate.invalidate();
             self.sample_gate.invalidate();
         }
@@ -2471,10 +2439,10 @@ impl CaptureWorker {
                 scaler.run(&latest, true)?;
             }
         }
-        if !req.bench && (req.keyframe || req.force) {
+        if req.keyframe || req.force {
             self.keyframe_gate.reset();
         }
-        if !req.bench && (req.replay_sample || req.force) {
+        if req.replay_sample || req.force {
             if req.replay_sample {
                 self.sample_min_percent = req.dirty_min_percent;
                 if self.change_told {
@@ -2582,26 +2550,11 @@ impl CaptureWorker {
 
     fn deliver(&self, grab: KeyframeGrab, epoch: u64) {
         // PRIVACY: a panic or a stricter privacy setting while the picture was copied drops it too.
-        if !grab.request.bench && epoch != self.shared.panic_epoch.load(Ordering::Acquire) {
+        if epoch != self.shared.panic_epoch.load(Ordering::Acquire) {
             self.shared.drop_panic.fetch_add(1, Ordering::Relaxed);
             return;
         }
-        let deliver = self
-            .shared
-            .grab_override
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if !grab.request.bench {
-            (self.shared.on_grab)(grab);
-        } else if let Some(cb) = deliver {
-            cb(grab);
-        } else {
-            self.shared
-                .drop_bench_orphan
-                .fetch_add(1, Ordering::Relaxed);
-            AgentLog::warn("capture: dropped orphaned bench keyframe grab");
-        }
+        (self.shared.on_grab)(grab);
     }
 }
 
@@ -2781,7 +2734,6 @@ mod tests {
             secrets: None,
             bounds: Rect::new(0, 0, 1920, 1080),
             mask_only: false,
-            bench: false,
             foreground: true,
         }
     }
@@ -2798,11 +2750,6 @@ mod tests {
                 delivered_cb.fetch_add(1, Ordering::AcqRel);
             }),
         );
-        let override_delivered = Arc::new(AtomicU64::new(0));
-        let override_cb = override_delivered.clone();
-        out.set_grab_override(Some(Arc::new(move |_| {
-            override_cb.fetch_add(1, Ordering::AcqRel);
-        })));
 
         let mut worker = CaptureWorker::new(out.shared.clone());
         let epoch = out.shared.panic_epoch.load(Ordering::Acquire);
@@ -2819,7 +2766,6 @@ mod tests {
 
         assert_eq!(1, out.drop_panic());
         assert_eq!(0, delivered.load(Ordering::Acquire));
-        assert_eq!(0, override_delivered.load(Ordering::Acquire));
     }
 
     #[test]
@@ -2899,11 +2845,8 @@ mod tests {
         worker.finish_grab();
         assert_eq!(2, out.drop_guard());
 
-        out.set_pending_keyframe(Some(KeyframeRequest {
-            bench: true,
-            ..test_request()
-        }));
-        assert!(worker.take_approved().is_some_and(|q| q.req.bench));
+        out.set_pending_keyframe(Some(test_request()));
+        assert!(worker.take_approved().is_some());
         assert_eq!(2, out.drop_guard());
         assert!(!worker.has_new_frame(), "no grab before the first frame");
     }

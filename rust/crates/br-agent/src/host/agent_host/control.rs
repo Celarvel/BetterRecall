@@ -498,17 +498,15 @@ impl AgentControl for AgentHost {
         let (images, text) = store
             .count_switch_captures(to_siglip)
             .map_err(|e| AgentError::InvalidOperation(e.to_string()))?;
-        let (img_ms, txt_ms) = Self::cached_bench(&self.last_bench, &self.core)
-            .and_then(|r| r.inference)
-            .and_then(|inf| {
-                let row = inf
-                    .devices
-                    .iter()
-                    .find(|d| d.ok && d.device == inf.chosen)
-                    .or_else(|| inf.devices.iter().find(|d| d.ok))?;
-                Some((row.image_ms.max(0.0), row.text_ms.max(0.0)))
-            })
-            .unwrap_or((150.0, 20.0));
+        let rows = self.measuring.as_ref().map(|m| m.measure.rows()).unwrap_or_default();
+        let usual_ms = |model: &str, unknown: f64| {
+            rows.iter()
+                .filter(|r| r.setup.model == model && r.median_ms > 0)
+                .max_by_key(|r| r.last_good)
+                .map_or(unknown, |r| f64::from(r.median_ms))
+        };
+        let img_ms = usual_ms(br_contracts::model_pick::KIND_EMBEDDER, 150.0);
+        let txt_ms = usual_ms(br_contracts::run_times::RUNS_SEARCH_TEXT, 20.0);
         let captures = images + text;
         let total_ms = if norm == "text" {
             captures as f64 * txt_ms
@@ -785,116 +783,6 @@ impl AgentControl for AgentHost {
         }
     }
 
-    fn bench(&self, ct: &CancelToken) -> Result<BenchResult, AgentError> {
-        // LOCK: Non-blocking try-lock on bench_lock ensures only one benchmark runs at a time while holding pause reason "bench".
-        let Some(_bench_guard) = crate::util::try_lock_recover(&self.bench_lock, "bench_lock")
-        else {
-            return Err(AgentError::InvalidOperation(
-                "A benchmark is already running.".to_string(),
-            ));
-        };
-        let _paused = self.pause.hold("bench");
-        let local = self.bench_cancel_source();
-        let l2 = local.clone();
-        let _link = ct.on_cancel(move || l2.cancel());
-        let ct = &local.token();
-        let res = self.worker.bench(ct).map_err(|e| match e {
-            WorkerError::Cancelled => AgentError::Cancelled,
-            other => AgentError::Other(other.message().to_string()),
-        })?;
-        self.prune_stale_models();
-        let mut updated = self.current_bench().unwrap_or_else(|| BenchReport {
-            ts: Utc::now(),
-            took_ms: 0,
-            hardware: br_contracts::HardwareInfo::default(),
-            inference: None,
-            encoders: Vec::new(),
-            replay_skipped: false,
-            capture: None,
-            search: None,
-            recommendations: Vec::new(),
-            cpu_threads: None,
-            undo: None,
-        });
-        updated.inference = Some(res.clone());
-        self.apply_bench_report(updated);
-        Ok(res)
-    }
-
-    fn bench_full(&self, ct: &CancelToken) -> Result<BenchReport, AgentError> {
-        let capture = self
-            .capture()
-            .ok_or_else(|| AgentError::InvalidOperation("Capture is not running.".to_string()))?;
-        // LOCK: Non-blocking try-lock on bench_lock ensures only one benchmark runs at a time while holding pause reason "bench".
-        let Some(_bench_guard) = crate::util::try_lock_recover(&self.bench_lock, "bench_lock")
-        else {
-            return Err(AgentError::InvalidOperation(
-                "A benchmark is already running.".to_string(),
-            ));
-        };
-        let _paused = self.pause.hold("bench");
-        let local = self.bench_cancel_source();
-        let l2 = local.clone();
-        let _link = ct.on_cancel(move || l2.cancel());
-        let ct = &local.token();
-        let worker = self.worker.clone();
-        let threads_worker = self.worker.clone();
-        let settings_store = self.core.settings().clone();
-        let devices = capture.devices().clone();
-        let target = AgentBenchTarget::from_capture(
-            capture,
-            Arc::new(move |ct2| match worker.bench(ct2) {
-                Ok(res) => Ok(Some(res)),
-                Err(WorkerError::Cancelled) => Err(BenchError::Cancelled),
-                Err(e) => Err(BenchError::Failed(e.message().to_string())),
-            }),
-            Arc::new(move || settings_store.effective()),
-            devices,
-        )
-        .map_err(|e| match e {
-            BenchError::Cancelled => AgentError::Cancelled,
-            BenchError::Failed(msg) => AgentError::InvalidOperation(msg),
-        })?
-        .with_cpu_threads_bench(Arc::new(move |ct2| match threads_worker.bench_threads(ct2) {
-            Ok(res) => Ok(res),
-            Err(WorkerError::Cancelled) => Err(BenchError::Cancelled),
-            Err(e) => Err(BenchError::Failed(e.message().to_string())),
-        }));
-        let report =
-            BenchRunner::run(&target, Duration::from_millis(2500), Utc::now, ct).map_err(|e| {
-                match e {
-                    BenchError::Cancelled => AgentError::Cancelled,
-                    BenchError::Failed(msg) => AgentError::Other(msg),
-                }
-            })?;
-        AgentLog::info(&format!(
-            "full benchmark completed in {} ms with {} encoder results",
-            report.took_ms,
-            report.encoders.len()
-        ));
-        self.prune_stale_models();
-        self.apply_bench_report(report.clone());
-        Ok(report)
-    }
-
-    fn bench_cancel(&self) {
-        // LOCK: Drain bench_cancels before calling cancel() so cancellation callbacks cannot re-enter bench_cancels.
-        let list = std::mem::take(
-            &mut *self
-                .bench_cancels
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()),
-        );
-        let mut n = 0;
-        for c in list.iter().filter_map(std::sync::Weak::upgrade) {
-            c.cancel();
-            n += 1;
-        }
-        if n > 0 {
-            AgentLog::info("benchmark cancelled");
-        }
-    }
-
     fn models_list(&self) -> Result<ModelsList, AgentError> {
         let (catalog, _) = self.effective_catalog()?;
         let live_settings = self.core.settings().current();
@@ -915,7 +803,6 @@ impl AgentControl for AgentHost {
             let mut s = Settings::clone(&live_settings);
             s.inference.edition = edition.as_str().to_string();
             let mut sel = selection.clone();
-            self.keep_measured_files(&mut sel, &models_dir, &catalog, &s);
             let filter = br_contracts::nsfw::FILTER_COMPONENT;
             sel.set_wanted_if_absent(&models_dir, &catalog, filter, br_contracts::nsfw::filter_model_wanted(&s));
             sets.iter()

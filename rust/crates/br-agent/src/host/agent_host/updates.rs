@@ -33,7 +33,6 @@ impl AgentHost {
         self.models_downloading.load(Ordering::Acquire)
             || self.update_downloading.load(Ordering::Acquire)
             || self.core.is_export_running()
-            || crate::util::try_lock_recover(&self.bench_lock, "bench_lock").is_none()
     }
 
     // PRIVACY: an urgent update interrupts nothing that writes or deletes the user's data: new work is refused first, then it goes on only if none runs. Pause, lock and panic are kept in holds.json over the restart.

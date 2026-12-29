@@ -1293,7 +1293,7 @@ impl WorkerSupervisor {
     }
 
     pub fn is_unresponsive(serving_op: &str, serving_ms: i64, silence_ms: i64) -> bool {
-        serving_op != "bench" && serving_op != "hello" && serving_ms >= silence_ms
+        serving_op != "hello" && serving_ms >= silence_ms
     }
 
     fn check_idle(self: &Arc<Self>) {

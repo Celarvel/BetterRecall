@@ -907,93 +907,11 @@ pub fn download_claimed(
     Ok(())
 }
 
-pub fn kind_of_component(id: &str) -> Option<&'static str> {
-    use br_contracts::model_pick::{KIND_EMBEDDER, KIND_NER, KIND_NSFW, KIND_OCR, KIND_WHISPER};
-    match id {
-        "embeddinggemma-2" | LITE_EMBEDDER => Some(KIND_EMBEDDER),
-        "ocr" => Some(KIND_OCR),
-        "ner" => Some(KIND_NER),
-        br_contracts::nsfw::FILTER_COMPONENT => Some(KIND_NSFW),
-        _ if id.starts_with("whisper-") => Some(KIND_WHISPER),
-        _ => None,
+pub fn remove_benchmark_files(home: &Path) {
+    let gone = DataPaths::benchmark_files(home).iter().filter(|p| std::fs::remove_file(p).is_ok()).count();
+    if gone > 0 {
+        AgentLog::info(&format!("removed {gone} files of the old benchmark"));
     }
-}
-
-pub fn benchmarked_kinds(home: &Path, models_dir: &Path) -> Vec<String> {
-    let path = DataPaths::balance_cache(home);
-    let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    let Some(bench_at) = mtime(&path) else {
-        return Vec::new();
-    };
-    let Some(v) = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-    else {
-        return Vec::new();
-    };
-    let mut kinds: Vec<String> = v["rows"]
-        .as_array()
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|r| r["kind"].as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    kinds.sort();
-    kinds.dedup();
-    let newer_install = |kind: &str| {
-        std::fs::read_dir(models_dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| {
-                e.file_name()
-                    .to_str()
-                    .and_then(kind_of_component)
-                    .is_some_and(|k| k == kind)
-            })
-            .filter_map(|e| mtime(&e.path().join("manifest.json")))
-            .any(|installed| installed > bench_at)
-    };
-    let at_load = |kind: &str| {
-        v["atLoad"]
-            .as_array()
-            .is_some_and(|l| l.iter().any(|k| k.as_str() == Some(kind)))
-    };
-    kinds.retain(|k| !at_load(k) && !newer_install(k));
-    kinds
-}
-
-pub fn whisper_keep(home: &Path, catalog: &Catalog) -> Option<Vec<String>> {
-    let pick = br_contracts::model_pick::read_pick_of_kind(
-        &DataPaths::whisper_cache(home),
-        br_contracts::model_pick::KIND_WHISPER,
-    )?;
-    let picked = br_contracts::whisper_models::component_id(&pick.class).to_string();
-    catalog.component(&picked)?;
-    let mut keep = vec![picked];
-    let base = br_contracts::whisper_models::component_id(br_contracts::whisper_models::BASE).to_string();
-    if !keep.contains(&base) {
-        keep.push(base);
-    }
-    Some(keep)
-}
-
-pub fn ocr_pick_files(home: &Path, lite: bool) -> Vec<&'static str> {
-    br_contracts::model_pick::read_pick_of_kind(&DataPaths::ocr_cache(home), br_contracts::model_pick::KIND_OCR)
-        .and_then(|p| br_contracts::ocr_models::pick_files("auto", "auto", "auto", lite, &p))
-        .map(|f| f.to_vec())
-        .unwrap_or_default()
-}
-
-pub fn nsfw_pick_file(home: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(DataPaths::nsfw_cache(home)).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let precision = v["pick"]["precision"]
-        .as_str()
-        .or_else(|| v["chosen"]["precision"].as_str())?
-        .trim();
-    (!precision.is_empty()).then(|| br_contracts::nsfw::filter_file(precision))
 }
 
 pub fn variant_components<'a>(models_dir: &Path, catalog: &'a Catalog, lite: bool) -> Vec<&'a Component> {

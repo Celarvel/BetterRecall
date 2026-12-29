@@ -230,7 +230,7 @@ impl AgentHost {
         let stored = self.core.settings().current();
         let edition = br_contracts::Edition::parse(&stored.inference.edition);
         let models_dir = DataPaths::models_dir(&self.opt.home, &stored);
-        self.prune_after_bench(&models_dir, &catalog);
+        self.tidy_models(&models_dir, &catalog);
         let stale = crate::host::models::stale_components(&models_dir, &catalog, edition);
         if stale.is_empty() || self.models_downloading.load(Ordering::Acquire) {
             return;

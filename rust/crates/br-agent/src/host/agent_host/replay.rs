@@ -68,8 +68,8 @@ impl AgentHost {
         AgentLog::info(&format!("replay {id}: {n} frames queued for search"));
     }
 
-    pub const EMBEDDING_PAUSE_REASONS: [&'static str; 7] =
-        ["consent", "keylocked", "keylost", "storeerror", PAUSE_HISTORY_NEWER, "panic", "bench"];
+    pub const EMBEDDING_PAUSE_REASONS: [&'static str; 6] =
+        ["consent", "keylocked", "keylost", "storeerror", PAUSE_HISTORY_NEWER, "panic"];
 
     pub fn embedding_paused(pause: &PauseController) -> bool {
         Self::EMBEDDING_PAUSE_REASONS.iter().any(|r| pause.has(r))

@@ -14,7 +14,6 @@ mod unlocking;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
@@ -30,11 +29,11 @@ use br_contracts::edition::{Edition, InstallChoice, install_choice};
 use br_contracts::mcp_prompt::RedactionLevel;
 use br_contracts::gate_names::{GATE_RULE_NAME_ERROR, gate_rule_and_payload, gate_rule_arg};
 use br_contracts::{
-    AgentStatus, AiDefaults, AiStatus, AuditEntry, BenchReport, CaptureDetail, CaptureKind,
+    AgentStatus, AiDefaults, AiStatus, AuditEntry, CaptureDetail, CaptureKind,
     CaptureMeta, ChatDetail, ChatEvent as WireChatEvent, ChatSummary, DataPaths, DescribePreview,
     Envelope, ExportRequest, FacetsReply, GpuReply, HistoryEntry, ItemsReply, LineError, LineProtocol,
     ModelsProgress, PurgeConfirmReply, PurgeNotice, PurgeResult, PurgeScope, QueueState,
-    RecoveryCodeReply, RecoveryStatus, RemovedEvent, ReplayClip, SearchBench, SearchMode,
+    RecoveryCodeReply, RecoveryStatus, RemovedEvent, ReplayClip, SearchMode,
     SearchRequest, SearchResponse, Settings, StoreStats, UnlockReply, UpdateProgress, VersionReply,
     is_abs_path, utc_timestamp,
 };
@@ -49,7 +48,6 @@ use crate::ai::{
 };
 use crate::bypass::BypassToken;
 use crate::cancel::{CancelSource, CancelToken, ListenerGuard};
-use crate::core_host::read_bench_report;
 use crate::core_json::{
     CaptureEvent, CoreJson, HelpData, PongData, SubscribedCaptures, SubscribedStatus,
 };
@@ -65,7 +63,6 @@ use crate::ipc::pipe_stream::{PipeLineReader, PipeStream};
 use crate::ipc::read_access::{ReadAccess, ReadSubject};
 use crate::program_bypass::{AskKind, ProgramId};
 use crate::log::Log;
-use crate::recommender::Recommender;
 use crate::settings_guard::hex_lower;
 use crate::settings_store::SettingsStore;
 use crate::store::{CaptureExporter, EncryptedStore, StoreError};
@@ -538,8 +535,6 @@ impl CommandProcessor {
     pub const USAGE_REPLAY: &'static str =
         "Usage: replay save | replay list | replay read <id> <offset> | replay export <id> <path> | replay delete <id>";
     pub const USAGE_AUDIT: &'static str = "Usage: audit [limit]";
-    pub const USAGE_BENCH: &'static str =
-        "Usage: bench | bench full | bench last | bench cancel | bench remember <json> | bench undo";
     pub const USAGE_EXPORT: &'static str = "Usage: export <json>";
     pub const USAGE_LOGS_EXPORT: &'static str = "Usage: logs-export <json>";
     pub const ERR_LOCKED: &'static str = "Store is locked.";
@@ -736,10 +731,6 @@ impl CommandProcessor {
         [("inference", "modelDir"), ("inference", "edition")];
     const SENDABLE_MIMES: [&'static str; 4] =
         ["image/jpeg", "image/png", "image/webp", "image/gif"];
-    const BENCH_WORDS: [&'static str; 10] = [
-        "report", "invoice", "meeting", "email", "design", "photo", "budget", "release", "draft",
-        "ticket",
-    ];
 
     pub fn err_too_many(seconds: i32) -> String {
         format!("{}{seconds} s.", Self::ERR_TOO_MANY_PREFIX)
@@ -1395,9 +1386,7 @@ impl CommandProcessor {
         {
             return true;
         }
-        parts.len() == 2
-            && parts[0].eq_ignore_ascii_case("bench")
-            && parts[1].eq_ignore_ascii_case("full")
+        false
     }
 
     fn stream_subscription(
@@ -1761,7 +1750,7 @@ impl CommandProcessor {
                 self.read_access.clear_temporary();
                 Reply::ok("null".to_string())
             }
-            "bench" => self.bench(s, &args, rest, ct),
+            "bench" => Reply::err(br_contracts::BENCH_REMOVED),
             "settings" => self.settings_verb(s, rest),
             "performance" => self.performance_verb(&args),
             "embed-words" => self.embed_words_verb(s, raw_rest(line), ct),
@@ -1830,12 +1819,8 @@ impl CommandProcessor {
             list.push("gate".to_string());
         }
         if ui {
-            for v in Self::UI_ONLY_VERBS {
+            for v in Self::UI_ONLY_VERBS.into_iter().filter(|v| *v != "bench") {
                 list.push(v.to_string());
-                if v == "bench" {
-                    list.push("bench full".to_string());
-                    list.push("bench last".to_string());
-                }
             }
         }
         list
@@ -2956,16 +2941,6 @@ fn cancel_on_close(stream: &PipeStream, cts: &Arc<CancelSource>) -> std::io::Res
             }
             cts.cancel();
         })
-}
-
-fn median(v: &mut [f64]) -> f64 {
-    v.sort_by(|a, b| a.total_cmp(b));
-    let n = v.len();
-    if n % 2 == 1 {
-        v[n / 2]
-    } else {
-        (v[n / 2 - 1] + v[n / 2]) / 2.0
-    }
 }
 
 #[cfg(test)]

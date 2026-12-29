@@ -70,7 +70,6 @@ fn white_grab(
         secrets,
         bounds: Rect::new(0, 0, w * 2, h * 2),
         mask_only: false,
-        bench: false,
         foreground: false,
     };
     let mut g = KeyframeGrab::alloc(monitor, req, w, h, 0);
@@ -107,7 +106,6 @@ fn non_forced_grab(
         secrets: None,
         bounds: Rect::new(0, 0, w, h),
         mask_only: false,
-        bench: false,
         foreground: false,
     };
     let mut g = KeyframeGrab::alloc(monitor, req, w, h, 0);
@@ -4561,72 +4559,6 @@ fn a2_seam_unrelated_purge_through_agent_keeps_describe_redactor_bytes_intact() 
 }
 
 #[test]
-fn d4_bench_keyframe_request_is_refused_by_pipeline_and_cleared_on_output() {
-    let _why = br_testwhy::why!("D4 (6b6a810): benchmark grabs leaked into capture storage; KeyframePipeline must refuse bench grabs and clear_pending_bench_keyframe must clear only bench requests (agents.md 5)");
-    use br_agent::capture::{GpuDeviceCache, OutputCapture, OutputInfo};
-
-    let store = FakeStore::new();
-    let s_ref = store.clone();
-    let pipe = KeyframePipeline::new(
-        Arc::new(move || Some(s_ref.clone() as Arc<dyn KeyframeStore>)),
-        Arc::new(Settings::default),
-        Arc::new(|_| {}),
-        None,
-        None,
-        None,
-    );
-
-    let mut grab = white_grab(0, 64, 64, None, 1, None);
-    grab.request.bench = true;
-    pipe.post(grab);
-    pipe.post(white_grab(0, 64, 64, None, 2, None));
-    assert!(
-        until(
-            || store.inner.lock().unwrap().screens.len() == 1,
-            Duration::from_secs(10)
-        ),
-        "only the non-bench grab should be stored"
-    );
-    assert_eq!(1, store.inner.lock().unwrap().screens.len());
-    pipe.stop();
-
-    let out = OutputCapture::new(
-        OutputInfo {
-            index: 0,
-            device_name: "D0".to_string(),
-            adapter_luid: 0,
-            vendor_id: 0,
-            adapter_name: "test".to_string(),
-            left: 0,
-            top: 0,
-            width: 1920,
-            height: 1080,
-            monitor: 0,
-            refresh_hz: 60,
-        },
-        Arc::new(GpuDeviceCache::new()),
-        Arc::new(|_| {}),
-    );
-    let mut bench_req = white_grab(0, 64, 64, None, 3, None).request.clone();
-    bench_req.bench = true;
-    out.set_pending_keyframe(Some(bench_req));
-    assert!(out.pending_keyframe().is_some());
-    out.clear_pending_bench_keyframe();
-    assert!(
-        out.pending_keyframe().is_none(),
-        "bench pending request must be cleared"
-    );
-
-    let normal_req = white_grab(0, 64, 64, None, 4, None).request.clone();
-    out.set_pending_keyframe(Some(normal_req));
-    out.clear_pending_bench_keyframe();
-    assert!(
-        out.pending_keyframe().is_some(),
-        "normal pending request must not be cleared by bench cleanup"
-    );
-}
-
-#[test]
 fn track_monitors_rejects_pre_rebuild_grab_for_mask_check_s1_11() {
     let _why = br_testwhy::why!("PRIVACY / S1-11 (13f64ff): a grab captured before track_monitors rebuild must not mark the rebuilt monitor checked or write stale boxes into RedactionMasks (agents.md 5)");
     let mut s = Settings::default();
@@ -4689,8 +4621,8 @@ fn input_burst_does_not_retrigger_while_idle_s1_14() {
 }
 
 #[test]
-fn set_pending_keyframe_merges_flags_and_keeps_bench_separate_s1_15() {
-    let _why = br_testwhy::why!("S1-15 (13f64ff): set_pending_keyframe must merge keyframe, sample, force, and trigger flags without letting mask-only or bench requests overwrite real keyframes (agents.md 5)");
+fn set_pending_keyframe_merges_flags_s1_15() {
+    let _why = br_testwhy::why!("S1-15 (13f64ff): set_pending_keyframe must merge keyframe, sample, force, and trigger flags without letting mask-only requests overwrite real keyframes (agents.md 5)");
     use br_agent::capture::{GpuDeviceCache, OutputCapture, OutputInfo};
 
     let out = OutputCapture::new(
@@ -4750,22 +4682,6 @@ fn set_pending_keyframe_merges_flags_and_keeps_bench_separate_s1_15() {
     assert!(kept.replay_sample);
     assert!(kept.force);
     assert_eq!("editor", kept.app);
-
-    let mut bench_req = white_grab(0, 64, 64, None, 4, None).request.clone();
-    bench_req.bench = true;
-    bench_req.force = false;
-    bench_req.replay_sample = false;
-    out.set_pending_keyframe(Some(bench_req.clone()));
-    let still_real = out.pending_keyframe().expect("real pending");
-    assert!(!still_real.bench);
-    assert_eq!("editor", still_real.app);
-
-    out.set_pending_keyframe(None);
-    out.set_pending_keyframe(Some(bench_req));
-    let pending_bench = out.pending_keyframe().expect("bench pending");
-    assert!(pending_bench.bench);
-    assert!(!pending_bench.force);
-    assert!(!pending_bench.replay_sample);
 }
 
 #[test]
@@ -4815,7 +4731,6 @@ fn bc2_panic_drops_pending_keyframe_requests() {
         secrets: None,
         bounds: Rect::new(0, 0, 1920, 1080),
         mask_only: false,
-        bench: false,
         foreground: false,
     }));
     assert!(out.pending_keyframe().is_some());

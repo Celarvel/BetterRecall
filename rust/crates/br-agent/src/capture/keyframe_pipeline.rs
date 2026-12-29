@@ -1226,10 +1226,6 @@ impl KeyframePipeline {
     }
 
     pub fn post(&self, mut grab: KeyframeGrab) {
-        if grab.request.bench {
-            AgentLog::warn("keyframe pipeline: refused bench keyframe grab");
-            return;
-        }
         let monitor = grab.monitor;
         let grab_ticks = grab.grab_ticks;
         let queued = {
@@ -2135,9 +2131,6 @@ fn process_grab(
     ct: &CancelToken,
     last_missing_log: &mut i64,
 ) {
-    if g.request.bench {
-        return;
-    }
     let s = (inner.settings)();
     let Some(store) = (inner.store)() else {
         inner.clear_hold_inner("store closed");

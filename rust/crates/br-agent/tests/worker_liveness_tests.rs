@@ -22,11 +22,10 @@ use common::{FakeWorker, cancel_after, until};
 
 #[test]
 fn unresponsive_rule() {
-    let _why = br_testwhy::why!("4e4c946 / a875bbe: worker liveness recycles after 90 s without a frame while exempting hello and bench (agents.md 2.3)");
+    let _why = br_testwhy::why!("4e4c946 / a875bbe: worker liveness recycles after 90 s without a frame while exempting hello (agents.md 2.3)");
     assert!(WorkerSupervisor::is_unresponsive("embed_image", 90_000, 90_000));
     assert!(!WorkerSupervisor::is_unresponsive("embed_text", 89_000, 90_000));
     assert!(WorkerSupervisor::is_unresponsive("transcribe", 90_000, 90_000));
-    assert!(!WorkerSupervisor::is_unresponsive("bench", 3_600_000, 90_000));
     assert!(!WorkerSupervisor::is_unresponsive("hello", 3_600_000, 90_000));
 }
 

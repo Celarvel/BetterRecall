@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use br_contracts::{
-    AgentStatus, BenchReport, BenchResult, CaptureMeta, CaptureRecheck, ModelsList, ModelsProgress,
+    AgentStatus, CaptureMeta, CaptureRecheck, ModelsList, ModelsProgress,
     OcrRetry, OsIntegrityState, ReindexStatus, ReplayClip, ThumbData, UpdateProgress, UpdateStatus,
 };
 use thiserror::Error;
@@ -149,14 +149,6 @@ pub trait AgentControl: Send + Sync {
     }
     fn delete_replay(&self, id: &str) -> Result<(), AgentError>;
     fn panic(&self);
-    fn bench(&self, ct: &CancelToken) -> Result<BenchResult, AgentError>;
-
-    fn bench_full(&self, _ct: &CancelToken) -> Result<BenchReport, AgentError> {
-        Err(AgentError::NotSupported)
-    }
-
-    fn bench_cancel(&self) {}
-
     fn models_list(&self) -> Result<ModelsList, AgentError> {
         Err(AgentError::NotSupported)
     }

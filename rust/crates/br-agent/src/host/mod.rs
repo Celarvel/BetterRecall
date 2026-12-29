@@ -3,7 +3,6 @@
 
 pub mod agent_host;
 pub mod agent_state;
-pub mod bench;
 pub mod capture_app;
 pub mod capture_load_run;
 pub mod dev_self_test;
@@ -38,7 +37,6 @@ pub mod update_news;
 
 pub use agent_host::{AgentHost, AgentOptions};
 pub use agent_state::{PauseController, ReadGate, UNLOCK_GRACE_MS, UiPresence, UiRelock};
-pub use bench::{AgentBenchTarget, BenchError, BenchRunner, BenchTarget, EncoderBenchSpec, EncoderOption};
 pub use capture_load_run::CaptureLoadRun;
 pub use dev_self_test::DevSelfTest;
 pub use diagnostics::Diagnostics;

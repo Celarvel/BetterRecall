@@ -10,13 +10,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use br_contracts::Settings;
-use br_core::CancelToken;
 use chrono::Utc;
 
 use crate::audio::{AudioReplayEncoder, LoopbackHub};
 use crate::capture::{DHash, GpuDeviceCache, GpuDevices, ImageCodec, KeyframeRequest, OutputCapture};
-use crate::host::bench::{AgentBenchTarget, BenchRunner};
 use crate::native::{Rect, process_cpu_ms, process_memory_mb, qpc_frequency};
 use crate::replay::{MediaFoundationRuntime, ReplayEngine, ReplayEngineConfig};
 use crate::util::AgentLog;
@@ -60,94 +57,6 @@ impl DevSelfTest {
             }
         }
         rc
-    }
-
-    pub fn bench(args: &[String]) -> i32 {
-        AgentLog::set_also_console(true);
-        let _ = MediaFoundationRuntime::ensure_started();
-        let per_run = args
-            .get(1)
-            .and_then(|s| s.parse::<f64>().ok())
-            .unwrap_or(2.5);
-        let devices = Arc::new(GpuDeviceCache::new());
-        let captures: Vec<Arc<OutputCapture>> = GpuDevices::outputs()
-            .into_iter()
-            .map(|o| Arc::new(OutputCapture::new(o, devices.clone(), Arc::new(|_| {}))))
-            .collect();
-        let caps_for_eng = captures.clone();
-        let engine = ReplayEngine::new(
-            devices.clone(),
-            Arc::new(move || caps_for_eng.clone()),
-            Arc::new(Vec::new),
-        );
-        engine.configure(ReplayEngineConfig {
-            enabled: true,
-            layout: "composited".to_string(),
-            fps: 30,
-            kbps: 6000,
-            seconds: 15,
-            encoder: "auto".to_string(),
-            encoder_adapter: "auto".to_string(),
-            resolution: "native".to_string(),
-            scale_percent: 100,
-            lock_memory: false,
-            uncapped: false,
-        });
-        for c in &captures {
-            c.start();
-        }
-        engine.start();
-        thread::sleep(Duration::from_millis(3000));
-
-        let caps_for_target = captures.clone();
-        let target = AgentBenchTarget::new(
-            Arc::new(move || caps_for_target.clone()),
-            engine.clone(),
-            Arc::new(|_| Ok(None)),
-            Arc::new(Settings::default),
-            devices,
-        );
-        if let Ok(report) = BenchRunner::run(
-            &target,
-            Duration::from_secs_f64(per_run),
-            Utc::now,
-            &CancelToken::none(),
-        ) {
-            println!(
-                "took {} ms, {} encoder rows",
-                report.took_ms,
-                report.encoders.len()
-            );
-            for e in &report.encoders {
-                println!(
-                    "  {:<40} {:<5} {:<4} {:<11} {}x{}@{} ok={} p95={:.1}ms cpu={:.1}% ws={}MB {}",
-                    e.adapter,
-                    e.codec,
-                    e.api,
-                    e.layout,
-                    e.width,
-                    e.height,
-                    e.fps,
-                    csharp_bool(e.ok),
-                    e.encode_ms_p95,
-                    e.cpu_percent,
-                    e.working_set_mb,
-                    e.error.as_deref().unwrap_or("")
-                );
-            }
-            if let Some(c2) = &report.capture {
-                println!(
-                    "capture tick {:.2} ms, keyframe encode {:.1} ms, cross-adapter copy {:.2} ms",
-                    c2.tick_ms, c2.keyframe_encode_ms, c2.cross_adapter_ms
-                );
-            }
-        }
-
-        engine.stop();
-        for c in &captures {
-            c.stop();
-        }
-        0
     }
 
     pub fn replay(args: &[String]) -> i32 {
@@ -466,7 +375,6 @@ impl DevSelfTest {
                 secrets: None,
                 bounds: Rect::default(),
                 mask_only: false,
-                bench: false,
                 foreground: false,
             };
             for c in &captures {

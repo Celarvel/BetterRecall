@@ -28,7 +28,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use br_contracts::{
-    CoreHostOptions, DataPaths, InstallLayout, PipeNames, full_path, to_pretty_json_string,
+    CoreHostOptions, DataPaths, InstallLayout, PipeNames, full_path,
 };
 use br_core::{AgentControl, CancelToken, CoreHost};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_TIMEOUT};
@@ -244,7 +244,10 @@ pub fn run_with_args(args: &[String]) -> i32 {
         match first.as_str() {
             "--selftest-replay" => return DevSelfTest::replay(args),
             "--selftest-keyframe" => return DevSelfTest::keyframe(args),
-            "--selftest-bench" => return DevSelfTest::bench(args),
+            "--selftest-bench" => {
+                eprintln!("{}", br_contracts::BENCH_REMOVED);
+                return 2;
+            }
             "--selftest-codec" => return DevSelfTest::codec(args),
             "--selftest-keyframe-budget" => return KeyframeBudgetRun::run(args),
             "--selftest-capture-load" => return CaptureLoadRun::run(args),
@@ -260,7 +263,6 @@ pub fn run_with_args(args: &[String]) -> i32 {
     let mut exit_after_s: i32 = 0;
     let mut dev_replay_at: i32 = 0;
     let mut dev_export: Option<String> = None;
-    let mut dev_bench: Option<String> = None;
     let mut allow_default_home = false;
     let mut from_setup = false;
     let mut after: Option<OldAgent> = None;
@@ -307,9 +309,9 @@ pub fn run_with_args(args: &[String]) -> i32 {
                 i += 1;
                 dev_export = Some(args[i].clone());
             }
-            "--dev-bench" if i + 1 < args.len() => {
-                i += 1;
-                dev_bench = Some(args[i].clone());
+            "--dev-bench" => {
+                eprintln!("{}", br_contracts::BENCH_REMOVED);
+                return 2;
             }
             flag if flag == InstallLayout::ALLOW_DEFAULT_HOME_FLAG => allow_default_home = true,
             flag if flag == InstallLayout::FROM_SETUP_FLAG => {
@@ -476,26 +478,6 @@ pub fn run_with_args(args: &[String]) -> i32 {
                 }
             })
             .ok()
-    } else if let Some(bench_path) = dev_bench {
-        let host_bg = host.clone();
-        let stop_bg = exit_stop.clone();
-        thread::Builder::new()
-            .name("BetterRecall.DevBench".to_string())
-            .spawn(move || {
-                let (lock, cv) = &*stop_bg;
-                let g = lock.lock().unwrap_or_else(|e| e.into_inner());
-                if *g {
-                    return;
-                }
-                let (g2, _) = cv
-                    .wait_timeout(g, Duration::from_secs(20))
-                    .unwrap_or_else(|e| e.into_inner());
-                if !*g2 {
-                    drop(g2);
-                    dev_bench_run(&host_bg, &bench_path);
-                }
-            })
-            .ok()
     } else {
         None
     };
@@ -558,24 +540,6 @@ fn dev_save_replay(host: &AgentHost, export_path: Option<&str>) {
         }
         Err(e) => AgentLog::error_err("dev replay", &e.to_string()),
     }
-}
-
-fn dev_bench_run(host: &AgentHost, path: &str) {
-    match host.bench_full(&CancelToken::none()) {
-        Ok(report) => match to_pretty_json_string(&report) {
-            Ok(json) => match fs::write(path, json) {
-                Ok(()) => AgentLog::info(&format!(
-                    "dev bench written to {path}: {} encoder results in {} ms",
-                    report.encoders.len(),
-                    report.took_ms
-                )),
-                Err(e) => AgentLog::error_err("dev bench", &e.to_string()),
-            },
-            Err(e) => AgentLog::error_err("dev bench", &e.to_string()),
-        },
-        Err(e) => AgentLog::error_err("dev bench", &e.to_string()),
-    }
-    host.request_quit();
 }
 
 const RESTORE_QUESTION: &str = "BetterRecall could not finish the restore, because a file is in use, damaged or cannot be reached. Your history is not lost. BetterRecall is not running now, and nothing is recorded.\n\nYes: try again. Close other programs first.\nNo: do not try again. BetterRecall starts with the history that is complete.\nCancel: decide at the next start.";

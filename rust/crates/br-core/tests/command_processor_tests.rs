@@ -224,8 +224,7 @@ fn help_lists_only_enabled_verbs() {
     assert!(ui_v.contains(&"settings".to_string()));
     assert!(ui_v.contains(&"chat".to_string()));
     assert!(ui_v.contains(&"describe".to_string()));
-    assert!(ui_v.contains(&"bench full".to_string()));
-    assert!(ui_v.contains(&"bench last".to_string()));
+    assert!(!ui_v.iter().any(|v| v.starts_with("bench")));
 }
 
 #[test]
@@ -528,8 +527,8 @@ fn public_pipe_may_not_take_a_reserved_name() {
 }
 
 #[test]
-fn unlock_lock_consent_panic_and_bench_verbs() {
-    let _why = br_testwhy::why!("documented: UI-only unlock, lock, consent, panic and bench verbs dispatch to AgentControl and update gate state (agents.md 2.2)");
+fn unlock_lock_consent_and_panic_verbs() {
+    let _why = br_testwhy::why!("documented: UI-only unlock, lock, consent and panic verbs dispatch to AgentControl and update gate state; the removed bench verb gets a clear answer (agents.md 2.2)");
     let f = CmdFixture::new();
     let mut ui_s = CmdFixture::ui_sess();
     assert!(f.call(&mut ui_s, "lock").0);
@@ -538,9 +537,9 @@ fn unlock_lock_consent_panic_and_bench_verbs() {
     assert!(f.agent.unlocked.load(Ordering::Acquire));
     assert!(f.call(&mut ui_s, "consent").0);
     assert!(f.call(&mut ui_s, "panic").0);
-    let (ok, d, _) = f.call(&mut ui_s, "bench");
-    assert!(ok);
-    assert_eq!(Some("CPU"), d.unwrap()["chosen"].as_str());
+    let (ok, _, error) = f.call(&mut ui_s, "bench last");
+    assert!(!ok);
+    assert_eq!(Some(br_contracts::BENCH_REMOVED), error.as_deref());
 
     let calls = f.agent.calls.lock().unwrap().clone();
     assert!(calls.contains(&"lock".to_string()));

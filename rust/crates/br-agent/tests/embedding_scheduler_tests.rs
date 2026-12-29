@@ -11,10 +11,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use br_contracts::{
-    BenchResult, BinaryFrame, CaptureSettings, EmbeddingInfo, GovernanceSettings, PerfBudget,
+    BinaryFrame, CaptureSettings, EmbeddingInfo, GovernanceSettings, PerfBudget,
     Settings, WorkerRequest,
 };
-use br_core::{CancelSource, CancelToken, StoreError};
+use br_core::{CancelToken, StoreError};
 
 use br_agent::host::gate_signals;
 use br_agent::scheduling::{
@@ -924,7 +924,7 @@ fn hello_with_another_dim_is_refused() {
 
 #[test]
 fn embed_reply_naming_a_new_model_moves_the_space_and_the_device() {
-    let _why = br_testwhy::why!("77a1eb7: when bench or embed replies move to a new model revision and device, supervisor hello updates and older vectors become stale for re-embedding");
+    let _why = br_testwhy::why!("77a1eb7: when worker replies move to a new model revision and device, supervisor hello updates and older vectors become stale for re-embedding");
     let rs = RealStore::new("s4w-move");
     rs.add(0);
     rs.add(1);
@@ -945,23 +945,6 @@ fn embed_reply_naming_a_new_model_moves_the_space_and_the_device() {
                 BinaryFrame::floats_to_bytes(&[payload.len() as f32, 1.0, 0.0, 0.0]),
             ))
         }
-        "bench" => {
-            let mut r = resp_ok(req.id);
-            r.bench = Some(BenchResult {
-                chosen: "GPU".to_string(),
-                devices: Vec::new(),
-                tokens: None,
-                chosen_adapter: None,
-                nsfw: None,
-                ocr: None,
-                whisper: None,
-                ner: None,
-            });
-            r.model = Some("fake-model".to_string());
-            r.revision = Some("r2".to_string());
-            r.device = Some("GPU".to_string());
-            Some((r, Vec::new()))
-        }
         _ => None,
     });
     let sup = WorkerSupervisor::new(launcher, rs.dir.path().to_path_buf(), || 120);
@@ -980,7 +963,11 @@ fn embed_reply_naming_a_new_model_moves_the_space_and_the_device() {
     assert_eq!(0, rs.pending());
     assert_eq!("CPU", sup.hello().unwrap().device);
 
-    client.bench(&CancelToken::none()).unwrap();
+    let mut moved = resp_ok(1);
+    moved.model = Some("fake-model".to_string());
+    moved.revision = Some("r2".to_string());
+    moved.device = Some("GPU".to_string());
+    sup.note_embedder(&moved);
     assert_eq!("GPU", sup.hello().unwrap().device);
     assert_eq!("r2", sup.hello().unwrap().revision);
     assert_eq!(0, rs.pending());
@@ -1182,91 +1169,6 @@ fn purge_of_the_job_in_flight_does_not_requeue_it() {
     t2.join().unwrap();
     assert_eq!(0, sched.queued());
     assert_eq!(2, sends.load(Ordering::Acquire));
-    sched.stop();
-    sup.dispose();
-}
-
-#[test]
-fn three_cancelled_benches_do_not_set_the_queued_job_aside() {
-    let _why = br_testwhy::why!("77a1eb7: cancelling a concurrent bench kills the worker pipe; the scheduler must treat that as worker-unavailable rather than charging crash strikes to the queued job");
-    let store = FakeStore::new();
-    store.add_screen(new_screen_capture(vec![0u8; 64 * 1024]));
-    let launcher = FakeWorker::new();
-    let bench_in = Arc::new(AtomicUsize::new(0));
-    let bench_gate = Arc::new((Mutex::new(0usize), Condvar::new()));
-    let bi = bench_in.clone();
-    let bg = bench_gate.clone();
-    launcher.set_handler(move |req, _| {
-        if req.op != "bench" {
-            return None;
-        }
-        bi.fetch_add(1, Ordering::AcqRel);
-        let (l, cv) = &*bg;
-        let mut g = l.lock().unwrap();
-        while *g == 0 {
-            let (g2, _) = cv.wait_timeout(g, Duration::from_secs(10)).unwrap();
-            g = g2;
-        }
-        *g -= 1;
-        let mut r = resp_ok(req.id);
-        r.bench = Some(BenchResult {
-            chosen: "CPU".to_string(),
-            devices: Vec::new(),
-            tokens: None,
-            chosen_adapter: None,
-            nsfw: None,
-            ocr: None,
-            whisper: None,
-            ner: None,
-        });
-        Some((r, Vec::new()))
-    });
-    let sup = WorkerSupervisor::new(launcher, PathBuf::from("x"), || 120);
-    let client = Arc::new(WorkerClient::new(sup.clone()));
-    let st_cb = store.clone();
-    let sched = EmbeddingScheduler::new(
-        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
-        Arc::new(Settings::default),
-        client.clone(),
-        Arc::new(idle_inputs),
-        Arc::new(|| false),
-        None,
-    );
-    let ct = cancel_after(Duration::from_secs(30));
-
-    for round in 0..EmbeddingScheduler::MAX_CRASH_ATTEMPTS as usize {
-        let cs = Arc::new(CancelSource::new());
-        let tok = cs.token();
-        let c2 = client.clone();
-        let bench = thread::spawn(move || c2.bench(&tok));
-        assert!(until(
-            || bench_in.load(Ordering::Acquire) > round,
-            Duration::from_secs(10)
-        ));
-        let conn = sup.ensure(&ct.token()).unwrap();
-        let sc2 = sched.clone();
-        let tok_step = ct.token();
-        let step = thread::spawn(move || sc2.step(&tok_step));
-        assert!(
-            until(
-                || conn.write_gate_state().held || conn.pending() >= 2,
-                Duration::from_secs(10)
-            ),
-            "scheduler step never entered worker connection"
-        );
-        cs.cancel();
-        assert!(bench.join().unwrap().is_err());
-        step.join().unwrap();
-        {
-            *bench_gate.0.lock().unwrap() += 1;
-            bench_gate.1.notify_all();
-        }
-        assert_eq!("worker-unavailable", sched.last_decision());
-    }
-    assert!(store.inner.lock().unwrap().failed.is_empty());
-    assert_eq!(1, sched.queued());
-    sched.step(&ct.token());
-    assert_eq!(1, store.inner.lock().unwrap().vectors.len());
     sched.stop();
     sup.dispose();
 }

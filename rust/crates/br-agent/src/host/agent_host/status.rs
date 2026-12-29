@@ -111,7 +111,6 @@ impl AgentHost {
             "lock" => "Paused: session locked".to_string(),
             "panic" => "Paused after panic: unlock to resume".to_string(),
             "fullscreen" => "Paused: fullscreen".to_string(),
-            "bench" => "Paused: testing this PC".to_string(),
             "restore" => "Paused: read the message about the restore first".to_string(),
             "storage" if self.storage_floor_detail().is_some() => "Paused: drive nearly full".to_string(),
             "storage" => "Paused: storage limit".to_string(),

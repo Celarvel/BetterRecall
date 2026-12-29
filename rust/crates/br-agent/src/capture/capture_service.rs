@@ -98,14 +98,12 @@ pub struct CaptureService {
     guard_skips: [AtomicU64; GuardReason::COUNT],
     skip_no_monitor_entry: AtomicU64,
     skip_denied_visible: AtomicU64,
-    ticks_bench_held: AtomicU64,
     ocr_ms_estimate: AtomicU64,
     replay_text_latch: Mutex<(ReplayTextLatch, Option<(ReplayTextReason, i64)>)>,
     replay_text_behind_ms: AtomicI64,
     guard_held: Mutex<Vec<i32>>,
     excluded_visible: AtomicBool,
     keyframe_owed: AtomicBool,
-    bench_hold: AtomicBool,
     lock_memory: AtomicBool,
     timer_stop: Arc<(Mutex<bool>, Condvar)>,
     timer_thread: Mutex<Option<JoinHandle<()>>>,
@@ -284,14 +282,12 @@ impl CaptureService {
             guard_skips: std::array::from_fn(|_| AtomicU64::new(0)),
             skip_no_monitor_entry: AtomicU64::new(0),
             skip_denied_visible: AtomicU64::new(0),
-            ticks_bench_held: AtomicU64::new(0),
             ocr_ms_estimate: AtomicU64::new(0),
             replay_text_latch: Mutex::new((ReplayTextLatch::default(), None)),
             replay_text_behind_ms: AtomicI64::new(0),
             guard_held: Mutex::new(Vec::new()),
             excluded_visible: AtomicBool::new(false),
             keyframe_owed: AtomicBool::new(false),
-            bench_hold: AtomicBool::new(false),
             lock_memory: AtomicBool::new(opts.lock_memory),
             timer_stop: Arc::new((Mutex::new(false), Condvar::new())),
             timer_thread: Mutex::new(None),
@@ -602,10 +598,6 @@ impl CaptureService {
 
     pub fn skip_denied_visible(&self) -> u64 {
         self.skip_denied_visible.load(Ordering::Acquire)
-    }
-
-    pub fn ticks_bench_held(&self) -> u64 {
-        self.ticks_bench_held.load(Ordering::Acquire)
     }
 
     fn format_guard_skip_reasons(
@@ -1291,10 +1283,6 @@ impl CaptureService {
             .store(tick_count64() + 600, Ordering::Release);
     }
 
-    pub fn set_bench_hold(&self, on: bool) {
-        self.bench_hold.store(on, Ordering::Release);
-    }
-
     pub fn tick_rescan(&self) {
         self.tick_rescan_at(tick_count64());
     }
@@ -1351,11 +1339,6 @@ impl CaptureService {
 
     fn tick(&self) {
         self.tick_rescan();
-        // LOCK: `bench_hold` gates capture ticks while a benchmark owns the pipeline/worker.
-        if self.bench_hold.load(Ordering::Acquire) {
-            self.ticks_bench_held.fetch_add(1, Ordering::Relaxed);
-            return;
-        }
         let s = (self.settings)();
         let now = tick_count64();
         let replay_paused = (self.replay_paused_fn)();
@@ -1591,7 +1574,6 @@ impl CaptureService {
                 },
                 bounds,
                 mask_only: false,
-                bench: false,
                 foreground: snap.foreground.as_ref().is_some_and(|f| is_on_monitor(f, info)),
             };
             o.set_guarded_keyframe(req, self.grab_check(&snap, key, bounds, false));
@@ -1698,7 +1680,6 @@ impl CaptureService {
                 secrets: None,
                 bounds,
                 mask_only: true,
-                bench: false,
                 foreground: false,
             };
             o.set_guarded_keyframe(req, self.grab_check(snap, key, bounds, true));
@@ -1990,10 +1971,9 @@ impl CaptureSubsystem for CaptureService {
             self.skip_denied_visible(),
         );
         let mut s = format!(
-            "capture: {} output(s), skipped_by_guard {}{reasons_part}, bench-held {}\n",
+            "capture: {} output(s), skipped_by_guard {}{reasons_part}\n",
             outs.len(),
-            self.skipped_by_guard(),
-            self.ticks_bench_held()
+            self.skipped_by_guard()
         );
         let adapters = self
             .adapters
@@ -2022,7 +2002,7 @@ impl CaptureSubsystem for CaptureService {
                 String::new()
             };
             s.push_str(&format!(
-                "  output {} ({}x{}): state {}, backend {}, adapter '{}' (0x{:04X}), display adapter '{}', last error {} 0x{:08X} x{}, frames {}, grabs {}, skipped_no_change {}, access_lost {}, dropped: panic {}, device-changed {}, map-failed {}, rotation {}, bench-orphan {}, guard-changed {}{borderless_note}\n",
+                "  output {} ({}x{}): state {}, backend {}, adapter '{}' (0x{:04X}), display adapter '{}', last error {} 0x{:08X} x{}, frames {}, grabs {}, skipped_no_change {}, access_lost {}, dropped: panic {}, device-changed {}, map-failed {}, rotation {}, guard-changed {}{borderless_note}\n",
                 i.index,
                 i.width,
                 i.height,
@@ -2042,7 +2022,6 @@ impl CaptureSubsystem for CaptureService {
                 o.drop_device_changed(),
                 o.drop_map_failed(),
                 o.drop_rotation_blocked(),
-                o.drop_bench_orphan(),
                 o.drop_guard()
             ));
         }

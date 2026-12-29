@@ -882,7 +882,6 @@ fn dedup_filter_compares_with_the_last_stored_keyframe() {
         secrets: None,
         bounds: Rect::default(),
         mask_only: false,
-        bench: false,
         foreground: false,
     };
     let ma = ChangeMap::compute(&a, w, h, w * 4).unwrap();
@@ -2314,7 +2313,7 @@ fn diagnostics_lists_only_nonzero_reasons() {
 
     let (cs, _) = make_c6_test_capture_service();
     let empty_diag = cs.diagnostics().expect("diagnostics");
-    assert!(empty_diag.contains("skipped_by_guard 0, bench-held 0"));
+    assert!(empty_diag.contains("skipped_by_guard 0"));
     assert!(!empty_diag.contains("deny-process"));
     assert!(!empty_diag.contains("session-locked"));
 
@@ -2329,11 +2328,11 @@ fn diagnostics_lists_only_nonzero_reasons() {
         false,
     );
     let diag = cs.diagnostics().expect("diagnostics");
-    assert!(diag.contains("skipped_by_guard 1 (deny-process 1), bench-held 0"));
+    assert!(diag.contains("skipped_by_guard 1 (deny-process 1)"));
     assert!(!diag.contains("session-locked"));
     assert!(!diag.contains("no-monitor-entry"));
     assert!(!diag.contains("denied-visible"));
-    assert!(diag.contains("dropped: panic 0, device-changed 0, map-failed 0, rotation 0, bench-orphan 0"));
+    assert!(diag.contains("dropped: panic 0, device-changed 0, map-failed 0, rotation 0"));
     cs.stop();
 }
 

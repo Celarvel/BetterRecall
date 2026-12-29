@@ -4,8 +4,7 @@
 //! Worker-side settings diff and partial JSON extraction (`WorkerSettingsDiff.cs`).
 
 use br_contracts::placement::auto_placement_on;
-use br_contracts::{BenchReport, Settings};
-use br_core::Recommender;
+use br_contracts::{IMAGE_TOKEN_FALLBACK, Settings};
 use serde_json::{Map, Value};
 
 pub struct WorkerSettingsDiff;
@@ -57,11 +56,10 @@ impl WorkerSettingsDiff {
         "perf.captureIntervalMs",
     ];
 
-    pub fn resolved(s: &Settings, bench: Option<&BenchReport>) -> Settings {
+    pub fn resolved(s: &Settings) -> Settings {
         let mut out = s.clone();
         if s.inference.image_tokens == 0 {
-            out.inference.image_tokens = Recommender::resolve_image_tokens(s, bench)
-                .max(s.budget.image_tokens_floor);
+            out.inference.image_tokens = IMAGE_TOKEN_FALLBACK.max(s.budget.image_tokens_floor);
         }
         if auto_placement_on() {
             out.inference.amd_experimental = s.inference.amd_packages_allowed();
@@ -70,36 +68,24 @@ impl WorkerSettingsDiff {
     }
 
     pub fn changed(a: &Settings, b: &Settings) -> Option<&'static str> {
-        Self::changed_with_bench(a, b, None)
+        Self::all_changed(a, b).first().copied()
     }
 
-    pub fn changed_with_bench(
-        a: &Settings,
-        b: &Settings,
-        bench: Option<&BenchReport>,
-    ) -> Option<&'static str> {
-        Self::all_changed(a, b, bench).first().copied()
-    }
-
-    pub fn all_changed(a: &Settings, b: &Settings, bench: Option<&BenchReport>) -> Vec<&'static str> {
-        let ra = Self::resolved(a, bench);
-        let rb = Self::resolved(b, bench);
-        let attached = attached_monitors(&crate::native::attached_monitors(), bench);
+    pub fn all_changed(a: &Settings, b: &Settings) -> Vec<&'static str> {
+        let ra = Self::resolved(a);
+        let rb = Self::resolved(b);
+        let attached = crate::native::attached_monitors();
         let changed = |key: &&&'static str| get_key(&ra, key, &attached) != get_key(&rb, key, &attached);
         Self::KEY_NAMES.iter().filter(changed).copied().collect()
     }
 
-    pub fn json(s: &Settings) -> String {
-        Self::json_with_bench(s, None)
-    }
-
     // PRIVACY: Forward only the explicit KEY_NAMES allowlist to the worker so cloud keys and unrelated settings stay in the agent.
-    pub fn json_with_bench(s: &Settings, bench: Option<&BenchReport>) -> String {
-        Self::json_with_monitors(s, bench, &crate::native::attached_monitors())
+    pub fn json(s: &Settings) -> String {
+        Self::json_with_monitors(s, &crate::native::attached_monitors())
     }
 
-    pub fn json_with_monitors(s: &Settings, bench: Option<&BenchReport>, present: &[i32]) -> String {
-        let resolved = Self::resolved(s, bench);
+    pub fn json_with_monitors(s: &Settings, present: &[i32]) -> String {
+        let resolved = Self::resolved(s);
         let full = serde_json::to_value(&resolved).unwrap_or(Value::Object(Map::new()));
         let mut out = Map::new();
         for &key in Self::KEY_NAMES {
@@ -155,7 +141,7 @@ impl WorkerSettingsDiff {
         perf.insert(
             "captureMonitors".to_string(),
             Value::from(br_contracts::model_pick::captured_monitors(
-                &attached_monitors(present, bench),
+                present,
                 &resolved.capture.monitors,
             )),
         );
@@ -165,13 +151,6 @@ impl WorkerSettingsDiff {
         );
         out.insert("perf".to_string(), Value::Object(perf));
         serde_json::to_string(&Value::Object(out)).unwrap_or_else(|_| "{}".to_string())
-    }
-}
-
-fn attached_monitors(present: &[i32], bench: Option<&BenchReport>) -> Vec<i32> {
-    match bench {
-        Some(b) if present.is_empty() => b.hardware.monitors.iter().map(|m| m.index).collect(),
-        _ => present.to_vec(),
     }
 }
 

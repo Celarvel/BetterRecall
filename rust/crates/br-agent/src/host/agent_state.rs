@@ -274,17 +274,6 @@ struct PauseState {
     expired: Vec<String>,
 }
 
-pub struct PauseHold<'a> {
-    ctl: &'a PauseController,
-    reason: &'static str,
-}
-
-impl Drop for PauseHold<'_> {
-    fn drop(&mut self) {
-        self.ctl.clear(self.reason);
-    }
-}
-
 pub struct PauseController {
     now: WallClock,
     mono_ms: MonoClock,
@@ -312,7 +301,6 @@ impl PauseController {
         "panic",
         "storage",
         "user",
-        "bench",
         "ipc",
         "mcp",
         "fullscreen",
@@ -378,11 +366,6 @@ impl PauseController {
         if changed {
             self.raise_changed();
         }
-    }
-
-    pub fn hold(&self, reason: &'static str) -> PauseHold<'_> {
-        self.set(reason, None);
-        PauseHold { ctl: self, reason }
     }
 
     pub fn clear(&self, reason: &str) {

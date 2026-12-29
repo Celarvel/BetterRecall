@@ -803,34 +803,3 @@ fn ocr_bench_rows_round_trip_and_old_json_reads() {
     assert!(!br_contracts::to_json_string(&b).unwrap().contains("ocr"));
 }
 
-#[test]
-fn ocr_pick_applies_to_auto_settings_only() {
-    let _why = br_testwhy::why!("documented: OCR benchmark pick applies only to auto settings while explicit user choices win (agents.md 3.10, System Capabilities)");
-    use br_contracts::model_pick::{ModelPick, PickKey, PickSource};
-    use br_contracts::ocr_models::apply_pick;
-    let p = ModelPick {
-        kind: "ocr".into(),
-        class: "medium".into(),
-        precision: Some("fp32".into()),
-        device: "cpu".into(),
-        ms_or_rtf: 900.0,
-        mem_mb: None,
-        meets_target: true,
-        key: PickKey::default(),
-        measured_utc: String::new(),
-    };
-    assert_eq!(
-        ("medium".to_string(), "fp32".to_string(), "cpu".to_string(), PickSource::Auto),
-        apply_pick("auto", "auto", "auto", Some(&p))
-    );
-    assert_eq!(
-        ("lite".to_string(), "int8".to_string(), "igpu".to_string(), PickSource::User),
-        apply_pick("lite", "int8", "igpu", Some(&p))
-    );
-    assert_eq!(
-        ("auto".to_string(), "auto".to_string(), "auto".to_string(), PickSource::Auto),
-        apply_pick("auto", "auto", "auto", None)
-    );
-    assert_eq!(br_contracts::ocr_models::OcrModel::Medium, br_contracts::ocr_models::OcrModel::resolve("medium", true));
-}
-

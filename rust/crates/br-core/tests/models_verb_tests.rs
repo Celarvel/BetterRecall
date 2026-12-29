@@ -54,23 +54,18 @@ fn models_is_ui_only_and_listed_in_ui_help() {
     for (verb, sample_cmd, long_running_cmd) in [
         ("models", "models list", "models download minimal"),
         ("update", "update status", "update download"),
-        ("bench full", "bench full", "bench full"),
     ] {
         let mut pub_s = VerbFixture::pub_sess();
         let r_pub = f.p.handle(&mut pub_s, sample_cmd, &CancelToken::none());
         let (ok_pub, _, err_pub) = Envelope::parse(&r_pub.line).unwrap();
         assert!(!ok_pub, "public must reject {sample_cmd}");
-        if verb != "bench full" {
-            assert_eq!(err_pub, Some(format!("Unknown command '{verb}'.")));
-        }
+        assert_eq!(err_pub, Some(format!("Unknown command '{verb}'.")));
 
         let mut mcp_s = VerbFixture::mcp();
         let r_mcp = f.p.handle(&mut mcp_s, sample_cmd, &CancelToken::none());
         let (ok_mcp, _, err_mcp) = Envelope::parse(&r_mcp.line).unwrap();
         assert!(!ok_mcp, "mcp must reject {sample_cmd}");
-        if verb != "bench full" {
-            assert_eq!(err_mcp, Some(format!("Unknown command '{verb}'.")));
-        }
+        assert_eq!(err_mcp, Some(format!("Unknown command '{verb}'.")));
 
         assert!(ui_verbs.iter().any(|v| v == verb), "ui help missing {verb}");
         assert!(!pub_verbs.iter().any(|v| v == verb), "public help has {verb}");
@@ -78,7 +73,6 @@ fn models_is_ui_only_and_listed_in_ui_help() {
         assert!(CommandProcessor::is_long_running(PipeKind::Ui, long_running_cmd));
         assert!(!CommandProcessor::is_long_running(PipeKind::Public, long_running_cmd));
     }
-    assert!(!*f.agent.full_bench_started.0.lock().unwrap());
 }
 
 #[test]

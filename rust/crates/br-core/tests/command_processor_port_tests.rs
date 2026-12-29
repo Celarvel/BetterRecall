@@ -1231,13 +1231,13 @@ fn history_facets_site_search_and_export_guards_and_zip() {
 
 #[test]
 fn long_running_export_describe_chat_and_cancelled_export_closes() {
-    let _why = br_testwhy::why!("documented: UI-only long-running verb classification (export, describe send, chat send/approve/deny, bench full, replay export) (agents.md 2.2)");
+    let _why = br_testwhy::why!("documented: UI-only long-running verb classification (export, describe send, chat send/approve/deny, replay export) (agents.md 2.2)");
     assert!(CommandProcessor::is_long_running(PipeKind::Ui, "export {}"));
     assert!(CommandProcessor::is_long_running(PipeKind::Ui, "describe send tok"));
     assert!(CommandProcessor::is_long_running(PipeKind::Ui, "chat send {}"));
     assert!(CommandProcessor::is_long_running(PipeKind::Ui, "chat approve {}"));
     assert!(CommandProcessor::is_long_running(PipeKind::Ui, "chat deny tok"));
-    assert!(CommandProcessor::is_long_running(PipeKind::Ui, "bench full"));
+    assert!(!CommandProcessor::is_long_running(PipeKind::Ui, "bench full"));
     assert!(CommandProcessor::is_long_running(PipeKind::Ui, r"replay export r1 C:\x.mp4"));
     assert!(!CommandProcessor::is_long_running(PipeKind::Ui, "replay save"));
     assert!(!CommandProcessor::is_long_running(PipeKind::Ui, "replay list"));

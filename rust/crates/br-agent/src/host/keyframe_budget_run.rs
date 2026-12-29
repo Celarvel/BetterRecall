@@ -621,7 +621,6 @@ impl KeyframeBudgetRun {
                     secrets: None,
                     bounds: Rect::default(),
                     mask_only: false,
-                    bench: false,
                     foreground: false,
                 };
                 for c in &captures {

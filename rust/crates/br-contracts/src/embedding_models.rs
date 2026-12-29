@@ -112,29 +112,6 @@ pub fn wanted_files(precision_setting: &str, lite: bool) -> Vec<&'static str> {
     }
 }
 
-pub fn keep_files(
-    precision_setting: &str,
-    lite: bool,
-    chosen_after_bench: Option<EmbeddingPrecision>,
-    on_disk: impl Fn(&str) -> bool,
-) -> Vec<&'static str> {
-    let wanted = match (EmbeddingPrecision::parse(precision_setting), chosen_after_bench) {
-        (Some(p), _) => files_for_precision(p, lite),
-        (None, Some(p)) => files_for_precision(p, lite),
-        (None, None) => choice_files(lite),
-    };
-    let mut keep = wanted.clone();
-    let ready = wanted.iter().all(|f| on_disk(f));
-    if !ready {
-        for f in choice_files(lite) {
-            if on_disk(f) && !keep.contains(&f) {
-                keep.push(f);
-            }
-        }
-    }
-    keep
-}
-
 pub fn display_name(model_id: &str, lite: bool) -> &'static str {
     display_name_for_release(model_id, None, lite)
 }
@@ -182,34 +159,6 @@ mod tests {
             c.get("indexVersion").map_or(1, |v| v.as_i64().unwrap())
         };
         assert_eq!([i64::from(INDEX_VERSION); 2], [of(COMPONENT_FULL), of(COMPONENT_LITE)]);
-    }
-
-    #[test]
-    fn keep_files_prunes_unused_precision_when_wanted_is_ready() {
-        let _why = br_testwhy::why!("documented: stale precision pruning keeps old embedding precision files until the wanted precision is on disk (System Capabilities)");
-        let keep = keep_files("int8", false, None, |f| {
-            matches!(
-                f,
-                "text.int8.onnx" | "vision.int8.onnx" | "nsfw_head.int8.onnx" | "text.fp16.onnx"
-            )
-        });
-        assert_eq!(
-            vec!["text.int8.onnx", "vision.int8.onnx", "nsfw_head.int8.onnx"],
-            keep
-        );
-
-        let keep = keep_files("int8", false, None, |f| {
-            matches!(f, "text.fp16.onnx" | "vision.fp16.onnx" | "nsfw_head.fp32.onnx")
-        });
-        assert!(keep.contains(&"text.int8.onnx"));
-        assert!(keep.contains(&"vision.int8.onnx"));
-        assert!(keep.contains(&"nsfw_head.int8.onnx"));
-        assert!(keep.contains(&"text.fp16.onnx"));
-        assert!(keep.contains(&"vision.fp16.onnx"));
-        assert!(keep.contains(&"nsfw_head.fp32.onnx"));
-
-        let keep = keep_files("auto", true, Some(EmbeddingPrecision::Fp16), |_| true);
-        assert_eq!(vec!["text.fp16.onnx"], keep);
     }
 
     #[test]

@@ -144,81 +144,31 @@ fn cpu_threads_goes_to_the_worker_and_restarts_it() {
 
 #[test]
 fn automatic_image_tokens_sends_concrete_budget_to_worker() {
-    let _why = br_testwhy::why!("documented: inference.imageTokens=0 resolves to the benchmarked token budget (fallback 140) and perf.captureMonitors reflects selected monitors (752cf13, agents.md 3.2)");
-    use br_contracts::{BenchReport, BenchResult, HardwareInfo, TokenBench};
-    use chrono::Utc;
-
+    let _why = br_testwhy::why!("documented: inference.imageTokens=0 resolves to 140 and perf.captureMonitors reflects selected monitors (752cf13, agents.md 3.2)");
     let s = Settings::default();
     assert_eq!(0, s.inference.image_tokens);
 
     let root: serde_json::Value = serde_json::from_str(&WorkerSettingsDiff::json(&s)).unwrap();
     assert_eq!(140, root["inference"]["imageTokens"].as_i64().unwrap());
 
-    let fast = BenchReport {
-        ts: Utc::now(),
-        took_ms: 100,
-        hardware: HardwareInfo::default(),
-        inference: Some(BenchResult {
-            chosen: "GPU".to_string(),
-            devices: Vec::new(),
-            tokens: Some(vec![
-                TokenBench { device: "GPU".to_string(), image_tokens: 70, image_ms: 40.0 },
-                TokenBench { device: "GPU".to_string(), image_tokens: 140, image_ms: 80.0 },
-                TokenBench { device: "GPU".to_string(), image_tokens: 280, image_ms: 160.0 },
-            ]),
-            chosen_adapter: None,
-            nsfw: None,
-            ocr: None,
-            whisper: None,
-            ner: None,
-        }),
-        encoders: Vec::new(),
-        capture: None,
-        search: None,
-        recommendations: Vec::new(),
-        cpu_threads: None,
-        replay_skipped: false,
-        undo: None,
-    };
-    let root_fast: serde_json::Value =
-        serde_json::from_str(&WorkerSettingsDiff::json_with_bench(&s, Some(&fast))).unwrap();
-    assert_eq!(280, root_fast["inference"]["imageTokens"].as_i64().unwrap());
-
     let mut cpu = s.clone();
     cpu.inference.device = "cpu".to_string();
     let root_cpu: serde_json::Value =
-        serde_json::from_str(&WorkerSettingsDiff::json_with_bench(&cpu, Some(&fast))).unwrap();
+        serde_json::from_str(&WorkerSettingsDiff::json(&cpu)).unwrap();
     assert_eq!(140, root_cpu["inference"]["imageTokens"].as_i64().unwrap());
     assert_eq!(
         Some("inference.device"),
-        WorkerSettingsDiff::changed_with_bench(&s, &cpu, Some(&fast))
+        WorkerSettingsDiff::changed(&s, &cpu)
     );
 
-    let mut three = fast.clone();
-    three.hardware.monitors = (0..3)
-        .map(|index| br_contracts::MonitorInfo {
-            index,
-            width: 1920,
-            height: 1080,
-            refresh_hz: 60,
-            adapter: String::new(),
-        })
-        .collect();
     let root3: serde_json::Value =
-        serde_json::from_str(&WorkerSettingsDiff::json_with_monitors(&s, Some(&three), &[])).unwrap();
+        serde_json::from_str(&WorkerSettingsDiff::json_with_monitors(&s, &[0, 1, 2])).unwrap();
     assert_eq!(3, root3["perf"]["captureMonitors"].as_i64().unwrap(), "empty list = all monitors");
     let mut one = s.clone();
     one.capture.monitors = vec![1];
     let root1: serde_json::Value =
-        serde_json::from_str(&WorkerSettingsDiff::json_with_monitors(&one, Some(&three), &[])).unwrap();
+        serde_json::from_str(&WorkerSettingsDiff::json_with_monitors(&one, &[0, 1, 2])).unwrap();
     assert_eq!(1, root1["perf"]["captureMonitors"].as_i64().unwrap());
-    let now: serde_json::Value =
-        serde_json::from_str(&WorkerSettingsDiff::json_with_monitors(&s, Some(&three), &[0, 1])).unwrap();
-    assert_eq!(
-        2,
-        now["perf"]["captureMonitors"].as_i64().unwrap(),
-        "A10: monitors present now win over the benchmark's list"
-    );
 }
 
 #[test]

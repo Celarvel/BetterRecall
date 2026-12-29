@@ -329,27 +329,6 @@ fn backoff_doubles_caps_and_resets() {
 }
 
 #[test]
-fn bench_pause_is_set_while_held_and_cleared_on_success_cancel_and_failure() {
-    let _why = br_testwhy::why!("documented: PauseHold sets bench pause across success, cancel, and failure and ranks below user pause (7c81578, agents.md 3.2)");
-    let p = PauseController::new();
-    let run = |outcome: Result<(), &'static str>| -> Result<(), &'static str> {
-        let _held = p.hold("bench");
-        assert_eq!(Some("bench".to_string()), p.current().0);
-        outcome
-    };
-    for outcome in [Ok(()), Err("cancelled"), Err("failed")] {
-        let _ = run(outcome);
-        assert_eq!(None, p.current().0, "{outcome:?}");
-    }
-    p.set("user", None);
-    {
-        let _held = p.hold("bench");
-        assert_eq!(Some("user".to_string()), p.current().0, "a user pause outranks the bench");
-    }
-    assert!(p.has("user") && !p.has("bench"));
-}
-
-#[test]
 fn setting_the_same_pause_reason_again_does_not_raise_changed() {
     let _why = br_testwhy::why!("a6a1160: replay rebuilt every 30 s in storeerror because PauseController::set fired on_changed without an actual change");
     let p = PauseController::new();
@@ -504,9 +483,9 @@ fn manual_clear_is_not_an_expiry() {
 }
 
 #[test]
-fn embedding_and_reindex_pause_on_panic_and_bench() {
-    let _why = br_testwhy::why!("B-4 (67c64a6): embedding scheduler and reindex ignored panic and bench pauses; both must pause on panic, bench, keylocked, and consent");
-    for reason in ["panic", "bench", "keylocked", "consent"] {
+fn embedding_and_reindex_pause_on_panic() {
+    let _why = br_testwhy::why!("B-4 (67c64a6): embedding scheduler and reindex ignored the panic pause; both must pause on panic, keylocked, and consent");
+    for reason in ["panic", "keylocked", "consent"] {
         let p = PauseController::new();
         assert!(!AgentHost::embedding_paused(&p));
         p.set(reason, None);

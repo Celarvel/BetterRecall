@@ -43,36 +43,11 @@ impl CommandProcessor {
                 serde_json::from_slice::<br_contracts::performance::HwCheckVerdict>(&b).ok()
             })
             .is_some_and(|v| v.weak);
-        let bench_duty = self.load_report().and_then(|rep| {
-            let inf = rep.inference.as_ref()?;
-            let dev = inf
-                .devices
-                .iter()
-                .filter(|d| {
-                    d.ok && d.image_ms > 0.0
-                        && d.device == inf.chosen
-                        && (inf.chosen_adapter.is_none() || d.adapter == inf.chosen_adapter)
-                })
-                .find(|d| d.model.as_deref() == Some("embeddinggemma-2"))
-                .or_else(|| {
-                    inf.devices.iter().find(|d| {
-                        d.ok && d.image_ms > 0.0
-                            && d.device == inf.chosen
-                            && (inf.chosen_adapter.is_none() || d.adapter == inf.chosen_adapter)
-                    })
-                })?;
-            let kps = Recommender::expected_keyframes_per_second(
-                Recommender::captured_monitors(&rep.hardware, &eff),
-                eff.capture.interval_ms,
-            );
-            Some(Recommender::duty(dev.image_ms, kps))
-        });
         let payload = serde_json::json!({
             "perMode": per_mode,
             "hours": recent.hours_covered,
             "captures": recent.captures,
             "hwcheckWeak": hwcheck_weak,
-            "benchDuty": bench_duty,
         });
         Reply::ok(CoreJson::to_string(&payload).unwrap())
     }

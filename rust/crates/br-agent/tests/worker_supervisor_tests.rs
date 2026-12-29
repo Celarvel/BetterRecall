@@ -36,7 +36,7 @@ use br_agent::worker::{
 
 use common::{
     FakeWorker, PidWorkerLauncher, SlowWorkerLauncher, TempDir, WrongPidLauncher, cancel_after,
-    resolve_worker_exe, resp_err, resp_ok, until,
+    resolve_worker_exe, resp_err, until,
 };
 
 #[test]
@@ -210,7 +210,7 @@ fn worker_error_surfaces_message() {
     let _why = br_testwhy::why!("9f158b6: worker error replies retried forever instead of surfacing as WorkerError::Reply with the worker message (agents.md 5)");
     let launcher = FakeWorker::new();
     launcher.set_handler(|req, _| {
-        if req.op == "bench" {
+        if req.op == "embed_text" {
             Some((
                 resp_err(req.id, "Model not installed: embeddinggemma2."),
                 Vec::new(),
@@ -222,7 +222,7 @@ fn worker_error_surfaces_message() {
     let sup = WorkerSupervisor::new(launcher, PathBuf::from("x"), || 120);
     let ct = cancel_after(Duration::from_secs(30));
     let err = WorkerClient::new(sup.clone())
-        .bench(&ct.token())
+        .embed_text("a", "query", &ct.token())
         .expect_err("expected error");
     assert!(err.is_reply());
     assert_eq!("Model not installed: embeddinggemma2.", err.message());
@@ -586,33 +586,6 @@ fn restart_waits_for_the_request_in_flight() {
 }
 
 #[test]
-fn cancelled_bench_stops_the_worker_without_a_backoff() {
-    let _why = br_testwhy::why!("62f7d8f: cancelled bench triggered crash backoff and stalled subsequent requests; cancelled bench must kill worker with zero failures");
-    let launcher = FakeWorker::new();
-    launcher.set_no_reply(|req| req.op == "bench");
-    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from(r"Z:\no-such-dir"), || 120);
-    let client = WorkerClient::new(sup.clone());
-    let ct = cancel_after(Duration::from_secs(30));
-    assert_eq!(
-        4,
-        client
-            .embed_text("warm", "query", &ct.token())
-            .unwrap()
-            .len()
-    );
-    let cs = cancel_after(Duration::from_millis(300));
-    let err = client.bench(&cs.token()).expect_err("expected cancel");
-    assert!(matches!(err, WorkerError::Cancelled));
-    assert_eq!(1, launcher.kills());
-    assert_eq!(0, sup.failures());
-
-    let v = client.embed_text("after", "query", &ct.token()).unwrap();
-    assert_eq!(5.0, v[0]);
-    assert_eq!(2, launcher.starts());
-    sup.dispose();
-}
-
-#[test]
 fn ocr_timeout_while_its_write_waits_keeps_the_worker_and_the_transcribe() {
     let _why = br_testwhy::why!("8b24383: OCR timeout during long transcribe cancelled the write, killed the worker, and dropped speech; timeout before write must preserve both");
     let l = SlowWorkerLauncher::new(1200, false);
@@ -968,43 +941,6 @@ fn hold_during_a_slow_start_stops_that_worker() {
         bg.join().unwrap();
         sup.dispose();
     }
-}
-
-#[test]
-fn bench_threads_returns_the_worker_result() {
-    let _why = br_testwhy::why!("documented: worker benchThreads protocol returns CpuThreadsBench, None, or WorkerError::Reply (14e8115, agents.md 2.3)");
-    let launcher = FakeWorker::new();
-    launcher.set_handler(|req, _| {
-        if req.op == "benchThreads" {
-            let mut r = resp_ok(req.id);
-            r.cpu_threads = Some(br_contracts::CpuThreadsBench {
-                logical: 16,
-                runs: vec![br_contracts::CpuThreadsRun { threads: 8, ms: 57.0 }],
-                recommended: 8,
-            });
-            Some((r, Vec::new()))
-        } else {
-            None
-        }
-    });
-    let sup = WorkerSupervisor::new(launcher.clone(), PathBuf::from(r"Z:
-o-such-dir"), || 120);
-    let client = WorkerClient::new(sup.clone());
-    let ct = cancel_after(Duration::from_secs(30));
-    let b = client.bench_threads(&ct.token()).unwrap().expect("result");
-    assert_eq!((16, 8), (b.logical, b.recommended));
-
-    launcher.set_handler(|req, _| {
-        (req.op == "benchThreads").then(|| (resp_ok(req.id), Vec::new()))
-    });
-    assert_eq!(None, client.bench_threads(&ct.token()).unwrap());
-
-    launcher.set_handler(|req, _| {
-        (req.op == "benchThreads").then(|| (resp_err(req.id, "Device failed."), Vec::new()))
-    });
-    let err = client.bench_threads(&ct.token()).expect_err("expected error");
-    assert!(err.is_reply());
-    sup.dispose();
 }
 
 #[test]

@@ -32,7 +32,7 @@ use br_core::program_bypass::{AskKind, ProgramId};
 use br_core::backup::service::BackupEvent;
 use br_core::bypass::Bypass;
 use br_contracts::{
-    AgentStatus, AudioState, BenchReport, BenchResult, CaptureDrops, CaptureMeta, DataPaths,
+    AgentStatus, AudioState, CaptureDrops, CaptureMeta, DataPaths,
     Hotkey, HotkeySettings, InstallLayout, ModelsList, ModelsProgress, OsIntegrityState, PerfMode,
     PAUSE_HISTORY_NEWER, PipeNames, PrivacySettings, PurgeNotice, PurgeScope, QueueState, ReplayClip,
     ReplayTextStatus, Settings, StorageSettings, StoreStats, UpdateOffer, UpdateProgress, UpdateStatus,
@@ -62,7 +62,6 @@ use crate::capture::{
 };
 use crate::guardrails::GuardrailService;
 use crate::host::agent_state::{PauseController, ReadGate, UiPresence, UiRelock};
-use crate::host::bench::{AgentBenchTarget, BenchError, BenchRunner};
 use crate::host::diagnostics::Diagnostics;
 use crate::host::hardware_probe::HardwareProbe;
 use crate::host::lang::Lang;
@@ -91,7 +90,7 @@ use crate::security::MemoryIsolation;
 use crate::thumbs::{AgentThumbnailer, KeyframeBlobStore};
 use crate::util::{AgentLog, RetryBackoff};
 use crate::worker::{
-    ProcessWorkerLauncher, QueryEmbedderImpl, VcRuntime, WorkerClient, WorkerError,
+    ProcessWorkerLauncher, QueryEmbedderImpl, VcRuntime, WorkerClient,
     WorkerSettingsDiff, WorkerSupervisor,
 };
 
@@ -437,9 +436,6 @@ pub struct AgentHost {
     audio_sync: Mutex<()>,
     audio_paused_at: AtomicI64,
     save_lock: Mutex<()>,
-    bench_lock: Mutex<()>,
-    bench_cancels: Mutex<Vec<std::sync::Weak<CancelSource>>>,
-    last_bench: Arc<Mutex<Option<BenchReport>>>,
     cts: CancelSource,
     window: Mutex<Option<Arc<MessageWindow>>>,
     hello_owner: Mutex<Option<(isize, i32)>>,
@@ -603,9 +599,6 @@ impl AgentHost {
         let settings_for_json = settings_store.clone();
         let gpu_yield = Arc::new(crate::host::gpu_yield::GpuYield::new(&opt.install_dir));
         let gpu_yield_for_json = gpu_yield.clone();
-        let last_bench = Arc::new(Mutex::new(core.load_bench_report()));
-        let last_bench_for_json = last_bench.clone();
-        let core_for_json = core.clone();
         let started_off_cards = Arc::new(AtomicBool::new(false));
         let off_cards_for_json = started_off_cards.clone();
         let placed = Arc::new(std::sync::OnceLock::<Arc<crate::worker::placement_book::PlacementBook>>::new());
@@ -614,7 +607,6 @@ impl AgentHost {
             worker_exe,
             move || settings_for_eco.effective().budget.worker_eco_qos,
             Some(Arc::new(move || {
-                let bench = Self::cached_bench(&last_bench_for_json, &core_for_json);
                 let s = settings_for_json.effective();
                 let has_places = placed_for_json.get().is_some_and(|p| {
                     let wanted = p.wanted().models;
@@ -622,11 +614,7 @@ impl AgentHost {
                 });
                 let off_cards = gpu_yield_for_json.active() && !has_places;
                 off_cards_for_json.store(off_cards, Ordering::Release);
-                Self::worker_json(
-                    &s,
-                    bench.as_ref(),
-                    off_cards,
-                )
+                Self::worker_json(&s, off_cards)
             })),
         ));
         let measuring = br_contracts::placement::auto_placement_on()
@@ -720,9 +708,6 @@ impl AgentHost {
             audio_sync: Mutex::new(()),
             audio_paused_at: AtomicI64::new(0),
             save_lock: Mutex::new(()),
-            bench_lock: Mutex::new(()),
-            bench_cancels: Mutex::new(Vec::new()),
-            last_bench,
             cts: CancelSource::new(),
             window: Mutex::new(None),
             hello_owner: Mutex::new(None),
@@ -1658,6 +1643,7 @@ impl AgentHost {
         *self.storage.lock().unwrap_or_else(|e| e.into_inner()) = Some(storage);
 
         self.spawn_periodic_timers();
+        crate::host::models::remove_benchmark_files(&self.opt.home);
         self.sync_auto_updater();
 
         if self.opt.autostart
@@ -1811,10 +1797,6 @@ impl AgentHost {
     }
 
     fn spawn_periodic_timers(self: &Arc<Self>) {
-        let me = self.clone();
-        let _ = thread::Builder::new()
-            .name("BetterRecall.NerChoiceAtStart".to_string())
-            .spawn(move || me.ensure_ner_choice());
         let mut list = self.timers.lock().unwrap_or_else(|e| e.into_inner());
         list.push(self.spawn_timer(
             "BetterRecall.StatusTimer",
@@ -2541,7 +2523,6 @@ impl AgentHost {
         let stored = s;
         let ctx = self.core.settings().perf_context();
         let s = self.core.settings().effective_of(&stored);
-        let bench = self.current_bench();
         let (old, stricter) = {
             let mut snap = self
                 .settings_snapshot
@@ -2555,11 +2536,11 @@ impl AgentHost {
             (std::mem::replace(&mut *snap, s.clone()), stricter)
         };
         // PRIVACY: the worker has the filter's strength from its start, so its restart is asked for before anything else reads the new settings; a check that starts now waits for the new worker.
-        if let Some(key) = WorkerSettingsDiff::changed_with_bench(&old, &s, bench.as_ref()) {
+        if let Some(key) = WorkerSettingsDiff::changed(&old, &s) {
             self.supervisor.request_restart_drain(key);
         }
         if self.measuring.is_some() {
-            let keys = WorkerSettingsDiff::all_changed(&old, &s, bench.as_ref());
+            let keys = WorkerSettingsDiff::all_changed(&old, &s);
             self.supervisor.placement().forget_after_change(&keys);
         }
         if stricter {
@@ -3170,50 +3151,18 @@ impl AgentHost {
         }
     }
 
-    fn cached_bench(cache: &Mutex<Option<BenchReport>>, core: &CoreHost) -> Option<BenchReport> {
-        if let Some(rep) = cache.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            return Some(rep);
-        }
-        let loaded = core.load_bench_report()?;
-        *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(loaded.clone());
-        Some(loaded)
-    }
-
-    fn current_bench(&self) -> Option<BenchReport> {
-        Self::cached_bench(&self.last_bench, &self.core)
-    }
-
     pub fn resolved_image_tokens(&self) -> (i32, i32) {
         let s = self.settings();
-        let bench = self.current_bench();
-        (
-            s.inference.image_tokens,
-            br_core::Recommender::resolve_image_tokens(&s, bench.as_ref()),
-        )
+        (s.inference.image_tokens, WorkerSettingsDiff::resolved(&s).inference.image_tokens)
     }
 
-    fn apply_bench_report(&self, report: BenchReport) {
-        let s = self.settings();
-        let prev = self.current_bench();
-        let old_tokens = br_core::Recommender::resolve_image_tokens(&s, prev.as_ref());
-        let new_tokens = br_core::Recommender::resolve_image_tokens(&s, Some(&report));
-        *self.last_bench.lock().unwrap_or_else(|e| e.into_inner()) = Some(report);
-        if old_tokens != new_tokens {
-            AgentLog::info(&format!(
-                "inference.imageTokens: {}",
-                br_contracts::format_image_tokens(s.inference.image_tokens, new_tokens)
-            ));
-            self.supervisor.request_restart("inference.imageTokens");
-        }
-    }
-
-    fn worker_json(s: &Settings, bench: Option<&BenchReport>, yielding: bool) -> String {
+    fn worker_json(s: &Settings, yielding: bool) -> String {
         if yielding {
             let mut y = s.clone();
             br_contracts::gpu_yield::worker_settings_while_yielding(&mut y);
-            WorkerSettingsDiff::json_with_bench(&y, bench)
+            WorkerSettingsDiff::json(&y)
         } else {
-            WorkerSettingsDiff::json_with_bench(s, bench)
+            WorkerSettingsDiff::json(s)
         }
     }
 
@@ -3232,13 +3181,12 @@ impl AgentHost {
             return;
         };
         AgentLog::info(&self.gpu_yield.describe(c, &s));
-        let bench = self.current_bench();
         if let Some(m) = &self.measuring {
             if !c.active {
                 self.back_to_cards(m);
             }
-        } else if Self::worker_json(&s, bench.as_ref(), true)
-            != Self::worker_json(&s, bench.as_ref(), false)
+        } else if Self::worker_json(&s, true)
+            != Self::worker_json(&s, false)
         {
             if c.active {
                 if sync_stop {
@@ -3269,9 +3217,8 @@ impl AgentHost {
         self.gpu_yield_tick_inner(seconds.is_some());
         if seconds.is_some() && self.gpu_yield.active() && self.measuring.is_none() {
             let s = self.settings();
-            let bench = self.current_bench();
-            if Self::worker_json(&s, bench.as_ref(), true)
-                != Self::worker_json(&s, bench.as_ref(), false)
+            if Self::worker_json(&s, true)
+                != Self::worker_json(&s, false)
                 && (self.supervisor.restart_pending() || !self.supervisor.is_running())
             {
                 self.supervisor.restart_now("gpu-yield");
@@ -3889,17 +3836,6 @@ impl AgentHost {
 
     pub fn updater(&self) -> &Arc<UpdateManager> {
         &self.updater
-    }
-
-    fn bench_cancel_source(&self) -> Arc<CancelSource> {
-        let local = Arc::new(CancelSource::new());
-        let mut list = self
-            .bench_cancels
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        list.retain(|w| w.strong_count() > 0);
-        list.push(Arc::downgrade(&local));
-        local
     }
 
     pub fn on_end_session_for_test(self: &Arc<Self>) {
@@ -5335,7 +5271,6 @@ mod tray_text_tests {
             secrets: None,
             bounds: crate::native::Rect::new(0, 0, 1920, 1080),
             mask_only: false,
-            bench: false,
             foreground: true,
         }));
         ask();
@@ -5528,7 +5463,6 @@ mod tray_text_tests {
             secrets: None,
             bounds: crate::native::Rect::new(0, 0, 64, 64),
             mask_only: false,
-            bench: false,
             foreground: false,
         };
         e.2.post(crate::capture::output_capture::KeyframeGrab::alloc(0, req, 64, 64, 0));

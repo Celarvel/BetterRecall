@@ -861,8 +861,8 @@ fn empty_component_folders_are_removed_but_partial_files_stay() {
 }
 
 #[test]
-fn post_bench_prune_keeps_what_this_pc_uses_and_drops_old_models() {
-    let _why = br_testwhy::why!("aa6adb8: post-benchmark pruning removes unused siglip2-base, legacy clip-vit, unreferenced OCR files, and unused NSFW precisions while keeping active files (agents.md 3.2)");
+fn prune_keeps_every_current_model_and_drops_old_ones() {
+    let _why = br_testwhy::why!("aa6adb8: pruning removes legacy clip-vit and unreferenced OCR files while keeping every file of the current models (agents.md 3.2)");
     let dir = TempDir::new("post-bench-prune");
     let host = make_test_host(&dir);
     let home = dir.path().join("home");
@@ -921,21 +921,15 @@ fn post_bench_prune_keeps_what_this_pc_uses_and_drops_old_models() {
     used.set("ocr", &["det.onnx", "rec-br.int8.onnx", "dict-vi.txt"]);
     used.save(&DataPaths::models_used(&home)).unwrap();
 
-    mark_benchmarked(&home);
     host.prune_stale_models();
 
-    assert!(!models.join("siglip2-base").exists());
+    assert!(models.join("siglip2-base").join("text.onnx").is_file());
     assert!(!models.join("clip-vit").exists());
     assert!(!models.join("ocr").join("rec-v3.onnx").exists());
     assert!(models.join("ocr").join("rec-th.onnx").is_file());
     assert!(models.join("ocr").join("dict-th.txt").is_file());
-    assert!(
-        !models
-            .join("nsfw-filter")
-            .join("model.fp32.onnx")
-            .exists()
-    );
     for keep in [
+        "nsfw-filter/model.fp32.onnx",
         "nsfw-filter/model.int8.onnx",
         "nsfw-filter/LICENSE",
         "ocr/rec-br.int8.onnx",
@@ -945,75 +939,8 @@ fn post_bench_prune_keeps_what_this_pc_uses_and_drops_old_models() {
         assert!(models.join(keep).is_file(), "{keep}");
     }
     let sel = br_fetch::Selection::load(&models);
-    assert!(!sel.wants_component("siglip2-base"));
-    let choices = br_contracts::ocr_models::choice_files();
-    let ocr_out = sel.exclude_files.get("ocr").cloned().unwrap_or_default();
-    assert!(ocr_out.iter().all(|f| choices.contains(&f.as_str())), "{ocr_out:?}");
-    assert!(!ocr_out.contains("rec-br.int8.onnx"), "{ocr_out:?}");
-    assert!(!ocr_out.contains("dict-vi.txt"), "{ocr_out:?}");
-    host.shutdown();
-}
-
-#[test]
-fn siglip_installed_after_the_benchmark_is_kept() {
-    let _why = br_testwhy::why!("N1 (f2ce158): pruning deleted SigLIP 2 installed after an older device.json benchmark; prune_stale_models must keep SigLIP 2 until a newer benchmark excludes it (agents.md 5)");
-    let dir = TempDir::new("siglip-after-bench");
-    let host = make_test_host(&dir);
-    let home = dir.path().join("home");
-    let models = DataPaths::models_dir(&home, &Default::default());
-    let catalog = make_test_catalog(
-        "http://127.0.0.1:1/",
-        vec![Component {
-            id: "siglip2-base".to_string(),
-            sets: vec!["full".to_string()],
-            bytes: 1,
-            files: vec![
-                catalog_file("manifest.json", b"manifest.json"),
-                catalog_file("text.onnx", b"text.onnx"),
-            ],
-        }],
-    );
-    host.set_catalog_for_test(Some(catalog));
-    fs::create_dir_all(home.join("cache")).unwrap();
-    let device = DataPaths::device_cache(&home);
-    fs::write(
-        &device,
-        r#"{"chosen":{"device":"CPU","deviceId":"CPU","ep":"CPU","model":"embeddinggemma-2"}}"#,
-    )
-    .unwrap();
-    let old = std::time::SystemTime::now() - Duration::from_secs(600);
-    fs::File::options()
-        .write(true)
-        .open(&device)
-        .unwrap()
-        .set_modified(old)
-        .unwrap();
-    fs::create_dir_all(models.join("siglip2-base")).unwrap();
-    for f in ["manifest.json", "text.onnx"] {
-        fs::write(models.join("siglip2-base").join(f), f.as_bytes()).unwrap();
-    }
-
-    host.prune_stale_models();
-    assert!(
-        models.join("siglip2-base").join("manifest.json").is_file(),
-        "a benchmark older than the SigLIP 2 install did not choose against it"
-    );
-    assert!(br_fetch::Selection::load(&models).wants_component("siglip2-base"));
-
-    fs::write(
-        &device,
-        r#"{"chosen":{"device":"CPU","deviceId":"CPU","ep":"CPU","model":"embeddinggemma-2"}}"#,
-    )
-    .unwrap();
-    fs::File::options()
-        .write(true)
-        .open(&device)
-        .unwrap()
-        .set_modified(std::time::SystemTime::now() + Duration::from_secs(60))
-        .unwrap();
-    mark_benchmarked(&home);
-    host.prune_stale_models();
-    assert!(!models.join("siglip2-base").exists());
+    assert!(sel.wants_component("siglip2-base"));
+    assert!(!sel.exclude_files.contains_key("ocr"), "{:?}", sel.exclude_files);
     host.shutdown();
 }
 
@@ -1196,7 +1123,6 @@ fn ocr_choice_and_download_serialize_and_prune_old_recogniser() {
         }],
     );
     host.set_catalog_for_test(Some(catalog));
-    mark_benchmarked(&home);
 
     fs::create_dir_all(models.join("ocr")).unwrap();
     fs::write(models.join("ocr").join("manifest.json"), &manifest).unwrap();
@@ -1232,95 +1158,6 @@ fn ocr_choice_and_download_serialize_and_prune_old_recogniser() {
         "previous recogniser must stay until the new one is loaded"
     );
     let _ = done_saw_pruned;
-    host.shutdown();
-}
-
-#[test]
-fn ner_choice_downloads_only_active_variant_and_prunes_old_on_switch() {
-    let _why = br_testwhy::why!("96a53d7: NER downloads only the variant for the active device (int8 on CPU, fp32 on iGPU) and prunes the replaced variant before emitting done (agents.md 3.2)");
-    let dir = TempDir::new("ner-choice");
-    let home = dir.path().join("home");
-    let install = dir.path().join("install");
-    fs::create_dir_all(&home).unwrap();
-    fs::create_dir_all(&install).unwrap();
-    let core = br_core::CoreHost::create_with_hello_probe(
-        br_contracts::CoreHostOptions {
-            home: home.clone(),
-            install_dir: install.clone(),
-        },
-        false,
-    );
-    let host = br_agent::host::AgentHost::new(
-        Arc::clone(&core),
-        br_agent::host::AgentOptions {
-            install_dir: install,
-            home: home.clone(),
-            autostart: false,
-        },
-    );
-    let models = DataPaths::models_dir(&home, &Default::default());
-    let manifest = br#"{"id":"ner"}"#.to_vec();
-    let full = b"ner-full-onnx".to_vec();
-    let int8 = b"ner-int8-onnx".to_vec();
-    let tok = b"tokenizer-json".to_vec();
-    let mut files = HashMap::new();
-    files.insert("/ner/manifest.json".to_string(), manifest.clone());
-    files.insert("/ner/model.onnx".to_string(), full.clone());
-    files.insert("/ner/model.int8.onnx".to_string(), int8.clone());
-    files.insert("/ner/tokenizer.json".to_string(), tok.clone());
-    let server = LocalHttpServer::start(files);
-    let catalog = make_test_catalog(
-        &server.base_url(),
-        vec![Component {
-            id: "ner".to_string(),
-            sets: vec!["full".to_string(), "minimal".to_string()],
-            bytes: 0,
-            files: vec![
-                catalog_file("manifest.json", &manifest),
-                catalog_file("model.onnx", &full),
-                catalog_file("model.int8.onnx", &int8),
-                catalog_file("tokenizer.json", &tok),
-            ],
-        }],
-    );
-    host.set_catalog_for_test(Some(catalog));
-    mark_benchmarked(&home);
-
-    fs::create_dir_all(models.join("ner")).unwrap();
-    fs::write(models.join("ner").join("model.onnx"), b"old-stock-model-different-size").unwrap();
-    host.apply_ocr_choice();
-    let sel_upgrade = br_fetch::Selection::load(&models);
-    let ner_ex = sel_upgrade.exclude_files.get("ner").cloned().unwrap_or_default();
-    assert!(ner_ex.contains("model.onnx"), "old-size model.onnx must not be kept: {ner_ex:?}");
-    assert!(!ner_ex.contains("model.int8.onnx"));
-
-    host.models_download("ner", &mut |_| {}, &CancelToken::none())
-        .expect("fresh ner download");
-    assert!(models.join("ner").join("model.int8.onnx").is_file());
-    assert!(!models.join("ner").join("model.onnx").exists());
-
-    assert!(
-        core.settings()
-            .try_update(&serde_json::json!({ "ocr": { "device": "igpu" } }))
-            .is_none()
-    );
-    host.apply_ocr_choice();
-    assert!(models.join("ner").join("model.int8.onnx").is_file());
-
-    let mut done_saw_pruned = false;
-    host.models_download(
-        "ner",
-        &mut |p| {
-            if p.phase == "done" {
-                done_saw_pruned = !models.join("ner").join("model.int8.onnx").exists();
-            }
-        },
-        &CancelToken::none(),
-    )
-    .expect("igpu ner download");
-    assert!(models.join("ner").join("model.onnx").is_file());
-    assert!(!models.join("ner").join("model.int8.onnx").exists());
-    assert!(done_saw_pruned, "old NER variant must be pruned before 'done'");
     host.shutdown();
 }
 
@@ -1451,78 +1288,6 @@ fn auto_fetch_ocr_downloads_only_ocr_files_and_retries_at_most_once() {
     );
     assert_eq!(*restarts2.lock().unwrap(), vec!["models".to_string()]);
     host2.shutdown();
-}
-
-#[test]
-fn ensure_ner_choice_writes_the_cpu_variant_once_and_keeps_other_choices() {
-    let _why = br_testwhy::why!("52f412e: ensure_ner_choice waits until benchmarked, excludes fp32 on CPU once while keeping other components' exclusions and any existing NER selection (agents.md 5)");
-    let dir = TempDir::new("ner-choice-start");
-    let home = dir.path().join("home");
-    let install = dir.path().join("install");
-    fs::create_dir_all(&home).unwrap();
-    fs::create_dir_all(&install).unwrap();
-    let core = br_core::CoreHost::create_with_hello_probe(
-        br_contracts::CoreHostOptions {
-            home: home.clone(),
-            install_dir: install.clone(),
-        },
-        false,
-    );
-    let host = br_agent::host::AgentHost::new(
-        Arc::clone(&core),
-        br_agent::host::AgentOptions {
-            install_dir: install,
-            home: home.clone(),
-            autostart: false,
-        },
-    );
-    let models = DataPaths::models_dir(&home, &Default::default());
-    let manifest = br#"{"id":"ner"}"#.to_vec();
-    let full = b"ner-full-onnx".to_vec();
-    let int8 = b"ner-int8-onnx".to_vec();
-    let catalog = make_test_catalog(
-        "http://127.0.0.1:9/",
-        vec![Component {
-            id: "ner".to_string(),
-            sets: vec!["full".to_string(), "minimal".to_string()],
-            bytes: 0,
-            files: vec![
-                catalog_file("manifest.json", &manifest),
-                catalog_file("model.onnx", &full),
-                catalog_file("model.int8.onnx", &int8),
-            ],
-        }],
-    );
-    host.set_catalog_for_test(Some(catalog));
-
-    fs::create_dir_all(&models).unwrap();
-    br_fetch::Selection::update(&models, |sel| {
-        sel.keep_only_in("ocr", &["a.onnx", "b.onnx"], &["a.onnx"]);
-    })
-    .unwrap();
-
-    host.ensure_ner_choice();
-    assert!(
-        !br_fetch::Selection::load(&models).exclude_files.contains_key("ner"),
-        "before a benchmark both NER builds stay"
-    );
-    mark_benchmarked(&home);
-    host.ensure_ner_choice();
-    let sel = br_fetch::Selection::load(&models);
-    let ner_ex = sel.exclude_files.get("ner").cloned().unwrap_or_default();
-    assert!(ner_ex.contains("model.onnx"), "CPU keeps only the int8 variant: {ner_ex:?}");
-    assert!(!ner_ex.contains("model.int8.onnx"));
-    assert!(sel.exclude_files.get("ocr").is_some_and(|s| s.contains("b.onnx")));
-
-    br_fetch::Selection::update(&models, |sel| {
-        sel.keep_only_in("ner", &["model.onnx", "model.int8.onnx"], &["model.onnx"]);
-    })
-    .unwrap();
-    host.ensure_ner_choice();
-    let sel = br_fetch::Selection::load(&models);
-    let ner_ex = sel.exclude_files.get("ner").cloned().unwrap_or_default();
-    assert!(ner_ex.contains("model.int8.onnx"), "existing choice kept: {ner_ex:?}");
-    host.shutdown();
 }
 
 #[test]
@@ -2343,312 +2108,6 @@ fn the_filter_model_is_not_fetched_after_later_or_uninstall() {
 }
 
 #[test]
-fn prune_after_bench_keeps_used_nsfw_precision() {
-    let _why = br_testwhy::why!("X1g (302987b): prune_stale_models respects explicit privacy.nsfwPrecision overrides and, on auto after benchmark, prunes unused NSFW precision files (agents.md 3.2)");
-    let dir = TempDir::new("prune-nsfw-prec");
-    let (core, host) = host_with_core(&dir);
-    let home = dir.path().join("home");
-    let models = DataPaths::models_dir(&home, &Default::default());
-    let catalog = make_test_catalog(
-        "http://127.0.0.1:1/",
-        vec![Component {
-            id: "nsfw-filter".to_string(),
-            sets: vec!["full".to_string(), "minimal".to_string(), "lite".to_string()],
-            bytes: 3,
-            files: vec![
-                catalog_file("manifest.json", b"{}"),
-                catalog_file("model.int8.onnx", b"i8"),
-                catalog_file("model.fp32.onnx", b"f32"),
-            ],
-        }],
-    );
-    host.set_catalog_for_test(Some(catalog.clone()));
-    fs::create_dir_all(models.join("nsfw-filter")).unwrap();
-    for f in ["manifest.json", "model.int8.onnx", "model.fp32.onnx"] {
-        fs::write(models.join("nsfw-filter").join(f), f.as_bytes()).unwrap();
-    }
-    let mut used = br_contracts::ModelFileList::default();
-    used.set("nsfw-filter", &["model.int8.onnx"]);
-    fs::create_dir_all(home.join("cache")).unwrap();
-    used.save(&DataPaths::models_used(&home)).unwrap();
-
-    assert!(
-        core.settings()
-            .try_update(&serde_json::json!({ "privacy": { "nsfwPrecision": "fp16" } }))
-            .is_none()
-    );
-    host.prune_stale_models();
-    assert!(models.join("nsfw-filter").join("model.fp32.onnx").is_file());
-
-    assert!(
-        core.settings()
-            .try_update(&serde_json::json!({ "privacy": { "nsfwPrecision": "auto" } }))
-            .is_none()
-    );
-    mark_benchmarked(&home);
-    host.prune_stale_models();
-    assert!(models.join("nsfw-filter").join("model.int8.onnx").is_file());
-    assert!(!models.join("nsfw-filter").join("model.fp32.onnx").exists());
-    host.shutdown();
-}
-
-#[test]
-fn every_model_choice_uses_the_benchmarked_embedding_precision() {
-    let _why = br_testwhy::why!("F6: only prune_after_bench knew the embedding precision the benchmark picked, so applying the OCR choice or a download brought the other precision back into the selection; embedding_keep reads it from the device cache itself");
-    let dir = TempDir::new("emb-precision");
-    let (_core, host) = host_with_core(&dir);
-    let home = dir.path().join("home");
-    let models = DataPaths::models_dir(&home, &Default::default());
-    let id = br_contracts::embedding_models::COMPONENT_FULL;
-    let mut names = vec!["manifest.json"];
-    names.extend(br_contracts::embedding_models::choice_files(false));
-    let catalog = make_test_catalog(
-        "http://127.0.0.1:1/",
-        vec![Component {
-            id: id.to_string(),
-            sets: vec!["full".to_string()],
-            bytes: 1,
-            files: names.iter().map(|p| catalog_file(p, p.as_bytes())).collect(),
-        }],
-    );
-    host.set_catalog_for_test(Some(catalog));
-    fs::create_dir_all(models.join(id)).unwrap();
-    for n in &names {
-        fs::write(models.join(id).join(n), n.as_bytes()).unwrap();
-    }
-    fs::create_dir_all(home.join("cache")).unwrap();
-    let cache = DataPaths::device_cache(&home);
-    fs::write(
-        &cache,
-        r#"{"chosen":{"device":"CPU","deviceId":"CPU","ep":"CPU","model":"embeddinggemma-2","precision":"int8"}}"#,
-    )
-    .unwrap();
-    let set_age = |s: i64| {
-        let now = std::time::SystemTime::now();
-        let at = if s < 0 { now - Duration::from_secs(600) } else { now + Duration::from_secs(60) };
-        fs::File::options().write(true).open(&cache).unwrap().set_modified(at).unwrap();
-    };
-    mark_benchmarked(&home);
-    let excluded = || {
-        br_fetch::Selection::load(&models)
-            .exclude_files
-            .get(id)
-            .cloned()
-            .unwrap_or_default()
-    };
-
-    set_age(-1);
-    host.apply_ocr_choice();
-    assert!(excluded().is_empty(), "a benchmark older than the install did not measure it");
-
-    set_age(1);
-    host.apply_ocr_choice();
-    let out = excluded();
-    assert!(out.contains("text.fp16.onnx") && out.contains("vision.fp16.onnx"), "{out:?}");
-    assert!(!out.contains("text.int8.onnx"), "{out:?}");
-    host.shutdown();
-}
-
-#[test]
-fn each_edition_uses_its_own_benchmarked_precision() {
-    let _why = br_testwhy::why!("F6 review: the precision came from the newest device cache entry whatever model it measured, so after a Lite benchmark the Full edition was pruned to the Lite precision; embedding_keep takes the entry of the edition it judges, from others too");
-    let dir = TempDir::new("emb-precision-edition");
-    let (_core, host) = host_with_core(&dir);
-    let home = dir.path().join("home");
-    let models = DataPaths::models_dir(&home, &Default::default());
-    let id = br_contracts::embedding_models::COMPONENT_FULL;
-    let mut names = vec!["manifest.json"];
-    names.extend(br_contracts::embedding_models::choice_files(false));
-    host.set_catalog_for_test(Some(make_test_catalog(
-        "http://127.0.0.1:1/",
-        vec![Component {
-            id: id.to_string(),
-            sets: vec!["full".to_string()],
-            bytes: 1,
-            files: names.iter().map(|p| catalog_file(p, p.as_bytes())).collect(),
-        }],
-    )));
-    fs::create_dir_all(models.join(id)).unwrap();
-    for n in &names {
-        fs::write(models.join(id).join(n), n.as_bytes()).unwrap();
-    }
-    fs::create_dir_all(home.join("cache")).unwrap();
-    let at = |min: i64| (chrono::Utc::now() + chrono::Duration::minutes(min)).to_rfc3339();
-    let entry = |model: &str, precision: &str, written: String| {
-        serde_json::json!({
-            "chosen": { "device": "CPU", "deviceId": "CPU", "ep": "CPU", "model": model, "precision": precision },
-            "writtenUtc": written,
-        })
-    };
-    let excluded = |others: Vec<serde_json::Value>| {
-        let mut top = entry(br_contracts::embedding_models::COMPONENT_LITE, "fp16", at(2));
-        top["others"] = others.into();
-        fs::write(DataPaths::device_cache(&home), top.to_string()).unwrap();
-        host.apply_ocr_choice();
-        br_fetch::Selection::load(&models)
-            .exclude_files
-            .get(id)
-            .cloned()
-            .unwrap_or_default()
-    };
-    mark_benchmarked(&home);
-
-    assert!(excluded(vec![]).is_empty(), "Full was not measured");
-    assert!(
-        excluded(vec![entry(id, "int8", at(-10))]).is_empty(),
-        "Full was installed again after its benchmark"
-    );
-    let out = excluded(vec![entry(id, "int8", at(1))]);
-    assert!(out.contains("text.fp16.onnx") && !out.contains("text.int8.onnx"), "{out:?}");
-    host.shutdown();
-}
-
-#[test]
-fn prune_after_bench_keeps_the_files_the_pick_caches_name() {
-    let _why = br_testwhy::why!("edaf4e3: post-bench pruning deleted files chosen in ner-device.json and ocr-device.json pick caches; prune_stale_models must retain picked NER and OCR files (agents.md 5)");
-    let dir = TempDir::new("prune-picks");
-    let (_core, host) = host_with_core(&dir);
-    let home = dir.path().join("home");
-    let models = DataPaths::models_dir(&home, &Default::default());
-    let file = |p: &str| catalog_file(p, p.as_bytes());
-    let catalog = make_test_catalog(
-        "http://127.0.0.1:1/",
-        vec![
-            Component {
-                id: "ner".to_string(),
-                sets: vec!["full".to_string()],
-                bytes: 1,
-                files: vec![file("manifest.json"), file("model.onnx"), file("model.int8.onnx")],
-            },
-            Component {
-                id: "ocr".to_string(),
-                sets: vec!["full".to_string()],
-                bytes: 1,
-                files: vec![
-                    file("manifest.json"),
-                    file("dict-vi.txt"),
-                    file("rec-br.onnx"),
-                    file("rec-br.fp16.onnx"),
-                    file("rec-br.int8.onnx"),
-                ],
-            },
-        ],
-    );
-    host.set_catalog_for_test(Some(catalog.clone()));
-    for c in &catalog.components {
-        fs::create_dir_all(models.join(&c.id)).unwrap();
-        for f in &c.files {
-            fs::write(models.join(&c.id).join(&f.path), f.path.as_bytes()).unwrap();
-        }
-    }
-    let key = br_contracts::model_pick::PickKey::default();
-    let cand = |class: &str, precision: &str, device: &str| br_contracts::model_pick::PickCandidate {
-        class: class.into(),
-        precision: Some(precision.into()),
-        device: device.into(),
-        class_rank: 2,
-        cost: 50.0,
-        mem_mb: None,
-        ok: true,
-        headroom_ok: true,
-        capped: false,
-    };
-    let ner = br_contracts::model_pick::ModelPick::of("ner", &cand("ner", "fp32", "cpu"), 150.0, key.clone(), "t".into());
-    br_contracts::model_pick::write_pick(&DataPaths::ner_cache(&home), &ner).unwrap();
-    let ocr = br_contracts::model_pick::ModelPick::of("ocr", &cand("medium", "fp16", "gpu"), 900.0, key, "t".into());
-    br_contracts::model_pick::write_pick(&DataPaths::ocr_cache(&home), &ocr).unwrap();
-    host.prune_stale_models();
-    assert!(models.join("ner").join("model.onnx").is_file(), "NER pick kept");
-    assert!(models.join("ocr").join("rec-br.fp16.onnx").is_file(), "OCR pick kept");
-    assert!(models.join("ocr").join("dict-vi.txt").is_file());
-    host.shutdown();
-}
-
-#[test]
-fn prune_keeps_the_bench_picks_even_when_settings_name_other_files() {
-    let _why = br_testwhy::why!("3c478fd: pruning deleted benchmark-picked OCR and NSFW files when settings named another override; prune_stale_models must keep both benchmark picks and settings-named files");
-    let dir = TempDir::new("prune-picks-explicit");
-    let (core, host) = host_with_core(&dir);
-    let home = dir.path().join("home");
-    let models = DataPaths::models_dir(&home, &Default::default());
-    let file = |p: &str| catalog_file(p, p.as_bytes());
-    let catalog = make_test_catalog(
-        "http://127.0.0.1:1/",
-        vec![
-            Component {
-                id: "ocr".to_string(),
-                sets: vec!["full".to_string()],
-                bytes: 1,
-                files: [
-                    "manifest.json",
-                    "dict-vi.txt",
-                    "dict-2.txt",
-                    "rec-br.onnx",
-                    "rec-br.fp16.onnx",
-                    "rec-br.int8.onnx",
-                    "rec-br-lite.onnx",
-                    "rec-br-lite.fp16.onnx",
-                    "rec-br-lite.int8.onnx",
-                ]
-                .iter()
-                .map(|f| file(f))
-                .collect(),
-            },
-            Component {
-                id: "nsfw-filter".to_string(),
-                sets: vec!["full".to_string()],
-                bytes: 1,
-                files: ["manifest.json", "model.fp32.onnx", "model.fp16.onnx", "model.int8.onnx"]
-                    .iter()
-                    .map(|f| file(f))
-                    .collect(),
-            },
-        ],
-    );
-    host.set_catalog_for_test(Some(catalog.clone()));
-    for c in &catalog.components {
-        fs::create_dir_all(models.join(&c.id)).unwrap();
-        for f in &c.files {
-            fs::write(models.join(&c.id).join(&f.path), f.path.as_bytes()).unwrap();
-        }
-    }
-    assert!(
-        core.settings()
-            .try_update(&serde_json::json!({ "ocr": { "model": "medium", "precision": "fp32", "device": "cpu" } }))
-            .is_none()
-    );
-    let mut used = br_contracts::ModelFileList::default();
-    used.add("nsfw-filter", &["model.fp32.onnx"]);
-    used.add("ocr", &["rec-br.onnx", "dict-vi.txt"]);
-    used.save(&DataPaths::models_used(&home)).unwrap();
-    let cand = br_contracts::model_pick::PickCandidate {
-        class: "lite".into(),
-        precision: Some("fp32".into()),
-        device: "gpu".into(),
-        class_rank: 1,
-        cost: 50.0,
-        mem_mb: None,
-        ok: true,
-        headroom_ok: true,
-        capped: false,
-    };
-    let ocr = br_contracts::model_pick::ModelPick::of("ocr", &cand, 900.0, Default::default(), "t".into());
-    br_contracts::model_pick::write_pick(&DataPaths::ocr_cache(&home), &ocr).unwrap();
-    fs::write(DataPaths::nsfw_cache(&home), r#"{"chosen":{"deviceId":"GPU","ep":"OV","precision":"fp16","ms":197.0},"rows":[]}"#).unwrap();
-    mark_benchmarked(&home);
-    host.prune_stale_models();
-    let ocr_dir = models.join("ocr");
-    assert!(ocr_dir.join("rec-br-lite.onnx").is_file(), "OCR pick kept");
-    assert!(ocr_dir.join("dict-vi.txt").is_file(), "the pick's dictionary kept");
-    assert!(ocr_dir.join("rec-br.onnx").is_file(), "the file the settings name kept");
-    assert!(!ocr_dir.join("rec-br-lite.int8.onnx").is_file(), "unpicked versions go");
-    let nsfw = models.join("nsfw-filter");
-    assert!(nsfw.join("model.fp16.onnx").is_file(), "NSFW pick kept");
-    assert!(!nsfw.join("model.int8.onnx").is_file());
-    host.shutdown();
-}
-
-#[test]
 fn siglip_not_pruned_when_chosen() {
     let _why = br_testwhy::why!("X3a (1a19709): setting inference.embeddingModel to siglip2 must prevent prune_stale_models from deleting siglip2-base even when device.json names embeddinggemma-2 (agents.md 3.2)");
     let dir = TempDir::new("siglip-keep-x3a");
@@ -2787,70 +2246,6 @@ fn saved_settings_record_the_files_they_need_at_once() {
     assert_eq!("ner", list.needed[0].id);
     assert_eq!(int8.len() as u64, list.needed[0].bytes);
     host.shutdown();
-}
-
-fn mark_benchmarked(home: &std::path::Path) {
-    let path = DataPaths::balance_cache(home);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let rows: Vec<serde_json::Value> = ["embedder", "ocr", "ner", "nsfw", "whisper"]
-        .iter()
-        .map(|k| serde_json::json!({ "kind": k }))
-        .collect();
-    fs::write(&path, serde_json::json!({ "key": "test", "rows": rows }).to_string()).unwrap();
-    fs::File::options()
-        .write(true)
-        .open(&path)
-        .unwrap()
-        .set_modified(std::time::SystemTime::now() + Duration::from_secs(120))
-        .unwrap();
-}
-
-#[test]
-fn variants_stay_until_a_benchmark_measured_them() {
-    let _why = br_testwhy::why!("6d3b2ed: benchmarked_kinds returns empty before benchmarking and skips any kind whose manifest is newer than balance-cache so new variants are not pruned before measurement");
-    use br_agent::host::models::benchmarked_kinds;
-    let dir = TempDir::new("bench-gate");
-    let home = dir.path().join("home");
-    let models = home.join("models");
-    for id in ["ocr", "whisper-base"] {
-        fs::create_dir_all(models.join(id)).unwrap();
-        fs::write(models.join(id).join("manifest.json"), b"{}").unwrap();
-    }
-    assert!(benchmarked_kinds(&home, &models).is_empty(), "no benchmark yet: nothing is pruned");
-
-    mark_benchmarked(&home);
-    let kinds = benchmarked_kinds(&home, &models);
-    assert!(kinds.iter().any(|k| k == "ocr") && kinds.iter().any(|k| k == "whisper"));
-
-    let later = std::time::SystemTime::now() + Duration::from_secs(600);
-    fs::File::options()
-        .write(true)
-        .open(models.join("ocr").join("manifest.json"))
-        .unwrap()
-        .set_modified(later)
-        .unwrap();
-    let kinds = benchmarked_kinds(&home, &models);
-    assert!(!kinds.iter().any(|k| k == "ocr"), "OCR installed after the benchmark waits for the next one");
-    assert!(kinds.iter().any(|k| k == "whisper"));
-}
-
-#[test]
-fn rows_from_a_model_load_do_not_count_as_a_benchmark() {
-    let _why = br_testwhy::why!("B4b after a cancelled benchmark the next start deleted versions of the search model, because rows that the worker measured while it loaded the model counted as a finished benchmark; the worker marks them and they do not count");
-    use br_agent::host::models::benchmarked_kinds;
-    let dir = TempDir::new("bench-at-load");
-    let home = dir.path().join("home");
-    let models = home.join("models");
-    mark_benchmarked(&home);
-    assert_eq!(5, benchmarked_kinds(&home, &models).len());
-    let path = DataPaths::balance_cache(&home);
-    let mut v: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    v["atLoad"] = serde_json::json!(["embedder"]);
-    fs::write(&path, v.to_string()).unwrap();
-    let kinds = benchmarked_kinds(&home, &models);
-    assert_eq!(4, kinds.len());
-    assert!(!kinds.iter().any(|k| k == "embedder"));
 }
 
 #[test]
@@ -3147,7 +2542,7 @@ fn an_automatic_model_download_that_failed_is_tried_again() {
 #[test]
 fn the_edition_question_names_the_bytes_the_switch_downloads() {
     let _why = br_testwhy::why!("L80-31: the question Lite -> Full said Download: 0.0 MB and then 547 MB came, because a model with one of its two versions counted as nothing left; the set sizes count every file the download fetches, with the selection the switch makes");
-    for (name, on_disk, measured) in [("fp16-only", true, false), ("left-out-version", false, true)] {
+    for (name, on_disk, left_out_before) in [("fp16-only", true, false), ("left-out-version", false, true)] {
         let dir = TempDir::new(&format!("edition-size-{name}"));
         let home = dir.path().join("home");
         let host = make_test_host(&dir);
@@ -3185,8 +2580,8 @@ fn the_edition_question_names_the_bytes_the_switch_downloads() {
                 expected -= d.len();
             }
         }
-        if measured {
-            mark_benchmarked(&home);
+        if left_out_before {
+            expected = data.iter().filter(|(f, _)| !int8(f)).map(|(_, d)| d.len()).sum();
             let left_out: Vec<String> =
                 data.iter().filter(|(f, _)| int8(f)).map(|(f, _)| f.to_string()).collect();
             br_fetch::Selection::update(&models, |s| s.exclude("embeddinggemma-2", Some(&left_out))).unwrap();

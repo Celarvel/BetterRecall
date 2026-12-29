@@ -392,8 +392,8 @@ fn lock_during_embed_wait_and_mid_export_and_replay_export_aborts() {
 }
 
 #[test]
-fn unlock_lock_consent_panic_bench_and_hello_cancel_and_no_opengate() {
-    let _why = br_testwhy::why!("documented: cancelled Hello returns Unlock cancelled. without opening gate; unlock/lock/consent/panic/bench verb routing (agents.md 2.2)");
+fn unlock_lock_consent_panic_and_hello_cancel_and_no_opengate() {
+    let _why = br_testwhy::why!("documented: cancelled Hello returns Unlock cancelled. without opening gate; unlock/lock/consent/panic verb routing (agents.md 2.2)");
     let f = PortFixture::new();
     let mut ui_s = PortFixture::ui();
 
@@ -419,10 +419,6 @@ fn unlock_lock_consent_panic_bench_and_hello_cancel_and_no_opengate() {
 
     let (ok, _, _) = f.call(&mut ui_s, "panic");
     assert!(ok);
-
-    let (ok, data, _) = f.call(&mut ui_s, "bench");
-    assert!(ok);
-    assert_eq!("CPU", data.unwrap()["chosen"]);
 
     let (ok, _, _) = f.call(&mut ui_s, "lock");
     assert!(ok);

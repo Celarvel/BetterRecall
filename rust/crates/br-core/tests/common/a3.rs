@@ -10,14 +10,14 @@ use std::io::{Cursor, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use br_contracts::{
-    AgentStatus, AudioState, BenchDevice, BenchReport, BenchResult, CaptureBench, CaptureMeta,
-    CaptureRecheck, EncoderBench, Envelope, GpuInfo, HardwareInfo, ModelsList, ModelsProgress,
-    MonitorInfo, NpuInfo, OcrRetry, QueueState, ReplayClip, StoreStats, ThumbData, UpdateProgress,
+    AgentStatus, AudioState, CaptureMeta,
+    CaptureRecheck, Envelope, ModelsList, ModelsProgress,
+    OcrRetry, QueueState, ReplayClip, StoreStats, ThumbData, UpdateProgress,
     UpdateStatus,
 };
 use br_core::{
@@ -26,7 +26,7 @@ use br_core::{
     HttpTransport, KeyVault, ListenerGuard, PipeKind, QueryEmbedder, SettingsStore, Thumbnailer,
     TransportError,
 };
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{Duration as ChronoDuration, Utc};
 
 use super::{TempHome, TempStore, screen, vec_info, vec_seeded};
 
@@ -300,10 +300,6 @@ pub struct FakeAgent {
     pub calls: Mutex<Vec<String>>,
     pub status: Mutex<AgentStatus>,
     pub replays: Mutex<Vec<ReplayClip>>,
-    pub full_report: Mutex<Option<BenchReport>>,
-    pub block_full_bench: AtomicBool,
-    pub full_bench_started: Arc<(Mutex<bool>, Condvar)>,
-    pub full_bench_cancelled: Arc<(Mutex<bool>, Condvar)>,
     pub on_save_replay: Mutex<Option<Box<dyn Fn(&CancelToken) -> Result<ReplayClip, AgentError> + Send + Sync>>>,
     pub on_export_replay: Mutex<Option<Box<dyn Fn(&str, &Path, &CancelToken) -> Result<(), AgentError> + Send + Sync>>>,
     pub models_list_reply: Mutex<Option<ModelsList>>,
@@ -401,10 +397,6 @@ impl FakeAgent {
                 network_folder: None,
             }),
             replays: Mutex::new(Vec::new()),
-            full_report: Mutex::new(None),
-            block_full_bench: AtomicBool::new(false),
-            full_bench_started: Arc::new((Mutex::new(false), Condvar::new())),
-            full_bench_cancelled: Arc::new((Mutex::new(false), Condvar::new())),
             mcp_answer: Mutex::new(None),
             mcp_prompts: Mutex::new(Vec::new()),
             mcp_client_key: Mutex::new(None),
@@ -461,21 +453,6 @@ impl FakeAgent {
         for (_, cb) in list {
             cb();
         }
-    }
-
-    pub fn wait_flag(flag: &(Mutex<bool>, Condvar), timeout: Duration) -> bool {
-        let (lock, cv) = flag;
-        let guard = lock.lock().unwrap();
-        let (g, _) = cv
-            .wait_timeout_while(guard, timeout, |v| !*v)
-            .unwrap();
-        *g
-    }
-
-    fn set_flag(flag: &(Mutex<bool>, Condvar)) {
-        let (lock, cv) = flag;
-        *lock.lock().unwrap() = true;
-        cv.notify_all();
     }
 }
 
@@ -828,49 +805,6 @@ impl AgentControl for FakeAgent {
         self.calls.lock().unwrap().push("panic".to_string());
     }
 
-    fn bench(&self, _ct: &CancelToken) -> Result<BenchResult, AgentError> {
-        Ok(BenchResult {
-            chosen: "CPU".to_string(),
-            devices: vec![BenchDevice {
-                device: "CPU".to_string(),
-                ep: "fake".to_string(),
-                ok: true,
-                image_ms: 1.0,
-                text_ms: 1.0,
-                cosine: 1.0,
-                error: None,
-                model: None,
-                text_device: None,
-                compile_ms: None,
-                adapter: None,
-                adapter_auto: false,
-                mem_mb: None,
-            }],
-            tokens: None,
-            chosen_adapter: None,
-            nsfw: None,
-            ocr: None,
-            whisper: None,
-            ner: None,
-        })
-    }
-
-    fn bench_full(&self, ct: &CancelToken) -> Result<BenchReport, AgentError> {
-        Self::set_flag(&self.full_bench_started);
-        if self.block_full_bench.load(Ordering::Acquire) {
-            while !ct.is_cancelled() {
-                ct.wait_timeout(Duration::from_millis(50));
-            }
-            Self::set_flag(&self.full_bench_cancelled);
-            return Err(AgentError::Cancelled);
-        }
-        self.full_report
-            .lock()
-            .unwrap()
-            .clone()
-            .ok_or(AgentError::NotSupported)
-    }
-
     fn models_list(&self) -> Result<ModelsList, AgentError> {
         self.models_list_reply
             .lock()
@@ -1065,93 +999,6 @@ impl Thumbnailer for FakeThumbs {
     }
 }
 
-pub fn profile_this_pc() -> BenchReport {
-    BenchReport {
-        ts: DateTime::parse_from_rfc3339("2026-11-10T10:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc),
-        took_ms: 1000,
-        hardware: HardwareInfo {
-            cpu: "Intel(R) Core(TM) Ultra 7 265K".to_string(),
-            cores: 20,
-            threads: 20,
-            ram_mb: 32_768,
-            has_battery: false,
-            gpus: vec![GpuInfo {
-                name: "Intel(R) Graphics".to_string(),
-                vendor: "Intel".to_string(),
-                integrated: true,
-                vram_mb: 0,
-                luid: "0x1".to_string(),
-                driver: "32.0.101.6".to_string(),
-                codecs: vec!["av1".into(), "hevc".into(), "h264".into()],
-            }],
-            npu: Some(NpuInfo {
-                name: "Intel(R) AI Boost".to_string(),
-                driver: "32.0.100.4".to_string(),
-            }),
-            monitors: vec![MonitorInfo {
-                index: 0,
-                width: 1920,
-                height: 1080,
-                refresh_hz: 60,
-                adapter: "Intel(R) Graphics".to_string(),
-            }],
-            os: "Windows 11 29704".to_string(),
-        },
-        inference: Some(BenchResult {
-            chosen: "NPU".to_string(),
-            devices: vec![BenchDevice {
-                device: "NPU".to_string(),
-                ep: "OpenVINO".to_string(),
-                ok: true,
-                image_ms: 90.0,
-                text_ms: 12.0,
-                cosine: 0.9995,
-                error: None,
-                model: None,
-                text_device: None,
-                compile_ms: None,
-                adapter: None,
-                adapter_auto: false,
-                mem_mb: None,
-            }],
-            tokens: None,
-            chosen_adapter: None,
-            nsfw: None,
-            ocr: None,
-            whisper: None,
-            ner: None,
-        }),
-        encoders: vec![EncoderBench {
-            adapter: "Intel(R) Graphics".to_string(),
-            codec: "av1".to_string(),
-            api: "vpl".to_string(),
-            layout: "composited".to_string(),
-            width: 1920,
-            height: 1080,
-            fps: 30,
-            ok: true,
-            encode_ms_p95: 8.5,
-            cpu_percent: 1.5,
-            working_set_mb: 90,
-            error: None,
-            resolution: None,
-        }],
-        capture: Some(CaptureBench {
-            tick_ms: 1.2,
-            keyframe_encode_ms: 6.5,
-            cross_adapter_ms: 2.1,
-            keyframe_encoder: None,
-        }),
-        search: None,
-        recommendations: Vec::new(),
-        cpu_threads: None,
-        replay_skipped: false,
-        undo: None,
-    }
-}
-
 pub struct VerbFixture {
     _t: TempStore,
     pub store: Arc<EncryptedStore>,
@@ -1189,7 +1036,6 @@ impl VerbFixture {
         assert!(vault.try_load_silent().unwrap());
 
         let agent = Arc::new(FakeAgent::new());
-        *agent.full_report.lock().unwrap() = Some(profile_this_pc());
 
         let store_open = Arc::new(AtomicBool::new(true));
         let st_clone = store.clone();
