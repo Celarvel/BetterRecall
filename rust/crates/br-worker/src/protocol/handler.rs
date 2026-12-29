@@ -124,11 +124,7 @@ impl<'a> RequestHandler<'a> {
         }
 
         let sw = Instant::now();
-        let result = if matches!(req.op.as_str(), "bench" | "benchThreads") {
-            self.dispatch(&req, payload, sw)
-        } else {
-            crate::memory::op_scope(|| self.dispatch(&req, payload, sw))
-        };
+        let result = crate::memory::op_scope(|| self.dispatch(&req, payload, sw));
         match result {
             Ok(reply) => {
                 Log::debug(&format!(
@@ -339,28 +335,11 @@ impl<'a> RequestHandler<'a> {
                     shutdown: false,
                 })
             }
-            "bench" => {
-                let b = self.engine.bench()?;
-                let mut resp = WorkerResponse::ok(r.id);
-                resp.ms = Some(ms(sw));
-                resp.bench = Some(b);
-                Ok(WorkerReply {
-                    header: self.served(resp),
-                    payload: Vec::new(),
-                    shutdown: false,
-                })
-            }
-            "benchThreads" => {
-                let b = self.engine.bench_threads()?;
-                let mut resp = WorkerResponse::ok(r.id);
-                resp.ms = Some(ms(sw));
-                resp.cpu_threads = b;
-                Ok(WorkerReply {
-                    header: resp,
-                    payload: Vec::new(),
-                    shutdown: false,
-                })
-            }
+            "bench" | "benchThreads" => Ok(WorkerReply {
+                header: WorkerResponse::err(r.id, br_contracts::BENCH_REMOVED),
+                payload: Vec::new(),
+                shutdown: false,
+            }),
             br_contracts::placement::PLACEMENT_OP => {
                 let p = r
                     .placement

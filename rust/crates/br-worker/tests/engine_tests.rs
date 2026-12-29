@@ -11,19 +11,17 @@ mod common;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use br_contracts::{
-    BenchDevice, DataPaths, WorkerRequest,
-};
+use br_contracts::{DataPaths, WorkerRequest};
 use br_worker::audio::SileroVad;
 use br_worker::engine::{IWorkerEngine, ImageInput, RealEngine, TextKind};
 use br_worker::hosting::WorkerSettings;
-use br_worker::inference::device_selection::{DeviceCache, DeviceCacheFile, DeviceCacheKey, DeviceChoice, DevicePolicy};
+use br_worker::inference::device_selection::{DeviceCache, DeviceCacheFile, DevicePolicy};
 use br_worker::inference::onnx::OnnxBackend;
 use br_worker::inference::openvino::OpenVinoBackend;
 use br_worker::inference::{
@@ -44,147 +42,6 @@ use common::{
     install_embedding_gemma_table_layout, install_nsfw, install_siglip,
     install_vad, pcm_sine, persistent_npu_cache_dir, send_req, test_settings, write_manifest,
 };
-
-
-
-struct TwoGpuBackend {
-    cpu: OnnxBackend,
-    devices: Vec<DeviceInfo>,
-}
-
-impl TwoGpuBackend {
-    fn new() -> Self {
-        Self {
-            cpu: OnnxBackend::new(true).expect("OnnxBackend"),
-            devices: vec![
-                dev(DeviceKind::Gpu, "GPU.0", "Fake iGPU", "OpenVINO", Some(true)),
-                dev(DeviceKind::Gpu, "GPU.1", "Fake Arc dGPU", "OpenVINO", Some(false)),
-                dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None),
-            ],
-        }
-    }
-}
-
-impl IInferenceBackend for TwoGpuBackend {
-    fn name(&self) -> &str {
-        "Fake"
-    }
-    fn version(&self) -> &str {
-        "1"
-    }
-    fn npu_driver_version(&self) -> &str {
-        ""
-    }
-    fn devices(&self) -> &[DeviceInfo] {
-        &self.devices
-    }
-    fn load(
-        &self,
-        model_path: &Path,
-        _device: &DeviceInfo,
-        _cache_dir: Option<&Path>,
-        static_shapes: Option<&HashMap<String, Vec<i64>>>,
-    ) -> Result<Box<dyn IInferenceSession>, WorkerError> {
-        let cpu_dev = self.cpu.devices().last().unwrap();
-        self.cpu.load(model_path, cpu_dev, None, static_shapes)
-    }
-}
-
-#[test]
-fn engine_bench_measures_each_gpu_and_picks_the_chosen_adapter() {
-    let _why = br_testwhy::why!("documented: multi-GPU bench measures every adapter, picks inference.gpuAdapter or auto fallback, and persists device.json key (agents.md 3.3)");
-    for (adapter, expected_id, expected_name) in [
-        ("auto", "GPU.0", "Fake iGPU"),
-        ("arc", "GPU.1", "Fake Arc dGPU"),
-        ("nothing like it", "GPU.0", "Fake iGPU"),
-    ] {
-        let dir = ScopedDir::new("multigpu");
-        let models = dir.path().join("models");
-        install_embedding_gemma(&models, None);
-        let s = test_settings(dir.path(), |x| {
-            x.inference.device = "gpu".into();
-            x.inference.gpu_adapter = adapter.into();
-        });
-        let engine = RealEngine::new_for_test_check(
-            s,
-            dir.path().to_path_buf(),
-            Arc::new(TwoGpuBackend::new()),
-            Arc::new(OnnxBackend::new(true).unwrap()),
-        );
-        let r = engine.bench().expect("bench");
-        let mut gpu_rows: Vec<&BenchDevice> =
-            r.devices.iter().filter(|d| d.device == "GPU").collect();
-        gpu_rows.sort_by(|a, b| a.adapter.cmp(&b.adapter));
-        let adapters: Vec<&str> = gpu_rows
-            .iter()
-            .map(|d| d.adapter.as_deref().unwrap())
-            .collect();
-        assert_eq!(vec!["Fake Arc dGPU", "Fake iGPU"], adapters);
-        assert!(gpu_rows.iter().all(|d| d.ok));
-        let autos: Vec<bool> = gpu_rows
-            .iter()
-            .map(|d| d.adapter_auto)
-            .collect();
-        
-        assert_eq!(vec![false, true], autos);
-        assert_eq!("GPU", r.chosen);
-        assert_eq!(Some(expected_name), r.chosen_adapter.as_deref());
-        assert_eq!(1, r.devices.iter().filter(|d| d.device == "CPU").count());
-
-        let file: DeviceCacheFile = serde_json::from_slice(
-            &fs::read(DataPaths::device_cache(dir.path())).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(expected_id, file.chosen.unwrap().device_id);
-        assert_eq!(
-            DeviceCacheKey::setting_of("gpu", adapter),
-            file.key.unwrap().setting
-        );
-        for t in r.tokens.unwrap_or_default() {
-            assert_eq!("GPU", t.device);
-        }
-    }
-}
-
-trait RealEngineTestExt {
-    fn new_for_test_check(
-        settings: WorkerSettings,
-        home: PathBuf,
-        main: Arc<dyn IInferenceBackend>,
-        cpu: Arc<dyn IInferenceBackend>,
-    ) -> RealEngine;
-}
-
-impl RealEngineTestExt for RealEngine {
-    fn new_for_test_check(
-        settings: WorkerSettings,
-        home: PathBuf,
-        main: Arc<dyn IInferenceBackend>,
-        cpu: Arc<dyn IInferenceBackend>,
-    ) -> RealEngine {
-        RealEngine::with_backends(settings, home, main, cpu)
-    }
-}
-
-#[test]
-fn engine_bench_with_one_gpu_keeps_todays_rows() {
-    let _why = br_testwhy::why!("documented: single-GPU or CPU bench omits per-adapter labels and chosenAdapter in BenchResult (agents.md 2.3, 3.3)");
-    let dir = ScopedDir::new("onegpu");
-    let models = dir.path().join("models");
-    install_embedding_gemma(&models, None);
-    let s = test_settings(dir.path(), |x| x.inference.device = "cpu".into());
-    let ort = Arc::new(OnnxBackend::new(true).unwrap());
-    let engine = RealEngine::with_backends(
-        s,
-        dir.path().to_path_buf(),
-        Arc::clone(&ort) as Arc<dyn IInferenceBackend>,
-        ort,
-    );
-    let r = engine.bench().expect("bench");
-    assert!(r.devices.iter().all(|d| d.adapter.is_none()));
-    assert!(r.chosen_adapter.is_none());
-    assert_eq!("CPU", r.chosen);
-}
 
 
 
@@ -241,7 +98,7 @@ fn ort_and_openvino_cpu_agree_on_the_text_graph() {
 
 #[test]
 fn real_engine_on_cpu_end_to_end_over_the_pipe() {
-    let _why = br_testwhy::why!("documented: RealEngine end-to-end wire contract over named pipe for hello, embed_text, embed_image + NSFW drop, VAD transcribe, and bench (agents.md 2.3, 3.3)");
+    let _why = br_testwhy::why!("documented: RealEngine end-to-end wire contract over named pipe for hello, embed_text, embed_image + NSFW drop, and VAD transcribe (agents.md 2.3, 3.3)");
     let dir = ScopedDir::new("realcpu");
     let models = dir.path().join("models");
     install_embedding_gemma(&models, None);
@@ -406,20 +263,6 @@ fn real_engine_on_cpu_end_to_end_over_the_pipe() {
         Some("Model not installed: whisper-large-v3-turbo."),
         speech.error.as_deref()
     );
-
-    let bench = h
-        .call(
-            WorkerRequest {
-                op: "bench".into(),
-                ..Default::default()
-            },
-            &[],
-        )
-        .0
-        .bench
-        .expect("bench");
-    assert_eq!("CPU", bench.chosen);
-    assert!(bench.devices.iter().all(|b| b.ok));
 }
 
 #[test]
@@ -761,8 +604,8 @@ fn table_layout_agrees_across_runtimes_and_npu() {
 }
 
 #[test]
-fn openvino_auto_benchmark_uses_the_npu_when_present() {
-    let _why = br_testwhy::why!("documented: OpenVINO auto benchmark tests and picks an accelerator (NPU/GPU) when present and produces finite embeddings (agents.md 3.3)");
+fn openvino_auto_uses_the_npu_when_present() {
+    let _why = br_testwhy::why!("documented: OpenVINO auto tests and picks an accelerator (NPU/GPU) when present and produces finite embeddings (agents.md 3.3)");
     let ov = Arc::new(OpenVinoBackend::try_create().expect("OpenVINO available"));
     
     
@@ -778,17 +621,11 @@ fn openvino_auto_benchmark_uses_the_npu_when_present() {
         ov as Arc<dyn IInferenceBackend>,
         Arc::new(OnnxBackend::new(true).unwrap()),
     );
-    let bench = engine.bench().expect("bench");
-    assert!(bench.devices.iter().any(|d| d.device == "CPU" && d.ok));
+    let device = engine.hello(768).expect("hello").device;
     if has_npu {
-        let npu_rows: Vec<&BenchDevice> =
-            bench.devices.iter().filter(|d| d.device == "NPU").collect();
-        assert_eq!(1, npu_rows.len());
-        assert!(npu_rows[0].ok, "{:?}", npu_rows[0].error);
         assert!(
-            bench.chosen == "NPU" || bench.chosen == "GPU",
-            "expected accelerator winner on auto, got {}",
-            bench.chosen
+            device == "NPU" || device == "GPU",
+            "expected an accelerator on auto, got {device}"
         );
         let bytes = bgra(320, 180, 40, 90, 160);
         let v = engine
@@ -1210,8 +1047,8 @@ fn run_gpu_failure_replan_case(
 }
 
 #[test]
-fn replan_switch_and_a5_bench_persist_device_cache() {
-    let _why = br_testwhy::why!("documented: A5 runtime model failover and bench both persist the switched model choice to device.json across worker restarts (agents.md 3.3)");
+fn replan_switch_persists_device_cache() {
+    let _why = br_testwhy::why!("documented: A5 runtime model failover persists the switched model choice to device.json across worker restarts (agents.md 3.3)");
     
     let (dir, s) = run_gpu_failure_replan_case("s4w-switch", true, |_engine, h, _b| {
         let after = send_req(
@@ -1243,18 +1080,20 @@ fn replan_switch_and_a5_bench_persist_device_cache() {
     let (dir, s) = run_gpu_failure_replan_case("s5w-a5", false, |engine, h, b| {
         assert!(engine.failed_devices().contains(&"GPU.0".to_string()));
         b.set_eg_broken(true);
-        let bench = send_req(
+        let after = send_req(
             h,
             &WorkerRequest {
                 id: 10,
-                op: "bench".into(),
+                op: "embed_text".into(),
+                text: Some("after".into()),
+                kind: Some("query".into()),
                 ..Default::default()
             },
             &[],
         );
-        assert!(bench.ok, "{:?}", bench.error);
-        assert_eq!(Some("synthetic/siglip2-base"), bench.model.as_deref());
-        assert_eq!(Some("CPU"), bench.device.as_deref());
+        assert!(after.ok, "{:?}", after.error);
+        assert_eq!(Some("synthetic/siglip2-base"), after.model.as_deref());
+        assert_eq!(Some("CPU"), after.device.as_deref());
     });
     let cache: DeviceCacheFile =
         serde_json::from_slice(&fs::read(DataPaths::device_cache(dir.path())).unwrap()).unwrap();
@@ -1269,63 +1108,10 @@ fn replan_switch_and_a5_bench_persist_device_cache() {
     );
     let next_hello = next.hello(768).unwrap();
     assert_eq!("synthetic/siglip2-base", next_hello.model);
-    assert_eq!("CPU", next_hello.device);
+    assert_eq!("GPU", next_hello.device, "the next start tries the set device again");
 }
 
 
-
-#[test]
-fn a5_bench_retests_failed_accelerator_and_updates_device_cache_on_recovery() {
-    let _why = br_testwhy::why!("documented: A5 bench clears failed_devices to retest a recovered GPU and updates device.json when it passes again (agents.md 3.3)");
-    let dir = ScopedDir::new("s5w-a5-recover");
-    install_embedding_gemma(&dir.path().join("models"), None);
-    let s = test_settings(dir.path(), |x| {
-        x.inference.device = "gpu".into();
-        x.privacy.nsfw_filter = false;
-        x.ocr.enabled = false;
-    });
-
-    let b = Arc::new(ModelFailBackend::new());
-    let engine = RealEngine::with_backends(
-        s,
-        dir.path().to_path_buf(),
-        Arc::clone(&b) as Arc<dyn IInferenceBackend>,
-        Arc::new(OnnxBackend::new(true).unwrap()),
-    );
-    assert_eq!("GPU", engine.hello(768).unwrap().device);
-
-    b.set_gpu_broken(true);
-    for _ in 0..br_worker::engine::real::RUN_FAILURES_BEFORE_REPLAN {
-        assert!(matches!(
-            engine.embed_text("lost", TextKind::Query),
-            Err(WorkerError::DeviceFailed(_))
-        ));
-    }
-    assert!(engine.failed_devices().contains(&"GPU.0".to_string()));
-
-    assert!(!engine.embed_text("cpu-fallback", TextKind::Query).unwrap().is_empty());
-    let cache_path = DataPaths::device_cache(dir.path());
-    let mut stale: DeviceCacheFile =
-        serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
-    stale.chosen = Some(DeviceChoice {
-        device: "CPU".to_string(),
-        device_id: "CPU".to_string(),
-        ep: "OpenVINO".to_string(),
-        model: ModelCatalog::EMBEDDING_GEMMA.to_string(),
-        text_device_id: None,
-        precision: None,
-    });
-    DeviceCache::write(&cache_path, &stale).unwrap();
-
-    b.set_gpu_broken(false);
-    let bench = engine.bench().expect("bench");
-    assert_eq!("GPU", bench.chosen);
-    assert!(!engine.failed_devices().contains(&"GPU.0".to_string()));
-
-    let updated: DeviceCacheFile =
-        serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
-    assert_eq!("GPU.0", updated.chosen.unwrap().device_id);
-}
 
 
 
@@ -1347,100 +1133,6 @@ fn whisper_auto_skips_the_gpu() {
 
     let c = DevicePolicy::whisper_allowed("cpu", &[npu, gpu, cpu]);
     assert_eq!(vec!["CPU"], c.iter().map(|d| d.id.as_str()).collect::<Vec<_>>());
-}
-
-#[test]
-fn bench_drops_the_graphs_of_other_budgets() {
-    let _why = br_testwhy::why!("documented: C13 embedder bench measures all token budgets (70/140/280) and drops sessions for non-selected budgets to save memory (agents.md 3.3)");
-    let dir = ScopedDir::new("s3k-c13");
-    let model_dir = dir.path().join("models");
-    let gdir = ModelCatalog::dir(&model_dir, ModelCatalog::EMBEDDING_GEMMA);
-    let files = vec![
-        copy_model_file(&gdir, "sp.model", "tokenizer.model"),
-        copy_model_file(&gdir, "text_16.onnxt", "text_16.onnx"),
-        copy_model_file(&gdir, "text_32.onnxt", "text_32.onnx"),
-        copy_model_file(&gdir, "vision_28.onnxt", "vision_70.onnx"),
-        copy_model_file(&gdir, "fusion_28.onnxt", "fusion_70.onnx"),
-        copy_model_file(&gdir, "vision_28.onnxt", "vision_140.onnx"),
-        copy_model_file(&gdir, "fusion_28.onnxt", "fusion_140.onnx"),
-        copy_model_file(&gdir, "vision_28.onnxt", "vision_280.onnx"),
-        copy_model_file(&gdir, "fusion_28.onnxt", "fusion_280.onnx"),
-    ];
-    let mut ids = vec![300i64; 32];
-    ids[0] = 2;
-    ids[31] = 1;
-    let vision = |tokens: i32, suffix: &str| VisionGraph {
-        tokens,
-        file: format!("vision_{suffix}.onnx"),
-        height: 64,
-        width: 112,
-        output: "image_embeds".into(),
-        fusion: Some(FusionGraph {
-            file: format!("fusion_{suffix}.onnx"),
-            input_ids_input: Some("input_ids".into()),
-            attention_mask_input: Some("attention_mask".into()),
-            input_ids: ids.clone(),
-            ..FusionGraph::default()
-        }),
-        ..VisionGraph::default()
-    };
-    let manifest = ModelManifest {
-        name: ModelCatalog::EMBEDDING_GEMMA.into(),
-        id: "synthetic/embeddinggemma-2".into(),
-        revision: "syn1".into(),
-        dim: 768,
-        tokenizer: Some(TokenizerSpec {
-            file: "tokenizer.model".into(),
-            add_bos: true,
-            add_eos: true,
-            bos_id: 2,
-            eos_id: 1,
-            pad_id: 0,
-            ..TokenizerSpec::default()
-        }),
-        prompts: Some(PromptSpec {
-            query: "task: search result | query: {text}".into(),
-            document: "title: none | text: {text}".into(),
-        }),
-        text: vec![
-            TextGraph {
-                file: "text_16.onnx".into(),
-                seq: 16,
-                ..TextGraph::default()
-            },
-            TextGraph {
-                file: "text_32.onnx".into(),
-                seq: 32,
-                ..TextGraph::default()
-            },
-        ],
-        vision: vec![vision(70, "70"), vision(140, "140"), vision(280, "280")],
-        files,
-        ..ModelManifest::default()
-    };
-    write_manifest(&gdir, &manifest);
-
-    let s = test_settings(dir.path(), |x| {
-        x.inference.device = "cpu".into();
-        x.inference.image_tokens = 140;
-        x.privacy.nsfw_filter = false;
-        x.ocr.enabled = false;
-    });
-    let ort = Arc::new(OnnxBackend::new(true).unwrap());
-    let engine = RealEngine::with_backends(
-        s,
-        dir.path().to_path_buf(),
-        Arc::clone(&ort) as Arc<dyn IInferenceBackend>,
-        ort,
-    );
-    let res = engine.bench().expect("bench");
-    assert_eq!(3, res.tokens.as_ref().unwrap().len());
-
-    let keys = engine.embedder_session_keys();
-    assert!(keys.iter().any(|k| k.contains("vision_140.onnx")));
-    assert!(keys.iter().any(|k| k.contains("fusion_140.onnx")));
-    assert!(!keys.iter().any(|k| k.contains("70.onnx")));
-    assert!(!keys.iter().any(|k| k.contains("280.onnx")));
 }
 
 
@@ -2449,7 +2141,6 @@ fn missing_family_falls_back_to_auto() {
         x.privacy.nsfw_filter = false;
     });
     let engine = RealEngine::new(s, dir.path().to_path_buf());
-    let _ = engine.bench().expect("falls back cleanly to auto");
     let h = engine.hello(768).unwrap();
     assert!(h.missing.contains(&"siglip2-base".to_string()), "{:?}", h.missing);
     assert_eq!(Some("betterrecall"), h.embedding_model.as_deref());
@@ -2468,7 +2159,6 @@ fn text_family_reports_image_embedding_false() {
         x.privacy.nsfw_filter = false;
     });
     let engine = RealEngine::new(s, dir.path().to_path_buf());
-    let _ = engine.bench().expect("text-only bench");
     let h = engine.hello(768).unwrap();
     assert_eq!(Some(false), h.image_embedding);
     assert_eq!(Some("text"), h.embedding_model.as_deref());

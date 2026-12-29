@@ -6,13 +6,11 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-use br_contracts::{BenchDevice, BenchResult};
 use br_worker::engine::{IWorkerEngine, RealEngine};
 use br_worker::hosting::FullSpeed;
 use br_worker::inference::compile_cache::{CompileCache, CompileCacheUse};
 use br_worker::inference::device_selection::{
-    BenchOutcome, DeviceCache, DeviceCacheFile, DeviceCacheKey, DeviceChoice, DevicePolicy,
-    DevicePreference,
+    DeviceCache, DeviceCacheFile, DeviceCacheKey, DeviceChoice, DevicePolicy,
 };
 use br_worker::inference::dxgi::{DxgiAdapter, DxgiAdapters};
 use br_worker::inference::gpu_selection::GpuSelection;
@@ -193,7 +191,7 @@ fn dml_device_id() {
 
 #[test]
 fn nsfw_cache_key_changes_with_manifest_hash_and_precision() {
-    let _why = br_testwhy::why!("documented: nsfw.json cache persists ModelPick, reads legacy entries without pick, and invalidates on manifest hash or precision change (40815cd, 2561807, agents.md 3.3)");
+    let _why = br_testwhy::why!("documented: nsfw.json cache persists the chosen precision, reads entries with old benchmark rows, and invalidates on manifest hash or precision change (40815cd, 2561807, agents.md 3.3)");
     let dir = ScopedDir::new("nsfw-cache");
     let path = dir.path().join("nsfw.json");
     let k1 = NsfwCacheKey {
@@ -209,28 +207,14 @@ fn nsfw_cache_key_changes_with_manifest_hash_and_precision() {
             device_id: "NPU".into(),
             ep: "OpenVINO".into(),
             precision: "fp16".into(),
-            ms: 25.0,
-            mem_mb: None,
         }),
-        rows: Vec::new(),
         written_utc: "2026-12-09T00:00:00Z".into(),
-        pick: Some(br_contracts::model_pick::ModelPick {
-            kind: br_contracts::model_pick::KIND_NSFW.into(),
-            class: "balanced".into(),
-            precision: Some("fp16".into()),
-            device: "NPU".into(),
-            ms_or_rtf: 25.0,
-            mem_mb: None,
-            meets_target: true,
-            key: Default::default(),
-            measured_utc: String::new(),
-        }),
     };
     NsfwCache::write(&path, &file).unwrap();
-    let back = NsfwCache::read(&path, &k1).expect("nsfw cache with pick");
-    assert_eq!(Some("fp16"), back.pick.as_ref().and_then(|p| p.precision.as_deref()));
-    let old: NsfwCacheFile = serde_json::from_str(r#"{"rows":[],"writtenUtc":""}"#).unwrap();
-    assert!(old.pick.is_none(), "old nsfw.json without a pick still reads");
+    let back = NsfwCache::read(&path, &k1).expect("nsfw cache");
+    assert_eq!(Some("fp16"), back.chosen.as_ref().map(|c| c.precision.as_str()));
+    let old: NsfwCacheFile = serde_json::from_str(r#"{"rows":[],"writtenUtc":"","pick":null,"chosen":{"deviceId":"NPU","ep":"OpenVINO","precision":"fp16","ms":25.0}}"#).unwrap();
+    assert_eq!(Some("fp16"), old.chosen.as_ref().map(|c| c.precision.as_str()), "nsfw.json with benchmark rows still reads");
 
     let mut k_hash = k1.clone();
     k_hash.model_hash = "bbbb".into();
@@ -253,93 +237,6 @@ fn manifest_onnx_map_picks_the_onnx_twin_only_on_onnx_runtime() {
     assert_eq!("text.xml", m.file_for("text.xml", false));
     assert_eq!("vision_140.xml", m.file_for("vision_140.xml", true));
     assert_eq!("text.xml", ModelManifest::default().file_for("text.xml", true));
-}
-
-fn outcome(
-    d: &DeviceInfo,
-    model: &str,
-    ok: bool,
-    img_ms: f64,
-    txt_ms: f64,
-    cos: f64,
-    err: Option<&str>,
-    text_dev: Option<&DeviceInfo>,
-) -> BenchOutcome {
-    BenchOutcome {
-        device: d.clone(),
-        model: model.to_string(),
-        ok,
-        image_ms: img_ms,
-        text_ms: txt_ms,
-        cosine: cos,
-        error: err.map(ToString::to_string),
-        compile_ms: 0.0,
-        text_device: text_dev.cloned(),
-        compile_cached: false,
-        precision: None,
-        mem_mb: None,
-        vram_mb: 0.0,
-    }
-}
-
-#[test]
-fn the_chosen_device_wins_and_auto_puts_the_npu_first() {
-    let _why = br_testwhy::why!("336eac0: chosen device setting was overridden by faster unselected devices; explicit device wins and auto tries NPU stage first");
-    let npu = dev(DeviceKind::Npu, "NPU", "Intel(R) AI Boost", "OpenVINO", None);
-    let gpu = dev(DeviceKind::Gpu, "DML:0", "AMD Radeon RX 6600", "DirectML", Some(false));
-    let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None);
-    assert_eq!(Some(DeviceKind::Npu), DevicePolicy::preferred_kind("auto"));
-    assert_eq!(Some(DeviceKind::Npu), DevicePolicy::preferred_kind("npu"));
-    assert_eq!(Some(DeviceKind::Gpu), DevicePolicy::preferred_kind("gpu"));
-    assert_eq!(Some(DeviceKind::Cpu), DevicePolicy::preferred_kind("cpu"));
-
-    let all = vec![cpu.clone(), npu.clone(), gpu.clone()];
-    let ids = |v: &Vec<DeviceInfo>| v.iter().map(|d| d.id.clone()).collect::<Vec<_>>();
-    let st = DevicePolicy::preferred_stages(&all, Some(DeviceKind::Npu));
-    assert_eq!(vec![vec!["CPU", "NPU"], vec!["DML:0"]], st.iter().map(ids).collect::<Vec<_>>());
-    assert_eq!(1, DevicePolicy::preferred_stages(&all, None).len());
-    assert_eq!(1, DevicePolicy::preferred_stages(&[cpu.clone(), gpu.clone()], Some(DeviceKind::Npu)).len());
-
-    let m = "embeddinggemma-2";
-    let outs = vec![
-        outcome(&cpu, m, true, 1820.0, 290.0, 1.0, None, None),
-        outcome(&npu, m, true, 2725.0, 125.0, 0.99996, None, None),
-        outcome(&gpu, m, true, 1035.0, 181.0, 1.0, None, None),
-    ];
-    let explicit = |k| Some(DevicePreference { kind: k, max_ms: f64::INFINITY });
-    assert_eq!(Some(1), DevicePolicy::preferred_pick(&outs, m, explicit(DeviceKind::Npu)));
-    assert_eq!(Some(2), DevicePolicy::preferred_pick(&outs, m, explicit(DeviceKind::Gpu)));
-    assert_eq!(None, DevicePolicy::preferred_pick(&outs, m, None));
-    let npu_failed = vec![outs[0].clone(), outcome(&npu, m, false, 0.0, 0.0, 0.0, Some("x"), None)];
-    assert_eq!(None, DevicePolicy::preferred_pick(&npu_failed, m, explicit(DeviceKind::Npu)));
-}
-
-#[test]
-fn auto_keeps_the_npu_only_while_it_keeps_up() {
-    let _why = br_testwhy::why!("336eac0: auto mode kept NPU even when slower than capture duty cycle; auto keeps NPU only within 1000/kps ms while explicit npu has no cap");
-    let npu = dev(DeviceKind::Npu, "NPU", "Intel(R) AI Boost", "OpenVINO", None);
-    let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None);
-    let m = "embeddinggemma-2";
-    let kps = br_contracts::model_pick::keyframes_per_second(3, 2000);
-
-    let auto = DevicePolicy::preference("auto", kps).unwrap();
-    assert_eq!(DeviceKind::Npu, auto.kind);
-    assert!((auto.max_ms - 1000.0 / kps).abs() < 1e-6);
-    let npu_only = DevicePolicy::preference("npu", kps).unwrap();
-    assert!(npu_only.max_ms.is_infinite());
-
-    let fast = vec![
-        outcome(&cpu, m, true, 1820.0, 290.0, 1.0, None, None),
-        outcome(&npu, m, true, 1491.0, 125.0, 0.99996, None, None),
-    ];
-    assert_eq!(Some(1), DevicePolicy::preferred_pick(&fast, m, Some(auto)));
-
-    let slow = vec![
-        outcome(&cpu, m, true, 1820.0, 290.0, 1.0, None, None),
-        outcome(&npu, m, true, 2725.0, 125.0, 0.99996, None, None),
-    ];
-    assert_eq!(None, DevicePolicy::preferred_pick(&slow, m, Some(auto)));
-    assert_eq!(Some(1), DevicePolicy::preferred_pick(&slow, m, Some(npu_only)));
 }
 
 #[test]
@@ -409,146 +306,8 @@ fn accept_rejects_low_cosine_and_nan() {
 }
 
 #[test]
-fn choose_fastest_passing_primary() {
-    let _why = br_testwhy::why!("documented: DevicePolicy::choose prefers fastest passing primary accelerator over CPU and falls back to CPU when accelerator fails (agents.md 3.3)");
-    let npu = dev(DeviceKind::Npu, "NPU", "Intel(R) AI Boost", "OpenVINO", None);
-    let gpu = dev(DeviceKind::Gpu, "GPU.0", "Intel(R) Graphics", "OpenVINO", None);
-    let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None);
-
-    let mut o = vec![
-        outcome(&cpu, "embeddinggemma-2", true, 2700.0, 60.0, 1.0, None, None),
-        outcome(&npu, "embeddinggemma-2", true, 1300.0, 37.0, 0.9995, None, None),
-    ];
-    assert_eq!(
-        "NPU",
-        DevicePolicy::choose(&o, "embeddinggemma-2", "siglip2-base")
-            .unwrap()
-            .device
-            .id
-    );
-    o[0].image_ms = 10.0;
-    o[0].text_ms = 1.0;
-    assert_eq!(
-        "NPU",
-        DevicePolicy::choose(&o, "embeddinggemma-2", "siglip2-base")
-            .unwrap()
-            .device
-            .id
-    );
-    let g_out = outcome(&gpu, "embeddinggemma-2", true, 400.0, 10.0, 0.9999, None, None);
-    let with_gpu = vec![o[0].clone(), o[1].clone(), g_out];
-    assert_eq!(
-        "GPU.0",
-        DevicePolicy::choose(&with_gpu, "embeddinggemma-2", "siglip2-base")
-            .unwrap()
-            .device
-            .id
-    );
-    o[1].ok = false;
-    o[1].cosine = 0.67;
-    assert_eq!(
-        "CPU",
-        DevicePolicy::choose(&o, "embeddinggemma-2", "siglip2-base")
-            .unwrap()
-            .device
-            .id
-    );
-}
-
-#[test]
-fn split_beats_siglip_and_cpu_but_not_a_full_npu_pass() {
-    let _why = br_testwhy::why!("documented: split vision-NPU/text-CPU EmbeddingGemma beats SigLIP and CPU but yields to a full passing NPU EmbeddingGemma (agents.md 3.3)");
-    let npu = dev(DeviceKind::Npu, "NPU", "Intel(R) AI Boost", "OpenVINO", None);
-    let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None);
-
-    let full = outcome(
-        &npu,
-        "embeddinggemma-2",
-        false,
-        0.0,
-        0.0,
-        0.81,
-        Some("cosine 0.8100 below 0.999"),
-        Some(&npu),
-    );
-    let mut split = outcome(
-        &npu,
-        "embeddinggemma-2",
-        true,
-        1400.0,
-        30.0,
-        0.9999,
-        None,
-        Some(&cpu),
-    );
-    let cpu_o = outcome(
-        &cpu,
-        "embeddinggemma-2",
-        true,
-        1300.0,
-        30.0,
-        1.0,
-        None,
-        Some(&cpu),
-    );
-    let sig = outcome(&npu, "siglip2-base", true, 50.0, 5.0, 0.9999, None, Some(&npu));
-    assert!(split.split());
-    assert!(!full.split());
-
-    let list1 = [cpu_o.clone(), full.clone(), split.clone(), sig.clone()];
-    let c1 = DevicePolicy::choose(&list1, "embeddinggemma-2", "siglip2-base").unwrap();
-    assert!(c1.split());
-
-    let mut full_ok = full.clone();
-    full_ok.ok = true;
-    full_ok.cosine = 0.9995;
-    full_ok.image_ms = 1500.0;
-    full_ok.error = None;
-    let list2 = [cpu_o.clone(), full_ok, split.clone()];
-    let c2 = DevicePolicy::choose(&list2, "embeddinggemma-2", "siglip2-base").unwrap();
-    assert!(!c2.split());
-
-    split.ok = false;
-    let list3 = [cpu_o, full, split, sig];
-    let c3 = DevicePolicy::choose(&list3, "embeddinggemma-2", "siglip2-base").unwrap();
-    assert_eq!("siglip2-base", c3.model);
-}
-
-#[test]
-fn choose_siglip_on_npu_when_primary_vision_fails_there() {
-    let _why = br_testwhy::why!("documented: DevicePolicy::choose picks SigLIP on NPU when primary EmbeddingGemma fails on NPU, falling back to primary on CPU if SigLIP fails (agents.md 3.3)");
-    let npu = dev(DeviceKind::Npu, "NPU", "Intel(R) AI Boost", "OpenVINO", None);
-    let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None);
-    let mut o = vec![
-        outcome(&cpu, "embeddinggemma-2", true, 2700.0, 60.0, 1.0, None, None),
-        outcome(
-            &npu,
-            "embeddinggemma-2",
-            false,
-            0.0,
-            0.0,
-            f64::NAN,
-            Some("NPU compile failed: ConvertReduceToPooling"),
-            None,
-        ),
-        outcome(&cpu, "siglip2-base", true, 300.0, 20.0, 1.0, None, None),
-        outcome(&npu, "siglip2-base", true, 400.0, 15.0, 0.9997, None, None),
-    ];
-    let c1 = DevicePolicy::choose(&o, "embeddinggemma-2", "siglip2-base").unwrap();
-    assert_eq!(("siglip2-base", "NPU"), (c1.model.as_str(), c1.device.id.as_str()));
-
-    o[3].ok = false;
-    let c2 = DevicePolicy::choose(&o, "embeddinggemma-2", "siglip2-base").unwrap();
-    assert_eq!(
-        ("embeddinggemma-2", "CPU"),
-        (c2.model.as_str(), c2.device.id.as_str())
-    );
-    assert!(DevicePolicy::choose(&[o[1].clone(), o[3].clone()], "embeddinggemma-2", "siglip2-base").is_none());
-}
-
-#[test]
 fn roundtrip_and_invalidation() {
-    let _why = br_testwhy::why!("documented: device.json cache round-trips and invalidates on runtime, runtimeVersion, npuDriver, modelHash, setting, imageTokens, or corrupt JSON (agents.md 3.3)");
+    let _why = br_testwhy::why!("documented: device.json cache round-trips and invalidates on runtime, runtimeVersion, npuDriver, modelHash, or corrupt JSON, and stays valid over a new device setting or image detail (agents.md 3.3)");
     let dir = ScopedDir::new("devcache");
     let path = dir.path().join("cache").join("device.json");
     let key = DeviceCacheKey {
@@ -571,39 +330,11 @@ fn roundtrip_and_invalidation() {
             text_device_id: None,
             precision: None,
         }),
-        bench: Some(BenchResult {
-            chosen: "NPU".to_string(),
-            devices: vec![BenchDevice {
-                device: "NPU".to_string(),
-                ep: "OpenVINO".to_string(),
-                ok: true,
-                image_ms: 1.0,
-                text_ms: 2.0,
-                cosine: 0.9995,
-                error: None,
-                model: None,
-                text_device: None,
-                compile_ms: None,
-                adapter: None,
-                adapter_auto: false,
-                mem_mb: None,
-            }],
-            tokens: None,
-            chosen_adapter: None,
-            nsfw: None,
-            ocr: None,
-            whisper: None,
-            ner: None,
-        }),
         written_utc: "2026-01-01T00:00:00Z".to_string(),
-        fp16_cpu_ref: None,
-        pick: None,
-        others: Vec::new(),
     };
     DeviceCache::write(&path, &file).expect("write device cache");
     let back = DeviceCache::read(&path, &key).expect("read cache back");
     assert_eq!("NPU", back.chosen.as_ref().unwrap().device);
-    assert!((back.bench.as_ref().unwrap().devices[0].cosine - 0.9995).abs() < 1e-6);
 
     assert!(
         DeviceCache::read(
@@ -643,7 +374,7 @@ fn roundtrip_and_invalidation() {
                 ..key.clone()
             }
         )
-        .is_none()
+        .is_some()
     );
     assert!(
         DeviceCache::read(
@@ -653,7 +384,7 @@ fn roundtrip_and_invalidation() {
                 ..key.clone()
             }
         )
-        .is_none()
+        .is_some()
     );
     assert!(
         DeviceCache::read(
@@ -668,50 +399,6 @@ fn roundtrip_and_invalidation() {
 
     fs::write(&path, "{ not json").unwrap();
     assert!(DeviceCache::read(&path, &key).is_none());
-}
-
-#[test]
-fn switching_device_settings_keeps_each_pick() {
-    let _why = br_testwhy::why!("336eac0: switching inference.device overwrote earlier device.json picks; cache must keep up to OTHERS_MAX prior picks without nested others");
-    let dir = ScopedDir::new("devcache-multi");
-    let path = dir.path().join("cache").join("device.json");
-    let key = |setting: &str| DeviceCacheKey {
-        runtime: "OpenVINO".to_string(),
-        runtime_version: "2026.4.1".to_string(),
-        npu_driver: "1005600".to_string(),
-        model_hash: "abc+def".to_string(),
-        setting: setting.to_string(),
-        image_tokens: 280,
-        policy: DeviceCacheKey::POLICY_VERSION,
-    };
-    let entry = |setting: &str, dev: &str| DeviceCacheFile {
-        key: Some(key(setting)),
-        chosen: Some(DeviceChoice {
-            device: dev.to_string(),
-            device_id: dev.to_string(),
-            ep: "OpenVINO".to_string(),
-            model: "embeddinggemma-2".to_string(),
-            text_device_id: None,
-            precision: None,
-        }),
-        bench: None,
-        written_utc: "2026-12-10T00:00:00Z".to_string(),
-        fp16_cpu_ref: None,
-        pick: None,
-        others: Vec::new(),
-    };
-    DeviceCache::write(&path, &entry("auto", "NPU")).unwrap();
-    DeviceCache::write(&path, &entry("gpu", "GPU")).unwrap();
-    assert_eq!("NPU", DeviceCache::read(&path, &key("auto")).unwrap().chosen.unwrap().device);
-    assert_eq!("GPU", DeviceCache::read(&path, &key("gpu")).unwrap().chosen.unwrap().device);
-    DeviceCache::write(&path, &entry("auto", "NPU")).unwrap();
-    assert_eq!("GPU", DeviceCache::read(&path, &key("gpu")).unwrap().chosen.unwrap().device);
-    for s in ["cpu", "npu", "gpu|AMD", "gpu|NVIDIA", "auto|p=fp16", "auto|m=x", "gpu|rt=directml"] {
-        DeviceCache::write(&path, &entry(s, "CPU")).unwrap();
-    }
-    let raw: DeviceCacheFile = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(DeviceCache::OTHERS_MAX, raw.others.len());
-    assert!(raw.others.iter().all(|o| o.others.is_empty()));
 }
 
 #[test]
@@ -846,38 +533,6 @@ fn stale_sibling_needs_the_model_name_and_sixteen_hex_digits() {
     assert!(!DeviceCache::is_stale_sibling("nsfw_1111111111111111", "nsfw", keep));
 }
 
-
-#[test]
-fn bench_device_reports_model_split_and_compile_fields() {
-    let _why = br_testwhy::why!("documented: BenchDevice reports model, rounded compileMs, and textDevice only for split uncached compiles and omits them on cached runs (agents.md 2.3, 3.3)");
-    let npu = dev(DeviceKind::Npu, "NPU", "Intel(R) AI Boost", "OpenVINO", None);
-    let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None);
-    let mut split_o = outcome(
-        &npu,
-        "embeddinggemma-2",
-        true,
-        480.04,
-        30.0,
-        0.99991,
-        None,
-        Some(&cpu),
-    );
-    split_o.compile_ms = 41234.6;
-    let split = RealEngine::to_bench_device(&split_o, &[], None);
-    assert_eq!("NPU", split.device);
-    assert_eq!("OpenVINO", split.ep);
-    assert_eq!(Some("embeddinggemma-2"), split.model.as_deref());
-    assert_eq!(Some("CPU"), split.text_device.as_deref());
-    assert_eq!(Some(41235.0), split.compile_ms);
-
-    let mut cached_o = outcome(&npu, "siglip2-base", true, 50.0, 5.0, 1.0, None, Some(&npu));
-    cached_o.compile_ms = 900.0;
-    cached_o.compile_cached = true;
-    let cached = RealEngine::to_bench_device(&cached_o, &[], None);
-    assert!(cached.text_device.is_none());
-    assert!(cached.compile_ms.is_none());
-    assert_eq!(Some("siglip2-base"), cached.model.as_deref());
-}
 
 fn dev_id(d: Option<&DeviceInfo>) -> String {
     match d {
@@ -1027,71 +682,6 @@ fn all_lists_every_gpu_once_preferring_openvino_for_intel() {
 }
 
 #[test]
-fn bench_devices_add_every_other_gpu_only_with_several_gpus() {
-    let _why = br_testwhy::why!("documented: DevicePolicy::bench_devices appends remaining GPUs for benchmarking only when multiple GPUs exist (agents.md 3.3)");
-    let (ov_main, dxgi) = gpu_selection_fixture();
-    let igpu = ov_main[1].clone();
-    let gpus = GpuSelection::all(&ov_main, &dxgi[..3], true);
-    let allowed = DevicePolicy::allowed("auto", &ov_main, None, &gpus);
-    let ids = |v: Vec<DeviceInfo>| v.into_iter().map(|d| d.id).collect::<Vec<_>>().join(",");
-    assert_eq!(
-        "NPU,GPU.0,DML:0,DML:1,CPU",
-        ids(DevicePolicy::bench_devices(&allowed, &gpus))
-    );
-    let gpu_allowed = DevicePolicy::allowed("gpu", &ov_main, Some(&gpus[2]), &gpus);
-    assert_eq!(
-        "DML:1,CPU,GPU.0,DML:0",
-        ids(DevicePolicy::bench_devices(&gpu_allowed, &gpus))
-    );
-    assert_eq!(
-        allowed,
-        DevicePolicy::bench_devices(&allowed, &[igpu])
-    );
-    assert_eq!(allowed, DevicePolicy::bench_devices(&allowed, &[]));
-}
-
-#[test]
-fn bench_rows_carry_adapter_names_with_several_gpus() {
-    let _why = br_testwhy::why!("documented: BenchDevice populates adapter and adapterAuto flags only on multi-GPU hosts and omits them for NPU or single-GPU hosts (agents.md 2.3, 3.3)");
-    let (ov_main, dxgi) = gpu_selection_fixture();
-    let npu = ov_main[0].clone();
-    let igpu = ov_main[1].clone();
-    let gpus = GpuSelection::all(&ov_main, &dxgi[..3], true);
-    let rtx = RealEngine::to_bench_device(
-        &outcome(&gpus[2], "embeddinggemma-2", true, 90.0, 9.0, 0.9999, None, None),
-        &gpus,
-        Some(&igpu),
-    );
-    assert_eq!("GPU", rtx.device);
-    assert_eq!("DirectML", rtx.ep);
-    assert_eq!(Some("NVIDIA GeForce RTX 3050"), rtx.adapter.as_deref());
-    assert!(!rtx.adapter_auto);
-
-    let igpu_row = RealEngine::to_bench_device(
-        &outcome(&igpu, "embeddinggemma-2", true, 300.0, 9.0, 0.9999, None, None),
-        &gpus,
-        Some(&igpu),
-    );
-    assert_eq!(Some(igpu.name.as_str()), igpu_row.adapter.as_deref());
-    assert!(igpu_row.adapter_auto);
-
-    let npu_row = RealEngine::to_bench_device(
-        &outcome(&npu, "embeddinggemma-2", true, 500.0, 9.0, 0.9999, None, None),
-        &gpus,
-        Some(&igpu),
-    );
-    assert!(npu_row.adapter.is_none());
-
-    let single = RealEngine::to_bench_device(
-        &outcome(&igpu, "embeddinggemma-2", true, 300.0, 9.0, 0.9999, None, None),
-        &[igpu.clone()],
-        Some(&igpu),
-    );
-    assert!(single.adapter.is_none());
-    assert!(!single.adapter_auto);
-}
-
-#[test]
 fn onnx_runtime_refuses_openvino_ir_with_a_clear_message() {
     let _why = br_testwhy::why!("documented: OnnxBackend refuses OpenVINO IR .xml files with a clear DeviceFailed message naming OpenVINO IR (agents.md 3.3)");
     let ort = OnnxBackend::new(true).expect("OnnxBackend");
@@ -1214,21 +804,18 @@ fn background_threads_follow_the_topology() {
 
 #[test]
 fn cpu_threads_setting_and_auto_resolve_per_cpu() {
-    let _why = br_testwhy::why!("documented: 14e8115 inference.cpuThreads resolves AutoHybrid, AutoBench, AutoDefault, and clamped explicit Setting per CPU topology (agents.md 3.3)");
+    let _why = br_testwhy::why!("documented: 14e8115 inference.cpuThreads resolves AutoHybrid, AutoDefault, and clamped explicit Setting per CPU topology (agents.md 3.3)");
     use br_worker::hosting::ThreadSource;
     let mut hybrid = vec![1u8; 8];
     hybrid.extend([0u8; 12]);
     let uniform = topo(&[0u8; 16]);
-    assert_eq!((12, ThreadSource::AutoHybrid), topo(&hybrid).resolve_threads(0, None));
-    assert_eq!((12, ThreadSource::AutoHybrid), topo(&hybrid).resolve_threads(0, Some(3)));
-    assert_eq!((6, ThreadSource::AutoBench), uniform.resolve_threads(0, Some(6)));
-    assert_eq!((4, ThreadSource::AutoDefault), uniform.resolve_threads(0, None));
-    assert_eq!((4, ThreadSource::AutoDefault), uniform.resolve_threads(0, Some(0)));
-    assert_eq!((4, ThreadSource::AutoDefault), uniform.resolve_threads(0, Some(32)));
-    assert_eq!((3, ThreadSource::Setting), topo(&hybrid).resolve_threads(3, None));
-    assert_eq!((10, ThreadSource::Setting), uniform.resolve_threads(10, Some(6)));
-    assert_eq!((16, ThreadSource::Setting), uniform.resolve_threads(64, None));
-    assert_eq!((4, ThreadSource::AutoDefault), uniform.resolve_threads(-1, None));
+    assert_eq!((12, ThreadSource::AutoHybrid), topo(&hybrid).resolve_threads(0));
+    assert_eq!((8, ThreadSource::AutoDefault), uniform.resolve_threads(0));
+    assert_eq!((2, ThreadSource::AutoDefault), topo(&[0u8; 2]).resolve_threads(0));
+    assert_eq!((3, ThreadSource::Setting), topo(&hybrid).resolve_threads(3));
+    assert_eq!((10, ThreadSource::Setting), uniform.resolve_threads(10));
+    assert_eq!((16, ThreadSource::Setting), uniform.resolve_threads(64));
+    assert_eq!((8, ThreadSource::AutoDefault), uniform.resolve_threads(-1));
 }
 
 #[test]
@@ -1247,13 +834,12 @@ fn ecore_only_unless_the_user_wants_more_threads_than_efficiency_cores() {
 
 #[test]
 fn cpu_threads_log_line_names_the_reason() {
-    let _why = br_testwhy::why!("documented: 14e8115 CpuTopology::threads_log_line formats thread count and selection source (auto-hybrid, auto-bench, auto-default, setting) for diagnostics");
+    let _why = br_testwhy::why!("documented: 14e8115 CpuTopology::threads_log_line formats thread count and selection source (auto-hybrid, auto-default, setting) for diagnostics");
     use br_worker::hosting::{CpuTopology, ThreadSource};
     assert_eq!(
         "cpu threads: 12 (auto-hybrid)",
         CpuTopology::threads_log_line(12, ThreadSource::AutoHybrid)
     );
-    assert_eq!("cpu threads: 6 (auto-bench)", CpuTopology::threads_log_line(6, ThreadSource::AutoBench));
     assert_eq!(
         "cpu threads: 4 (auto-default)",
         CpuTopology::threads_log_line(4, ThreadSource::AutoDefault)
@@ -1310,123 +896,6 @@ fn cpu_topology_probe_reads_this_pc() {
     assert!(t.logical >= 1);
     assert!(t.efficiency < t.logical);
     assert!(t.background_threads() >= 2);
-}
-
-#[test]
-fn lite_precision_takes_the_smaller_build_while_it_is_fast_enough() {
-    let _why = br_testwhy::why!("dc16624: Lite embedder picked larger fp16 build over int8; choose_precision_small_first must pick smaller build while within time budget");
-    use br_worker::inference::device_selection::PrecisionCandidate;
-
-    let cand = |p: &str, ms: f64, mem: f64| PrecisionCandidate {
-        precision: p.into(),
-        ok: true,
-        total_ms: ms,
-        cosine: 0.99,
-        error: None,
-        mem_mb: Some(mem),
-    };
-    let cpu = vec![cand("fp16", 300.0, 560.0), cand("int8", 420.0, 300.0)];
-    let (c, _) = DevicePolicy::choose_precision_small_first("auto", &cpu, 600.0, 2000.0).unwrap();
-    assert_eq!("int8", c.precision);
-
-    let (c, _) = DevicePolicy::choose_precision_small_first("auto", &cpu, 600.0, 350.0).unwrap();
-    assert_eq!("fp16", c.precision);
-
-    let (c, _) = DevicePolicy::choose_precision_small_first("fp16", &cpu, 600.0, 2000.0).unwrap();
-    assert_eq!("fp16", c.precision);
-
-    let unknown = vec![
-        PrecisionCandidate { mem_mb: None, ..cand("fp16", 300.0, 0.0) },
-        PrecisionCandidate { mem_mb: None, ..cand("int8", 420.0, 0.0) },
-    ];
-    let (c, _) = DevicePolicy::choose_precision_small_first("auto", &unknown, 600.0, 2000.0).unwrap();
-    assert_eq!("int8", c.precision);
-}
-
-#[test]
-fn precision_resolve_auto_picks_faster_passing_and_rejects_failing_self_test() {
-    let _why = br_testwhy::why!("documented: c629c26 embedding precision self-test requires cosine >= 0.95 and finite output; auto picks fastest passing precision (agents.md 3.3)");
-    use br_worker::inference::device_selection::PrecisionCandidate;
-
-    assert!(DevicePolicy::accept_precision(0.95, false));
-    assert!(!DevicePolicy::accept_precision(0.949, false));
-    assert!(!DevicePolicy::accept_precision(0.99, true));
-
-    let both_pass = vec![
-        PrecisionCandidate {
-            precision: "fp16".into(),
-            ok: true,
-            total_ms: 40.0,
-            cosine: 1.0,
-            error: None,
-            mem_mb: None,
-        },
-        PrecisionCandidate {
-            precision: "int8".into(),
-            ok: true,
-            total_ms: 25.0,
-            cosine: 0.985,
-            error: None,
-            mem_mb: None,
-        },
-    ];
-    let (chosen, fell_back) = DevicePolicy::choose_precision("auto", &both_pass).unwrap();
-    assert_eq!("int8", chosen.precision);
-    assert!(!fell_back);
-
-    let int8_bad = vec![
-        PrecisionCandidate {
-            precision: "fp16".into(),
-            ok: true,
-            total_ms: 40.0,
-            cosine: 1.0,
-            error: None,
-            mem_mb: None,
-        },
-        PrecisionCandidate {
-            precision: "int8".into(),
-            ok: false,
-            total_ms: 15.0,
-            cosine: 0.91,
-            error: Some("cosine 0.9100 below 0.95".into()),
-            mem_mb: None,
-        },
-    ];
-    let (chosen, fell_back) = DevicePolicy::choose_precision("auto", &int8_bad).unwrap();
-    assert_eq!("fp16", chosen.precision);
-    assert!(!fell_back);
-}
-
-#[test]
-fn precision_resolve_forced_falls_back_when_failing() {
-    let _why = br_testwhy::why!("documented: c629c26 forced inference.embeddingPrecision falls back to a passing build and flags fell_back when requested build fails self-test (agents.md 3.3)");
-    use br_worker::inference::device_selection::PrecisionCandidate;
-
-    let cands = vec![
-        PrecisionCandidate {
-            precision: "int8".into(),
-            ok: false,
-            total_ms: 0.0,
-            cosine: f64::NAN,
-            error: Some("output contains NaN".into()),
-            mem_mb: None,
-        },
-        PrecisionCandidate {
-            precision: "fp16".into(),
-            ok: true,
-            total_ms: 35.0,
-            cosine: 0.999,
-            error: None,
-            mem_mb: None,
-        },
-    ];
-    let (chosen, fell_back) = DevicePolicy::choose_precision("int8", &cands).unwrap();
-    assert_eq!("fp16", chosen.precision);
-    assert!(fell_back);
-
-    let (chosen, fell_back) = DevicePolicy::choose_precision("fp16", &cands).unwrap();
-    assert_eq!("fp16", chosen.precision);
-    assert!(!fell_back);
 }
 
 #[test]
@@ -1489,23 +958,8 @@ fn auto_with_npu_lists_npu_then_every_gpu_then_cpu() {
 }
 
 #[test]
-fn choose_picks_fastest_passing_gpu_on_auto() {
-    let _why = br_testwhy::why!("documented: C7a (66d1a91) device=auto picks the fastest passing GPU (e.g. discrete RTX over Intel iGPU) (agents.md 3.3)");
-    let uhd = dev(DeviceKind::Gpu, "GPU.0", "Intel UHD Graphics", "OpenVINO", Some(true));
-    let rtx = GpuSelection::dml(&adapter(1, "NVIDIA GeForce RTX 4050", 6u64 << 30, 0, 0x10DE));
-    let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None);
-    let outcomes = [
-        outcome(&uhd, "embeddinggemma-2", true, 3994.0, 20.0, 0.9999, None, None),
-        outcome(&rtx, "embeddinggemma-2", true, 386.0, 5.0, 0.9999, None, None),
-        outcome(&cpu, "embeddinggemma-2", true, 5000.0, 30.0, 0.9999, None, None),
-    ];
-    let chosen = DevicePolicy::choose(&outcomes, "embeddinggemma-2", "siglip-2").expect("winner");
-    assert_eq!("DML:1", chosen.device.id);
-}
-
-#[test]
-fn cache_key_policy_change_misses_old_entries() {
-    let _why = br_testwhy::why!("documented: C7a (66d1a91) bumping DeviceCacheKey::POLICY_VERSION invalidates old device.json entries without invalidating compiled_id blobs (agents.md 3.3)");
+fn cache_key_policy_change_keeps_the_last_used_model() {
+    let _why = br_testwhy::why!("documented: C7a (66d1a91) a new DeviceCacheKey::POLICY_VERSION keeps the last used model of an old device.json and its compiled_id blobs (agents.md 3.3)");
     let dir = ScopedDir::new("policy-cache");
     let path = dir.path().join("device.json");
     let old_json = serde_json::json!({
@@ -1536,20 +990,11 @@ fn cache_key_policy_change_misses_old_entries() {
         image_tokens: 140,
         policy: DeviceCacheKey::POLICY_VERSION,
     };
-    assert!(DeviceCache::read(&path, &key).is_none());
+    assert!(DeviceCache::read(&path, &key).is_some());
 
     let old_key = DeviceCacheKey { policy: 0, ..key.clone() };
     assert_ne!(old_key.id(), key.id());
     assert_eq!(old_key.compiled_id(), key.compiled_id());
-}
-
-#[test]
-fn bench_devices_is_identity_on_auto() {
-    let _why = br_testwhy::why!("documented: C7a (66d1a91) DevicePolicy::bench_devices returns allowed list unchanged on auto since all GPUs are already included");
-    let (ov_main, dxgi) = gpu_selection_fixture();
-    let gpus = GpuSelection::all(&ov_main, &dxgi[..3], true);
-    let allowed = DevicePolicy::allowed("auto", &ov_main, None, &gpus);
-    assert_eq!(allowed, DevicePolicy::bench_devices(&allowed, &gpus));
 }
 
 struct NpuFailForGemmaBackend {
@@ -1617,17 +1062,15 @@ fn explicit_betterrecall_never_takes_siglip() {
         std::sync::Arc::new(NpuFailForGemmaBackend::new()),
         std::sync::Arc::new(OnnxBackend::new(true).unwrap()),
     );
-    let r = engine.bench().expect("bench");
-    assert!(!r.devices.iter().any(|d| d.model.as_deref() == Some("siglip2-base")));
-    assert_eq!("CPU", r.chosen);
     let h = engine.hello(768).unwrap();
+    assert_eq!("CPU", h.device);
     assert_eq!(Some("betterrecall"), h.embedding_model.as_deref());
     assert!(h.model.contains("BetterRecall") || h.model.contains("embeddinggemma"), "{}", h.model);
 }
 
 #[test]
 fn explicit_siglip_is_primary() {
-    let _why = br_testwhy::why!("documented: X3a (1a19709) explicit inference.embeddingModel=siglip2 benchmarks and loads SigLIP as primary without testing EmbeddingGemma (agents.md 3.3)");
+    let _why = br_testwhy::why!("documented: X3a (1a19709) explicit inference.embeddingModel=siglip2 loads SigLIP as primary without testing EmbeddingGemma (agents.md 3.3)");
     let dir = ScopedDir::new("x3a-siglip");
     let models = dir.path().join("models");
     common::install_embedding_gemma(&models, None);
@@ -1644,10 +1087,8 @@ fn explicit_siglip_is_primary() {
         std::sync::Arc::new(NpuFailForGemmaBackend::new()),
         std::sync::Arc::new(OnnxBackend::new(true).unwrap()),
     );
-    let r = engine.bench().expect("bench");
-    assert_eq!("NPU", r.chosen);
-    assert!(!r.devices.iter().any(|d| d.model.as_deref() == Some("embeddinggemma-2")));
     let h = engine.hello(768).unwrap();
+    assert_eq!("NPU", h.device);
     assert_eq!(Some("siglip2"), h.embedding_model.as_deref());
     assert!(h.model.contains("siglip2"), "{}", h.model);
 }
@@ -1685,83 +1126,6 @@ fn runtime_filters_devices() {
 
     let auto_npu = DevicePolicy::allowed_for_runtime("auto", "npu", &all, None, &[]);
     assert!(auto_npu.iter().any(|d| d.ep == "OpenVINO"));
-}
-
-#[test]
-fn nsfw_bench_rows_mark_the_cached_choice() {
-    let _why = br_testwhy::why!("documented: 5bafe9d mark_chosen flags only the cached NSFW device/precision row in BenchResult for UI display (agents.md 2.3, 3.3)");
-    use br_worker::models::nsfw_gate::mark_chosen;
-    let row = |device: &str, precision: &str| br_contracts::NsfwBenchRow {
-        device: device.to_string(),
-        ep: "OpenVINO".to_string(),
-        precision: precision.to_string(),
-        ok: true,
-        ms: 10.0,
-        diff: None,
-        error: None,
-        chosen: false,
-        mem_mb: None,
-    };
-    let mut rows = vec![row("NPU", "fp16"), row("NPU", "int8"), row("CPU", "fp16")];
-    let chosen = NsfwChosen {
-        device_id: "npu0".to_string(),
-        ep: "OpenVINO".to_string(),
-        precision: "fp16".to_string(),
-        ms: 10.0,
-        mem_mb: None,
-    };
-    mark_chosen(&mut rows, Some(&chosen), Some("NPU"));
-    assert_eq!(vec![true, false, false], rows.iter().map(|r| r.chosen).collect::<Vec<_>>());
-    mark_chosen(&mut rows, None, Some("NPU"));
-    assert!(rows[0].chosen);
-}
-
-#[test]
-fn embedder_choice_applies_the_memory_budget() {
-    let _why = br_testwhy::why!("documented: O8 (a7b4381) embedder device and precision pickers enforce worker_share_for memory budget and pick smallest when all exceed (agents.md 3.3)");
-    let gpu = dev(DeviceKind::Gpu, "GPU.0", "Intel(R) Graphics", "OpenVINO", None);
-    let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "OpenVINO", None);
-    let with_mem = |d: &DeviceInfo, model: &str, ms: f64, mem: f64| BenchOutcome {
-        mem_mb: Some(mem),
-        vram_mb: 0.0,
-        ..outcome(d, model, true, ms, 10.0, 1.0, None, None)
-    };
-    let o = vec![
-        with_mem(&cpu, "embeddinggemma-2", 900.0, 1_200.0),
-        with_mem(&gpu, "embeddinggemma-2", 300.0, 4_200.0),
-    ];
-    let full = br_contracts::model_pick::worker_share_for(false, 15_000.0);
-    let lite = br_contracts::model_pick::worker_share_for(true, 15_000.0);
-    let pick = |budget: f64| {
-        DevicePolicy::choose_in_budget(&o, "embeddinggemma-2", "siglip2-base", budget)
-            .unwrap()
-            .device
-            .id
-            .clone()
-    };
-    assert_eq!("CPU", pick(full));
-    assert_eq!("GPU.0", pick(f64::INFINITY));
-    assert_eq!("CPU", pick(lite), "every row over: the smallest one is picked");
-    assert_eq!(
-        "GPU.0",
-        DevicePolicy::choose(&o, "embeddinggemma-2", "siglip2-base").unwrap().device.id
-    );
-
-    let prec = |p: &str, ms: f64, mem: f64| br_worker::inference::device_selection::PrecisionCandidate {
-        precision: p.into(),
-        ok: true,
-        total_ms: ms,
-        cosine: 1.0,
-        error: None,
-        mem_mb: Some(mem),
-    };
-    let cands = vec![prec("fp16", 40.0, 2_600.0), prec("int8", 60.0, 900.0)];
-    let (c, _) = DevicePolicy::choose_precision_in_budget("auto", &cands, full).unwrap();
-    assert_eq!("int8", c.precision);
-    let (c, _) = DevicePolicy::choose_precision_in_budget("auto", &cands, 500.0).unwrap();
-    assert_eq!("int8", c.precision);
-    let (c, _) = DevicePolicy::choose_precision_in_budget("auto", &cands, f64::INFINITY).unwrap();
-    assert_eq!("fp16", c.precision);
 }
 
 #[test]

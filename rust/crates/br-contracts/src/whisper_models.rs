@@ -174,6 +174,18 @@ pub fn apply_pick(
     }
 }
 
+pub fn wanted_size(setting: &str, cap: WhisperRule) -> (Option<&'static str>, PickSource) {
+    let s = setting.trim().to_ascii_lowercase();
+    if let Some(m) = MODELS.into_iter().find(|m| *m == s) {
+        return (Some(m), PickSource::User);
+    }
+    if cap == WhisperRule::Uncapped {
+        (None, PickSource::Auto)
+    } else {
+        (Some(largest_allowed(cap)), PickSource::Cap)
+    }
+}
+
 pub fn normalized_words(s: &str) -> String {
     s.chars()
         .map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { ' ' })

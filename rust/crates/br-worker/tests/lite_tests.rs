@@ -266,24 +266,13 @@ fn lite_embed_image_is_model_not_installed_and_keeps_the_embedder() {
 }
 
 #[test]
-fn lite_bench_measures_text_on_the_cpu_and_the_cache_is_reused() {
-    let _why = br_testwhy::why!("documented: Lite bench measures text-only embedder on CPU regardless of device setting and reuses device.json cache (4dbc43e, agents.md 3.3)");
+fn lite_runs_text_on_the_cpu_and_the_cache_is_reused() {
+    let _why = br_testwhy::why!("documented: Lite runs its text-only embedder on CPU regardless of device setting and reuses device.json cache (4dbc43e, agents.md 3.3)");
     let dir = ScopedDir::new("lite-bench");
     install_lite(&dir.path().join("models"));
     for device in ["npu", "gpu", "cpu"] {
         let engine = lite_engine(&dir, device);
-        let res = engine.bench().expect("bench");
-        assert_eq!("CPU", res.chosen, "{device}");
-        assert_eq!(1, res.devices.len(), "{device}");
-        let row = &res.devices[0];
-        assert!(row.ok);
-        assert_eq!("CPU", row.ep);
-        assert_eq!(0.0, row.image_ms);
-        assert_eq!(
-            Some(ModelCatalog::EMBEDDING_GEMMA_LITE),
-            row.model.as_deref()
-        );
-        assert!(res.tokens.is_none());
+        assert_eq!("CPU", engine.hello(768).unwrap().device, "{device}");
 
         let again = lite_engine(&dir, device);
         assert_eq!("CPU", again.hello(768).unwrap().device);
@@ -324,10 +313,6 @@ fn full_install_still_reports_every_component_missing() {
             .contains(&ModelCatalog::EMBEDDING_GEMMA.to_string())
     );
     assert_eq!("synthetic/embeddinggemma-2", hello.model);
-    assert_eq!(
-        ModelCatalog::EMBEDDING_GEMMA,
-        engine.bench().unwrap().devices[0].model.as_deref().unwrap()
-    );
 }
 
 #[test]

@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use br_worker::engine::{IWorkerEngine, RealEngine};
-use br_worker::inference::device_selection::{DeviceChoice, DevicePolicy};
+use br_worker::inference::device_selection::DeviceChoice;
 use br_worker::inference::nsfw_plan::NsfwDevicePlan;
 use br_worker::inference::nsfw_precision::within_tolerance_for;
 use br_worker::inference::onnx::OnnxBackend;
@@ -114,7 +114,7 @@ impl IInferenceBackend for AmdFakeBackend {
     }
 }
 
-fn bench_with(wrong_output: bool, tag: &str) -> (br_contracts::BenchResult, String) {
+fn device_with(wrong_output: bool, tag: &str) -> String {
     let dir = ScopedDir::new(tag);
     let models = dir.path().join("models");
     common::install_embedding_gemma(&models, None);
@@ -130,50 +130,21 @@ fn bench_with(wrong_output: bool, tag: &str) -> (br_contracts::BenchResult, Stri
         Arc::new(AmdFakeBackend::new(wrong_output)),
         Arc::new(OnnxBackend::new(true).unwrap()),
     );
-    let r = engine.bench().expect("bench");
-    let h = engine.hello(768).unwrap();
-    (r, h.device)
+    engine.hello(768).unwrap().device
 }
 
 #[test]
 fn amd_device_that_fails_the_golden_check_is_never_picked() {
     let _why = br_testwhy::why!("documented: AMD experimental devices failing golden cosine check against CPU are rejected and never chosen (9ab40f7, agents.md 3.3)");
-    let (r, device) = bench_with(true, "amd-wrong");
-    let amd = r
-        .devices
-        .iter()
-        .find(|d| d.ep == "Plugin:VitisAIExecutionProvider")
-        .expect("AMD NPU was benchmarked");
-    assert!(!amd.ok, "{amd:?}");
-    assert_eq!("CPU", r.chosen);
+    let device = device_with(true, "amd-wrong");
     assert_eq!("CPU", device);
 }
 
 #[test]
 fn amd_device_that_passes_is_picked_and_shown_experimental() {
     let _why = br_testwhy::why!("documented: AMD experimental devices passing golden check are chosen and reported with (Experimental) suffix (9ab40f7, agents.md 3.3)");
-    let (r, device) = bench_with(false, "amd-right");
-    let amd = r
-        .devices
-        .iter()
-        .find(|d| d.ep == "Plugin:VitisAIExecutionProvider")
-        .expect("AMD NPU was benchmarked");
-    assert!(amd.ok, "{amd:?}");
-    assert_eq!(Some("AMD NPU (Experimental)"), amd.adapter.as_deref());
-    assert_eq!("NPU", r.chosen);
+    let device = device_with(false, "amd-right");
     assert_eq!("NPU (Experimental)", device);
-}
-
-#[test]
-fn unchecked_results_do_not_count_for_amd_devices() {
-    let _why = br_testwhy::why!("documented: experimental AMD devices fail closed unless golden check actually ran against CPU reference (9ab40f7, agents.md 3.3)");
-    let cpu = dev(DeviceKind::Cpu, "CPU", "CPU", "CPU", None);
-    let npu = amd_npu();
-    assert!(DevicePolicy::accept_checked(true, false, &[&cpu]));
-    assert!(!DevicePolicy::accept_checked(true, false, &[&npu]));
-    assert!(!DevicePolicy::accept_checked(true, false, &[&cpu, &npu]));
-    assert!(DevicePolicy::accept_checked(true, true, &[&npu]));
-    assert!(!DevicePolicy::accept_checked(false, true, &[&npu]));
 }
 
 #[test]
@@ -233,22 +204,4 @@ fn chosen_amd_device_is_reported_with_the_suffix() {
         ..c
     };
     assert_eq!("GPU", dml.shown_device());
-}
-
-#[test]
-fn amd_checked_names_devices_per_kind_and_model() {
-    let _why = br_testwhy::why!("documented: amd-checked.json records AMD CPU-reference passes per kind and model hash and clears on failed re-check (88d0161, agents.md 3.3)");
-    use br_worker::inference::amd_checked::AmdChecked;
-    let dir = ScopedDir::new("amd-checked");
-    let path = dir.path().join("cache").join("amd-checked.json");
-    assert!(!AmdChecked::load(&path).passed("ocr", "h1", "AMD:VitisAI:npu:1"));
-    AmdChecked::record(&path, "ocr", "h1", vec!["AMD:VitisAI:npu:1".to_string()]).unwrap();
-    AmdChecked::record(&path, "ner", "h2", Vec::new()).unwrap();
-    let c = AmdChecked::load(&path);
-    assert!(c.passed("ocr", "h1", "AMD:VitisAI:npu:1"));
-    assert!(!c.passed("ocr", "h1", "AMD:AMDGPU:gpu:2"));
-    assert!(!c.passed("ocr", "h-new", "AMD:VitisAI:npu:1"), "a new model needs a new check");
-    assert!(!c.passed("ner", "h2", "AMD:VitisAI:npu:1"));
-    AmdChecked::record(&path, "ocr", "h1", Vec::new()).unwrap();
-    assert!(!AmdChecked::load(&path).passed("ocr", "h1", "AMD:VitisAI:npu:1"), "a failed re-check drops it");
 }

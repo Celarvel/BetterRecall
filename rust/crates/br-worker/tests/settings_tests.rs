@@ -436,19 +436,3 @@ fn c8_static_log_facade_writes_and_prunes_beyond_14_files() {
         .any(|p| fs::read_to_string(p).unwrap_or_default().contains("static-probe"));
     assert!(wrote_probe, "today's worker-*.log must contain 'static-probe'");
 }
-
-#[test]
-fn cpu_threads_bench_round_trips_through_the_cache() {
-    let _why = br_testwhy::why!("documented: cpu-threads.json cache round-trips CpuThreadsBench results and returns None on corrupt JSON (14e8115, agents.md 3.3)");
-    use br_worker::hosting::cpu_topology::{read_bench, write_bench};
-    let dir = ScopedDir::new("cpu-threads");
-    assert_eq!(None, read_bench(dir.path()));
-    let b = br_contracts::CpuThreadsBench::from_runs(&[(2, 90.0), (4, 60.0), (8, 58.0)], 16)
-        .expect("bench");
-    write_bench(dir.path(), &b).expect("write");
-    let back = read_bench(dir.path()).expect("read");
-    assert_eq!(b, back);
-    assert_eq!(Some(4), back.recommended_for(16));
-    fs::write(DataPaths::cpu_threads_cache(dir.path()), "{not json").unwrap();
-    assert_eq!(None, read_bench(dir.path()));
-}

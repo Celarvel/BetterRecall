@@ -9,7 +9,6 @@ use br_contracts::{
     DeviceClass, DeviceId, GraphicsCard, ModelPlacement, ModelRuns, ModelSetup, Placement, PlacementReport, RunTotals,
     RunningModel, Trouble,
 };
-use sha2::{Digest, Sha256};
 
 use super::*;
 
@@ -41,7 +40,6 @@ impl Default for RunBook {
 
 pub(super) struct PlacedEmbedder {
     pub want: ModelPlacement,
-    pub pool: Vec<DeviceInfo>,
     pub device: Option<DeviceInfo>,
     pub cpu: DeviceInfo,
 }
@@ -63,26 +61,6 @@ impl PlacedEmbedder {
     pub fn is_choice(&self, c: &DeviceChoice) -> bool {
         self.device.as_ref().is_some_and(|d| d.id == c.device_id && d.ep == c.ep)
             && (self.want.precision.is_none() || self.want.precision == c.precision)
-    }
-
-    pub fn key(&self, key: &DeviceCacheKey) -> DeviceCacheKey {
-        let text = format!("{:?}", self.want);
-        let digest = Sha256::digest(text.as_bytes());
-        let short: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
-        let mut k = key.clone();
-        k.setting = format!("{}|placed={short}", k.setting);
-        k
-    }
-
-    pub fn pick<'o>(&self, outcomes: &'o [BenchOutcome], model: Option<&str>) -> Option<&'o BenchOutcome> {
-        let on = |o: &&BenchOutcome, d: &DeviceInfo| o.ok && o.device.id == d.id && o.device.ep == d.ep;
-        let of_model = |o: &&BenchOutcome| model.is_none_or(|m| o.model == m);
-        let cpu = |o: &&BenchOutcome| o.ok && o.device.kind == DeviceKind::Cpu;
-        self.device
-            .as_ref()
-            .and_then(|d| outcomes.iter().rev().filter(of_model).find(|o| on(o, d)))
-            .or_else(|| outcomes.iter().rev().filter(of_model).find(cpu))
-            .or_else(|| outcomes.iter().rev().find(cpu))
     }
 }
 
@@ -255,13 +233,7 @@ impl RealState {
         if !amd.is_empty()
             && let Some(b) = self.amd_backend()
         {
-            let checked = (tag != KIND_NSFW && !self.runs.on)
-                .then(|| crate::inference::amd_checked::AmdChecked::load(&DataPaths::amd_checked(&self.home)));
-            pool.extend(
-                amd.into_iter()
-                    .filter(|d| checked.as_ref().is_none_or(|c| c.passed(tag, model_hash, &d.id)))
-                    .map(|d| (d, Arc::clone(&b))),
-            );
+            pool.extend(amd.into_iter().map(|d| (d, Arc::clone(&b))));
         }
         pool.extend(
             cpu_ort
@@ -342,7 +314,7 @@ impl RealState {
                 device = Some(d);
             }
         }
-        Ok(Some(PlacedEmbedder { want, pool, device, cpu }))
+        Ok(Some(PlacedEmbedder { want, device, cpu }))
     }
 
     pub(super) fn apply_placement(&mut self, p: &Placement) {

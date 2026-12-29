@@ -1890,52 +1890,6 @@ fn hello_answers_before_the_embedder_loads_and_ocr_is_served_meanwhile() {
 }
 
 #[test]
-fn bench_waits_for_the_nsfw_preload_not_only_the_embedder() {
-    let _why = br_testwhy::why!("D-1 (7c30189): sweep 16 bench raced with background NSFW preload; bench must wait for every background preload before running");
-    let dir = ScopedDir::new("d1-bench-wait");
-    let models = dir.path().join("models");
-    common::install_embedding_gemma(&models, None);
-    common::install_nsfw(&models);
-    let s = test_settings(dir.path(), |x| {
-        x.inference.device = "cpu".into();
-        x.ocr.enabled = false;
-        x.privacy.nsfw_filter = true;
-        x.privacy.nsfw_level = "balanced".into();
-    });
-    let gate = Gate::new();
-    let onnx: Arc<dyn IInferenceBackend> =
-        Arc::new(br_worker::inference::onnx::OnnxBackend::new(true).unwrap());
-    let main: Arc<dyn IInferenceBackend> = Arc::new(GatedBackend {
-        inner: onnx,
-        folder: ModelCatalog::NSFW_FILTER,
-        gate: Arc::clone(&gate),
-    });
-    let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), Arc::clone(&main), main)
-        .with_background_preload();
-    engine.hello(768).expect("hello");
-    assert!(gate.wait_reached(Duration::from_secs(60)), "nsfw preload never started");
-    assert!(!engine.preload().embedder);
-    assert!(engine.preload().nsfw);
-    let done = AtomicBool::new(false);
-    std::thread::scope(|sc| {
-        let bench = sc.spawn(|| {
-            let r = engine.bench();
-            done.store(true, Ordering::Release);
-            r
-        });
-        std::thread::sleep(Duration::from_secs(3));
-        let reached = gate.reached.load(Ordering::Acquire);
-        let finished = done.load(Ordering::Acquire);
-        gate.open();
-        let res = bench.join().unwrap();
-        assert!(!finished, "bench ran while the nsfw preload was still loading");
-        assert_eq!(1, reached, "bench loaded nsfw concurrently with the preload");
-        assert!(res.is_ok(), "{:?}", res.err());
-    });
-    assert!(!engine.preload().pending());
-}
-
-#[test]
 fn a_read_waits_while_paddle_ocr_loads() {
     let _why = br_testwhy::why!("B20 (from 0130716): the first read after a start came from Windows OCR, which leaves out lines; it waits until our OCR is loaded");
     let dir = ScopedDir::new("preload-ocr");
@@ -2116,10 +2070,9 @@ impl IInferenceBackend for IgpuBackend {
 }
 
 #[test]
-fn paddle_ocr_takes_the_igpu_first_only_when_power_and_the_memory_budget_allow() {
+fn paddle_ocr_takes_the_igpu_first_only_when_power_allows() {
     let _why = br_testwhy::why!("documented: 07e1cc8 ONNX OCR selects iGPU only when both laptop power policy and hardware balancer memory budget allow it (agents.md 3.3)");
     use br_contracts::PowerState;
-    use br_contracts::hw_balance::DeviceClass;
     for (mode, power, igpu_allowed) in [
         ("npuElseCpu", PowerState { power_limited: true, on_battery: false }, false),
         ("igpuOnAcOnly", PowerState { power_limited: true, on_battery: false }, true),
@@ -2141,14 +2094,7 @@ fn paddle_ocr_takes_the_igpu_first_only_when_power_and_the_memory_budget_allow()
             Arc::new(AtomicUsize::new(0)),
             false,
         );
-        let fits = br_worker::engine::balance::fits_unmeasured(
-            dir.path(),
-            &[common::dev_igpu(), common::dev_cpu()],
-            &s,
-            "ocr",
-            DeviceClass::IntegratedGpu,
-        );
-        let want = if igpu_allowed && fits { "onnx iGPU" } else { "onnx CPU" };
+        let want = if igpu_allowed { "onnx iGPU" } else { "onnx CPU" };
         let main: Arc<dyn IInferenceBackend> = Arc::new(IgpuBackend {
             inner: Arc::clone(&mock),
             devices: vec![common::dev_igpu(), common::dev_cpu()],
@@ -2156,7 +2102,7 @@ fn paddle_ocr_takes_the_igpu_first_only_when_power_and_the_memory_budget_allow()
         let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), main, mock)
             .with_power(power);
         let hello = engine.hello(768).unwrap();
-        assert_eq!(Some(want), hello.ocr_device.as_deref(), "{mode} {power:?} fits={fits}");
+        assert_eq!(Some(want), hello.ocr_device.as_deref(), "{mode} {power:?}");
     }
 }
 
@@ -3002,88 +2948,4 @@ fn ocr_falls_back_to_other_br_model_when_chosen_absent() {
         .map(|set| set.iter().cloned().collect())
         .unwrap_or_default();
     assert!(need.contains(&"rec-br-lite.int8.onnx".to_string()), "got {need:?}");
-}
-
-#[test]
-fn bench_candidate_loads_do_not_write_models_used_until_the_picks() {
-    let _why = br_testwhy::why!("12b102c: candidate OCR loads during bench polluted models-used.json mid-bench; models-used must only be written after picks finish");
-    struct WatchUsed {
-        inner: Arc<dyn IInferenceBackend>,
-        ort: Arc<dyn IInferenceBackend>,
-        used_path: PathBuf,
-        rec_loads: Arc<AtomicUsize>,
-        seen_mid_bench: Arc<AtomicBool>,
-    }
-    impl IInferenceBackend for WatchUsed {
-        fn name(&self) -> &str {
-            self.ort.name()
-        }
-        fn version(&self) -> &str {
-            self.ort.version()
-        }
-        fn npu_driver_version(&self) -> &str {
-            ""
-        }
-        fn devices(&self) -> &[DeviceInfo] {
-            self.ort.devices()
-        }
-        fn is_openvino_backend(&self) -> bool {
-            false
-        }
-        fn load(
-            &self,
-            model_path: &Path,
-            device: &DeviceInfo,
-            cache_dir: Option<&Path>,
-            static_shapes: Option<&HashMap<String, Vec<i64>>>,
-        ) -> Result<Box<dyn IInferenceSession>, WorkerError> {
-            let folder = model_path
-                .parent()
-                .and_then(|p| p.file_name())
-                .and_then(|s| s.to_str())
-                .unwrap_or("");
-            if folder != ModelCatalog::OCR {
-                return self.ort.load(model_path, device, cache_dir, static_shapes);
-            }
-            let file = model_path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if file.starts_with("rec") {
-                let used = br_contracts::ModelFileList::load(&self.used_path);
-                if self.rec_loads.fetch_add(1, Ordering::AcqRel) > 0
-                    && used.components.contains_key(ModelCatalog::OCR)
-                {
-                    self.seen_mid_bench.store(true, Ordering::Release);
-                }
-            }
-            self.inner.load(model_path, device, cache_dir, static_shapes)
-        }
-    }
-
-    let dir = ScopedDir::new("bench-used-deferred");
-    let models = dir.path().join("models");
-    common::install_embedding_gemma(&models, None);
-    install_br_ocr(&models, &["rec-br.onnx", "rec-br.fp16.onnx", "rec-br.int8.onnx"]);
-    let s = test_settings(dir.path(), |x| {
-        x.inference.device = "cpu".into();
-        x.ocr.enabled = true;
-        x.ocr.engine = "onnx".into();
-        x.ocr.languages = "en-US".into();
-        x.privacy.nsfw_filter = false;
-    });
-    let rec_loads = Arc::new(AtomicUsize::new(0));
-    let seen_mid_bench = Arc::new(AtomicBool::new(false));
-    let used_path = br_contracts::DataPaths::models_used(dir.path());
-    let b: Arc<dyn IInferenceBackend> = Arc::new(WatchUsed {
-        inner: recording_backend(Arc::new(std::sync::Mutex::new(Vec::new()))),
-        ort: Arc::new(br_worker::inference::onnx::OnnxBackend::new(true).unwrap()),
-        used_path: used_path.clone(),
-        rec_loads: Arc::clone(&rec_loads),
-        seen_mid_bench: Arc::clone(&seen_mid_bench),
-    });
-    let engine = RealEngine::with_backends(s, dir.path().to_path_buf(), Arc::clone(&b), b);
-    let res = engine.bench().expect("bench");
-    assert!(res.ocr.as_ref().is_some_and(|rows| rows.len() > 1), "{:?}", res.ocr);
-    assert!(rec_loads.load(Ordering::Acquire) > 1);
-    assert!(!seen_mid_bench.load(Ordering::Acquire));
-    let used = br_contracts::ModelFileList::load(&used_path);
-    assert!(used.components.contains_key(ModelCatalog::OCR));
 }

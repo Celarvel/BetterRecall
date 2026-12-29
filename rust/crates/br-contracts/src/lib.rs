@@ -89,6 +89,7 @@ pub use layout::{
 };
 pub use local_time::{first_valid_local, local_range_end, local_range_start};
 pub use model_files::ModelFileList;
+pub use models::BENCH_REMOVED;
 pub use models::{
     DROPPED_NOT_LOADED, EmbedWordsReply, KIND_QUERY_IF_LOADED,
     FILTER_MODEL_MISSING, HISTORY_UNREADABLE, PAUSE_HISTORY_NEWER, SEARCH_MODEL_MISSING, SEARCH_MODEL_UNFIT,

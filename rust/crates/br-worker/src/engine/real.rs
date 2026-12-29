@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-mod bench;
 mod checks;
 mod devices;
 mod loading;
 mod moving;
 mod placed;
 mod requests;
+mod search_model;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -16,8 +16,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use br_contracts::{
-    BenchDevice, BenchResult, CpuThreadsBench, DataPaths, LaptopMode, NsfwScores, OcrEntity, OcrLine, OcrResult, PowerState,
-    TokenBench, TranscribeResult, WorkerHello,
+    DataPaths, LaptopMode, NsfwScores, OcrEntity, OcrLine, OcrResult, PowerState, TranscribeResult, WorkerHello,
 };
 use br_contracts::model_pick::{KIND_EMBEDDER, KIND_NER, KIND_NSFW, KIND_OCR};
 use br_contracts::ocr_models::{OcrDeviceClass, OcrModel, OcrPrecision};
@@ -29,11 +28,10 @@ use crate::engine::residency::{Residency, Slot};
 use crate::engine::{
     EmbedderIdentity, IWorkerEngine, ImageEmbedding, ImageInput, NsfwVerdict, TextKind,
 };
-use crate::hosting::{CpuTopology, FullSpeed, Log, PowerWatch, WorkerSettings};
+use crate::hosting::{FullSpeed, Log, PowerWatch, WorkerSettings};
 use crate::inference::card_watch;
 use crate::inference::device_selection::{
-    BenchOutcome, DeviceCache, DeviceCacheFile, DeviceCacheKey, DeviceChoice, DevicePolicy,
-    DevicePreference, PrecisionCandidate, PrecisionRef,
+    DeviceCache, DeviceCacheFile, DeviceCacheKey, DeviceChoice, DevicePolicy,
 };
 use crate::inference::dxgi::{DxgiAdapter, DxgiAdapters};
 use crate::inference::gpu_selection::GpuSelection;
@@ -62,26 +60,6 @@ pub const MODELS_LOG_EVERY: Duration = Duration::from_secs(3600);
 const EMBEDDER_LOADING: &str = "embedder";
 const NSFW_LOADING: &str = "nsfw gate";
 const WHISPER_LOADING: &str = "Whisper";
-pub const BENCH_TEXT: &str =
-    "BetterRecall benchmark: quarterly sales spreadsheet, Tabelle mit Umsatzzahlen, bảng doanh thu.";
-
-type OutcomeKey = (String, String, String, Option<String>, Option<String>);
-
-fn outcome_key(o: &BenchOutcome) -> OutcomeKey {
-    (
-        o.model.clone(),
-        o.device.id.clone(),
-        o.device.ep.clone(),
-        o.text_device.as_ref().map(|d| d.id.clone()),
-        o.precision.clone(),
-    )
-}
-
-struct TokenRow {
-    model: String,
-    row: TokenBench,
-}
-
 struct ExpectedEmbedder {
     model: String,
     revision: String,
@@ -170,9 +148,6 @@ struct RealState {
     whisper_device: Option<DeviceInfo>,
     whisper_model: Option<WhisperModel>,
     whisper_loading: Arc<Mutex<Option<&'static str>>>,
-    pending_picks: Vec<(PathBuf, br_contracts::model_pick::ModelPick)>,
-    deferred_writes: Option<Vec<Box<dyn FnOnce() + Send>>>,
-    amd_bench_kind: Option<&'static str>,
     whisper_failed: Option<(Instant, String)>,
     ocr: Option<PaddleOcr>,
     win_ocr: Option<WindowsOcr>,
@@ -215,8 +190,6 @@ struct RealState {
 }
 
 type ImageVector = (crate::ZeroOnDrop<Vec<f32>>, i32);
-
-type BalancePickFn = dyn Fn(&[BenchOutcome]) -> Option<usize>;
 
 fn ocr_device_class(d: &DeviceInfo) -> OcrDeviceClass {
     match d.kind {
@@ -686,7 +659,7 @@ impl RealEngine {
             .unwrap_or_default()
     }
 
-    pub fn bench_image() -> RgbImage {
+    pub fn test_image() -> RgbImage {
         const W: i32 = 1280;
         const H: i32 = 720;
         let mut rgb = vec![0u8; (W * H * 3) as usize];
@@ -724,46 +697,6 @@ impl RealEngine {
             rgb,
         }
     }
-
-    pub fn to_bench_device(
-        o: &BenchOutcome,
-        gpus: &[DeviceInfo],
-        auto_gpu: Option<&DeviceInfo>,
-    ) -> BenchDevice {
-        let named =
-            o.device.is_experimental() || (o.device.kind == DeviceKind::Gpu && gpus.len() > 1);
-        BenchDevice {
-            device: o.device.label().to_string(),
-            ep: o.device.ep.clone(),
-            ok: o.ok,
-            image_ms: round_dp(o.image_ms, 1),
-            text_ms: round_dp(o.text_ms, 1),
-            cosine: if o.cosine.is_nan() {
-                0.0
-            } else {
-                round_dp(o.cosine, 6)
-            },
-            error: o.error.clone(),
-            model: Some(o.model.clone()),
-            text_device: if o.split() {
-                o.text_device.as_ref().map(|d| d.label().to_string())
-            } else {
-                None
-            },
-            compile_ms: if o.compile_cached || o.compile_ms <= 0.0 {
-                None
-            } else {
-                Some(o.compile_ms.round_ties_even())
-            },
-            adapter: if named {
-                Some(o.device.name.clone())
-            } else {
-                None
-            },
-            adapter_auto: named && auto_gpu.is_some_and(|a| a.id == o.device.id),
-            mem_mb: o.mem_mb,
-        }
-    }
 }
 
 impl RealState {
@@ -794,9 +727,6 @@ impl RealState {
             whisper_device: None,
             whisper_model: None,
             whisper_loading: Arc::new(Mutex::new(None)),
-            pending_picks: Vec::new(),
-            deferred_writes: None,
-            amd_bench_kind: None,
             whisper_failed: None,
             ocr: None,
             win_ocr: None,
@@ -1052,7 +982,8 @@ impl RealState {
             } else {
                 primary.as_ref()
             }?;
-            return Some(ExpectedEmbedder::of(m, Some(cc.ep)));
+            let ep = (cached.key.as_ref() == Some(&key)).then_some(cc.ep);
+            return Some(ExpectedEmbedder::of(m, ep));
         }
         match (primary, fallback) {
             (Some(m), None) | (None, Some(m)) => Some(ExpectedEmbedder::of(&m, None)),
@@ -1244,53 +1175,6 @@ impl RealState {
         Ok((primary, fallback, key))
     }
 
-    fn load_chosen_embedder(
-        &mut self,
-        c: &BenchOutcome,
-        primary: Option<&ModelManifest>,
-        fallback: Option<&ModelManifest>,
-        key: &DeviceCacheKey,
-    ) -> Option<Embedder> {
-        let m = [primary, fallback].into_iter().flatten().find(|m| m.name == c.model)?.clone();
-        let text_dev = c.text_device.clone().unwrap_or_else(|| c.device.clone());
-        let started = Instant::now();
-        let res = (|| -> Result<Embedder, WorkerError> {
-            let backend = self.embedder_backend(&c.device, m.is_text_only(), c.precision.as_deref())?;
-            let mut e = Embedder::with_precision(
-                backend,
-                c.device.clone(),
-                m.clone(),
-                self.s.image_tokens,
-                Some(self.compiled_dir(&m, key)),
-                Some(text_dev),
-                c.precision.clone(),
-            )?;
-            e.load_all(true, true)?;
-            Ok(e)
-        })();
-        crate::memory::log_step("load_chosen_embedder");
-        match res {
-            Ok(e) => {
-                Log::info(&format!(
-                    "bench winner {} {} loaded in {} ms",
-                    c.model,
-                    c.device.label(),
-                    started.elapsed().as_millis()
-                ));
-                Some(e)
-            }
-            Err(ex) => {
-                Log::warn(&format!(
-                    "bench winner {} {} failed to load: {}",
-                    c.model,
-                    c.device.label(),
-                    ex.wire_message()
-                ));
-                None
-            }
-        }
-    }
-
     fn compiled_dir(&self, m: &ModelManifest, key: &DeviceCacheKey) -> PathBuf {
         let gpu_drv = self
             .main
@@ -1346,15 +1230,6 @@ impl RealState {
         self.residency.make_room_except(need_mb, &busy)
     }
 
-    fn bench_isolated<T>(&mut self, bench: impl FnOnce(&mut Self) -> T) -> T {
-        let failed = self.failed_devices.clone();
-        let runs = self.run_failures.clone();
-        let out = bench(self);
-        self.failed_devices = failed;
-        self.run_failures = runs;
-        out
-    }
-
     fn make_room_for(&mut self, slot: Slot) {
         if !self.s.residency_enabled {
             return;
@@ -1374,30 +1249,8 @@ impl RealState {
         }
     }
 
-    fn write_or_defer(&mut self, write: Box<dyn FnOnce() + Send>) {
-        match self.deferred_writes.as_mut() {
-            Some(list) => list.push(write),
-            None => write(),
-        }
-    }
-
-    fn record_amd_checked(&mut self, kind: &'static str, model_hash: &str, passed: Vec<String>) {
-        let path = DataPaths::amd_checked(&self.home);
-        let hash = model_hash.to_string();
-        self.write_or_defer(Box::new(move || {
-            if let Err(e) = crate::inference::amd_checked::AmdChecked::record(&path, kind, &hash, passed) {
-                Log::warn(&format!("amd-checked.json write failed: {}", e.kind()));
-            }
-        }));
-    }
-
     fn record_used(&mut self, m: &ModelManifest, files: &[&str]) {
-        let m = m.clone();
-        let files: Vec<String> = files.iter().map(|f| (*f).to_string()).collect();
-        self.write_or_defer(Box::new(move || {
-            let refs: Vec<&str> = files.iter().map(String::as_str).collect();
-            crate::models::needs::used(&m, &refs);
-        }));
+        crate::models::needs::used(m, files);
     }
 
     fn note_residency_load(&mut self, slot: Slot, priv_before: i64) {
@@ -1464,7 +1317,7 @@ impl RealState {
                     self.unload(s);
                 }
             }
-            self.select_device(false)?;
+            self.select_embedder()?;
             if self.s.residency_enabled {
                 let (_, p1) = crate::memory::process_memory_mb();
                 let delta = (p1 - p0).max(0) as u32;
@@ -1562,6 +1415,15 @@ impl RealState {
         }
     }
 
+    fn usable(&mut self, kind: &str, devices: Vec<DeviceInfo>) -> Vec<DeviceInfo> {
+        let mut list = self.without_failed(&devices);
+        list.retain(|d| {
+            let id = self.device_id(d);
+            !self.tests.is_bad(kind, &id)
+        });
+        list
+    }
+
     fn without_failed(&self, devices: &[DeviceInfo]) -> Vec<DeviceInfo> {
         devices
             .iter()
@@ -1570,18 +1432,11 @@ impl RealState {
             .collect()
     }
 
-    fn ocr_model_in_use(&mut self) -> OcrModel {
+    fn ocr_model_in_use(&self) -> OcrModel {
         if let Some(m) = self.ocr_loaded_model {
             return m;
         }
-        let pick = if self.s.ocr_model.trim() == "auto" { self.ocr_pick() } else { None };
-        let (want, ..) = br_contracts::ocr_models::apply_pick(
-            &self.s.ocr_model,
-            &self.s.ocr_precision,
-            &self.s.ocr_device,
-            pick.as_ref(),
-        );
-        OcrModel::resolve(&want, self.s.lite_edition)
+        OcrModel::resolve(&self.s.ocr_model, self.s.lite_edition)
     }
 
     fn whisper_cache_dir(&self, main: &dyn IInferenceBackend, comp: &str, model_dir: &Path) -> PathBuf {
@@ -1596,14 +1451,6 @@ impl RealState {
         }
         .compiled_id();
         DeviceCache::compiled_dir(&DataPaths::compiled_cache(&self.home), comp, &key)
-    }
-
-    fn whisper_models_hash(&self, installed: &[WhisperModel]) -> String {
-        installed
-            .iter()
-            .map(|m| folder_hash(&ModelCatalog::dir(&self.s.model_dir, m.component_id())))
-            .collect::<Vec<_>>()
-            .join("+")
     }
 
     fn run_ner(&mut self, texts: &[String]) -> Result<Vec<Option<Vec<OcrEntity>>>, WorkerError> {
@@ -2154,88 +2001,6 @@ fn dml_device(adapter_setting: &str, what: &str) -> Option<DeviceInfo> {
     })
 }
 
-fn bench_budgets(e: &mut Embedder, o: &BenchOutcome, tokens: &mut Vec<TokenRow>) {
-    let image = RealEngine::bench_image();
-    let runs = if o.device.kind == DeviceKind::Cpu { 1 } else { 3 };
-    let configured = e.session_keys();
-    for b in e.budgets() {
-        if b == e.image_tokens() {
-            tokens.push(TokenRow {
-                model: o.model.clone(),
-                row: TokenBench {
-                    device: o.device.label().to_string(),
-                    image_tokens: b,
-                    image_ms: round_dp(o.image_ms, 1),
-                },
-            });
-            continue;
-        }
-        let started = Instant::now();
-        match time_fn(|| e.embed_image(&image, Some(b)), runs) {
-            Ok((_, ms)) => {
-                tokens.push(TokenRow {
-                    model: o.model.clone(),
-                    row: TokenBench {
-                        device: o.device.label().to_string(),
-                        image_tokens: b,
-                        image_ms: round_dp(ms, 1),
-                    },
-                });
-                Log::info(&format!(
-                    "bench {} {} tokens={b}: image={ms:.1}ms (with compile {} ms)",
-                    o.model,
-                    o.device.id,
-                    started.elapsed().as_millis()
-                ));
-            }
-            Err(ex) => {
-                Log::warn(&format!(
-                    "bench {} {} tokens={b} failed: {}",
-                    o.model,
-                    o.device.id,
-                    ex.wire_message()
-                ));
-            }
-        }
-    }
-    e.drop_sessions_except(&configured);
-}
-
-fn count_files(dir: &Path) -> usize {
-    fn walk(p: &Path, acc: &mut usize) {
-        let Ok(entries) = std::fs::read_dir(p) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                walk(&path, acc);
-            } else {
-                *acc += 1;
-            }
-        }
-    }
-    let mut n = 0;
-    walk(dir, &mut n);
-    n
-}
-
-fn time_fn<F>(mut f: F, runs: usize) -> Result<(Vec<f32>, f64), WorkerError>
-where
-    F: FnMut() -> Result<Vec<f32>, WorkerError>,
-{
-    let mut v = f()?;
-    let n = runs.max(1);
-    let mut times = Vec::with_capacity(n);
-    for _ in 0..n {
-        let sw = Instant::now();
-        v = f()?;
-        times.push(sw.elapsed().as_secs_f64() * 1000.0);
-    }
-    times.sort_by(f64::total_cmp);
-    Ok((v, times[times.len() / 2]))
-}
-
 struct BackendCandidate {
     device: DeviceInfo,
     backend: Arc<dyn IInferenceBackend>,
@@ -2506,60 +2271,6 @@ mod tests {
         st.out.clear();
         st.evict_over_budget(Slot::Ocr);
         assert_eq!(650, st.residency.resident_mb());
-    }
-
-    #[test]
-    fn siglip_on_the_npu_goes_before_the_balancer() {
-        let _why = br_testwhy::why!("C15 the balancer only sees rows of the primary model and overruled SigLIP on the NPU when EmbeddingGemma fails there; the NPU fallback rule is applied first");
-        let gemma = ModelCatalog::EMBEDDING_GEMMA;
-        let device = |kind, id: &str| DeviceInfo::new(kind, id, id, "OpenVINO", None);
-        let row = |kind, id: &str, model: &str, ok| BenchOutcome {
-            device: device(kind, id),
-            model: model.to_string(),
-            ok,
-            image_ms: 100.0,
-            text_ms: 10.0,
-            cosine: 1.0,
-            error: None,
-            compile_ms: 0.0,
-            text_device: None,
-            compile_cached: false,
-            precision: None,
-            mem_mb: Some(500.0),
-            vram_mb: 0.0,
-        };
-        let mut rows = vec![
-            row(DeviceKind::Cpu, "CPU", gemma, true),
-            row(DeviceKind::Npu, "NPU", gemma, false),
-            row(DeviceKind::Cpu, "CPU", ModelCatalog::SIGLIP, true),
-            row(DeviceKind::Npu, "NPU", ModelCatalog::SIGLIP, true),
-        ];
-        let devices = [device(DeviceKind::Npu, "NPU"), device(DeviceKind::Cpu, "CPU")];
-        let allowed: HashSet<(String, String)> =
-            devices.iter().map(|d| (d.id.clone(), d.ep.clone())).collect();
-        let balancer =
-            |c: &[BenchOutcome]| c.iter().position(|o| o.ok && o.model == ModelCatalog::EMBEDDING_GEMMA);
-        let chosen = |rows: &[BenchOutcome], budget_mb| {
-            RealState::build_bench_result(
-                rows, &allowed, gemma, None, &devices, &[], None, budget_mb, Some(&balancer), None,
-            )
-            .0
-            .map(|c| (c.model, c.device.id))
-        };
-        let on_npu = Some((ModelCatalog::SIGLIP.to_string(), "NPU".to_string()));
-        let on_cpu = Some((gemma.to_string(), "CPU".to_string()));
-        assert_eq!(on_npu, chosen(&rows, 1000.0));
-        rows[1].mem_mb = Some(5000.0);
-        assert_eq!(on_npu, chosen(&rows, 1000.0), "a failed row over the budget still counts as failed");
-        assert_eq!(
-            Some(3),
-            DevicePolicy::choose_in_budget(&rows, gemma, ModelCatalog::SIGLIP, 1000.0)
-                .and_then(|p| rows.iter().position(|o| std::ptr::eq(o, p)))
-        );
-        rows[3].mem_mb = Some(5000.0);
-        assert_eq!(on_cpu, chosen(&rows, 1000.0), "over the memory budget");
-        rows[3].ok = false;
-        assert_eq!(on_cpu, chosen(&rows, f64::INFINITY));
     }
 
     #[test]

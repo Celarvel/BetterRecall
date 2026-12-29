@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use br_contracts::{
-    BenchResult, BinaryFrame, DataPaths, NsfwScores, OcrLine, OcrResult, PipeNames, Settings,
+    BinaryFrame, DataPaths, NsfwScores, OcrLine, OcrResult, PipeNames, Settings,
     TranscribeResult, WorkerHello, WorkerRequest, WorkerResponse,
 };
 use br_worker::engine::{
@@ -452,7 +452,7 @@ fn transcribe_speech_silence_and_errors() {
 
 #[test]
 fn bench_and_shutdown() {
-    let _why = br_testwhy::why!("documented: bench, benchThreads, and shutdown ops return expected fields and shutdown exits WorkerLoop with LoopExit::Shutdown (agents.md 2.3)");
+    let _why = br_testwhy::why!("documented: the removed bench and benchThreads ops get a clear answer, and shutdown exits WorkerLoop with LoopExit::Shutdown (agents.md 2.3)");
     let mut h = PipeHarness::fake(768, Duration::from_secs(60));
     let (b, _) = h.call(
         WorkerRequest {
@@ -461,8 +461,8 @@ fn bench_and_shutdown() {
         },
         &[],
     );
-    assert!(b.ok);
-    assert_eq!("CPU", b.bench.expect("bench").chosen);
+    assert!(!b.ok);
+    assert_eq!(Some(br_contracts::BENCH_REMOVED), b.error.as_deref());
     let (t, _) = h.call(
         WorkerRequest {
             op: "benchThreads".into(),
@@ -470,8 +470,8 @@ fn bench_and_shutdown() {
         },
         &[],
     );
-    assert!(t.ok);
-    assert_eq!(None, t.cpu_threads);
+    assert!(!t.ok);
+    assert_eq!(Some(br_contracts::BENCH_REMOVED), t.error.as_deref());
     let (s, _) = h.call(
         WorkerRequest {
             id: 99,
@@ -660,9 +660,6 @@ impl IWorkerEngine for ThrowingEngine {
             "whisper-large-v3-turbo".into(),
         ))
     }
-    fn bench(&self) -> Result<BenchResult, WorkerError> {
-        Err(WorkerError::DeviceFailed("NPU compile failed.".into()))
-    }
     fn ocr(&self, _image: &ImageInput<'_>, _entities: bool) -> Result<OcrResult, WorkerError> {
         Err(WorkerError::ModelNotInstalled("ocr".into()))
     }
@@ -712,7 +709,7 @@ fn engine_exceptions_map_to_wire_errors() {
         .error
     );
     assert_eq!(
-        Some("Device failed: NPU compile failed.".to_string()),
+        Some(br_contracts::BENCH_REMOVED.to_string()),
         h.call(
             WorkerRequest {
                 op: "bench".into(),
@@ -822,9 +819,6 @@ impl IWorkerEngine for OcrStubEngine {
         Err(WorkerError::Internal("unused".into()))
     }
     fn transcribe(&self, _: &[f32], _: &str, _: &str) -> Result<TranscribeResult, WorkerError> {
-        Err(WorkerError::Internal("unused".into()))
-    }
-    fn bench(&self) -> Result<BenchResult, WorkerError> {
         Err(WorkerError::Internal("unused".into()))
     }
     fn ocr(&self, _: &ImageInput<'_>, _: bool) -> Result<OcrResult, WorkerError> {
@@ -982,9 +976,6 @@ impl IWorkerEngine for SlowEngine {
     fn transcribe(&self, pcm: &[f32], src: &str, lang: &str) -> Result<TranscribeResult, WorkerError> {
         FakeEngine.transcribe(pcm, src, lang)
     }
-    fn bench(&self) -> Result<BenchResult, WorkerError> {
-        FakeEngine.bench()
-    }
     fn ocr(&self, image: &ImageInput<'_>, entities: bool) -> Result<OcrResult, WorkerError> {
         FakeEngine.ocr(image, entities)
     }
@@ -1105,9 +1096,6 @@ impl IWorkerEngine for OverlapEngine {
     fn transcribe(&self, pcm: &[f32], src: &str, lang: &str) -> Result<TranscribeResult, WorkerError> {
         FakeEngine.transcribe(pcm, src, lang)
     }
-    fn bench(&self) -> Result<BenchResult, WorkerError> {
-        FakeEngine.bench()
-    }
     fn ocr(&self, _: &ImageInput<'_>, _: bool) -> Result<OcrResult, WorkerError> {
         thread::sleep(Duration::from_millis(1000));
         Ok(OcrResult {
@@ -1200,8 +1188,8 @@ fn missing_model_failure_is_logged_once_per_op_and_model() {
 }
 
 #[test]
-fn embed_and_bench_replies_name_the_embedder() {
-    let _why = br_testwhy::why!("documented: embed_text, embed_image, and bench replies include model, revision, and device while shutdown omits them (agents.md 2.3)");
+fn embed_replies_name_the_embedder() {
+    let _why = br_testwhy::why!("documented: embed_text and embed_image replies include model, revision, and device while shutdown omits them (agents.md 2.3)");
     let dir = ScopedDir::new("s4w-id");
     let s = test_settings(dir.path(), |x| x.index.dim = 256);
     let h = RequestHandler::new(&FakeEngine, move || s.clone());
@@ -1229,16 +1217,7 @@ fn embed_and_bench_replies_name_the_embedder() {
         },
         &[0u8; 16],
     );
-    let bench = send_req(
-        &h,
-        &WorkerRequest {
-            id: 3,
-            op: "bench".into(),
-            ..Default::default()
-        },
-        &[],
-    );
-    for r in [text, image, bench] {
+    for r in [text, image] {
         assert!(r.ok, "{:?}", r.error);
         assert_eq!(Some(FakeEngine::MODEL_ID.to_string()), r.model);
         assert_eq!(Some(FakeEngine::REVISION.to_string()), r.revision);
@@ -1487,9 +1466,6 @@ impl IWorkerEngine for NsfwDropEngine {
     fn transcribe(&self, pcm: &[f32], src: &str, lang: &str) -> Result<TranscribeResult, WorkerError> {
         FakeEngine.transcribe(pcm, src, lang)
     }
-    fn bench(&self) -> Result<BenchResult, WorkerError> {
-        FakeEngine.bench()
-    }
     fn ocr(&self, image: &ImageInput<'_>, entities: bool) -> Result<OcrResult, WorkerError> {
         FakeEngine.ocr(image, entities)
     }
@@ -1571,9 +1547,6 @@ impl IWorkerEngine for LoadingEngine {
     fn transcribe(&self, pcm: &[f32], src: &str, lang: &str) -> Result<TranscribeResult, WorkerError> {
         FakeEngine.transcribe(pcm, src, lang)
     }
-    fn bench(&self) -> Result<BenchResult, WorkerError> {
-        FakeEngine.bench()
-    }
     fn ocr(&self, image: &ImageInput<'_>, entities: bool) -> Result<OcrResult, WorkerError> {
         FakeEngine.ocr(image, entities)
     }
@@ -1650,9 +1623,6 @@ impl IWorkerEngine for LaneEngine {
     fn transcribe(&self, pcm: &[f32], src: &str, lang: &str) -> Result<TranscribeResult, WorkerError> {
         thread::sleep(Duration::from_millis(self.embed_ms));
         FakeEngine.transcribe(pcm, src, lang)
-    }
-    fn bench(&self) -> Result<BenchResult, WorkerError> {
-        FakeEngine.bench()
     }
     fn ocr(&self, _: &ImageInput<'_>, _: bool) -> Result<OcrResult, WorkerError> {
         thread::sleep(Duration::from_millis(self.ocr_ms));

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-pub mod balance;
 pub mod fake;
 pub mod real;
 pub mod residency;
@@ -9,7 +8,7 @@ pub mod residency;
 use std::path::Path;
 
 use br_contracts::{
-    BenchResult, CpuThreadsBench, NsfwScores, OcrResult, TranscribeResult, WorkerHello,
+    NsfwScores, OcrResult, TranscribeResult, WorkerHello,
 };
 
 use crate::hosting::WorkerSettings;
@@ -84,25 +83,6 @@ pub trait IWorkerEngine: Sync {
         source: &str,
         language: &str,
     ) -> Result<TranscribeResult, WorkerError>;
-
-    fn bench(&self) -> Result<BenchResult, WorkerError>;
-
-    fn bench_with_options(
-        &self,
-        setup: bool,
-        mut on_partial: Option<&mut dyn FnMut(&BenchResult)>,
-    ) -> Result<BenchResult, WorkerError> {
-        let _ = setup;
-        let res = self.bench()?;
-        if let Some(cb) = on_partial.as_mut() {
-            cb(&res);
-        }
-        Ok(res)
-    }
-
-    fn bench_threads(&self) -> Result<Option<CpuThreadsBench>, WorkerError> {
-        Ok(None)
-    }
 
     fn fallbacks(&self) -> Option<br_contracts::WorkerFallbacks> {
         None

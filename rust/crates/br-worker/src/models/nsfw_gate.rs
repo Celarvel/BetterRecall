@@ -6,8 +6,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use br_contracts::NsfwBenchRow;
-
 use crate::hosting::Log;
 use crate::inference::nsfw_plan::NsfwDevicePlan;
 use crate::inference::nsfw_precision::{
@@ -18,6 +16,8 @@ use crate::models::image_pipeline::RgbImage;
 use crate::models::manifest::ModelManifest;
 use crate::models::nsfw_filter::NsfwFilter;
 use crate::protocol::{WorkerError, WorkerErrors};
+
+const PROBE_RUNS: usize = 3;
 
 pub struct NsfwCandidate {
     pub device: DeviceInfo,
@@ -44,11 +44,9 @@ impl NsfwCandidate {
     }
 }
 
-pub type BalanceFn = dyn Fn(&[br_contracts::hw_balance::BalanceOption]) -> Option<usize>;
-
 pub struct NsfwGateLoad {
     pub gate: NsfwGate,
-    pub probed: Option<(NsfwChosen, Vec<NsfwBenchRow>)>,
+    pub probed: Option<NsfwChosen>,
 }
 
 pub struct NsfwGate {
@@ -63,7 +61,7 @@ impl NsfwGate {
         manifest: &ModelManifest,
         precision_setting: &str,
         cached: Option<&NsfwChosen>,
-        bench_img: &RgbImage,
+        page: &RgbImage,
         fp32_cpu_ref: Option<(f64, f64)>,
     ) -> Result<NsfwGateLoad, WorkerError> {
         let is_auto = precision_setting.trim().eq_ignore_ascii_case("auto");
@@ -106,7 +104,6 @@ impl NsfwGate {
             for c in candidates {
                 let started = Instant::now();
                 let mut evals = Vec::new();
-                let mut rows = Vec::new();
                 let mut loaded: HashMap<String, NsfwFilter> = HashMap::new();
                 let dev_label = NsfwDevicePlan::label(&c.device);
                 for &prec in &c.auto_order(manifest) {
@@ -121,18 +118,7 @@ impl NsfwGate {
                     if !manifest.files.is_empty() && !manifest.has_file(&file) {
                         continue;
                     }
-                    let eval = Self::probe_one(c, manifest, prec, bench_img, fp32_cpu_ref, &mut loaded);
-                    rows.push(NsfwBenchRow {
-                        device: dev_label.clone(),
-                        ep: c.device.ep.clone(),
-                        precision: prec.to_string(),
-                        ok: eval.ok,
-                        ms: eval.ms,
-                        diff: eval.diff,
-                        error: eval.error.clone(),
-                        chosen: false,
-                        mem_mb: None,
-                    });
+                    let eval = Self::probe_one(c, manifest, prec, page, fp32_cpu_ref, &mut loaded);
                     if let Some(ref e) = eval.error {
                         last = Some(e.clone());
                     }
@@ -150,17 +136,14 @@ impl NsfwGate {
                         device_id: c.device.id.clone(),
                         ep: c.device.ep.clone(),
                         precision: winner.precision.clone(),
-                        ms: winner.ms,
-                        mem_mb: None,
                     };
-                    mark_chosen(&mut rows, Some(&chosen), Some(&dev_label));
                     return Ok(NsfwGateLoad {
                         gate: Self {
                             device: c.device.clone(),
                             device_label: dev_label,
                             filter,
                         },
-                        probed: Some((chosen, rows)),
+                        probed: Some(chosen),
                     });
                 }
             }
@@ -212,7 +195,7 @@ impl NsfwGate {
     pub fn fp32_cpu_reference(
         cpu: Option<&NsfwCandidate>,
         manifest: &ModelManifest,
-        bench_img: &RgbImage,
+        page: &RgbImage,
     ) -> Option<(f64, f64)> {
         let c = cpu?;
         if c.device.kind != DeviceKind::Cpu {
@@ -227,104 +210,8 @@ impl NsfwGate {
             return None;
         }
         let mut f = Self::try_load_one(c, manifest, "fp32").ok()?;
-        let s = f.score(bench_img).ok()?;
+        let s = f.score(page).ok()?;
         Some((s.nsfw, s.border))
-    }
-
-    pub fn bench_all(
-        candidates: &[NsfwCandidate],
-        manifest: &ModelManifest,
-        bench_img: &RgbImage,
-        runs: usize,
-        budget_mb: f64,
-        balance: Option<&BalanceFn>,
-    ) -> (Vec<NsfwBenchRow>, Option<NsfwChosen>) {
-        let cpu_cand = candidates.iter().find(|c| c.device.kind == DeviceKind::Cpu);
-        let fp32_ref = Self::fp32_cpu_reference(cpu_cand, manifest, bench_img);
-        let mut rows = Vec::new();
-        let mut per_device: Vec<(DeviceKind, Vec<PrecisionEval>)> = Vec::new();
-
-        for c in candidates {
-            let label = NsfwDevicePlan::label(&c.device);
-            let mut evals = Vec::new();
-            for &prec in &nsfw_precision::order("auto", c.device.kind) {
-                let file = manifest.file_for_precision(
-                    &manifest
-                        .filter
-                        .as_ref()
-                        .map_or_else(|| "model.onnx".to_string(), |f| f.file.clone()),
-                    Some(prec),
-                    c.backend.is_onnx_backend(),
-                );
-                if !manifest.files.is_empty() && !manifest.has_file(&file) {
-                    continue;
-                }
-                let (eval, _) = Self::bench_one(c, manifest, prec, bench_img, fp32_ref, runs);
-                rows.push(NsfwBenchRow {
-                    device: label.clone(),
-                    ep: c.device.ep.clone(),
-                    precision: prec.to_string(),
-                    ok: eval.ok,
-                    ms: eval.ms,
-                    diff: eval.diff,
-                    error: eval.error.clone(),
-                    chosen: false,
-                    mem_mb: eval.mem_mb,
-                });
-                evals.push(eval);
-            }
-            per_device.push((c.device.kind, evals));
-        }
-        let flat: Vec<(usize, usize)> = per_device
-            .iter()
-            .enumerate()
-            .flat_map(|(i, (_, evals))| {
-                evals
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, e)| e.ok && e.ms > 0.0)
-                    .map(move |(j, _)| (i, j))
-            })
-            .collect();
-        let options: Vec<br_contracts::hw_balance::BalanceOption> = flat
-            .iter()
-            .map(|&(i, j)| {
-                let e = &per_device[i].1[j];
-                crate::engine::balance::row(
-                    br_contracts::model_pick::KIND_NSFW,
-                    crate::engine::balance::class_of(&candidates[i].device),
-                    Some(&e.precision),
-                    "nsfw",
-                    2,
-                    e.ms,
-                    e.mem_mb,
-                    0.0,
-                )
-            })
-            .collect();
-        let balanced = balance.and_then(|f| f(&options)).and_then(|k| flat.get(k).copied());
-        let best = balanced
-            .or_else(|| nsfw_precision::pick_device_in_budget(&per_device, budget_mb))
-            .map(|(i, j)| {
-            let c = &candidates[i];
-            let e = &per_device[i].1[j];
-            (
-                NsfwChosen {
-                    device_id: c.device.id.clone(),
-                    ep: c.device.ep.clone(),
-                    precision: e.precision.clone(),
-                    ms: e.ms,
-                    mem_mb: e.mem_mb,
-                },
-                NsfwDevicePlan::label(&c.device),
-            )
-        });
-        mark_chosen(
-            &mut rows,
-            best.as_ref().map(|(c, _)| c),
-            best.as_ref().map(|(_, l)| l.as_str()),
-        );
-        (rows, best.map(|(c, _)| c))
     }
 
     fn try_load_one(
@@ -347,60 +234,27 @@ impl NsfwGate {
         c: &NsfwCandidate,
         manifest: &ModelManifest,
         precision: &str,
-        bench_img: &RgbImage,
+        page: &RgbImage,
         fp32_cpu_ref: Option<(f64, f64)>,
         loaded: &mut HashMap<String, NsfwFilter>,
     ) -> PrecisionEval {
-        let (mut eval, filter) = Self::bench_one(c, manifest, precision, bench_img, fp32_cpu_ref, 3);
-        eval.mem_mb = None;
-        if eval.ok && let Some(filter) = filter {
-            loaded.insert(precision.to_string(), filter);
-        }
-        eval
-    }
-
-    fn bench_one(
-        c: &NsfwCandidate,
-        manifest: &ModelManifest,
-        precision: &str,
-        bench_img: &RgbImage,
-        fp32_cpu_ref: Option<(f64, f64)>,
-        runs: usize,
-    ) -> (PrecisionEval, Option<NsfwFilter>) {
-        let before = crate::memory::bench_before(crate::memory::own_private_mb());
-        let mut filter = match Self::try_load_one(c, manifest, precision) {
-            Ok(f) => f,
-            Err(e) => {
-                let failed = PrecisionEval {
-                    precision: precision.into(),
-                    ok: false,
-                    ms: 0.0,
-                    diff: None,
-                    error: Some(Self::fmt_err(&c.device, &e)),
-                    mem_mb: None,
-                };
-                return (failed, None);
+        let (ok, ms, diff, error) = match Self::try_load_one(c, manifest, precision) {
+            Ok(mut filter) => {
+                let res = Self::time_runs(&mut filter, precision, page, fp32_cpu_ref, PROBE_RUNS);
+                if res.0 {
+                    loaded.insert(precision.to_string(), filter);
+                }
+                res
             }
+            Err(e) => (false, 0.0, None, Some(Self::fmt_err(&c.device, &e))),
         };
-        let (ok, ms, diff, error) =
-            Self::time_runs(&mut filter, precision, bench_img, fp32_cpu_ref, runs.max(1));
-        let after = crate::memory::own_private_mb();
-        let mem_mb = (before > 0 && after > 0).then(|| (after - before).max(0) as f64);
-        let eval = PrecisionEval {
-            precision: precision.into(),
-            ok,
-            ms,
-            diff,
-            error,
-            mem_mb,
-        };
-        (eval, Some(filter))
+        PrecisionEval { precision: precision.into(), ok, ms, diff, error }
     }
 
     fn time_runs(
         filter: &mut NsfwFilter,
         precision: &str,
-        bench_img: &RgbImage,
+        page: &RgbImage,
         fp32_cpu_ref: Option<(f64, f64)>,
         runs: usize,
     ) -> (bool, f64, Option<f64>, Option<String>) {
@@ -408,7 +262,7 @@ impl NsfwGate {
         let mut last_score = (0.0f64, 0.0f64);
         for _ in 0..runs {
             let t0 = Instant::now();
-            match filter.score(bench_img) {
+            match filter.score(page) {
                 Ok(s) => {
                     let elapsed = t0.elapsed().as_secs_f64() * 1000.0;
                     times.push(elapsed);
@@ -456,14 +310,5 @@ impl NsfwGate {
             WorkerError::DeviceFailed(detail) => WorkerErrors::clean(detail),
             other => format!("{} {other}", dev.label()),
         }
-    }
-}
-
-pub fn mark_chosen(rows: &mut [NsfwBenchRow], chosen: Option<&NsfwChosen>, label: Option<&str>) {
-    let (Some(c), Some(label)) = (chosen, label) else {
-        return;
-    };
-    for r in rows.iter_mut() {
-        r.chosen = r.device == label && r.ep == c.ep && r.precision == c.precision;
     }
 }

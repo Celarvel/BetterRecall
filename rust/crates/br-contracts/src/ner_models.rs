@@ -15,7 +15,7 @@ pub const BENCH_SPANS: [&str; 2] = ["Maria Gonzalez", "maria.gonzalez@example.co
 pub const NER_BENCH_DEVICES: [&str; 3] = ["cpu", "igpu", "gpu"];
 pub const NER_PICK_DEVICES: [&str; 4] = ["cpu", "igpu", "gpu", "npu"];
 
-pub fn bench_precision(file_is_cpu: bool) -> &'static str {
+pub fn file_precision(file_is_cpu: bool) -> &'static str {
     if file_is_cpu { "int8" } else { "full" }
 }
 

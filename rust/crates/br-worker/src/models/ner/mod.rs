@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-pub mod bench;
 pub mod bpe_tokenizer;
 pub mod ner_gate;
 pub mod pii_ner;

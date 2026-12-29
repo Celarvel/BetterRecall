@@ -7,7 +7,7 @@ use windows::Media::SpeechSynthesis::SpeechSynthesizer;
 use windows::Storage::Streams::DataReader;
 use windows::core::HSTRING;
 
-pub const BENCH_TEXT: &str = "Please send the quarterly report to the finance team before Friday. \
+pub const CLIP_TEXT: &str = "Please send the quarterly report to the finance team before Friday. \
 The review meeting moves to room four at ten in the morning.";
 pub const SAMPLE_RATE: u32 = 16_000;
 
@@ -15,9 +15,9 @@ pub fn clip_len() -> usize {
     (br_contracts::whisper_models::BENCH_CLIP_S * f64::from(SAMPLE_RATE)) as usize
 }
 
-pub fn bench_clip() -> (Vec<f32>, Option<&'static str>) {
-    match synthesize(BENCH_TEXT) {
-        Some(pcm) => (fit_clip(pcm), Some(BENCH_TEXT)),
+pub fn test_clip() -> (Vec<f32>, Option<&'static str>) {
+    match synthesize(CLIP_TEXT) {
+        Some(pcm) => (fit_clip(pcm), Some(CLIP_TEXT)),
         None => (vec![0.0; clip_len()], None),
     }
 }

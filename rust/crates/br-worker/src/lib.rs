@@ -20,11 +20,10 @@ pub use zero::ZeroOnDrop;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use br_contracts::atomic_file::{RETRIES, with_suffix, write_with};
-use br_contracts::{BenchResult, CHECK_FLAG, DataPaths, PREPARE_MODELS_FLAG};
+use br_contracts::{CHECK_FLAG, DataPaths, PREPARE_MODELS_FLAG};
 
 use crate::args::WorkerArgs;
-use crate::engine::{EngineFactory, IWorkerEngine};
+use crate::engine::EngineFactory;
 use crate::hosting::{Log, ProcessHardening, WorkerSettings, init_log};
 use crate::protocol::{AgentPipe, LoopExit, RequestHandler, WorkerLoop};
 
@@ -46,7 +45,8 @@ pub fn start_engine_with_mta<T>(build_engine: impl FnOnce() -> T) -> T {
 pub fn run() -> i32 {
     let raw_args: Vec<String> = std::env::args().collect();
     if raw_args.get(1).map(String::as_str) == Some(BENCH_ONCE_FLAG) {
-        return bench_once(&raw_args[2..]);
+        eprintln!("{}", br_contracts::BENCH_REMOVED);
+        return 2;
     }
     if raw_args.get(1).map(String::as_str) == Some(PREPARE_MODELS_FLAG) {
         return prepare_models(&raw_args[2..]);
@@ -94,7 +94,6 @@ pub fn run() -> i32 {
     crate::hosting::CpuTopology::apply_setting_with_rule(
         settings.cpu_threads,
         settings.cpu_threads_rule,
-        &home,
     );
 
     ProcessHardening::apply(
@@ -182,11 +181,10 @@ fn prepare_models(args: &[String]) -> i32 {
         return 2;
     };
     init_log(DataPaths::logs_dir(&home), &settings.log_level);
-    Log::info("prepare-models: speed test and first compile in a helper process");
+    Log::info("prepare-models: first compile in a helper process");
     crate::hosting::CpuTopology::apply_setting_with_rule(
         settings.cpu_threads,
         settings.cpu_threads_rule,
-        &home,
     );
     ProcessHardening::apply(
         settings.memory_isolation,
@@ -242,87 +240,6 @@ fn answer_task(engine: &crate::engine::real::RealEngine, task: &[String]) -> Opt
 }
 
 pub const BENCH_ONCE_FLAG: &str = "--bench-once";
-
-pub fn parse_bench_once<S: AsRef<str>>(args: &[S]) -> Option<(PathBuf, PathBuf)> {
-    match args {
-        [out, flag, home] if flag.as_ref() == "--home" => {
-            let out = out.as_ref().trim();
-            let home = home.as_ref().trim();
-            if out.is_empty() || home.is_empty() {
-                return None;
-            }
-            let out = br_contracts::full_path(std::path::Path::new(out)).ok()?;
-            let home = br_contracts::full_path(std::path::Path::new(home)).ok()?;
-            Some((out, home))
-        }
-        _ => None,
-    }
-}
-
-pub fn partial_bench_path(out: &Path) -> PathBuf {
-    out.with_file_name("setup-bench.partial.json")
-}
-
-pub fn bench_once_with(engine: &dyn IWorkerEngine, out: &Path) -> Result<BenchResult, String> {
-    let partial_path = partial_bench_path(out);
-    let _ = std::fs::remove_file(&partial_path);
-    let write_partial = |res: &BenchResult| {
-        if let Ok(json) = br_contracts::to_json_string(res) {
-            let tmp = with_suffix(&partial_path, ".tmp");
-            let _ = write_with(&partial_path, &tmp, json.as_bytes(), false, RETRIES, |tmp, path| {
-                std::fs::rename(tmp, path)
-            });
-        }
-    };
-    let result = engine
-        .bench_with_options(true, Some(&mut |res| write_partial(res)))
-        .map_err(|e| e.to_string())?;
-    let json = br_contracts::to_json_string(&result).map_err(|e| e.to_string())?;
-    std::fs::write(out, json).map_err(|e| format!("could not write the result: {e}"))?;
-    let _ = std::fs::remove_file(&partial_path);
-    Ok(result)
-}
-
-fn bench_once(args: &[String]) -> i32 {
-    let Some((out, home)) = parse_bench_once(args) else {
-        return 2;
-    };
-    let _ = std::env::set_current_dir(DataPaths::ensure_run_dir(&home));
-    init_log(DataPaths::logs_dir(&home), "info");
-    let settings = WorkerSettings::load(&home);
-    ProcessHardening::apply(
-        settings.memory_isolation,
-        settings.worker_eco_qos,
-        settings.worker_priority,
-    );
-    if !settings.fake && settings.worker_memory_low {
-        crate::memory::set_low_memory_priority();
-    }
-    let tokens_str = br_contracts::format_image_tokens(
-        if settings.image_tokens_auto { 0 } else { settings.image_tokens },
-        settings.image_tokens,
-    );
-    Log::info(&format!(
-        "bench-once modelDir={} device={} tokens={tokens_str}",
-        settings.model_dir.display(),
-        settings.device,
-    ));
-    crate::hosting::CpuTopology::apply_setting_with_rule(
-        settings.cpu_threads,
-        settings.cpu_threads_rule,
-        &home,
-    );
-    let engine = start_engine_with_mta(|| EngineFactory::create(&settings, &home));
-    let result = match bench_once_with(&*engine, &out) {
-        Ok(r) => r,
-        Err(e) => {
-            Log::error(&format!("bench-once failed: {e}"));
-            return 6;
-        }
-    };
-    Log::info(&format!("bench-once chosen={}", result.chosen));
-    0
-}
 
 fn spawn_usage_thread() {
     let _ = std::thread::Builder::new()

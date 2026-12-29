@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-pub mod amd_checked;
 pub mod card_watch;
 pub mod compile_cache;
 pub mod device_selection;

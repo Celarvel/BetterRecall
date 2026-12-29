@@ -10,6 +10,9 @@ use thiserror::Error;
 
 use crate::json::{dotnet_base64, dotnet_float, utc_timestamp};
 
+pub const BENCH_REMOVED: &str =
+    "The benchmark was removed in 0.8.0. BetterRecall now chooses the devices during normal use.";
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CaptureKind {

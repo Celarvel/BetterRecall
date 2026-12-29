@@ -370,14 +370,6 @@ fn both_hello_and_embed_all_precisions_and_devices() {
             let tag = format!("emb-both-{device}-{precision}");
             let (home, engine) = new_engine(&tag, &model_dir, device, precision);
 
-            let bench = engine
-                .bench()
-                .unwrap_or_else(|e| panic!("bench failed ({device}/{precision}): {e}"));
-            assert_ne!(
-                "none", bench.chosen,
-                "bench must choose a device ({device}/{precision})"
-            );
-
             let hello = engine
                 .hello(EXPECTED_DIM)
                 .unwrap_or_else(|e| panic!("hello failed ({device}/{precision}): {e}"));
@@ -400,7 +392,7 @@ fn both_hello_and_embed_all_precisions_and_devices() {
 
             let ident = engine
                 .embedder()
-                .unwrap_or_else(|| panic!("embedder() missing after bench ({device}/{precision})"));
+                .unwrap_or_else(|| panic!("embedder() missing after hello ({device}/{precision})"));
             assert_eq!(EXPECTED_MODEL, ident.model, "{device}/{precision}");
             assert_eq!(EXPECTED_REV, ident.revision, "{device}/{precision}");
             assert!(!ident.device.is_empty(), "{device}/{precision}");
@@ -477,7 +469,7 @@ fn cross_precision_agreement_on_cpu() {
     print_table_header();
 
     let (home_fp16, eng_fp16) = new_engine("emb-agree-fp16", &model_dir, "cpu", "fp16");
-    let _ = eng_fp16.bench().expect("bench cpu/fp16");
+    let _ = eng_fp16.hello(EXPECTED_DIM).expect("hello cpu/fp16");
     let (dev_fp16, prec_fp16) = cached_choice(home_fp16.path());
     assert_eq!("fp16", prec_fp16);
 
@@ -504,7 +496,7 @@ fn cross_precision_agreement_on_cpu() {
     print_table_row("agree/cpu/fp16", &dev_fp16, &prec_fp16, Some(img_fp16_ms), txt_fp16_ms);
 
     let (home_int8, eng_int8) = new_engine("emb-agree-int8", &model_dir, "cpu", "int8");
-    let _ = eng_int8.bench().expect("bench cpu/int8");
+    let _ = eng_int8.hello(EXPECTED_DIM).expect("hello cpu/int8");
     let (dev_int8, prec_int8) = cached_choice(home_int8.path());
     assert_eq!("int8", prec_int8);
 
@@ -569,10 +561,9 @@ fn pruned_precision_folders_load_and_fallback() {
             let tag = format!("emb-{folder}-{device}-{requested_prec}");
             let (home, engine) = new_engine(&tag, &model_dir, device, requested_prec);
 
-            let bench = engine
-                .bench()
-                .unwrap_or_else(|e| panic!("bench failed ({folder}/{device}/{requested_prec}): {e}"));
-            assert_ne!("none", bench.chosen);
+            engine
+                .hello(EXPECTED_DIM)
+                .unwrap_or_else(|e| panic!("hello failed ({folder}/{device}/{requested_prec}): {e}"));
 
             let (chosen_dev, chosen_prec) = cached_choice(home.path());
             assert_eq!(
@@ -622,11 +613,6 @@ fn lite_embedder_text_only_and_parity_with_full() {
         for precision in ["auto", "fp16", "int8"] {
             let tag = format!("emb-lite-{device}-{precision}");
             let (home, engine) = new_engine(&tag, &lite_dir, device, precision);
-
-            let bench = engine
-                .bench()
-                .unwrap_or_else(|e| panic!("lite bench failed ({device}/{precision}): {e}"));
-            assert_ne!("none", bench.chosen);
 
             let hello = engine
                 .hello(EXPECTED_DIM)
@@ -696,13 +682,13 @@ fn lite_embedder_text_only_and_parity_with_full() {
     for precision in ["fp16", "int8"] {
         let (home_lite, eng_lite) =
             new_engine(&format!("emb-parity-lite-{precision}"), &lite_dir, "cpu", precision);
-        let _ = eng_lite.bench().expect("parity lite bench");
+        let _ = eng_lite.hello(EXPECTED_DIM).expect("parity lite hello");
         let (_, p_lite) = cached_choice(home_lite.path());
         assert_eq!(precision, p_lite);
 
         let (home_full, eng_full) =
             new_engine(&format!("emb-parity-full-{precision}"), &full_dir, "cpu", precision);
-        let _ = eng_full.bench().expect("parity full bench");
+        let _ = eng_full.hello(EXPECTED_DIM).expect("parity full hello");
         let (_, p_full) = cached_choice(home_full.path());
         assert_eq!(precision, p_full);
 
@@ -749,7 +735,7 @@ fn retrieval_sanity_spreadsheet_ranks_above_chat_on_cpu() {
     for precision in ["fp16", "int8"] {
         let (home, engine) =
             new_engine(&format!("emb-ret-cpu-{precision}"), &model_dir, "cpu", precision);
-        let _ = engine.bench().expect("retrieval bench");
+        let _ = engine.hello(EXPECTED_DIM).expect("retrieval hello");
         let (chosen_dev, chosen_prec) = cached_choice(home.path());
         assert_eq!(precision, chosen_prec);
 

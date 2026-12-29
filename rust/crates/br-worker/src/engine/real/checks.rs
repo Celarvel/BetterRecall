@@ -7,13 +7,14 @@ use br_contracts::model_pick::KIND_WHISPER;
 use br_contracts::{CheckCosts, CheckRequest, CheckResult, CheckVerdict, DeviceId, ModelSetup, Placement, RunTotals, SelfTest};
 
 use super::*;
-use crate::audio::bench_clip::bench_clip;
+use crate::audio::test_clip::{CLIP_TEXT, test_clip};
 #[cfg(debug_assertions)]
 use crate::checks::Known;
 use crate::checks::{self, Answer, Score};
 use crate::inference::proof;
 
 const TEST_EVERY: Duration = Duration::from_secs(2 * 60 * 60);
+const MAX_DEVICES: usize = 8;
 const TIMED_RUNS: usize = 5;
 const HEAD_THRESHOLD: f64 = 0.5;
 
@@ -106,7 +107,7 @@ impl TestInput {
             }
             KIND_NER => input.lines = checks::NAME_LINES.map(str::to_string).to_vec(),
             KIND_WHISPER => {
-                let (clip, spoken) = bench_clip();
+                let (clip, spoken) = test_clip();
                 spoken?;
                 input.clip = clip;
             }
@@ -125,7 +126,7 @@ fn timed<T>(ms: &mut f64, run: impl FnOnce() -> T) -> T {
 
 fn known_answer(setup: &ModelSetup) -> Option<Answer> {
     if setup.model == KIND_WHISPER {
-        return Some(Answer::Speech(crate::audio::bench_clip::BENCH_TEXT.to_string()));
+        return Some(Answer::Speech(CLIP_TEXT.to_string()));
     }
     checks::known_answer(setup).cloned()
 }
@@ -169,15 +170,26 @@ impl RealState {
         let _working = card_watch::working(kind, true);
         let was_loaded = self.loaded_model(slot).is_some();
         load(self)?;
-        if self.tests.helper || self.placed(kind).is_none() {
+        if self.tests.helper {
             return Ok(());
         }
         let due = !was_loaded || self.tests.tested.get(kind).is_none_or(|t| t.elapsed() >= TEST_EVERY);
-        if due && !self.passes_test(kind, slot) {
-            self.give_up(slot);
-            return load(self);
+        if !due {
+            return Ok(());
         }
-        Ok(())
+        for _ in 0..MAX_DEVICES {
+            if self.passes_test(kind, slot) {
+                return Ok(());
+            }
+            self.give_up(slot);
+            load(self)?;
+        }
+        self.give_up(slot);
+        Err(WorkerError::DeviceFailed(format!("{kind} answers wrong on every device")))
+    }
+
+    pub(super) fn has_known_answer(&mut self, kind: &str) -> bool {
+        self.model_setup(kind).is_some_and(|s| known_answer(&s).is_some())
     }
 
     fn passes_test(&mut self, kind: &'static str, slot: Slot) -> bool {
@@ -191,6 +203,15 @@ impl RealState {
         let now = Utc::now().timestamp();
         self.tests.tested.insert(kind, Instant::now());
         let (Some(want), Some(input)) = (known_answer(&setup), TestInput::new(kind, false)) else {
+            // PRIVACY: an AMD device that no check of the agent has passed may read text or find names only with a known answer.
+            let unproven = setup.runtime.starts_with(crate::inference::PLUGIN_EP_PREFIX)
+                && matches!(kind, KIND_OCR | KIND_NER)
+                && self.placed(kind).is_none();
+            if unproven {
+                Log::warn(&format!("{kind} on {}: no built-in test for this version; another device is used", setup.device));
+                self.tests.set_bad(kind, setup.device);
+                return false;
+            }
             Log::info(&format!("{kind} on {}: no built-in test for this version", setup.device));
             return true;
         };
@@ -208,7 +229,7 @@ impl RealState {
             Ok(how) => Log::info(&format!("{line} passed in {ms:.0} ms ({how})")),
             Err(how) => {
                 Log::error(&format!("{line} WRONG ({how}); the device is out for this model"));
-                self.tests.bad.push((kind, setup.device.clone()));
+                self.tests.set_bad(kind, setup.device.clone());
             }
         }
         self.tests.add(SelfTest { setup, at: now, last_good, wrong: res.err() });

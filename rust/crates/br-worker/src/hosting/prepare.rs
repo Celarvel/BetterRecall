@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Asks the agent to run the speed test and the first compile in a helper process, and waits.
-//! The worker then loads the saved result, so it never holds the memory of that work.
+//! Asks the agent to run the first compile of the models in a helper process, and waits.
+//! The worker then loads the compiled copies, so it never holds the memory of that work.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -54,7 +54,7 @@ pub fn run_in_helper() -> bool {
         return false;
     };
     let started = Instant::now();
-    Log::info("no saved choice for these models: a helper process tests and compiles them");
+    Log::info("no saved choice for these models: a helper process compiles them");
     // SAFETY: wanted.0 is an open event handle with EVENT_MODIFY_STATE access.
     if unsafe { SetEvent(wanted.0) }.is_err() {
         return false;

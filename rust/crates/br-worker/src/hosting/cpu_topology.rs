@@ -3,12 +3,9 @@
 
 //! CPU topology for thread counts (0.4.4).
 
-use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use br_contracts::atomic_file::write_unsynced;
-use br_contracts::{CpuThreadsBench, DataPaths};
 use windows::Win32::System::SystemInformation::{
     GetSystemCpuSetInformation, SYSTEM_CPU_SET_INFORMATION,
 };
@@ -19,7 +16,6 @@ static SESSION_THREADS: AtomicUsize = AtomicUsize::new(0);
 pub enum ThreadSource {
     Setting,
     AutoHybrid,
-    AutoBench,
     AutoDefault,
 }
 
@@ -28,7 +24,6 @@ impl ThreadSource {
         match self {
             Self::Setting => "setting",
             Self::AutoHybrid => "auto-hybrid",
-            Self::AutoBench => "auto-bench",
             Self::AutoDefault => "auto-default",
         }
     }
@@ -83,7 +78,7 @@ impl CpuTopology {
         }
     }
 
-    pub fn resolve_threads(&self, setting: i32, bench: Option<usize>) -> (usize, ThreadSource) {
+    pub fn resolve_threads(&self, setting: i32) -> (usize, ThreadSource) {
         let logical = self.logical.max(1);
         if setting > 0 {
             return ((setting as usize).min(logical), ThreadSource::Setting);
@@ -91,10 +86,7 @@ impl CpuTopology {
         if self.hybrid() {
             return (self.background_threads(), ThreadSource::AutoHybrid);
         }
-        match bench.filter(|n| (1..=logical).contains(n)) {
-            Some(n) => (n, ThreadSource::AutoBench),
-            None => (self.background_threads(), ThreadSource::AutoDefault),
-        }
+        ((logical / 2).max(2), ThreadSource::AutoDefault)
     }
 
     pub fn session_threads(&self) -> usize {
@@ -123,15 +115,9 @@ impl CpuTopology {
     pub fn apply_setting_with_rule(
         setting: i32,
         rule: br_contracts::ThreadsRule,
-        home: &Path,
     ) -> (usize, ThreadSource) {
         let cpu = Self::current();
-        let bench = if setting > 0 || cpu.hybrid() {
-            None
-        } else {
-            read_bench(home).and_then(|b| b.recommended_for(cpu.logical))
-        };
-        let (auto_n, source) = cpu.resolve_threads(setting, bench);
+        let (auto_n, source) = cpu.resolve_threads(setting);
         let n = if setting > 0 {
             auto_n
         } else {
@@ -162,16 +148,6 @@ impl CpuTopology {
             .unwrap_or(4);
         Self::from_classes(&efficiency_classes(), fallback)
     }
-}
-
-pub fn read_bench(home: &Path) -> Option<CpuThreadsBench> {
-    let text = std::fs::read_to_string(DataPaths::cpu_threads_cache(home)).ok()?;
-    serde_json::from_str(&text).ok()
-}
-
-pub fn write_bench(home: &Path, bench: &CpuThreadsBench) -> std::io::Result<()> {
-    let json = serde_json::to_vec(bench).map_err(std::io::Error::other)?;
-    write_unsynced(&DataPaths::cpu_threads_cache(home), &json)
 }
 
 fn efficiency_classes() -> Vec<u8> {

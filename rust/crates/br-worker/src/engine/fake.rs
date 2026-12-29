@@ -4,7 +4,7 @@
 use std::time::Instant;
 
 use br_contracts::{
-    BenchDevice, BenchResult, OcrLine, OcrResult, TranscribeResult, TranscriptSegment, WorkerHello,
+    OcrLine, OcrResult, TranscribeResult, TranscriptSegment, WorkerHello,
 };
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
@@ -197,33 +197,6 @@ impl IWorkerEngine for FakeEngine {
             }],
             ms: sw.elapsed().as_millis() as i64,
             speech_ms: ms as i64,
-        })
-    }
-
-    fn bench(&self) -> Result<BenchResult, WorkerError> {
-        Ok(BenchResult {
-            chosen: "CPU".to_string(),
-            devices: vec![BenchDevice {
-                device: "CPU".to_string(),
-                ep: "fake".to_string(),
-                ok: true,
-                image_ms: 0.0,
-                text_ms: 0.0,
-                cosine: 1.0,
-                error: None,
-                model: None,
-                text_device: None,
-                compile_ms: None,
-                adapter: None,
-                adapter_auto: false,
-                mem_mb: None,
-            }],
-            tokens: None,
-            chosen_adapter: None,
-            nsfw: None,
-            ocr: None,
-            whisper: None,
-            ner: None,
         })
     }
 
