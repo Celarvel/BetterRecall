@@ -531,7 +531,10 @@ impl SettingsShellView {
         let backup_view = cx.new(|cx| BackupView::new(agent.clone(), window, cx));
         let gate_view = cx.new(|cx| GateView::new(agent.clone(), window, cx));
 
+        #[cfg(any(test, mock_agent))]
         let gpus = if agent.is_live() { Vec::new() } else { crate::mock::agent::mock_gpus() };
+        #[cfg(not(any(test, mock_agent)))]
+        let gpus = Vec::<crate::mock::GpuInfo>::new();
         let (gpu_adapters, amd_gpu) = (adapter_choices(&gpus), has_amd_gpu(&gpus));
         let pw_status = agent.password_status();
         let ai_status = agent.ai_status();
