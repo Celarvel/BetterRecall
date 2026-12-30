@@ -1,11 +1,11 @@
 """Stage the fine-tuned NER model (full + CPU INT8 mix) for the Hugging Face models repo.
 
-Copies model.onnx, tokenizer.json, config.json and LICENSE from --src-full and model.onnx as
-model.int8.onnx from --src-int8 into OUT/ner/, checks size and SHA-256 pins for both model files,
-and writes OUT/ner/manifest.json with ner.cpuFile set to model.int8.onnx and both model files
-listed. Uploading stays a manual step.
+Copies the files of BetterRecall-NER-2.0 from --src into OUT/ner/, checks size and SHA-256 pins of
+both model files and the tokenizer, and writes OUT/ner/manifest.json. The labels and settings of the
+manifest come from --base, the manifest of an earlier version; the labels must match config.json.
+Uploading stays a manual step.
 
-    python Scripts/models/stage_ner.py [--src-full DIR] [--src-int8 DIR] [--out DIR]
+    python Scripts/models/stage_ner.py --src DIR --base MANIFEST [--out DIR]
 """
 import argparse
 import json
@@ -15,60 +15,53 @@ from pathlib import Path
 
 from common import sha256
 
-# (which source arg, source filename, shipped name, expected size or None, expected sha256 or None)
-FULL_PIN = (
-    138730912,
-    "9a29e1211217c49ad32519e1fc043813d4d273211de0b56c0d796877d467c8c3",
-)
-INT8_PIN = (
-    115438844,
-    "a56c606cc5be3f53a1198662719b3293dfa09023edd59e68e0258f10dfde3932",
-)
-CPU_FILE = "model.int8.onnx"
-MODEL_ID = "Celarvel/BetterRecall-NER-1.0"
-MODEL_REVISION = "ffafad75590f7fa57bf60218246e6ca11184d35b"
+FULL_PIN = (140083744, "c3aede4232587414aaa9b50131b6886b95e67ea9f4872a3d57d5e7888fa69bf6")
+INT8_PIN = (116791676, "3a3c510d3a02485b1f601137f4bca1d635dd6ac8c8ba5bb9e09b9b407da99666")
+TOKENIZER_PIN = (12565925, "c426c944de9a63a16fbca4b211b7fa52a0489b2760af234b047bcc448193a050")
+CPU_FILE = "model-int8-mixed.onnx"
+MODEL_ID = "Celarvel/BetterRecall-NER-2.0"
+MODEL_REVISION = "46ce501c1244b455e424a33bbf271a6e922b9001"
 MODEL_SOURCE = f"https://huggingface.co/{MODEL_ID}/tree/{MODEL_REVISION}"
 BASE_MODEL = "Wismut/nym-pii-multilingual-small@4348999cd3c2e20c49615e9af7c6bbb45b64cd85"
 
 FILES = [
-    ("full", "model.onnx", "model.onnx", FULL_PIN[0], FULL_PIN[1]),
-    ("int8", "model.onnx", CPU_FILE, INT8_PIN[0], INT8_PIN[1]),
-    ("full", "tokenizer.json", "tokenizer.json", None, None),
-    ("full", "config.json", "config.json", None, None),
-    ("full", "LICENSE", "LICENSE", None, None),
+    ("model.onnx", FULL_PIN),
+    (CPU_FILE, INT8_PIN),
+    ("tokenizer.json", TOKENIZER_PIN),
+    ("config.json", None),
+    ("LICENSE", None),
 ]
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--src-full", default="K:/artifacts/ner-ft5")
-    ap.add_argument("--src-int8", default="K:/artifacts/ner-ft5-q8mix")
-    ap.add_argument("--out", default="K:/scratch/br-feat/ner-hf")
+    ap.add_argument("--src", required=True)
+    ap.add_argument("--base", required=True)
+    ap.add_argument("--out", default="K:/scratch/ner-hf")
     a = ap.parse_args()
 
-    srcs = {"full": Path(a.src_full), "int8": Path(a.src_int8)}
+    src = Path(a.src)
     out = Path(a.out) / "ner"
     out.mkdir(parents=True, exist_ok=True)
 
-    m = json.loads((srcs["full"] / "manifest.json").read_text(encoding="utf-8"))
-    source = m.get("source", "")
+    m = json.loads(Path(a.base).read_text(encoding="utf-8"))
+    id2label = json.loads((src / "config.json").read_text(encoding="utf-8"))["id2label"]
+    if [id2label[str(i)] for i in range(len(id2label))] != m["ner"]["labels"]:
+        print("the labels of config.json and the base manifest differ", file=sys.stderr)
+        return 1
 
     bad = 0
     staged: dict[str, tuple[int, str]] = {}
     print(f"Folder: {out}")
-    print(f"{'Status':6} {'File':20} {'Size':>12} {'SHA-256'}")
-    for which, src_name, dst_name, want_size, want_sha in FILES:
-        src = srcs[which] / src_name
-        dst = out / dst_name
-        src_size = src.stat().st_size
-        if not dst.is_file() or dst.stat().st_size != src_size:
-            shutil.copyfile(src, dst)
-        size = dst.stat().st_size
-        got = sha256(dst)
-        ok = (want_size is None or size == want_size) and (want_sha is None or got == want_sha)
+    print(f"{'Status':6} {'File':22} {'Size':>12} {'SHA-256'}")
+    for name, pin in FILES:
+        dst = out / name
+        shutil.copyfile(src / name, dst)
+        size, got = dst.stat().st_size, sha256(dst)
+        ok = pin is None or (size, got) == pin
         bad += not ok
-        staged[dst_name] = (size, got)
-        print(f"{'ok' if ok else 'BAD':6} {dst_name:20} {size:>12} {got}")
+        staged[name] = (size, got)
+        print(f"{'ok' if ok else 'BAD':6} {name:22} {size:>12} {got}")
 
     if bad:
         print(f"{bad} file(s) do not match their pins", file=sys.stderr)
@@ -86,7 +79,6 @@ def main() -> int:
         new_ner["cpuFile"] = CPU_FILE
     m["ner"] = new_ner
 
-    existing_sources = {f["file"]: f.get("source", source) for f in m.get("files", [])}
     m["id"] = MODEL_ID
     m["revision"] = MODEL_REVISION
     m["source"] = MODEL_SOURCE
@@ -95,14 +87,7 @@ def main() -> int:
     files = []
     for name in ("model.onnx", CPU_FILE, "tokenizer.json", "config.json"):
         size, got = staged[name]
-        entry = {"file": name, "size": size, "sha256": got}
-        if name in ("model.onnx", CPU_FILE):
-            entry["source"] = MODEL_SOURCE
-        else:
-            file_source = existing_sources.get(name, source)
-            if file_source:
-                entry["source"] = file_source
-        files.append(entry)
+        files.append({"file": name, "size": size, "sha256": got, "source": MODEL_SOURCE})
     m["files"] = files
 
     mp = out / "manifest.json"
