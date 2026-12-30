@@ -237,7 +237,8 @@ impl AgentHost {
                 false
             }
             NotifyDecision::Show => {
-                self.show_balloon(title, body, click_page.unwrap_or_else(|| balloon_click_page_for(kind)))
+                let page = click_page.unwrap_or_else(|| balloon_click_page_for(kind));
+                self.send_balloon(title, body, page, kind == Notification::Panic)
             }
         }
     }
@@ -251,6 +252,10 @@ impl AgentHost {
     }
 
     pub(super) fn show_balloon(&self, title: &str, body: &str, click_page: &str) -> bool {
+        self.send_balloon(title, body, click_page, false)
+    }
+
+    fn send_balloon(&self, title: &str, body: &str, click_page: &str, first: bool) -> bool {
         let Some(win) = self
             .window
             .lock()
@@ -265,7 +270,7 @@ impl AgentHost {
         self.bypass_balloon.store(false, Ordering::Release);
         let (title, body, page) = (title.to_string(), body.to_string(), click_page.to_string());
         let win2 = win.clone();
-        win.invoke(move || win2.notify_raw(&title, &body, &page));
+        win.invoke(move || if first { win2.notify_first(&title, &body, &page) } else { win2.notify_raw(&title, &body, &page) });
         true
     }
 

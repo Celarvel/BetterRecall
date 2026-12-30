@@ -266,16 +266,16 @@ fn arabic_card_spans(t: &str) -> Vec<(usize, usize)> {
     out
 }
 
-// PRIVACY: Windows text recognition reads digits in a card number as letters, most often a zero as an O with a stroke, an O or an e. Four groups of four signs count as a card number if at least six are digits and the number is valid with the digits put back.
+// PRIVACY: Text recognition reads digits in a card number as other signs, most often a zero as an O with a stroke, an O or an e, and a five as an S or a dollar sign. Four groups of four signs count as a card number if at least six are digits, or five when all others are read as fives, a dollar sign is only the first sign, because prices have more of them, and the number is valid with the digits put back.
 fn misread_digit_spans(t: &str) -> Vec<(usize, usize)> {
     let digit = |c: char| match c {
         '\u{f8}' | '\u{d8}' | 'O' | 'o' | 'e' | 'a' | '\u{df}' | '\u{20ac}' => '0',
         'l' => '1',
-        's' => '5',
+        's' | 'S' | '$' => '5',
         'g' => '9',
         _ => c,
     };
-    if count_digits(t) < 6 {
+    if count_digits(t) < 5 {
         return Vec::new();
     }
     let read: String = t.chars().map(digit).collect();
@@ -283,8 +283,11 @@ fn misread_digit_spans(t: &str) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     for m in patterns().card_groups.find_iter(&read).flatten() {
         let (s, e) = (byte_to_char(&c2b, m.start()), byte_to_char(&c2b, m.end()));
-        let digits = t.chars().skip(s).take(e - s).filter(char::is_ascii_digit).count();
-        if (6..16).contains(&digits) && split_card(&[m.as_str()]) {
+        let shown: Vec<char> = t.chars().skip(s).take(e - s).collect();
+        let digits = shown.iter().filter(|c| c.is_ascii_digit()).count();
+        let only_fives = shown.iter().all(|c| c.is_ascii_digit() || matches!(c, 'S' | '$' | ' ' | '-'));
+        let prices = shown.iter().skip(1).any(|c| *c == '$');
+        if !prices && (if only_fives { 5 } else { 6 }..16).contains(&digits) && split_card(&[m.as_str()]) {
             out.push((s, e));
         }
     }

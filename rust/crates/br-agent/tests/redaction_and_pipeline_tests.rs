@@ -6157,6 +6157,24 @@ fn a_misread_arabic_card_number_is_hidden() {
 }
 
 #[test]
+fn a_card_number_with_fives_read_as_s_or_dollar_is_hidden() {
+    let _why = br_testwhy::why!("card sheets on the Optiplex, 2026-12-30: at 8 pt the first 5 of a card number was read as $ or S by both text models, so the number stayed readable; S and $ now count as a 5 in four groups of four");
+    let cards = RedactionOptions { cards: true, ..Default::default() };
+    for (text, span) in [
+        ("Visa $425 2334 3010 9903", (5, 24)),
+        ("Card number: $425 2334 3010 9903", (13, 32)),
+        ("Visa S425 2334 3010 9903", (5, 24)),
+        ("Pay with SSSS SSSS SSS5 4444", (9, 28)),
+        ("$425-2334-3010-9903", (0, 19)),
+    ] {
+        assert_eq!(vec![span], Redactor::string_spans(text, cards), "{text}");
+    }
+    for text in ["Visa $425 2334 3010 9905", "SSSS SSSS SSSS 4444", "$425 $233 $301 $990", "SSDS SSSS SSS5 4444", "costs $425 2334 3010"] {
+        assert!(Redactor::string_spans(text, cards).is_empty(), "{text}");
+    }
+}
+
+#[test]
 fn a_card_number_with_a_misread_run_of_equal_digits_is_hidden() {
     let _why = br_testwhy::why!("hand-check round 1 of 0.8.0, check 110: small card numbers with many equal digits stayed readable in saved screens, because text recognition loses several of them, the spaces, or joins the label to the number; the long run is now made longer or shorter until the number is valid");
     let cards = RedactionOptions { cards: true, ..Default::default() };

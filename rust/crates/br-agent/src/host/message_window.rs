@@ -253,7 +253,7 @@ pub struct BalloonQueue {
 
 impl BalloonQueue {
     pub const UNSEEN_FOR: Duration = Duration::from_secs(5);
-    pub const SEEN_FOR: Duration = Duration::from_secs(12);
+    pub const SEEN_FOR: Duration = Duration::from_secs(300);
 
     pub fn push(&mut self, b: Balloon) {
         self.waiting.push_back(b);
@@ -264,7 +264,19 @@ impl BalloonQueue {
     }
 
     pub fn gone(&mut self) {
-        self.current = None;
+        if self.current.is_some_and(|(_, seen)| seen) {
+            self.current = None;
+        }
+    }
+
+    pub fn put_first(&mut self, b: Balloon) -> Self {
+        let mut waiting = std::mem::take(&mut self.waiting);
+        waiting.push_front(b);
+        Self { waiting, current: None }
+    }
+
+    pub fn is_out(&self) -> bool {
+        self.current.is_some()
     }
 
     pub fn next(&mut self, now: Instant) -> Option<Balloon> {
@@ -687,6 +699,22 @@ impl MessageWindow {
             return;
         }
         self.inner.balloons.lock().unwrap_or_else(|e| e.into_inner()).push((title.to_string(), text.to_string(), page.to_string()));
+        send_next_balloon(&self.inner);
+    }
+
+    // PRIVACY: the panic message does not wait behind another notification, and an older one that says "your history is kept" does not stay on the screen after the delete.
+    pub fn notify_first(&self, title: &str, text: &str, page: &str) {
+        if !self.inner.icon_added.load(Ordering::Acquire) {
+            return;
+        }
+        let (queue, is_out) = {
+            let mut q = self.inner.balloons.lock().unwrap_or_else(|e| e.into_inner());
+            (q.put_first((title.to_string(), text.to_string(), page.to_string())), q.is_out())
+        };
+        if is_out {
+            self.take_back_notification();
+        }
+        *self.inner.balloons.lock().unwrap_or_else(|e| e.into_inner()) = queue;
         send_next_balloon(&self.inner);
     }
 
@@ -1364,7 +1392,7 @@ mod balloon_queue_tests {
 
     #[test]
     fn a_notification_is_sent_when_the_one_before_it_is_gone() {
-        let _why = br_testwhy::why!("hand check 131: a click on a notification opened nothing while a newer one waited behind it; the newer one is now sent when the first is gone, and at the latest after a few seconds");
+        let _why = br_testwhy::why!("hand check 131: a click on a notification opened nothing while a newer one waited behind it; the newer one is now sent when the first is gone, and at the latest after five minutes");
         let t0 = Instant::now();
         let at = |s: u64| t0 + Duration::from_secs(s);
         let b = |t: &str| (t.to_string(), String::new(), String::new());
@@ -1376,16 +1404,38 @@ mod balloon_queue_tests {
         q.push(b("second"));
         q.push(b("third"));
         assert_eq!(None, q.next(at(3)), "the first is on the screen");
+        assert_eq!(None, q.next(at(200)), "Windows keeps it on the screen while nobody uses the PC");
         q.gone();
-        assert_eq!(Some("second"), title(q.next(at(4))).as_deref());
+        assert_eq!(Some("second"), title(q.next(at(201))).as_deref());
         assert!(q.is_waiting());
-        assert_eq!(None, q.next(at(5)));
-        assert_eq!(Some("third"), title(q.next(at(9))).as_deref(), "Windows never showed the second");
-        q.shown(at(10));
+        assert_eq!(None, q.next(at(202)));
+        assert_eq!(Some("third"), title(q.next(at(206))).as_deref(), "Windows never showed the second");
+        q.shown(at(210));
         q.push(b("fourth"));
-        assert_eq!(None, q.next(at(21)));
-        assert_eq!(Some("fourth"), title(q.next(at(22))).as_deref(), "no word that the third is gone");
+        assert_eq!(None, q.next(at(509)));
+        assert_eq!(Some("fourth"), title(q.next(at(510))).as_deref(), "no word that the third is gone");
         assert!(!q.is_waiting());
+    }
+
+    #[test]
+    fn the_panic_message_goes_first() {
+        let _why = br_testwhy::why!("re-check of hand check 131: the panic message waited behind an older notification, and after the delete the screen still said that the history is kept; it now replaces the one on the screen and goes before the waiting ones");
+        let t0 = Instant::now();
+        let b = |t: &str| (t.to_string(), String::new(), String::new());
+        let title = |b: Option<Balloon>| b.map(|b| b.0);
+        let mut q = BalloonQueue::default();
+        q.push(b("first"));
+        q.next(t0);
+        q.shown(t0);
+        q.push(b("second"));
+        let mut after = q.put_first(b("panic"));
+        assert!(q.is_out(), "the first is on the screen and has to be taken back");
+        assert_eq!(Some("panic"), title(after.next(t0)).as_deref());
+        after.gone();
+        assert_eq!(None, after.next(t0), "a late word that the first is gone does not count for the panic message");
+        after.shown(t0);
+        after.gone();
+        assert_eq!(Some("second"), title(after.next(t0)).as_deref());
     }
 }
 
