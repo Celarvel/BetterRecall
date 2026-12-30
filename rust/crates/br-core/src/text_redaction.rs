@@ -266,7 +266,7 @@ fn arabic_card_spans(t: &str) -> Vec<(usize, usize)> {
     out
 }
 
-// PRIVACY: Text recognition reads digits in a card number as other signs, most often a zero as an O with a stroke, an O or an e, and a five as an S or a dollar sign. Four groups of four signs count as a card number if at least six are digits, or five when all others are read as fives, a dollar sign is only the first sign, because prices have more of them, and the number is valid with the digits put back.
+// PRIVACY: Text recognition reads digits in a card number as other signs, most often a zero as an O with a stroke, an O or an e, and a five as an S or a dollar sign. Four groups of four signs count as a card number if at least six are digits, or five when all others are read as fives, no later group is a dollar sign with three digits, because prices look like that, and the number is valid with the digits put back.
 fn misread_digit_spans(t: &str) -> Vec<(usize, usize)> {
     let digit = |c: char| match c {
         '\u{f8}' | '\u{d8}' | 'O' | 'o' | 'e' | 'a' | '\u{df}' | '\u{20ac}' => '0',
@@ -285,8 +285,8 @@ fn misread_digit_spans(t: &str) -> Vec<(usize, usize)> {
         let (s, e) = (byte_to_char(&c2b, m.start()), byte_to_char(&c2b, m.end()));
         let shown: Vec<char> = t.chars().skip(s).take(e - s).collect();
         let digits = shown.iter().filter(|c| c.is_ascii_digit()).count();
-        let only_fives = shown.iter().all(|c| c.is_ascii_digit() || matches!(c, 'S' | '$' | ' ' | '-'));
-        let prices = shown.iter().skip(1).any(|c| *c == '$');
+        let only_fives = shown.iter().all(|c| c.is_ascii_digit() || matches!(c, 's' | 'S' | '$' | ' ' | '-'));
+        let prices = shown.windows(4).skip(1).any(|w| w[0] == '$' && w[1..].iter().all(char::is_ascii_digit));
         if !prices && (if only_fives { 5 } else { 6 }..16).contains(&digits) && split_card(&[m.as_str()]) {
             out.push((s, e));
         }

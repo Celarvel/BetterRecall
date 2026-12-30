@@ -347,6 +347,7 @@ struct MaskState {
     checked_stamp: HashMap<i32, i64>,
     hidden: HashSet<i32>,
     first_read: bool,
+    slow_read: bool,
 }
 
 #[derive(Default)]
@@ -1001,7 +1002,8 @@ impl KeyframePipeline {
     pub const OCR_TIMEOUT: Duration = Duration::from_secs(30);
     pub const READS_WORKING_MS: i64 = 60_000;
     pub const LOADING_FAILS_AFTER_MS: i64 = 300_000;
-    pub const MAX_OCR_TIMEOUT_FACTOR: u32 = 4;
+    pub const MAX_OCR_TIMEOUT_FACTOR: u32 = 8;
+    pub const REPLAY_OCR_TIMEOUT_FACTOR: u32 = 4;
     pub const CHANNEL_CAPACITY: usize = 6;
     pub const HOLD_PER_MONITOR: usize = 3;
     pub const HOLD_MAX_AGE_MS: i64 = 180_000;
@@ -1052,7 +1054,8 @@ impl KeyframePipeline {
         took: Duration,
         timed_out: bool,
     ) -> Duration {
-        let max = baseline * Self::MAX_OCR_TIMEOUT_FACTOR;
+        let usual = baseline * Self::REPLAY_OCR_TIMEOUT_FACTOR;
+        let max = if timed_out || took * 5 > usual * 4 { baseline * Self::MAX_OCR_TIMEOUT_FACTOR } else { usual };
         let next = if timed_out { current * 2 } else { took * 2 };
         next.clamp(baseline, max)
     }
@@ -1097,6 +1100,7 @@ impl KeyframePipeline {
                 checked_stamp: HashMap::new(),
                 hidden: HashSet::new(),
                 first_read: false,
+                slow_read: false,
             }),
             any_unchecked: AtomicBool::new(true),
             any_unchecked_at_ms: AtomicI64::new(tick_count64()),
@@ -1267,7 +1271,7 @@ impl KeyframePipeline {
                 ch.slots.push(grab);
                 let count = ch.slots.iter().filter(|g| g.monitor == monitor).count();
                 ms.queued.insert(monitor, (count, grab_ticks));
-                if ms.worker_starting || ms.first_read {
+                if ms.worker_starting || ms.first_read || ms.slow_read {
                     self.inner.mark_unchecked_locked(&mut ms, monitor, grab_ticks);
                 }
                 self.inner.channel_cv.notify_one();
@@ -2753,6 +2757,12 @@ fn read_ocr(
         };
         first_read = first;
         let wait = Duration::from_millis(inner.ocr_wait_ms.load(Ordering::Acquire));
+        // PRIVACY: a read this slow lasts longer than the replay does, so new private text would stay readable in all of it. The replay stays black until the read is done.
+        if wait > inner.ocr_timeout * KeyframePipeline::REPLAY_OCR_TIMEOUT_FACTOR {
+            let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
+            ms.slow_read = true;
+            inner.mark_starting_locked(&mut ms, g.monitor, g.grab_ticks);
+        }
         let cs = CancelSource::with_timeout(ct, wait);
         let tok = cs.token();
         let sw = Instant::now();
@@ -2767,6 +2777,7 @@ fn read_ocr(
             &tok,
         );
         cs.cancel();
+        inner.mask_state.lock().unwrap_or_else(|e| e.into_inner()).slow_read = false;
         let mut stuck = false;
         if first || !matches!(read_res, Err(WorkerError::Cancelled)) {
             let loading = matches!(read_res, Err(ref e) if e.model_loading());

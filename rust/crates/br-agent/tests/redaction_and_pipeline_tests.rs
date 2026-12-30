@@ -2498,12 +2498,45 @@ fn ocr_slower_than_the_timeout_gets_a_longer_wait_and_keyframes_are_kept() {
 }
 
 #[test]
+fn a_very_slow_read_is_kept_and_the_replay_is_black_while_it_runs() {
+    let _why = br_testwhy::why!("PRIVACY / check 114, 2026-12-30: a screen full of long lines took 111 to 158 s and was never saved with a limit of 120 s; the limit is 240 s now, and new private text must not stay readable in the replay for that long");
+    let reader = SwitchReader::new();
+    reader.next_reads_never_end(3);
+    reader.set_delay(Duration::from_millis(1000));
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(Settings::default),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        Some(Duration::from_millis(200)),
+    );
+    for n in 1..=3 {
+        pipe.post(white_grab(0, 64, 32, None, n, None));
+        assert!(until(|| pipe.ocr_timeouts() >= n as i64, Duration::from_secs(20)));
+    }
+    pipe.post(white_grab(0, 64, 32, None, 4, None));
+    assert!(until(|| pipe.ocr_read() >= 1 && !pipe.masks_unchecked(), Duration::from_secs(60)), "a read longer than four times the usual limit is kept");
+    assert_eq!(Duration::from_millis(1600), pipe.ocr_wait());
+    let calls = reader.calls.load(Ordering::Acquire);
+    pipe.post(white_grab(0, 64, 32, None, 5, Some(200)));
+    assert!(until(|| reader.calls.load(Ordering::Acquire) > calls, Duration::from_secs(20)));
+    assert!(pipe.masks_unchecked(), "black while the slow read runs");
+    assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(60)), "readable again after it");
+    pipe.stop();
+}
+
+#[test]
 fn ocr_wait_follows_the_read_time() {
-    let _why = br_testwhy::why!("documented: adaptive OCR timeout doubles on timeout up to 120 s and shrinks to 2x actual read time floored at base 30 s (agents.md 3.2)");
+    let _why = br_testwhy::why!("documented: adaptive OCR timeout doubles on timeout up to 240 s (check 114, 2026-12-30: a screen full of long lines took 111 to 158 s on a slow PC and was never saved with 120 s) and shrinks to 2x actual read time floored at base 30 s (agents.md 3.2)");
     let cases = [
         (30, 30, 0, true, 60),
         (30, 60, 0, true, 120),
-        (30, 120, 0, true, 120),
+        (30, 120, 0, true, 240),
+        (30, 240, 0, true, 240),
+        (30, 240, 158, false, 240),
         (30, 120, 35, false, 70),
         (30, 70, 2, false, 30),
         (30, 30, 90, false, 120),
@@ -6166,10 +6199,11 @@ fn a_card_number_with_fives_read_as_s_or_dollar_is_hidden() {
         ("Visa S425 2334 3010 9903", (5, 24)),
         ("Pay with SSSS SSSS SSS5 4444", (9, 28)),
         ("$425-2334-3010-9903", (0, 19)),
+        ("Card number: 5555 $ss5 $5s5 4444", (13, 32)),
     ] {
         assert_eq!(vec![span], Redactor::string_spans(text, cards), "{text}");
     }
-    for text in ["Visa $425 2334 3010 9905", "SSSS SSSS SSSS 4444", "$425 $233 $301 $990", "SSDS SSSS SSS5 4444", "costs $425 2334 3010"] {
+    for text in ["Visa $425 2334 3010 9905", "SSSS SSSS SSSS 4444", "$425 $233 $301 $990", "5555 $555 5555 4444", "SSDS SSSS SSS5 4444", "costs $425 2334 3010"] {
         assert!(Redactor::string_spans(text, cards).is_empty(), "{text}");
     }
 }
