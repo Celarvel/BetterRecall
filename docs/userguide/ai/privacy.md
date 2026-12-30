@@ -1,6 +1,6 @@
 ---
 about: exclusions, private windows, panic, site names
-full: 0bacfe42b9df
+full: 26e4f770853d
 ---
 Settings > Privacy & Security > Privacy. Surest way: pause before sensitive work.
 
@@ -27,7 +27,7 @@ Also known: Vivaldi, Opera, Arc, Chromium, Thorium, Yandex Browser, Cốc Cốc,
 `privacy.pauseOnLock` "Pause when the PC is locked": default on.
 
 ## Panic
-`privacy.panicPurgeMinutes` "Panic purge (minutes)": default 0 = delete nothing, up to 1440. Minutes deleted by second press within 10 seconds (tray: 30).
+`privacy.panicPurgeMinutes` "Panic purge (minutes)": default 0 = delete nothing, up to 1440. Minutes deleted by second press within 10 seconds (tray: 30), with whole AI Ask chats that have a message from them. First press keeps history and saved chats.
 
 ## Websites and searches
 - `privacy.recordSite` "Record the website": default on. Site name such as github.com, never full address. Chromium browsers.

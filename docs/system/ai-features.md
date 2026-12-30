@@ -21,7 +21,7 @@ While a question is answered, the page shows the current step and the time. The 
 
 **Bypass permissions in one chat** (new in 0.8.0). A switch below the Send button skips the card in this chat only. It is off for each new chat, and turning it on needs an identity check of the last 60 seconds. It is saved with the chat (`chats.bypass_to`, `chats.bypass_since`) and holds only for the AI server it was turned on for. The panic key and "Turn off" of all bypasses end it, and a restored backup never brings it back. The audit log notes when it is turned on or off.
 
-A lock, a panic or turning AI off stops all chats. Chats are stored encrypted. A chat that quotes a deleted capture is deleted too.
+A lock, a panic or turning AI off stops all chats. Since 0.8.0 the first press of the panic key keeps the saved chats and drops only unsaved ones and approvals; before, it deleted all chats. The second press deletes the chats with a message from the deleted minutes. Chats are stored encrypted. A chat that quotes a deleted capture is deleted too.
 
 **Local AI.** The address must be on this PC. The app looks for Ollama, LM Studio and llama.cpp and asks which models can read images. Some local servers pass requests on to a cloud model. Since 0.8.0 only a model that is proven to run on the PC keeps the no-network guarantee.
 

@@ -231,6 +231,7 @@ struct ServiceState {
     named: HashSet<String>,
     bypassed: HashMap<String, (String, i64)>,
     busy: HashMap<String, bool>,
+    panics: u64,
     running: Vec<RunningEntry>,
     next_run_id: u64,
     purge_gen: u64,
@@ -311,6 +312,7 @@ impl ChatService {
                 named: HashSet::new(),
                 bypassed: HashMap::new(),
                 busy: HashMap::new(),
+                panics: 0,
                 running: Vec::new(),
                 next_run_id: 1,
                 purge_gen: 0,
@@ -526,6 +528,18 @@ impl ChatService {
             mark_deleted_locked(&mut st, None);
         }
         self.stop_all();
+    }
+
+    // PRIVACY: a panic keeps the saved chats; what is only in memory goes, with every approval and open question. The requests stop first, so an answer that still ends sees either the stop or the new count and puts nothing back into memory.
+    pub fn panic(&self) {
+        self.stop_all();
+        let mut st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        st.panics += 1;
+        st.approved.clear();
+        st.pending.clear();
+        st.memory.clear();
+        st.bypassed.clear();
+        st.named.clear();
     }
 
     pub fn forget_approvals(&self) {
@@ -1845,6 +1859,7 @@ impl ChatService {
         store: &EncryptedStore,
         halt: &CancelToken,
     ) {
+        let panics = self.gate.lock().unwrap_or_else(|e| e.into_inner()).panics;
         if halt.is_cancelled() || (self.d.store)().is_none() {
             emit(self.stopped_event(&turn));
             return;
@@ -1896,7 +1911,7 @@ impl ChatService {
             let mut st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
             let deleted =
                 deleted_locked(&st, &turn.chat_id) || turn.purged.load(Ordering::Acquire);
-            if saved || deleted {
+            if saved || deleted || st.panics != panics {
                 st.memory.remove(&turn.chat_id);
             } else {
                 st.memory.insert(turn.chat_id.clone(), rec);

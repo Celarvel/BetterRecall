@@ -1414,9 +1414,15 @@ fn chat_verb_gates_gemini_e2e_lock_endpoint_ai_off_and_panic() {
 
     assert!(!f.store.chats(50).unwrap().is_empty());
     f.agent.unlocked.store(false, Ordering::Release);
+    let saved_before = f.store.chats(50).unwrap().len();
     f.agent.raise_panic();
-    assert!(f.store.chats(50).unwrap().is_empty(), "panic must delete saved chats");
+    assert_eq!(saved_before, f.store.chats(50).unwrap().len(), "hand check 143: the first press keeps the saved chats");
     f.agent.unlocked.store(true, Ordering::Release);
+    let (ok, d_panic, _) = f.call(&mut ui_s, &format!("chat get {chat_id}"));
+    assert!(ok);
+    assert_eq!(false, d_panic.unwrap()["approved"], "a panic ends the approval of a kept chat");
+    f.store.purge(&PurgeScope::last(ChronoDuration::minutes(5))).unwrap();
+    assert!(f.store.chats(50).unwrap().is_empty(), "the delete of the second press takes the chats of those minutes");
 
     let reqs_before_off = srv.requests().len();
     srv.push_response(200, "text/event-stream", Vec::new(), sse_call);

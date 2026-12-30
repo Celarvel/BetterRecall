@@ -850,7 +850,6 @@ impl CommandProcessor {
         })));
 
         let chat_for_panic = chat.clone();
-        let store_for_panic = deps.store.clone();
         let settings_for_panic = deps.settings.clone();
         let store_ends_panic = deps.store.clone();
         guards.push(deps.agent.on_panicked(Arc::new(move || {
@@ -867,12 +866,7 @@ impl CommandProcessor {
             gate_callers_panic.clear();
             reads_panic.clear_temporary();
             if let Some(ref c) = chat_for_panic {
-                c.clear();
-            }
-            if let Some(st) = store_for_panic()
-                && let Err(e) = st.delete_chats(None)
-            {
-                Log::warn_err("panic chat delete", &e.to_string());
+                c.panic();
             }
         })));
 

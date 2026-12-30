@@ -30,7 +30,7 @@ A new key file is read back and compared before it replaces the old one. A new d
 
 **Recovery code.** 30 characters, shown once. It opens a second copy of the data key.
 
-**Panic.** The first press locks, pauses capture, clears the replay and ends temporary approvals and bypasses. A second press within 10 seconds deletes the minutes set in `privacy.panicPurgeMinutes`. With 0 nothing is deleted. Capture goes on only after an unlock. Since 0.8.0 the tray and the Danger zone also need two steps, and the key works from the start of the agent.
+**Panic.** The first press locks, pauses capture, clears the replay and ends temporary approvals and bypasses. A second press within 10 seconds deletes the minutes set in `privacy.panicPurgeMinutes`, with the AI Ask chats that have a message from them. With 0 nothing is deleted. Capture goes on only after an unlock. Since 0.8.0 the tray and the Danger zone also need two steps, and the key works from the start of the agent.
 
 **Memory.** The key is in memory that Windows does not write to disk, and is encrypted while it is not used. The agent limits access to its process and is left out of crash dumps.
 

@@ -1,6 +1,6 @@
 ---
 about: global keys, changing them, panic key
-full: 5863161cfdfe
+full: 4010fd1ff42f
 ---
 Work in every app while BetterRecall runs.
 
@@ -19,5 +19,5 @@ Settings > Appearance & Behavior > Keyboard shortcuts: select it, press new keys
 Page Up, Page Down, Home, End scroll. Tab: next control. Inside text box, dropdown, list these keys act there. Mouse: drag circle at end of accent line, or click line to jump.
 
 ## The panic key
-- First press: lock, pause until unlock. Saved history not deleted. Dropped: unsaved data, for example minutes kept for instant replay.
-- Second press within 10 seconds (tray: 30 seconds): also deletes last `privacy.panicPurgeMinutes` minutes. Default 0 = nothing. Can't be undone.
+- First press: lock, pause until unlock. Saved history and saved AI Ask chats not deleted. Dropped: unsaved data, for example minutes kept for instant replay, unsaved chats, an answer still being written.
+- Second press within 10 seconds (tray: 30 seconds): also deletes last `privacy.panicPurgeMinutes` minutes, and whole AI Ask chats with a message from them. Default 0 = nothing. Can't be undone.
