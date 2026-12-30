@@ -235,7 +235,7 @@
  "Keep the last minutes of screen and desktop audio in memory.": "Keeps the last minutes of your screen and desktop audio in memory.",
  "Keep the search window above other windows while it is open.": "The search window stays above other windows while it is open.",
  "Keep your searches in the encrypted store and show them as recent searches. Turning it off deletes them.": "Keeps your searches in the encrypted store and shows them as recent searches. If you turn it off, they are deleted.",
- "Keyframes are scaled down to this width.": "Keyframes are made smaller to fit this width.",
+ "Keyframes are scaled down to this width, and to 75 % of it while the processor is busy. Small colored text can then be blurred.": "Keyframes are made smaller to fit this width. When the processor is busy, they are saved at 75 % of that size, and small colored text can be blurred.",
  "Keys for AI and integrations are not in a backup, and neither are replays saved in a folder of your own.": "A backup does not include your keys for AI and integrations, or replays saved in a folder of your own.",
  "Language of the BetterRecall windows.": "The language you see in BetterRecall.",
  "Language of the BetterRecall windows. Dates, times and numbers follow the Windows Regional Format.": "The language of BetterRecall's own windows. Dates, times and numbers follow the Windows Regional Format.",

@@ -120,12 +120,12 @@ impl AgentHost {
             PressAction::Ignore => me.panic_lock(),
             PressAction::LockOnly => {
                 me.panic_lock();
-                me.panic_notify("BetterRecall is locked and capture is paused.");
+                me.panic_notify("BetterRecall is locked and capture is paused. Your history is kept.");
             }
             PressAction::LockAndArm => {
                 me.panic_lock();
                 let text = format!(
-                    "BetterRecall is locked. {again} again within {} seconds to delete the last {minutes} min. Older history is kept.",
+                    "BetterRecall is locked. Your history is kept. {again} again within {} seconds to delete the last {minutes} min.",
                     window.as_secs()
                 );
                 me.panic_notify(&text);

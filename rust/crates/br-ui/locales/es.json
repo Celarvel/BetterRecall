@@ -1080,7 +1080,7 @@
  "Keyframe interval (ms)": "Intervalo fotogramas (ms)",
  "Keyframe width (px)": "Ancho fotograma (px)",
  "Keyframes": "Fotogramas clave",
- "Keyframes are scaled down to this width.": "Los fotogramas clave se reducen para ajustarse a este ancho.",
+ "Keyframes are scaled down to this width, and to 75 % of it while the processor is busy. Small colored text can then be blurred.": "Los fotogramas clave se reducen para ajustarse a este ancho. Si el procesador está ocupado, se guardan al 75 % de ese tamaño y el texto pequeño en color puede verse borroso.",
  "Keys for AI and integrations are not in a backup, and neither are replays saved in a folder of your own.": "Una copia de seguridad no incluye tus claves de IA e integraciones ni las repeticiones guardadas en una carpeta propia.",
  "Kind": "Tipo",
  "LSA Protection (RunAsPPL)": "Protección de LSA (RunAsPPL)",

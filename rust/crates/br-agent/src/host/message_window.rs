@@ -40,7 +40,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
     WM_CLOSE, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY,
-    WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_WTSSESSION_CHANGE,
+    KillTimer, SetTimer, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE,
     WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WNDCLASSEXW,
 };
 use windows::core::PCWSTR;
@@ -51,6 +51,7 @@ use crate::host::lang::Lang;
 use crate::util::AgentLog;
 
 const WM_TRAY: u32 = WM_APP + 1;
+const BALLOON_TIMER: usize = 1;
 const WM_INVOKE: u32 = WM_APP + 2;
 const NIN_KEYSELECT: u32 = NIN_SELECT + 1;
 const WM_POWERBROADCAST: u32 = 0x0218;
@@ -142,7 +143,7 @@ pub struct MenuStateSnapshot {
     pub panic: String,
 }
 
-pub const PANIC_TEXT: &str = "Panic: lock and pause";
+pub const PANIC_TEXT: &str = "Panic: lock and pause, history is kept";
 
 type InvokeFn = Box<dyn FnOnce() + Send + 'static>;
 pub type HotkeyHandler = Arc<dyn Fn(&str) + Send + Sync>;
@@ -185,6 +186,7 @@ struct WindowInner {
     hotkey_repeat: Mutex<HotkeyRepeatFilter>,
     invokes: Mutex<VecDeque<InvokeFn>>,
     click_pages: Mutex<ClickPages>,
+    balloons: Mutex<BalloonQueue>,
     // LOCK: Always clone the callback Arc and drop callbacks before invoking so handlers can re-enter MessageWindow.
     callbacks: Mutex<WindowCallbacks>,
 }
@@ -238,6 +240,47 @@ impl ClickPages {
             self.sent.clear();
         }
         page
+    }
+}
+
+type Balloon = (String, String, String);
+
+#[derive(Default)]
+pub struct BalloonQueue {
+    waiting: VecDeque<Balloon>,
+    current: Option<(Instant, bool)>,
+}
+
+impl BalloonQueue {
+    pub const UNSEEN_FOR: Duration = Duration::from_secs(5);
+    pub const SEEN_FOR: Duration = Duration::from_secs(12);
+
+    pub fn push(&mut self, b: Balloon) {
+        self.waiting.push_back(b);
+    }
+
+    pub fn shown(&mut self, now: Instant) {
+        self.current = Some((now, true));
+    }
+
+    pub fn gone(&mut self) {
+        self.current = None;
+    }
+
+    pub fn next(&mut self, now: Instant) -> Option<Balloon> {
+        let busy = self.current.is_some_and(|(at, seen)| {
+            now.saturating_duration_since(at) < if seen { Self::SEEN_FOR } else { Self::UNSEEN_FOR }
+        });
+        if busy {
+            return None;
+        }
+        let b = self.waiting.pop_front()?;
+        self.current = Some((now, false));
+        Some(b)
+    }
+
+    pub fn is_waiting(&self) -> bool {
+        !self.waiting.is_empty()
     }
 }
 
@@ -300,6 +343,7 @@ impl MessageWindow {
             hotkey_repeat: Mutex::new(HotkeyRepeatFilter::default()),
             invokes: Mutex::new(VecDeque::new()),
             click_pages: Mutex::new(ClickPages::default()),
+            balloons: Mutex::new(BalloonQueue::default()),
             callbacks: Mutex::new(WindowCallbacks {
                 hotkey: None,
                 command: None,
@@ -642,16 +686,8 @@ impl MessageWindow {
         if !self.inner.icon_added.load(Ordering::Acquire) {
             return;
         }
-        let mut d = new_notify_data(&self.inner);
-        d.uFlags = NIF_INFO;
-        d.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
-        set_wide_buf(&mut d.szInfoTitle, title);
-        set_wide_buf(&mut d.szInfo, text);
-        self.inner.click_pages.lock().unwrap_or_else(|e| e.into_inner()).sent(Instant::now(), page);
-        // SAFETY: d is an initialized NOTIFYICONDATAW with cbSize set and NUL-terminated szInfoTitle and szInfo.
-        unsafe {
-            let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
-        }
+        self.inner.balloons.lock().unwrap_or_else(|e| e.into_inner()).push((title.to_string(), text.to_string(), page.to_string()));
+        send_next_balloon(&self.inner);
     }
 
     // LOCK: runs on the window's thread and holds it for the wait; other threads ask can_notify meanwhile, which counts the icon as present, and their notification is shown by this thread after the wait. Windows 10 and 11 show the balloon as a toast, which an empty text does not take away; only removing the icon does.
@@ -667,6 +703,7 @@ impl MessageWindow {
             let _ = Shell_NotifyIconW(NIM_DELETE, &d);
         }
         *self.inner.click_pages.lock().unwrap_or_else(|e| e.into_inner()) = ClickPages::default();
+        *self.inner.balloons.lock().unwrap_or_else(|e| e.into_inner()) = BalloonQueue::default();
         std::thread::sleep(ICON_GONE_FOR);
         let tip = self.inner.tip.lock().unwrap_or_else(|e| e.into_inner()).clone();
         show_tray_inner(&self.inner, &tip);
@@ -1062,6 +1099,37 @@ unsafe extern "system" fn on_win_event(
     }
 }
 
+// LOCK: runs on the window's thread, which owns the timer; the queue is not held while Windows is called.
+fn send_next_balloon(w: &Arc<WindowInner>) {
+    let hwnd = HWND(w.hwnd.load(Ordering::Acquire) as *mut c_void);
+    if hwnd.0.is_null() || !w.icon_added.load(Ordering::Acquire) {
+        return;
+    }
+    let (next, more) = {
+        let mut q = w.balloons.lock().unwrap_or_else(|e| e.into_inner());
+        (q.next(Instant::now()), q.is_waiting())
+    };
+    // SAFETY: hwnd is the live window of this thread and the timer posts WM_TIMER to it without a callback.
+    unsafe {
+        if more {
+            let _ = SetTimer(Some(hwnd), BALLOON_TIMER, 1000, None);
+        } else {
+            let _ = KillTimer(Some(hwnd), BALLOON_TIMER);
+        }
+    }
+    let Some((title, text, page)) = next else { return };
+    let mut d = new_notify_data(w);
+    d.uFlags = NIF_INFO;
+    d.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+    set_wide_buf(&mut d.szInfoTitle, &title);
+    set_wide_buf(&mut d.szInfo, &text);
+    w.click_pages.lock().unwrap_or_else(|e| e.into_inner()).sent(Instant::now(), &page);
+    // SAFETY: d is an initialized NOTIFYICONDATAW with cbSize set and NUL-terminated szInfoTitle and szInfo.
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
+    }
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -1128,8 +1196,11 @@ unsafe extern "system" fn wnd_proc(
                 }
             } else if ev == NIN_BALLOONSHOW {
                 w.click_pages.lock().unwrap_or_else(|e| e.into_inner()).shown(Instant::now());
+                w.balloons.lock().unwrap_or_else(|e| e.into_inner()).shown(Instant::now());
             } else if ev == NIN_BALLOONHIDE || ev == NIN_BALLOONTIMEOUT {
                 w.click_pages.lock().unwrap_or_else(|e| e.into_inner()).gone(Instant::now());
+                w.balloons.lock().unwrap_or_else(|e| e.into_inner()).gone();
+                send_next_balloon(&w);
             } else if ev == NIN_BALLOONUSERCLICK {
                 let page = w.click_pages.lock().unwrap_or_else(|e| e.into_inner()).clicked(Instant::now());
                 let cb = w
@@ -1141,7 +1212,13 @@ unsafe extern "system" fn wnd_proc(
                 if let Some(cb) = cb {
                     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb(&page)));
                 }
+                w.balloons.lock().unwrap_or_else(|e| e.into_inner()).gone();
+                send_next_balloon(&w);
             }
+            return LRESULT(0);
+        }
+        WM_TIMER if wparam.0 == BALLOON_TIMER => {
+            send_next_balloon(&w);
             return LRESULT(0);
         }
         WM_INVOKE => {
@@ -1278,6 +1355,37 @@ mod click_page_tests {
         p.gone(t0 + Duration::from_secs(25));
         p.shown(t0 + Duration::from_secs(26));
         assert_eq!("replays", p.clicked(t0), "one that waits behind another keeps its page");
+    }
+}
+
+#[cfg(test)]
+mod balloon_queue_tests {
+    use super::*;
+
+    #[test]
+    fn a_notification_is_sent_when_the_one_before_it_is_gone() {
+        let _why = br_testwhy::why!("hand check 131: a click on a notification opened nothing while a newer one waited behind it; the newer one is now sent when the first is gone, and at the latest after a few seconds");
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let b = |t: &str| (t.to_string(), String::new(), String::new());
+        let title = |b: Option<Balloon>| b.map(|b| b.0);
+        let mut q = BalloonQueue::default();
+        q.push(b("first"));
+        assert_eq!(Some("first"), title(q.next(t0)).as_deref(), "the first is sent at once");
+        q.shown(t0);
+        q.push(b("second"));
+        q.push(b("third"));
+        assert_eq!(None, q.next(at(3)), "the first is on the screen");
+        q.gone();
+        assert_eq!(Some("second"), title(q.next(at(4))).as_deref());
+        assert!(q.is_waiting());
+        assert_eq!(None, q.next(at(5)));
+        assert_eq!(Some("third"), title(q.next(at(9))).as_deref(), "Windows never showed the second");
+        q.shown(at(10));
+        q.push(b("fourth"));
+        assert_eq!(None, q.next(at(21)));
+        assert_eq!(Some("fourth"), title(q.next(at(22))).as_deref(), "no word that the third is gone");
+        assert!(!q.is_waiting());
     }
 }
 

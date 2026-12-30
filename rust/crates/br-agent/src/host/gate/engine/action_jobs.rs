@@ -23,6 +23,7 @@ pub(super) enum ActionJobKind {
         line: String,
         relock_ok: bool,
         outside: bool,
+        started_by: Option<(String, i64)>,
     },
     Notify {
         title: String,
@@ -330,7 +331,7 @@ pub(super) fn action_worker(
             _ => None,
         };
         let res = catch_unwind(AssertUnwindSafe(|| match job.kind {
-            ActionJobKind::Ipc { line, relock_ok, outside } => match host.ipc(&job.rule_name, &line, relock_ok, outside) {
+            ActionJobKind::Ipc { line, relock_ok, outside, started_by } => match host.ipc(&job.rule_name, &line, relock_ok, outside, started_by) {
                 Ok(reply) => {
                     if reply.len() > GateLimits::MAX_PAYLOAD_BYTES {
                         Err("reply too large".to_string())

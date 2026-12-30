@@ -3809,6 +3809,19 @@ fn delete_home_data_removes_leftover_temp_files_f13() {
 }
 
 #[test]
+fn deleting_the_data_leaves_no_file_of_the_agent() {
+    let _why = br_testwhy::why!("hand check 48: amd-faults.json of BetterRecall stayed after the data was deleted, and Setup said that some files are not from BetterRecall");
+    let env = TestEnv::new("hc48-amd-faults");
+    fs::create_dir_all(&env.ctx.home).unwrap();
+    let faults = br_contracts::DataPaths::amd_faults(&env.ctx.home);
+    fs::write(&faults, b"{}").unwrap();
+    let exe = env.build_installer("setup", b"MZ-STUB", "0.3.0-dev", &[(InstallLayout::AGENT_EXE, b"agent")]);
+    install(&env.ctx, &exe, &InstallOpts::default()).expect("install");
+    uninstall(&env.ctx, &UninstallOpts { delete_data: true, ..Default::default() }).expect("uninstall");
+    assert!(!faults.exists());
+}
+
+#[test]
 fn delete_home_data_removes_capture_monitors_txt_s7_9() {
     let _why = br_testwhy::why!("bddd1bf (S7-9): delete-data left capture-monitors.txt behind; include capture-monitors.txt and .tmp in delete allowlist");
     let env = TestEnv::new("s7-9-monitors");

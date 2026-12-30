@@ -1080,7 +1080,7 @@
  "Keyframe interval (ms)": "Chu kỳ khung chính (ms)",
  "Keyframe width (px)": "Chiều rộng khung chính (px)",
  "Keyframes": "Khung hình chính",
- "Keyframes are scaled down to this width.": "Khung hình chính được thu nhỏ vừa với chiều rộng này.",
+ "Keyframes are scaled down to this width, and to 75 % of it while the processor is busy. Small colored text can then be blurred.": "Khung hình chính được thu nhỏ vừa với chiều rộng này. Khi bộ xử lý bận, chúng được lưu ở 75 % kích thước đó và chữ màu nhỏ có thể bị mờ.",
  "Keys for AI and integrations are not in a backup, and neither are replays saved in a folder of your own.": "Bản sao lưu không bao gồm các khóa AI và tích hợp của bạn, hay các bản phát lại lưu trong thư mục riêng của bạn.",
  "Kind": "Loại",
  "LSA Protection (RunAsPPL)": "Bảo vệ LSA (RunAsPPL)",

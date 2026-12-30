@@ -99,7 +99,7 @@ impl GateHost for Bridge {
         self.program_ran.store(true, std::sync::atomic::Ordering::Release);
     }
 
-    fn ipc(&self, rule: &str, line: &str, relock_ok: bool, outside: bool) -> Result<String, String> {
+    fn ipc(&self, rule: &str, line: &str, relock_ok: bool, outside: bool, started_by: Option<(String, i64)>) -> Result<String, String> {
         let verb = line.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
         if let Some(why) = refused_verb(&verb) {
             return Err(why.to_string());
@@ -121,6 +121,7 @@ impl GateHost for Bridge {
         session.set_internal();
         session.set_relock_ok(relock_ok || processor.ui_unlocked());
         session.set_own_rule(!outside);
+        session.set_latest_from(started_by);
         let reply = processor.handle(&mut session, &pause_seconds(line), &CancelToken::none());
         if reply.stream.is_some() || reply.subscribe != br_core::Subscription::None {
             return Err(format!("Recall Gate can't run '{verb}'."));

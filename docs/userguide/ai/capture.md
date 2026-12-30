@@ -1,6 +1,6 @@
 ---
 about: when pictures are taken, size, format
-full: 37bf444c70b6
+full: 2e12582890d3
 ---
 Pictures (keyframes) only when screen changes. Settings > Capture & Search > Screen capture, Keyframes.
 
@@ -14,7 +14,7 @@ Pictures (keyframes) only when screen changes. Settings > Capture & Search > Scr
 - `capture.pauseOnFullscreen` "Pause in full-screen apps": default on.
 
 ## How it is stored
-- `capture.maxWidth` "Keyframe width (px)": default 1280, 640 to 3840. Wider: small text readable and redactable, more space and time.
+- `capture.maxWidth` "Keyframe width (px)": default 1280, 640 to 3840. Wider: small text readable and redactable, more space and time. Processor busy: stored at 75 % of that, small colored text can blur; text is read before that, search unaffected.
 - `keyframes.enabled` "Keep keyframe images": default on. Off: pictures deleted after reading; results show time, app, title.
 - `keyframes.format` "Image format": `avif` (default, smallest), `webp`, `jxl`, `jpeg`. Stored pictures keep theirs.
 - `keyframes.quality` "Image quality": default 75, 30 to 95.

@@ -1870,6 +1870,7 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<(Option<PathBuf>, 
         DataPaths::developer_mode_used_file(home),
         DataPaths::holds_file(home),
         DataPaths::gate_stays_on_notice(home),
+        DataPaths::amd_faults(home),
     ];
     let temps: Vec<PathBuf> = fs::read_dir(home)
         .into_iter()

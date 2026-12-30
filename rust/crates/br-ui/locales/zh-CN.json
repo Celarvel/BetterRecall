@@ -1080,7 +1080,7 @@
  "Keyframe interval (ms)": "关键帧间隔 (ms)",
  "Keyframe width (px)": "关键帧宽度 (px)",
  "Keyframes": "关键帧",
- "Keyframes are scaled down to this width.": "关键帧会缩小以适应此宽度。",
+ "Keyframes are scaled down to this width, and to 75 % of it while the processor is busy. Small colored text can then be blurred.": "关键帧会缩小以适应此宽度。处理器繁忙时，会以该尺寸的 75 % 保存，彩色小字可能会模糊。",
  "Keys for AI and integrations are not in a backup, and neither are replays saved in a folder of your own.": "备份不包含 AI 和集成的密钥，也不包含保存在你自己的文件夹中的回放。",
  "Kind": "类型",
  "LSA Protection (RunAsPPL)": "LSA 保护 (RunAsPPL)",

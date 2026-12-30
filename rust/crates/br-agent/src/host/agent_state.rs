@@ -411,6 +411,12 @@ impl PauseController {
         self.current().0.is_some()
     }
 
+    pub fn only_fullscreen(&self) -> bool {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.expire_locked(&mut st);
+        !st.reasons.is_empty() && st.reasons.keys().all(|r| r == "fullscreen")
+    }
+
     pub fn continuous_paused(&self, during_fullscreen: bool) -> bool {
         let (expired, paused) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());

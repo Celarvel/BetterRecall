@@ -1716,7 +1716,7 @@ impl AgentHost {
                     let me = self.clone();
                     self.run_act(move || {
                         me.panic_lock();
-                        me.panic_notify("BetterRecall is locked and capture is paused.");
+                        me.panic_notify("BetterRecall is locked and capture is paused. Your history is kept.");
                     });
                 }
                 key => self.on_hotkey(key),
@@ -2307,6 +2307,7 @@ impl AgentHost {
             let me_kf = Arc::downgrade(self);
             let me_rp = Arc::downgrade(self);
             let pause_samples = self.pause.clone();
+            let me_ph = Arc::downgrade(self);
             let me_pc = Arc::downgrade(self);
             let me_sm = Arc::downgrade(self);
             let cap = CaptureService::with_options(
@@ -2337,6 +2338,12 @@ impl AgentHost {
                 CaptureServiceOptions {
                     lock_memory: lock_mem,
                     samples_paused: Some(Arc::new(move || pause_samples.continuous_paused(true))),
+                    pause_keeps_held: Some(Arc::new(move || {
+                        me_ph.upgrade().is_some_and(|h| {
+                            let st = h.settings();
+                            h.pause.only_fullscreen() && h.store().is_some() && st.capture.enabled && st.capture.consented
+                        })
+                    })),
                     perf_context: Some(Arc::new(move || {
                         me_pc.upgrade().map(|h| h.core.settings().perf_context()).unwrap_or_default()
                     })),
@@ -4473,6 +4480,21 @@ mod ocr_alert_tests {
     }
 
     #[test]
+    fn only_the_full_screen_pause_keeps_a_screen_that_waits_for_its_text() {
+        let _why = br_testwhy::why!("hand check 173, soak 2: a screen that waited for its text was thrown away when a full-screen video paused capture; PRIVACY: every other pause still drops it");
+        let p = PauseController::new();
+        assert!(!p.only_fullscreen(), "no pause");
+        p.set("fullscreen", None);
+        assert!(p.only_fullscreen());
+        for reason in ["user", "lock", "panic", "storage", "ipc"] {
+            p.set(reason, None);
+            assert!(!p.only_fullscreen(), "{reason}");
+            p.clear(reason);
+        }
+        assert!(p.only_fullscreen());
+    }
+
+    #[test]
     fn task_view_does_not_silence_its_own_alert() {
         let _why = br_testwhy::why!("hand check r2 replay-box: Task View open for 57 s with an excluded window gave no alert, because the full-screen Task View counts as a full-screen program and its pause switched the alert off; only other pauses may do that");
         use crate::scheduling::fullscreen::is_fullscreen;
@@ -5194,7 +5216,7 @@ mod tray_text_tests {
             AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false },
         );
         let owed = || host.owed_purges.lock().unwrap().len();
-        assert_eq!("Panic: lock and pause", host.tray_panic_text());
+        assert_eq!("Panic: lock and pause, history is kept", host.tray_panic_text());
         AgentControl::panic(&*host);
         assert!(host.gate.is_user_locked() && host.pause.has("panic"));
         assert_eq!(0, owed(), "nothing is deleted yet");

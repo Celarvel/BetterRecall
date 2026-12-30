@@ -1080,7 +1080,7 @@
  "Keyframe interval (ms)": "Intervalle images clés (ms)",
  "Keyframe width (px)": "Largeur image clé (px)",
  "Keyframes": "Images clés",
- "Keyframes are scaled down to this width.": "Les images clés sont réduites à cette largeur.",
+ "Keyframes are scaled down to this width, and to 75 % of it while the processor is busy. Small colored text can then be blurred.": "Les images clés sont réduites à cette largeur. Si le processeur est très occupé, elles sont enregistrées à 75 % de cette taille et le petit texte en couleur peut être flou.",
  "Keys for AI and integrations are not in a backup, and neither are replays saved in a folder of your own.": "Une sauvegarde n'inclut pas vos clés IA et d'intégrations, ni les replays enregistrés dans votre propre dossier.",
  "Kind": "Type",
  "LSA Protection (RunAsPPL)": "Protection LSA (RunAsPPL)",

@@ -270,6 +270,13 @@ pub(super) fn event_to_payload(ev: &GateEvent) -> Value {
     }
 }
 
+pub(super) fn starting_capture(desc: &str, payload: &Value) -> Option<(String, i64)> {
+    if !desc.starts_with("capture:") {
+        return None;
+    }
+    Some((payload["id"].as_str()?.to_string(), payload["ts"].as_i64()?))
+}
+
 pub(super) fn event_trigger_desc(ev: &GateEvent) -> String {
     match ev {
         GateEvent::Capture { app, .. } => format!("capture:{app}"),

@@ -1080,7 +1080,7 @@
  "Keyframe interval (ms)": "キーフレーム間隔 (ms)",
  "Keyframe width (px)": "キーフレーム幅 (px)",
  "Keyframes": "キーフレーム",
- "Keyframes are scaled down to this width.": "キーフレームはこの幅に縮小されます。",
+ "Keyframes are scaled down to this width, and to 75 % of it while the processor is busy. Small colored text can then be blurred.": "キーフレームはこの幅に縮小されます。プロセッサの負荷が高いときはその 75 % のサイズで保存され、小さい色付きの文字がぼやけることがあります。",
  "Keys for AI and integrations are not in a backup, and neither are replays saved in a folder of your own.": "AI と連携機能のキー、および独自のフォルダーに保存したリプレイは、バックアップに含まれません。",
  "Kind": "種類",
  "LSA Protection (RunAsPPL)": "LSA 保護 (RunAsPPL)",

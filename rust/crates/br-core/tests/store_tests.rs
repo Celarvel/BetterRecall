@@ -894,6 +894,30 @@ fn audit_round_trip_newest_first() {
 }
 
 #[test]
+fn latest_can_count_from_the_capture_that_started_a_rule() {
+    let _why = br_testwhy::why!("hand check 38: waiting captures are read newest first, so a rule started by an older one got a newer one from its step latest; the step now counts from the capture that started it");
+    let t = TempStore::new();
+    let t0 = Utc::now() - ChronoDuration::hours(1);
+    let add = |secs: i64, title: &str| {
+        let ts = t0 + ChronoDuration::seconds(secs);
+        let id = t.store().add_screen_capture(&screen(ts, "chrome.exe", title, true)).expect("add");
+        t.store().set_embedding(&id, &vec_seeded(secs as i32), &vec_info()).expect("embed");
+        (id, ts.timestamp_millis())
+    };
+    let old = add(0, "old");
+    let mine = add(10, "mine");
+    let other_monitor = add(10, "other monitor");
+    let newest = add(20, "newest");
+    let ids = |n: i32, from: Option<(&str, i64)>| -> Vec<String> {
+        t.store().latest(n, 1 << 20, from).expect("latest").results.into_iter().map(|h| h.id).collect()
+    };
+    assert_eq!(vec![newest.0.clone()], ids(1, None));
+    assert_eq!(vec![mine.0.clone()], ids(1, Some((&mine.0, mine.1))));
+    assert_eq!(vec![other_monitor.0.clone()], ids(1, Some((&other_monitor.0, other_monitor.1))));
+    assert_eq!(vec![old.0, mine.0.clone()], ids(5, Some((&mine.0, mine.1))));
+}
+
+#[test]
 fn concurrent_writes_and_searches_are_safe() {
     let _why = br_testwhy::why!("documented: concurrent writes and hybrid searches use separate reader connections safely without losing rows or index entries (agents.md 3.4)");
     let t = TempStore::new();

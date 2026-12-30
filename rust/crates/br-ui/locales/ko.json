@@ -1080,7 +1080,7 @@
  "Keyframe interval (ms)": "키프레임 간격 (ms)",
  "Keyframe width (px)": "키프레임 너비 (px)",
  "Keyframes": "키프레임",
- "Keyframes are scaled down to this width.": "키프레임이 이 너비에 맞게 축소됩니다.",
+ "Keyframes are scaled down to this width, and to 75 % of it while the processor is busy. Small colored text can then be blurred.": "키프레임이 이 너비에 맞게 축소됩니다. 프로세서가 바쁠 때는 그 크기의 75 %로 저장되어 작은 색 글자가 흐릿할 수 있습니다.",
  "Keys for AI and integrations are not in a backup, and neither are replays saved in a folder of your own.": "AI와 통합용 키, 그리고 직접 지정한 폴더에 저장된 리플레이는 백업에 포함되지 않습니다.",
  "Kind": "종류",
  "LSA Protection (RunAsPPL)": "LSA 보호(RunAsPPL)",

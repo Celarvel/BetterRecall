@@ -102,7 +102,7 @@ pub enum GateLogLevel {
 }
 
 pub trait GateHost: Send + Sync + 'static {
-    fn ipc(&self, rule: &str, line: &str, relock_ok: bool, outside: bool) -> Result<String, String>;
+    fn ipc(&self, rule: &str, line: &str, relock_ok: bool, outside: bool, started_by: Option<(String, i64)>) -> Result<String, String>;
     fn notify(&self, title: &str, text: &str);
     fn log(&self, level: GateLogLevel, line: &str);
     fn save_vars(&self, vars_json: &str) -> bool;
@@ -2608,11 +2608,14 @@ fn now_iso() -> String {
 mod tests {
     use super::*;
 
+    type StartedBy = (String, Option<(String, i64)>);
+
     #[derive(Default)]
     struct FakeHost {
         notes: Mutex<Vec<String>>,
         vars: Mutex<String>,
         on_ipc: Mutex<Option<GateEngine>>,
+        started_by: Mutex<Vec<StartedBy>>,
         commands: Mutex<Vec<(String, bool)>>,
         hold_log: Mutex<Option<HeldLog>>,
         clock_moved: std::sync::atomic::AtomicI64,
@@ -2674,8 +2677,9 @@ mod tests {
     }
 
     impl GateHost for FakeHost {
-        fn ipc(&self, rule: &str, line: &str, _relock_ok: bool, outside: bool) -> Result<String, String> {
+        fn ipc(&self, rule: &str, line: &str, _relock_ok: bool, outside: bool, started_by: Option<(String, i64)>) -> Result<String, String> {
             self.commands.lock().unwrap().push((rule.to_string(), outside));
+            self.started_by.lock().unwrap().push((rule.to_string(), started_by));
             if let Some(engine) = &*self.on_ipc.lock().unwrap() {
                 engine.set_paused(true, true, true);
             }
@@ -2780,6 +2784,28 @@ mod tests {
             text: Some(text.to_string()),
             entities: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_step_knows_the_capture_that_started_its_run() {
+        let _why = br_testwhy::why!("hand check 38: a capture rule with the step latest got a newer capture than the one that started it; only runs started by a capture pass it on");
+        let rig = Rig::new("started-by", r#"
+[[rule]]
+name = "own"
+trigger = { capture = true }
+step = [{ ipc = "latest" }, { emit = { message = "m", payload = { id = "x", ts = 5 } } }]
+
+[[rule]]
+name = "hears"
+trigger = { message = "m" }
+step = [{ ipc = "latest" }]
+"#);
+        rig.engine.event(capture("a"));
+        assert_eq!("ok", rig.result("own"));
+        assert_eq!("ok", rig.result("hears"));
+        let seen = rig.host.started_by.lock().unwrap().clone();
+        assert!(seen.contains(&("own".to_string(), Some(("c1".to_string(), 0)))), "{seen:?}");
+        assert!(seen.contains(&("hears".to_string(), None)), "{seen:?}");
     }
 
     #[test]

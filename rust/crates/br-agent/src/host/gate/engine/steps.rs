@@ -299,6 +299,7 @@ impl Scheduler {
                         line: rendered,
                         relock_ok,
                         outside: self.runs.get(&run_id).is_none_or(|r| r.outside),
+                        started_by: self.runs.get(&run_id).and_then(|r| starting_capture(&r.trigger_desc, &r.payload)),
                     },
                 )
             }

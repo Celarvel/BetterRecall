@@ -1080,7 +1080,7 @@
  "Keyframe interval (ms)": "Intervalo quadros (ms)",
  "Keyframe width (px)": "Largura quadro-chave (px)",
  "Keyframes": "Quadros-chave",
- "Keyframes are scaled down to this width.": "Quadros-chave são reduzidos para caber nesta largura.",
+ "Keyframes are scaled down to this width, and to 75 % of it while the processor is busy. Small colored text can then be blurred.": "Quadros-chave são reduzidos para caber nesta largura. Quando o processador está ocupado, são salvos com 75 % desse tamanho, e textos pequenos coloridos podem ficar borrados.",
  "Keys for AI and integrations are not in a backup, and neither are replays saved in a folder of your own.": "Um backup não inclui suas chaves de IA e integrações nem os replays salvos em uma pasta própria.",
  "Kind": "Tipo",
  "LSA Protection (RunAsPPL)": "Proteção LSA (RunAsPPL)",

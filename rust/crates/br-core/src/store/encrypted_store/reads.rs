@@ -63,9 +63,11 @@ impl EncryptedStore {
         &self,
         limit: i32,
         max_response_bytes: usize,
+        from: Option<(&str, i64)>,
     ) -> Result<SearchResponse, StoreError> {
         let sw = Instant::now();
         let limit = limit.clamp(1, 20);
+        let (from_id, from_ts) = from.unwrap_or(("", i64::MAX));
         let mut hits = Vec::with_capacity(limit as usize);
         {
             let rl = self.rl.lock().expect("rl");
@@ -73,11 +75,13 @@ impl EncryptedStore {
             let mut stmt = r.prepare(
                 "SELECT c.id, c.ts, c.kind, c.app, c.title, c.text, c.has_keyframe, c.duration_ms, c.site, r.replay_id, r.offset_ms
                  FROM captures c LEFT JOIN replay_frames r ON r.rid = c.rid
-                 WHERE c.state = 1 AND c.kind <> 2
+                 WHERE c.state = 1 AND c.kind <> 2 AND (c.ts < $ts OR c.id = $id)
                  ORDER BY c.ts DESC, c.rid DESC
                  LIMIT $n",
             )?;
             stmt.bind_named("$n", Value::Int(limit))?;
+            stmt.bind_named("$ts", Value::Int64(from_ts))?;
+            stmt.bind_named("$id", Value::Text(from_id))?;
             while stmt.step()? {
                 let id = stmt.get_string(0)?;
                 let ts = stmt.get_i64(1)?;

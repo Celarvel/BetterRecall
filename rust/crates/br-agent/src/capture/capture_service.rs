@@ -76,6 +76,7 @@ pub struct CaptureService {
     keyframes_paused: BoolProvider,
     replay_paused_fn: BoolProvider,
     samples_paused: Option<BoolProvider>,
+    pause_keeps_held: Option<BoolProvider>,
     perf_context: Option<PerfContextProvider>,
     guard: Arc<GuardrailService>,
     pipeline: Option<Arc<KeyframePipeline>>,
@@ -125,6 +126,7 @@ pub type SessionMeterProvider = Arc<dyn Fn() -> Option<Arc<SessionMeter>> + Send
 pub struct CaptureServiceOptions {
     pub lock_memory: bool,
     pub samples_paused: Option<BoolProvider>,
+    pub pause_keeps_held: Option<BoolProvider>,
     pub perf_context: Option<PerfContextProvider>,
     pub monitor_selection_file: Option<PathBuf>,
     pub loopback: Option<Arc<LoopbackHub>>,
@@ -212,6 +214,7 @@ impl CaptureService {
             CaptureServiceOptions {
                 lock_memory,
                 samples_paused: None,
+                pause_keeps_held: None,
                 perf_context: None,
                 monitor_selection_file: None,
                 loopback: None,
@@ -246,6 +249,7 @@ impl CaptureService {
             keyframes_paused,
             replay_paused_fn: replay_paused,
             samples_paused: opts.samples_paused,
+            pause_keeps_held: opts.pause_keeps_held,
             perf_context: opts.perf_context,
             guard,
             pipeline: pipeline.clone(),
@@ -1373,7 +1377,10 @@ impl CaptureService {
             sample_interval,
         );
         if kf_paused {
-            if let Some(ref p) = self.pipeline {
+            // PRIVACY: only the automatic full-screen pause lets a screen that was taken before it be read; every other pause drops it.
+            if let Some(ref p) = self.pipeline
+                && !self.pause_keeps_held.as_ref().is_some_and(|f| f())
+            {
                 p.clear_hold("paused");
             }
             if sample_due {

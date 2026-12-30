@@ -1080,7 +1080,7 @@
  "Keyframe interval (ms)": "Keyframe-Intervall (ms)",
  "Keyframe width (px)": "Keyframe-Breite (px)",
  "Keyframes": "Keyframes",
- "Keyframes are scaled down to this width.": "Keyframes werden auf diese Breite verkleinert.",
+ "Keyframes are scaled down to this width, and to 75 % of it while the processor is busy. Small colored text can then be blurred.": "Keyframes werden auf diese Breite verkleinert. Ist der Prozessor ausgelastet, werden sie auf 75 % davon gespeichert, und kleiner farbiger Text kann unscharf sein.",
  "Keys for AI and integrations are not in a backup, and neither are replays saved in a folder of your own.": "Eine Sicherung enthält weder Ihre Schlüssel für KI und Integrationen noch Replays in einem eigenen Ordner.",
  "Kind": "Art",
  "LSA Protection (RunAsPPL)": "LSA-Schutz (RunAsPPL)",

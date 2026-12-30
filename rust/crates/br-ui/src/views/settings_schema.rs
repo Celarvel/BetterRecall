@@ -755,7 +755,10 @@ pub fn state_text(route: SettingsRoute, saved: &Settings, in_force: impl Fn(&str
         return None;
     };
     let on_off = |on: bool| tr(if on { "On" } else { "Off" }).to_string();
-    let key = shown_row(key, saved);
+    let key = if NSFW_MAIN_KEYS.contains(&key) { shown_row(key, saved) } else { key };
+    if !nsfw_row_shown(key, saved) {
+        return None;
+    }
     let s = &in_force(key).unwrap_or_else(|| saved.clone());
     if key == "privacy.nsfwLevel" && !s.privacy.nsfw_filter {
         return Some(on_off(false));
@@ -1323,7 +1326,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "capture.maxWidth", group: "capture", kind: SettingKind::Int,
         label: "Keyframe width (px)",
-        description: Some("Keyframes are scaled down to this width."),
+        description: Some("Keyframes are scaled down to this width, and to 75 % of it while the processor is busy. Small colored text can then be blurred."),
         min: Some(640.0), max: Some(3840.0), choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
     SettingDescriptor {
@@ -3859,6 +3862,23 @@ mod tests {
         let mut mode = Settings::default();
         mode.capture.enabled = false;
         assert_eq!(Some("Off"), state_text(route, &full, |_| Some(mode.clone()), false).as_deref(), "the value the mode sets is in force");
+    }
+
+    #[test]
+    fn a_hidden_filter_setting_does_not_show_the_level_as_its_value() {
+        let _why = br_testwhy::why!("hand check 134: the search showed the filter level as the value of 'Graphics card for the image filter', because the row is hidden and the level stood in for it");
+        let state = |key: &str, s: &Settings| {
+            let d = ALL_SETTINGS.iter().find(|d| d.key == key).unwrap();
+            state_text(SettingsRoute::Setting { sub: d.group, key: d.key }, s, |_| None, false)
+        };
+        let s = Settings::default();
+        assert!(state("privacy.nsfwLevel", &s).is_some());
+        for key in ["privacy.nsfwGpuAdapter", "privacy.nsfwDevice", "privacy.nsfwPrecision", "privacy.nsfwThreshold"] {
+            if !nsfw_row_shown(key, &s) {
+                assert_eq!(None, state(key, &s), "{key}");
+            }
+        }
+        assert!(!nsfw_row_shown("privacy.nsfwGpuAdapter", &s));
     }
 
     #[test]

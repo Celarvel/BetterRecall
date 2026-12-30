@@ -1082,7 +1082,7 @@
  "Keyframe interval (ms)": "Интервал кадров (ms)",
  "Keyframe width (px)": "Ширина кадра (px)",
  "Keyframes": "Ключевые кадры",
- "Keyframes are scaled down to this width.": "Ключевые кадры уменьшаются до этой ширины.",
+ "Keyframes are scaled down to this width, and to 75 % of it while the processor is busy. Small colored text can then be blurred.": "Ключевые кадры уменьшаются до этой ширины. Если процессор занят, они сохраняются в размере 75 % от неё, и мелкий цветной текст может быть размытым.",
  "Keys for AI and integrations are not in a backup, and neither are replays saved in a folder of your own.": "В резервную копию не входят ваши ключи для ИИ и интеграций, а также повторы, сохранённые в выбранной вами папке.",
  "Kind": "Тип",
  "LSA Protection (RunAsPPL)": "Защита LSA (RunAsPPL)",

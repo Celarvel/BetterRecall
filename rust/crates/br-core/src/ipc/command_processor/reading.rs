@@ -391,7 +391,7 @@ impl CommandProcessor {
         let Some(store) = (self.d.store)() else {
             return Reply::err(self.not_open_error());
         };
-        let mut resp = match store.latest(n, self.max_response_bytes(s.kind)) {
+        let mut resp = match store.latest(n, self.max_response_bytes(s.kind), s.latest_from.as_ref().map(|(id, ts)| (id.as_str(), *ts))) {
             Ok(r) => r,
             Err(e) => {
                 Log::error_err("latest failed", &e.to_string());

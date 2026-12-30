@@ -18,11 +18,11 @@ BetterRecall does not film all day. It takes single pictures, called keyframes, 
 - **Minimum change (%)**: a picture at the interval is kept only when at least this much of the screen changed. Changed text counts more.
 - **Change threshold**: keeps a picture when the layout as a whole changed, even below the minimum change. 0 turns this off.
 - **Monitors**: the numbers of the monitors to capture. Empty means all.
-- **Pause in full-screen apps**: takes no pictures while a game or presentation fills the screen.
+- **Pause in full-screen apps**: takes no pictures while a game or presentation fills the screen. A picture taken just before that is still read and saved.
 
 ## How it is stored
 
-- **Keyframe width (px)**: pictures are made smaller to this width. The default is 1280. Wider pictures make small text easier to read and to hide, but they need more space and more time.
+- **Keyframe width (px)**: pictures are made smaller to this width. The default is 1280. Wider pictures make small text easier to read and to hide, but they need more space and more time. When the processor is busy, pictures are saved at 75 % of that size to save power, and small colored text can then be blurred. The text itself is read from the full picture, so search still finds it.
 - **Keep keyframe images**: when off, pictures are deleted after they were read. Older results then show only time, app and title.
 - **Image format**: AVIF is the smallest. Pictures already stored keep their format.
 - **Image quality**: 75 by default. Higher needs more space.

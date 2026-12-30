@@ -993,13 +993,18 @@ impl ModelsView {
     fn render_progress(
         &self,
         ids: (&'static str, &'static str),
-        p: Option<&br_contracts::ModelsProgress>,
+        p: Option<(&str, &br_contracts::ModelsProgress)>,
         cancel_disabled: bool,
         on_cancel: fn(&mut Self, &mut Context<Self>),
         t: &FluentTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let progress = p.and_then(|p| progress_text(p, self.bytes_per_second));
+        let title = p.and_then(|(target, p)| downloaded_title(&self.list, target, p));
+        let p = p.map(|(_, p)| p);
+        let progress = p.and_then(|p| progress_text(p, self.bytes_per_second)).map(|(part, text)| match title {
+            Some(title) => (part, trf("{0}: {1}", &[&title, &text])),
+            None => (part, text),
+        });
         v_flex()
             .w_full()
             .gap(px(6.0))
@@ -1376,7 +1381,7 @@ impl Render for ModelsView {
                 .when(self.downloading, |d| {
                     d.child(self.render_progress(
                         ("models-progress-bar", "models-cancel-btn"),
-                        self.progress.as_ref(),
+                        self.progress.as_ref().map(|p| (self.level_target.as_str(), p)),
                         self.download_cancel.as_ref().is_none_or(|c| c.is_cancelled()),
                         |this, cx| {
                             if let Some(c) = &this.download_cancel {
@@ -1391,7 +1396,7 @@ impl Render for ModelsView {
                 .when_some(self.list.agent_download.as_ref().filter(|_| self.download_elsewhere()), |d, a| {
                     d.child(self.render_progress(
                         ("models-elsewhere-progress", "models-elsewhere-cancel"),
-                        Some(&a.progress),
+                        Some((a.target.as_str(), &a.progress)),
                         self.cancelling_elsewhere.is_some(),
                         Self::cancel_download_elsewhere,
                         &t,
@@ -1919,6 +1924,11 @@ impl ModelsView {
     }
 }
 
+fn downloaded_title<'a>(list: &'a ModelsList, target: &str, p: &br_contracts::ModelsProgress) -> Option<&'a str> {
+    let id = p.file.as_deref().and_then(|f| f.split_once('/')).map_or(target, |(id, _)| id);
+    list.components.iter().find(|c| c.id.eq_ignore_ascii_case(id)).map(|c| c.title.as_str())
+}
+
 fn progress_text(p: &br_contracts::ModelsProgress, bytes_per_second: f64) -> Option<(f32, String)> {
     if p.phase == "checking" || p.total_bytes == 0 {
         return None;
@@ -2060,6 +2070,16 @@ mod edition_tests {
             }];
             assert_eq!(still_missing, missing(&list, "nsfw-filter", Edition::Full), "{state}");
         }
+
+        let _why = br_testwhy::why!("hand check 161: the bar counted to 336.6 MB of an automatic download of another model right after a click on a 34.3 MB button; the bar now names the model");
+        list.components[0].title = "Filter".to_string();
+        let title = |target: &str, file: Option<&str>| {
+            let p = br_contracts::ModelsProgress { phase: "downloading".into(), done_bytes: 0, total_bytes: 9, file: file.map(str::to_string), error: None };
+            super::downloaded_title(&list, target, &p).map(str::to_string)
+        };
+        assert_eq!(Some("Filter"), title("full", Some("nsfw-filter/model.onnx")).as_deref());
+        assert_eq!(Some("Filter"), title("nsfw-filter", None).as_deref());
+        assert_eq!(None, title("full", None));
     }
 }
 

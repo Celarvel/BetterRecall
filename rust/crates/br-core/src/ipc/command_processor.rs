@@ -140,6 +140,7 @@ pub struct ClientSession {
     pub(crate) peer: Option<PipeStream>,
     relock_ok: bool,
     own_rule: bool,
+    latest_from: Option<(String, i64)>,
     pub(crate) http: bool,
     gate_sub_caller: Option<GateSubCaller>,
     gate_locks: u64,
@@ -163,6 +164,7 @@ impl ClientSession {
             peer: None,
             relock_ok: false,
             own_rule: false,
+            latest_from: None,
             http: false,
             gate_sub_caller: None,
             gate_locks: 0,
@@ -188,6 +190,10 @@ impl ClientSession {
     // PRIVACY: only for a Recall Gate rule that the user saved and that no other program started; it may pause, resume, save a replay and free the GPU without `ipc.allowControl`.
     pub fn set_own_rule(&mut self, on: bool) {
         self.own_rule = on;
+    }
+
+    pub fn set_latest_from(&mut self, capture: Option<(String, i64)>) {
+        self.latest_from = capture;
     }
 
     pub fn pipe_label(&self) -> &'static str {
