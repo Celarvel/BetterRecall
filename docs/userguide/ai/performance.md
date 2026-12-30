@@ -1,6 +1,6 @@
 ---
 about: modes, devices, battery, load
-full: 42fb9d0ec2f0
+full: 5176af716165
 ---
 Settings > Inference & Performance > Performance and hardware.
 
@@ -27,7 +27,7 @@ Automatic: agent measures each model on NPU, graphics, processor, moves one when
 - `performance.limitNpu`: default 0. Percent of the NPU, 10 to 100, BetterRecall only.
 - `performance.limitGraphics`: default 0. Percent of each graphics device, 10 to 100, BetterRecall only.
 - `performance.limitCpu`: default 0. Percent of the processor, 10 to 100, BetterRecall only.
-- `performance.limitMemoryMb`: default 0, memory of the model process, from 600 MB.
+- `performance.limitMemoryMb`: default 0, memory of the model process, from 600 MB. A first test of a model on a device runs in its own process, not counted, about a minute.
 
 ## Advanced
 By hand = model not moved. Device fails: processor.

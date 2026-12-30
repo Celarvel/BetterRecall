@@ -36,7 +36,7 @@ After the update to 0.8.0, earlier device choices are set to Automatic once. Cho
 
 ## Limits
 
-How much BetterRecall may use of the NPU, each graphics card, the processor and the memory. The preset sets the limits. To set them yourself, open "Auto-rebalancing Advanced Settings". A change counts from the next check, without a restart. "Reset" brings back the value of the preset.
+How much BetterRecall may use of the NPU, each graphics card, the processor and the memory. The preset sets the limits. To set them yourself, open "Auto-rebalancing Advanced Settings". A change counts from the next check, without a restart. While BetterRecall tests a model on a part of the PC for the first time, it can use more memory than the limit, usually for about a minute. "Reset" brings back the value of the preset.
 
 ## Advanced
 

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use br_contracts::model_pick::{KIND_EMBEDDER, KIND_NER, KIND_NSFW, KIND_OCR, KIND_WHISPER};
 use br_contracts::run_times::RUNS_SEARCH_TEXT;
+use br_contracts::usage::ProcMem;
 use br_contracts::{
     CheckRequest, DeviceClass, DeviceId, MeasuredModel, ModelMeasurements, ModelPlacement, PlacementPlan, PlanState,
     PlannedCheck, PlannedMove, PlannedPlace, PlannedShare, Shortage,
@@ -565,11 +566,17 @@ impl Planner {
             self.start_again();
         }
         self.on_battery = on_battery;
-        self.ram_mb = view.worker_memory.map_or(0.0, |m| m.ram_mb() as f64);
         self.seen.push_back(view.clone());
         while self.covered() - self.seen[0].window_seconds >= LOOK_BACK {
             self.seen.pop_front();
         }
+        self.ram_mb = self.steady_memory().map_or(0.0, |m| m.ram_mb() as f64);
+    }
+
+    fn steady_memory(&self) -> Option<ProcMem> {
+        let mut all: Vec<ProcMem> = self.seen.iter().filter_map(|v| v.worker_memory).collect();
+        all.sort_by_key(ProcMem::ram_mb);
+        all.get(all.len().saturating_sub(1) / 2).copied()
     }
 
     fn covered(&self) -> f64 {
@@ -578,6 +585,7 @@ impl Planner {
 
     fn average(&self) -> Option<ModelMeasurements> {
         let mut out = self.seen.back()?.clone();
+        out.worker_memory = self.steady_memory();
         let secs = self.covered().max(1.0);
         for m in &mut out.models {
             let (mut done, mut wanted, mut ms) = (0.0, 0.0, 0.0);
@@ -823,7 +831,7 @@ impl Planner {
 mod tests {
     use super::*;
     use crate::worker::run_figures::{Block, Checked};
-    use br_contracts::{CheckCosts, MeasuredDevice, ModelSetup, usage::ProcMem};
+    use br_contracts::{CheckCosts, MeasuredDevice, ModelSetup};
 
     fn igpu() -> DeviceId {
         DeviceId::card(true, r"PCI\VEN_8086&DEV_1\A")
@@ -1136,6 +1144,25 @@ mod tests {
             p.decide(&limits, now + Duration::from_secs(minute * 60));
             assert_eq!(p.take_wish(), None, "minute {minute}: {:?}", p.plan());
         }
+    }
+
+    #[test]
+    fn a_short_memory_peak_moves_nothing_and_a_lasting_one_does() {
+        let _why = br_testwhy::why!("second soak of 16323d87, 2026-12-30: one memory reading of 102 % during a peak of a few seconds sent the search model back to the processor three times while the steady use was 76 to 85 %; the planner now takes the middle reading of the last 5 minutes");
+        let small = [(igpu(), 0.6), (DeviceId::cpu(), 0.5)];
+        let known = vec![row(KIND_EMBEDDER, igpu(), 1500, 1300), row(KIND_EMBEDDER, DeviceId::cpu(), 3000, 600)];
+        let moves = |readings: &[i64]| {
+            let mut p = Planner::live();
+            for mb in readings {
+                let on = vec![model(KIND_EMBEDDER, igpu(), 1500.0, 6.0)];
+                p.note(&ModelMeasurements { window_seconds: 30.0, ..view(on, *mb) }, false);
+                p.decide(&facts(&small, known.clone(), 3038.0), Instant::now());
+            }
+            p.take_wish().map(|w| w.reason)
+        };
+        assert_eq!(moves(&[2250, 2250, 2400, 2300, 2250, 2210, 2280, 2240, 2250, 3100]), None);
+        let lasting = moves(&[2250, 2250, 2250, 2250, 3300, 3300, 3300, 3300, 3300, 3300]);
+        assert!(lasting.as_deref().is_some_and(|r| r.starts_with("too much memory")), "{lasting:?}");
     }
 
     #[test]
