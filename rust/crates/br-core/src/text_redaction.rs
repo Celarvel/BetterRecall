@@ -201,6 +201,7 @@ pub fn string_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
     if o.cards {
         out.extend(lost_digit_spans(t, &taken));
         out.extend(misread_digit_spans(t));
+        out.extend(wrong_run_spans(t, &taken));
         let more = arabic_card_spans(drawn).into_iter().filter(|m| !out.iter().any(|s| s.0 <= m.0 && s.1 >= m.1));
         out.extend(more.collect::<Vec<_>>());
     }
@@ -312,7 +313,7 @@ fn lost_digit_spans(t: &str, taken: &[(usize, usize)]) -> Vec<(usize, usize)> {
             }
             let (from, to) = (w[0].0, w[3].1);
             let read = &plain[from..to];
-            if !(lost_digit_card(read) || lost_run_card(read)) || in_longer_value(&plain, from, to) {
+            if !(lost_digit_card(read) || lost_run_card(read)) || in_longer_value(&plain, from, to, false) {
                 continue;
             }
             if c2b.is_empty() {
@@ -327,7 +328,7 @@ fn lost_digit_spans(t: &str, taken: &[(usize, usize)]) -> Vec<(usize, usize)> {
     out
 }
 
-fn in_longer_value(t: &str, from: usize, to: usize) -> bool {
+fn in_longer_value(t: &str, from: usize, to: usize, after_letter: bool) -> bool {
     let joins = |near: Option<char>, next: Option<char>| match near {
         Some('.' | ',') => next.is_some_and(|c| c.is_ascii_digit()),
         Some(c) => c.is_ascii_alphanumeric() || c == '_',
@@ -335,7 +336,7 @@ fn in_longer_value(t: &str, from: usize, to: usize) -> bool {
     };
     let mut before = t[..from].chars().rev();
     let mut after = t[to..].chars();
-    joins(before.next(), before.next()) || joins(after.next(), after.next())
+    (!after_letter && joins(before.next(), before.next())) || joins(after.next(), after.next())
 }
 
 fn lost_digit_card(read: &str) -> bool {
@@ -376,6 +377,82 @@ fn lost_run_card(read: &str) -> bool {
         });
     }
     split_card(&[&full.join(" ")])
+}
+
+// PRIVACY: Small text such as 4111 1111 1111 1111 loses or gains several of its equal digits and also its spaces, and the last letter of a word in front can be read as one more digit. A number with a group of more than four digits counts as a card number if most of it is one long run of the same digit and the run, made longer or shorter, gives a valid number of 16 digits.
+fn wrong_run_spans(t: &str, taken: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    if count_digits(t) < 8 {
+        return out;
+    }
+    let plain = plain_dashes(t);
+    let c2b = char_byte_map(&plain);
+    for m in patterns().digit_groups.find_iter(&plain).flatten() {
+        let mut groups: Vec<(usize, usize)> = Vec::new();
+        let mut at = m.start();
+        for g in m.as_str().split([' ', '-']) {
+            groups.push((at, at + g.len()));
+            at += g.len() + 1;
+        }
+        let long = |g: &(usize, usize)| g.1 - g.0 > 3;
+        let first_long = groups.iter().position(long).unwrap_or(0);
+        let last_long = groups.iter().rposition(long).unwrap_or(groups.len() - 1);
+        let mut a = 0;
+        while a <= first_long {
+            let mut digits = String::new();
+            let mut end = None;
+            for (b, g) in groups.iter().enumerate().skip(a) {
+                digits.push_str(&plain[g.0..g.1]);
+                if digits.len() > MOST_RUN_DIGITS {
+                    break;
+                }
+                let (from, to) = (groups[a].0, g.1);
+                let after_letter = plain[..from].chars().next_back().is_some_and(char::is_alphabetic);
+                let one_group = a == b;
+                let joined = groups[a..=b].iter().any(|g| g.1 - g.0 > 4);
+                let enough = b >= last_long && joined && (digits.len() >= 12 || (one_group && !after_letter));
+                if enough && (wrong_run_card(&digits) || (after_letter && wrong_run_card(&digits[1..]))) && !in_longer_value(&plain, from, to, after_letter) {
+                    end = Some((from, to));
+                }
+            }
+            if let Some((from, to)) = end {
+                let (s, e) = (byte_to_char(&c2b, from), byte_to_char(&c2b, to));
+                if !taken.iter().any(|&(x, y)| x < e && s < y) {
+                    out.push((s, e));
+                }
+                break;
+            }
+            a += 1;
+        }
+    }
+    out
+}
+
+const MOST_RUN_DIGITS: usize = 19;
+
+fn wrong_run_card(digits: &str) -> bool {
+    let n = digits.len();
+    if !(8..=18).contains(&n) {
+        return false;
+    }
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for (i, c) in digits.bytes().enumerate() {
+        match runs.last_mut() {
+            Some(r) if digits.as_bytes()[r.0] == c => r.1 += 1,
+            _ => runs.push((i, 1)),
+        }
+    }
+    let in_runs: usize = runs.iter().filter(|r| r.1 >= 3).map(|r| r.1).sum();
+    runs.iter().any(|&(at, len)| {
+        let round = digits.as_bytes()[at] == b'0' && at + len == n;
+        let one_run = !round && len >= 5 && len * 2 >= n && (n >= 12 || len + 1 >= n);
+        let only_runs = len >= 3 && n.abs_diff(16) == 1 && in_runs + 1 >= n;
+        let Some(want) = (len + 16).checked_sub(n).filter(|w| *w >= 3 && (one_run || only_runs)) else {
+            return false;
+        };
+        let full = format!("{}{}{}", &digits[..at], digits[at..=at].repeat(want), &digits[at + len..]);
+        is_card(&full) && !full.starts_with("20") && !full.starts_with("21")
+    })
 }
 
 fn long_dash_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
@@ -928,6 +1005,7 @@ fn iban_countries() -> &'static HashSet<&'static str> {
 struct Patterns {
     card_candidate: Regex,
     card_groups: Regex,
+    digit_groups: Regex,
     iban_candidate: Regex,
     iban_lost_digit: Regex,
     ssn: Regex,
@@ -989,6 +1067,7 @@ fn patterns() -> &'static Patterns {
         let r = |s: &str| Regex::new(s).expect("static redactor regex");
         Patterns {
             card_candidate: r(r"(?<!\d)\d(?:[ \-]?\d){12,}(?!\d)"),
+            digit_groups: r(r"(?<!\d)\d(?:[ \-]?\d){7,}(?!\d)"),
             card_groups: r(r"(?<![\w.,\-])\d{4}([ \-])\d{4}\1\d{4}\1\d{4}(?![\w\-])"),
             iban_candidate: r(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]){11,32}"),
             iban_lost_digit: r(r"(?<![A-Za-z0-9])[A-Z]{2}\d(?:[ ]?[A-Z0-9]){11,32}"),

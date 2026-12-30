@@ -395,7 +395,6 @@ fn a_card_number_with_one_lost_digit_is_found() {
         "sum 4111 1111 1111 112 total",
         "sum 1111 1111 1111 111 total",
         "sum 4111-1111 1111 111 total",
-        "sum 411111111111111 total",
         "sum 4111 1111 1111 111 1111 total",
         "sum 4111 1111 1111 111.50 total",
         "sum 0.4111 1111 1111 111 total",
@@ -6155,6 +6154,30 @@ fn a_misread_arabic_card_number_is_hidden() {
     assert_eq!(vec![(1, 20)], Redactor::string_spans(&swap("(562\u{647}-2336-3010-9903)", 0x06F0), cards));
     assert!(Redactor::string_spans(&swap("562\u{647}\u{627} 2336 3010 990", 0x06F0), cards).is_empty());
     assert!(Redactor::string_spans("9903 3010 2336 5620", cards).is_empty());
+}
+
+#[test]
+fn a_card_number_with_a_misread_run_of_equal_digits_is_hidden() {
+    let _why = br_testwhy::why!("hand-check round 1 of 0.8.0, check 110: small card numbers with many equal digits stayed readable in saved screens, because text recognition loses several of them, the spaces, or joins the label to the number; the long run is now made longer or shorter until the number is valid");
+    let cards = RedactionOptions { cards: true, ..Default::default() };
+    for (text, span) in [
+        ("Vis8411111111 1111 1111", (3, 23)),
+        ("411111 11 1111", (0, 14)),
+        ("Card number:4111111111111", (12, 25)),
+        ("Pay with 41111111", (9, 17)),
+        ("Visa 4111111111111 12/28", (5, 18)),
+        ("444333322221111", (0, 15)),
+        ("601111111117", (0, 12)),
+        ("sum 411111111111111 total", (4, 19)),
+    ] {
+        assert_eq!(vec![span], Redactor::string_spans(text, cards), "{text}");
+    }
+    for text in [
+        "4000 4000 4000 4000", "5100 5000 5000 5000", "5000000000000", "420000000000", "1700000000000", "555-555-4444",
+        "Order 5555555555", "1111 1111 1111", "40000000", "0x41111111", "4111 1111", "4 111 111 111", "4.1111111111", "#ff5555555555", "5111111 5222222",
+    ] {
+        assert!(Redactor::string_spans(text, cards).is_empty(), "{text}");
+    }
 }
 
 #[test]

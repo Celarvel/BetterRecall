@@ -69,7 +69,7 @@ Programs, folders and window titles can be excluded. Password managers, remote d
 | Feature | Code entry point | Notes |
 |---|---|---|
 | Privacy settings HMAC guard | `rust/crates/br-core/src/settings_guard.rs`, `SettingsGuard::check_and_reconcile` | Signs the protected settings. If another program weakens them in the file, the signed values come back. |
-| Shared text redaction patterns | `rust/crates/br-core/src/text_redaction.rs`, `string_spans` | The text patterns for capture and AI text: cards, IBAN, IDs, dates, labelled values. Since 0.8.0 also an IBAN with one lost digit. |
+| Shared text redaction patterns | `rust/crates/br-core/src/text_redaction.rs`, `string_spans` | The text patterns for capture and AI text: cards, IBAN, IDs, dates, labelled values. Since 0.8.0 also an IBAN with one lost digit, and a card number that has too few or too many digits because a long run of the same digit was misread and the spaces were lost (`wrong_run_spans`). A card number with a wrong digit elsewhere is not found, because its check digit no longer fits; this happens with very small or blurred text. |
 | Privacy audit log | `rust/crates/br-core/src/privacy_log.rs`, `append` | `privacy.log`: every weakened or restored protection. Each line depends on the line before, so edits can be found. |
 
 ### Shared security rules
