@@ -23,7 +23,7 @@ use br_core::backup::{BackupError, Job, Made, Step, create};
 use br_core::store::index_version::{INDEX_VERSION_KEY, META_REINDEX_ACTIVE, REINDEX_EMBED_ONLY};
 use br_core::crypto::{BlobCipher, DpapiProvider, KeyVault, TpmProvider};
 use br_core::{EncryptedStore, GuardCheckOutcome, SettingsGuard, SettingsStore, StoreError};
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Datelike, Duration, Utc};
 use common::{TempHome, find, screen, test_tmp_root};
 
 const PASSWORD: &str = "a long backup password";
@@ -100,8 +100,12 @@ impl History {
     }
 
     fn add_sized(&self, app: &str, from: i64, rows: i64, image: usize) {
+        self.add_from(Utc::now() - Duration::days(40), app, from, rows, image);
+    }
+
+    fn add_from(&self, start: DateTime<Utc>, app: &str, from: i64, rows: i64, image: usize) {
         for i in from..from + rows {
-            let mut c = screen(Utc::now() - Duration::days(40) + Duration::minutes(i * 200), app, &format!("window {i}"), true);
+            let mut c = screen(start + Duration::minutes(i * 200), app, &format!("window {i}"), true);
             c.text = Some(format!("needle{i} in the text of {app}"));
             c.image = vec![(i % 251) as u8 + 1; image];
             let id = self.store.add_screen_capture(&c).unwrap();
@@ -583,10 +587,12 @@ fn nothing_waits_for_a_backup_folder_that_does_not_answer() {
 #[test]
 fn the_log_of_a_slow_backup_has_a_limit_and_is_emptied_afterwards() {
     let _why = br_testwhy::why!("F4 the write-ahead log grows with every capture while a backup holds the files and kept its size afterwards; past a limit the backup ends, and the log is emptied in every case");
-    let a = history(1, "alpha.exe", 30);
+    let start = (Utc::now() - Duration::days(40)).with_day(3).unwrap();
+    let a = history(1, "alpha.exe", 0);
+    a.add_from(start, "alpha.exe", 0, 30, 20_000);
     let folder = Folder::new("slow");
     let res = with_a_hung_target(&a, &folder.0, || {
-        a.add_sized("beta.exe", 0, 60, 400_000);
+        a.add_from(start, "beta.exe", 0, 60, 400_000);
         let grown = wal_bytes(&a);
         println!("log after 60 captures of 400 KB: {} KB", grown >> 10);
         assert!(grown > 20_000_000, "{grown}");
@@ -598,7 +604,7 @@ fn the_log_of_a_slow_backup_has_a_limit_and_is_emptied_afterwards() {
     assert!(matches!(res, Err(BackupError::Busy)), "{res:?}");
     assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 0);
 
-    with_a_hung_target(&a, &folder.0, || a.add_sized("gamma.exe", 0, 30, 400_000)).unwrap();
+    with_a_hung_target(&a, &folder.0, || a.add_from(start, "gamma.exe", 0, 30, 400_000)).unwrap();
     assert_eq!(wal_bytes(&a), 0);
     assert_eq!(a.store.stats().unwrap().rows, 120);
     assert_eq!(images(&a.store), 120);
