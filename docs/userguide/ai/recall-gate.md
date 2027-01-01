@@ -1,6 +1,6 @@
 ---
 about: automation rules, permissions, limits
-full: 29a88dec16db
+full: 8d760a70de2b
 ---
 Rule = trigger + steps. Triggers: capture, screen text, app opens, file, time, battery and others. Steps: message, pause, program, file, web address and others.
 
@@ -15,7 +15,7 @@ Screen text and speech triggers fire after reading: seconds, minutes when behind
 ## Limits for rules
 - `gate.protectSystem` "Block system changes": default on. No registry, Windows or BetterRecall settings; programs with low rights.
 - `gate.writeFolders` "Folders rules can write to": default `Documents\BetterRecall Gate`. `gate.watchFolders` "Folders rules can watch": default empty.
-- `gate.allowHosts` "Websites rules can call": default empty. This PC always works; others also need `integrations.http`.
+- "Websites rules can call": on the Integrations page. This PC always works; others also need `integrations.http`.
 
 Lists bind only those steps. PowerShell or program steps can reach any website, and with protection off write any folder of yours.
 

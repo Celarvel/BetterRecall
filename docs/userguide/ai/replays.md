@@ -1,6 +1,6 @@
 ---
 about: last minutes in memory, save, watch, settings
-full: a748aaa4ac70
+full: ab0c88bc33e8
 ---
 Last minutes of screen and PC sound kept in memory; nothing on drive until saved. Save: Ctrl+Alt+R, or "Save replay now" on Replays page. Not in Lite. Settings > Capture & Search > Instant replay.
 
@@ -13,15 +13,15 @@ Player: Space play/pause, arrows 5 seconds, M mute, F fill. Decrypted in memory 
 
 ## Settings for recording
 - `replay.enabled` "Instant replay": default on (full).
-- `replay.seconds` "Length (seconds)": default 120, 15 to 600. Longer: more memory.
-- `replay.fps` "Frame rate": default 30, 10 to 240. More: memory, graphics load.
+- `replay.seconds` "Replay length (seconds)": default 120, 15 to 600. Longer: more memory.
+- `replay.fps` "Replay frame rate": default 30, 10 to 240. More: memory, graphics load.
 - `replay.layout` "Layout": `composited` (default, one video, least load), `perMonitor`.
 - `replay.resolution` "Resolution": `native` (default), `2160p` to `540p`, `scale`. Never enlarged.
-- `replay.scalePercent` "Scale (%)": default 100, 25 to 100. Only with `scale`.
+- `replay.scalePercent` "Replay size (%)": default 100, 25 to 100. Only with `scale`.
 - `replay.encoder` "Encoder": `auto` (default: AV1, then HEVC, then H.264), `av1`, `hevc`, `h264`.
 - `replay.encoderAdapter` "Encoder graphics adapter": default `auto` = card with the monitors.
 - `replay.bitrateKbps` "Bitrate per encoded video (kbps)": default 6000, 500 to 50000.
-- `replay.audio` "Include desktop audio": default on. Excluded apps muted.
+- `replay.audio` "Record sound in replays": default on. Excluded apps muted.
 - `replay.duringFullscreen` "Keep recording in full-screen apps": default on.
 
 ## Settings for saved replays

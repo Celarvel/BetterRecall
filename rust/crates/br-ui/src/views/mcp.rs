@@ -1269,10 +1269,10 @@ impl McpView {
             t,
             fluent_card(t).px(px(16.0)).py(px(12.0)),
             GLYPH_PHOTO,
-            "Full-size images",
+            "Larger images for AI apps",
             tr("Image tools send the stored screenshot, up to 2048 px, instead of a 768 px one. It may show more of the screen and costs the client more tokens. Redaction still applies.")
                 .to_string(),
-            self.switch("mcp-set-full", "mcp.fullImages".into(), m.full_images, "Full-size images", cx),
+            self.switch("mcp-set-full", "mcp.fullImages".into(), m.full_images, "Larger images for AI apps", cx),
         ));
 
         let mut tools = expander_shell(t).child(self.expander_header(

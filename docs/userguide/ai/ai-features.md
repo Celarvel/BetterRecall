@@ -1,6 +1,6 @@
 ---
 about: providers, Local AI, sharing, limits
-full: a1d2178ca93c
+full: 2debc0bb8aec
 ---
 `ai.enabled` "AI Features": default off. Normal search does not need it. `ai.askEnabled` "AI Ask": default on. `ai.ruleAssist` "AI Rule Assist": default on. Both and Describe need "AI Features". Settings > Inference & Performance > AI Features.
 
@@ -31,9 +31,9 @@ Server can send data on.
 
 ## What a chat may share
 - `ai.share` "Capture details to share": `textImages` (default), `text`, `metadata` (time, app, site).
-- `ai.chatMaxHits` "Maximum captures per search": default 8, 1 to 20.
-- `ai.chatMaxImages` "Maximum images per search": default 3, 0 to 8.
-- `ai.fullImages` "Full-size images": default off. Up to 2048 px, costs more.
+- `ai.chatMaxHits` "Captures per search": default 8, 1 to 20.
+- `ai.chatMaxImages` "Images per search": default 3, 0 to 8.
+- `ai.fullImages` "Larger images for the AI provider": default off. Up to 2048 px, costs more.
 
 Pictures only after private text check.
 

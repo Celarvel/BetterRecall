@@ -1,6 +1,6 @@
 ---
 about: nothing saved, no results, black replay, logs
-full: b5fcc87c15d0
+full: 86d00ba8f065
 ---
 ## Nothing is saved
 Home and status bar name the reason:
@@ -11,7 +11,7 @@ Home and status bar name the reason:
 - Full-screen app in front and `capture.pauseOnFullscreen` on.
 
 ## "This history was made by a newer version of BetterRecall"
-Older version over newer history. Saves nothing, changes nothing. Update (About), or "Delete everything" (Danger zone, asks first).
+Older version over newer history. Saves nothing, changes nothing. Update (About), or "Delete everything" (Delete and export, asks first).
 
 ## "The version of this history can't be read"
 History damaged; update does not help. Saves nothing, changes nothing. "Restore a backup" or "Delete everything".

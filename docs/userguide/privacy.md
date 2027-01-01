@@ -35,15 +35,15 @@ Tor Browser and Mullvad Browser are always private, so they are never captured. 
 
 **Respect apps that hide from capture**: some apps ask Windows not to show them in screenshots. While such a window is visible, the screen is not saved.
 
-## When the PC is locked
+## When Windows is locked
 
-**Pause when the PC is locked** stops capture on the Windows lock screen.
+**Pause capture while Windows is locked** stops capture on the Windows lock screen.
 
 ## Panic
 
 The [panic key](shortcuts.md#the-panic-key) locks your history and pauses capture at once. Your saved history and your saved AI Ask chats are not deleted.
 
-**Panic purge (minutes)** sets how many minutes a second press within 10 seconds deletes. An AI Ask chat with a message from these minutes is deleted as a whole. In the tray menu you have 30 seconds. With 0, the default, the second press deletes nothing.
+**Delete on second Panic press (minutes)** sets how many minutes a second press within 10 seconds deletes. An AI Ask chat with a message from these minutes is deleted as a whole. In the tray menu you have 30 seconds. With 0, the default, the second press deletes nothing.
 
 ## Websites and searches
 

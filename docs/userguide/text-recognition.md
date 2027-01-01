@@ -27,4 +27,4 @@ On the Models page you choose the model and its size:
 
 ## Older captures
 
-After you change to a newer model, such as from OCR 1.0 to 2.0, you can read old captures again with "Update older captures" in Settings > Capture & Search > Search and index.
+After you change to a newer model, such as from OCR 1.0 to 2.0, you can read old captures again with "Update older captures" in Settings > Capture & Search > Text recognition and search.

@@ -56,7 +56,7 @@ const TILES: [(&str, &str, Option<Page>); 9] = [
 ];
 
 const FEATURES: [(&str, &str, &str, &str); 9] = [
-    ("capture.enabled", MONITOR, "Capture keyframes", "capture"),
+    ("capture.enabled", MONITOR, "Capture the screen", "capture"),
     ("ocr.enabled", FONT_SIZE, "Text recognition", "ocr"),
     ("replay.enabled", VIDEO, "Instant replay", "replay"),
     ("audio.system", VOLUME, "Transcribe system audio", "audio"),

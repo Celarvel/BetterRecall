@@ -703,3 +703,12 @@ Faults F2 to F16 of the visual check. The larger redesign is separate.
 - (D-116) New `capture.ignoreWallpaper` (default on): cells of 8 pixels that no window covers are left out of the change score, the dHash and the gate before a grab. Window list from the top down to `Progman` or `WorkerW`; windows that let clicks through do not count as windows. Replay text checks are unchanged.
 - (D-117) The default of `hotkeys.search` is Win+Shift+J, was Ctrl+Shift+Space, which gets in the way of game controls. It applies to new installs and after a reset. A saved shortcut stays.
 - (D-119) The search shortcut starts the unlock when the history is locked: Windows Hello opens by itself, with a password the box has the focus. It starts once per press and only when the search window is active. After the unlock the search window comes to the front with the focus in the search box.
+
+## Settings pages (2027-01-02)
+
+- (U-A) Each settings page ends with a closed "Advanced" section. It shows how many values in it were changed and resets them. Search and links open it and frame the row.
+- (U-A) Pages joined: Keyframes into Screen capture, Search and index into Text recognition. "Websites rules can call" moved to Integrations, the unlock time of scripts to IPC and MCP. Delete and export is linked from Privacy and Storage.
+- (U-A) Joined rows: thinning start and length, search history and its size, both result limits, both limits of AI Ask, replay resolution and size, Home Assistant and its address, Localhost API and its port. "New screens are not saved" sets three notification keys and "Running on a fallback" four. Setting keys did not change.
+- (U-A) `capture.intervalMs` is shown in seconds and `ipc.maxPauseS` in hours. The stored units are the same. `capture.monitors` is a check box for each monitor, in the order the capture uses.
+- (U-A) `keyframes.thumbCacheMb`, `audio.maxSegmentS` and `capture.consented` have no row any more. The first two go back to their defaults once, at the first start, together with the change to automatic devices.
+- (U-A, fixed) "Searches per minute" said "per connection". The limit is for all scripts together and for all AI apps together.

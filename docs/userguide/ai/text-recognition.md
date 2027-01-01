@@ -1,6 +1,6 @@
 ---
 about: OCR engine, languages, model
-full: 748b7241c701
+full: 7ac51eb7fbc7
 ---
 `ocr.enabled` "Read text in screenshots": default on. On this PC, text encrypted. Off: only titles searchable, private text on screen not hidden. Settings > Capture & Search > Text recognition.
 
@@ -13,4 +13,4 @@ full: 748b7241c701
 Models page: `ocr.model` default `auto` (`medium`; `lite` with the preset Throttled). Performance and hardware > Advanced: `ocr.precision` default `auto`. `medium` = BetterRecall OCR 2.0, 41 languages: Latin with Vietnamese, Chinese, Japanese, Korean, Thai, Arabic, Persian, Urdu, Hindi, Marathi, Nepali, Telugu, Tamil, Greek, Russian, Ukrainian, Bulgarian. `lite` = 2.0 Lite: faster, only Latin with Vietnamese, Chinese, Japanese; other scripts not searchable, private text in them not hidden. `auto`: 2.0; Lite in the Lite edition or with the preset Throttled; never Lite because the PC is slow. Half, int8: faster, few more mistakes.
 
 ## Older captures
-Newer model: "Update older captures" in Settings > Capture & Search > Search and index.
+Newer model: "Update older captures" in Settings > Capture & Search > Text recognition and search.

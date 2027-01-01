@@ -30,15 +30,15 @@ After a start, or when a monitor is connected, the replay stays black until the 
 ## Settings for recording
 
 - **Instant replay**: turns it on or off. It is on by default in the full edition.
-- **Length (seconds)**: 15 to 600 seconds. The default is 120. Longer needs more memory.
-- **Frame rate**: 30 frames per second by default. More makes smoother video and needs more memory and graphics power.
+- **Replay length (seconds)**: 15 to 600 seconds. The default is 120. Longer needs more memory.
+- **Replay frame rate** (under Advanced): 30 frames per second by default. More makes smoother video and needs more memory and graphics power.
 - **Layout**: all monitors in one video (default, needs the least), or one video per monitor at full quality.
 - **Resolution**: the height of the video. A video is never made larger than the screen.
-- **Scale (%)**: used when Resolution is "Scale by percent".
+- **Replay size (%)**: used when Resolution is "Scale by percent".
 - **Encoder**: the video format. Automatic tries AV1, then HEVC, then H.264.
 - **Encoder graphics adapter**: which graphics card makes the video. Automatic uses the one your monitors are connected to.
 - **Bitrate per encoded video (kbps)**: higher looks better and needs more memory. The default is 6000.
-- **Include desktop audio**: records what the PC plays. The sound of excluded apps is muted.
+- **Record sound in replays**: records what the PC plays. The sound of excluded apps is muted.
 - **Keep recording in full-screen apps**: on by default, so games are recorded.
 
 ## Settings for saved replays

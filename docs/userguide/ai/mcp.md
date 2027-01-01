@@ -1,6 +1,6 @@
 ---
 about: connecting AI apps, tools, approvals
-full: e0ef53f60494
+full: 41913a20124d
 ---
 AI apps read history through tools. Cloud assistant sends what it reads to its provider: no-network guarantee off while on.
 
@@ -24,5 +24,5 @@ Switch per tool: "MCP tools and approvals" (`mcp.tools`, default as here).
 
 MCP page lists approvals, ends them. Lock and panic key end open requests.
 
-## Full-size images
-`mcp.fullImages` "Full-size images": default off. Stored screenshot up to 2048 px instead of smaller one. Redaction stays.
+## Larger images
+`mcp.fullImages` "Larger images for AI apps": default off. Stored screenshot up to 2048 px instead of smaller one. Redaction stays.

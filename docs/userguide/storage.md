@@ -11,8 +11,8 @@ related: capture, delete, replays
 ## By age
 
 - **Keep captures for (days)**: 30 days by default. Older captures are deleted.
-- **Start thinning after (days)**: from this age the captures with the smallest changes are deleted first, a little more each day. The default is 7. 0 turns thinning off.
-- **Thin over (days)**: after this many more days only captures of window and app switches are left, until the age limit deletes them too.
+- **Thin out captures older than (days)**: from this age the captures with the smallest changes are deleted first, a little more each day. The default is 7. 0 turns thinning off.
+- **Finish thinning after (more days)**: after that, only captures of window and app switches are left, until the age limit deletes them too.
 
 ## By size
 
@@ -20,4 +20,4 @@ related: capture, delete, replays
 - **Keep free on the data drive (GB)**: 25 GB by default. 0 turns this check off. BetterRecall always pauses when less than 100 MB is free.
 - **Overwrite oldest**: what happens at a limit. When off, capture pauses. When on, the oldest captures are deleted to make room. They can't be brought back.
 
-Saved replays stay until you delete them.
+Saved replays stay until you delete them. To delete captures yourself, open **Delete and export** under Related settings.

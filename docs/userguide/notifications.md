@@ -14,19 +14,14 @@ Each kind of notification has its own switch. Turning one off stops only the Win
 
 ## Capture
 
-- **Capture paused**: the drive is almost full or the storage limit is reached.
-- **Screen capture stopped**: Windows gives BetterRecall no pictures of the screen.
-- **New screens dropped**: text recognition keeps failing, so new screens are not saved.
+- **New screens are not saved**: one switch for three cases. The drive is almost full or the storage limit is reached, Windows gives BetterRecall no pictures of the screen, or text recognition keeps failing.
 - **Replay saved** and **Replay not saved**: the result when you save an instant replay.
 
 ## Fallbacks
 
 These tell you that something keeps failing and a second way is in use.
 
-- **Fallback: text recognition**: Windows reads the text instead of BetterRecall OCR.
-- **Fallback: speech to text**: the speech model does not load, so sound is not turned into text.
-- **Fallback: graphics device**: an AI model moved to another device.
-- **Fallback: other**: another part runs on a fallback.
+- **Running on a fallback** (under Advanced): one switch for four cases. Windows reads the text instead of BetterRecall OCR, the speech model does not load, an AI model moved to another device, or another part runs on a fallback.
 - **AI models and hardware**: the AI models need more than this PC may give them, or an update set your device choices to Automatic.
 
 ## Privacy and security

@@ -21,7 +21,7 @@ Look at Home and the status bar at the bottom. They name the reason:
 An older version is installed over a history that a newer one has used. BetterRecall then saves nothing and changes nothing. You have two choices:
 
 - **Update** opens the About page. After the update your history is there again.
-- **Delete everything** opens the Danger zone, where you can start over with an empty history. It asks before it deletes.
+- **Delete everything** opens **Delete and export**, where you can start over with an empty history. It asks before it deletes.
 
 ## "The version of this history can't be read"
 

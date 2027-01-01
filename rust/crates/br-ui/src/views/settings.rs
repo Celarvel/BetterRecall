@@ -271,14 +271,14 @@ pub const MCP_WARNING: &str = "Turning this on lets the connected AI assistant s
 
 pub const IPC_WARNING: &str = "Turning this on lets any program running as you ask BetterRecall about everything you have seen. BetterRecall asks you before a program reads your history for the first time. Malware running as you could then ask questions instead of only stealing an encrypted file. BetterRecall cannot see what a program does with what it reads, so the no-network guarantee is off while this is on. Keep it off unless you need it, and check the audit log.";
 
-pub const HTTP_ENABLE_TEXT: &str = "Recall Gate rules will be able to send data to the hosts in the allowed hosts list: devices on your home network or servers on the internet.\n\n\
+pub const HTTP_ENABLE_TEXT: &str = "Recall Gate rules will be able to send data to the hosts under \"Websites rules can call\": devices on your home network or servers on the internet.\n\n\
      - BetterRecall's no-network guarantee ends while this is on and a host is allowed.\n\
      - Whatever a rule puts in a request leaves this PC. Internet hosts need https; plain http is only allowed on your home network.\n\
      - Turn this off to stop all such requests at once.";
 
 const HOME_ASSISTANT_SECRET: &str = "home_assistant";
 
-pub const WEBHOOKS_ENABLE_TEXT: &str = "Recall Gate rules will be able to send webhooks: JSON messages to this PC or to the hosts in the allowed hosts list.\n\n\
+pub const WEBHOOKS_ENABLE_TEXT: &str = "Recall Gate rules will be able to send webhooks: JSON messages to this PC or to the hosts under \"Websites rules can call\".\n\n\
      - BetterRecall's no-network guarantee ends while this is on and a host is allowed.\n\
      - A webhook carries the event name, the time and what the rule puts in it. Screen text, transcripts and images only leave if a rule sends them on purpose.\n\
      - Webhook secrets are kept encrypted by Windows for your account, never in rules or exports.\n\
@@ -443,6 +443,7 @@ pub struct SettingsShellView {
 
     gpu_adapters: Vec<String>,
     amd_gpu: bool,
+    monitors: Vec<crate::views::settings_schema::PcMonitor>,
     reembed_confirmed: Option<String>,
     filter_model: FilterModel,
     reindex_busy: bool,
@@ -471,7 +472,7 @@ pub struct SettingsShellView {
     ha_token_input: Entity<InputState>,
     secret_name_input: Entity<InputState>,
     secret_value_input: Entity<InputState>,
-    integration_secret_error: Option<String>,
+    integration_secret_error: Option<(String, String)>,
     gate_callers: GateCallersReply,
     outside_pending: Option<(String, bool, bool)>,
     outside_undo: Option<(String, bool)>,
@@ -536,6 +537,10 @@ impl SettingsShellView {
         #[cfg(not(any(test, mock_agent)))]
         let gpus = Vec::<crate::mock::GpuInfo>::new();
         let (gpu_adapters, amd_gpu) = (adapter_choices(&gpus), has_amd_gpu(&gpus));
+        #[cfg(any(test, mock_agent))]
+        let monitors = if agent.is_live() { Vec::new() } else { crate::mock::agent::mock_monitors() };
+        #[cfg(not(any(test, mock_agent)))]
+        let monitors = Vec::new();
         let pw_status = agent.password_status();
         let ai_status = agent.ai_status();
 
@@ -621,6 +626,7 @@ impl SettingsShellView {
             on_unlock: None,
             gpu_adapters,
             amd_gpu,
+            monitors,
             reembed_confirmed: None,
             filter_model: FilterModel::Unknown,
             reindex_busy: false,
@@ -847,6 +853,7 @@ impl SettingsShellView {
             self.save_draft(window, cx);
             self.cancel_page_presence(window, cx);
         }
+        let other_page = self.route.sub() != to.sub();
         self.route = to;
         self.active_group = to.sub().unwrap_or("").to_string();
         let scroll_key = match to {
@@ -854,6 +861,9 @@ impl SettingsShellView {
             _ => None,
         };
         self.pending_scroll_key.set(scroll_key);
+        if other_page {
+            self.hardware.advanced_open = false;
+        }
         if let Some(key) = scroll_key {
             self.hardware.open_for(key);
         }
@@ -1217,8 +1227,13 @@ impl SettingsShellView {
             return;
         }
         cx.spawn(async move |weak, cx| {
-            let gpus = cx.background_spawn(async move { pc_gpus() }).await;
+            let (gpus, monitors) =
+                cx.background_spawn(async move { (pc_gpus(), crate::views::settings_schema::pc_monitors()) }).await;
             let _ = weak.update(cx, |this, cx| {
+                if monitors != this.monitors {
+                    this.monitors = monitors;
+                    cx.notify();
+                }
                 let (names, amd) = (adapter_choices(&gpus), has_amd_gpu(&gpus));
                 if names != this.gpu_adapters || amd != this.amd_gpu {
                     this.gpu_adapters = names;
@@ -1649,7 +1664,7 @@ impl SettingsShellView {
                 if let Some(hi) = d.max {
                     next = next.min(hi);
                 }
-                crate::i18n::decimal(next, 2)
+                crate::views::settings_schema::short_decimal(next)
             }
             _ => return,
         };
@@ -3025,7 +3040,7 @@ mod passphrase_note_tests {
         assert_eq!((vec![], typed.clone()), typed_by_page(typed.clone(), ""));
         assert_eq!(
             (vec!["gate.allowHosts"], vec!["ipc.allowClients", "privacy.denyTitlePatterns"]),
-            typed_by_page(typed, "gate")
+            typed_by_page(typed, "integrations")
         );
     }
 

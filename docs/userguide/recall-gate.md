@@ -6,7 +6,7 @@ summary: Rules that do something when something happens on your PC.
 asks: do something automatically when a word shows up on the screen | #rules-are-not-instant my rule starts too late | my rule does nothing | #rules-from-others is it safe to use a rule from the internet
 pages: gate
 settings: gate, gateRules
-keys: gate.enabled, gate.protectSystem, gate.allowOutsideTrigger, gate.writeFolders, gate.watchFolders, gate.allowHosts, gate.screenshotsOut, gate.screenshotsOutConfirm, gate.outsideClients, gate.outsideBlocked
+keys: gate.enabled, gate.protectSystem, gate.allowOutsideTrigger, gate.writeFolders, gate.watchFolders, gate.screenshotsOut, gate.screenshotsOutConfirm, gate.outsideClients, gate.outsideBlocked
 related: gate-visual, gate-code, integrations, ai-features, programs
 ---
 A rule has a trigger and steps. Triggers are for example a capture, text on the screen, an app that opens, a file, a clock time or the battery level. Steps can show a message, pause capture, run a program, write a file or call a web address.
@@ -29,7 +29,7 @@ Rules that use text on the screen or speech start only after BetterRecall has re
 
 - **Block system changes**: on by default. Rules can't change the registry, Windows settings or BetterRecall settings, and programs run with low rights.
 - **Folders rules can write to** and **Folders rules can watch**: the folders for the steps that write a file and the triggers that watch one.
-- **Websites rules can call**: the addresses for the steps that call a web address. Other addresses are refused. Addresses on this PC always work. Everything else also needs **HTTP to other hosts** in [Integrations](integrations.md).
+- **Websites rules can call** (Settings > Integrations): the addresses for the steps that call a web address. Other addresses are refused. Addresses on this PC always work. Everything else also needs **HTTP to other hosts** in [Integrations](integrations.md).
 
 These lists hold only for those steps. A rule that runs PowerShell or a program is not bound by them: that program can reach any website. With "Block system changes" off it can also write to any folder of yours.
 

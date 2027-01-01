@@ -25,7 +25,7 @@ If the image filter model is needed but missing, for example because the PC is o
 
 You see these settings only where they have an effect:
 
-- **Sensitivity of the search-vector check**: for Normal and Strictest. 0.8 is the tested value. Lower drops more.
+- **Limit for explicit images** (under Advanced): for the check with the search model, in Normal and Strictest. 0.8 is the tested value. Lower drops more.
 - **Image filter precision**: the version of the filter model. Automatic uses the version that fits the device. The smallest version catches a little less. On an NPU, the filter always uses fp16.
 - **Device for the image filter**: where the filter model runs. Automatic lets BetterRecall choose. If the device fails, the processor is used.
 - **Graphics card for the image filter**: which card to use when you chose "Graphics card".

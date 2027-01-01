@@ -3,14 +3,15 @@
 //! The card of a setting and the cards for speed and protection.
 
 use super::*;
-use crate::views::settings_schema::choice_label;
+use crate::fluent::controls::FluentCheckBox;
+use crate::views::settings_schema::{get_int_list, choice_label, is_own_choice, joined_row_shown, joined_rows, joined_switches};
 
 impl SettingsShellView {
     pub(super) fn render_setting_card(
         &self,
         d: &'static SettingDescriptor,
         t: &FluentTheme,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let audio_reason = crate::views::edition::audio_models_reason(
@@ -29,11 +30,16 @@ impl SettingsShellView {
                 && d.kind != SettingKind::Bool);
         let has_desc = d.description.is_some();
         let err_text = self.editor.errors.get(d.key).cloned();
-        let own = crate::views::settings_schema::ADVANCED_ROWS.contains(&d.key)
-            && crate::views::settings_schema::is_own_choice(d, &self.editor.original);
+        let own = crate::views::settings_schema::is_advanced(d)
+            && std::iter::once(d.key)
+                .chain(joined_rows(d.key).iter().copied())
+                .chain(joined_switches(d.key).iter().copied())
+                .filter_map(find_descriptor)
+                .any(|d| is_own_choice(d, &self.editor.original));
         let source_caption =
             if own { Some(tr("Set by you").to_string()) } else { self.mode_source_caption(d.key) };
         let warning = self.setting_note(d);
+        let partly = self.partly_on(d.key).then(|| tr("Partly on: some of these notifications are off."));
         let gate_reason = crate::views::edition::key_reason(d.key, &self.editor.working)
             .filter(|_| crate::views::edition::group_banner(d.group, &self.editor.working).is_none())
             .or(audio_reason);
@@ -66,6 +72,9 @@ impl SettingsShellView {
             .when_some(source_caption, |col, src| {
                 col.child(caption(src).text_color(t.text_secondary))
             })
+            .when_some(partly, |col, text| {
+                col.child(caption(text).text_color(t.text_secondary))
+            })
             .when_some(gate_reason, |col, why| {
                 col.child(caption(why).text_color(t.text_secondary))
             })
@@ -93,6 +102,7 @@ impl SettingsShellView {
                 .on_click(cx.listener(move |this, _, window, cx| this.reset_to_default(d, window, cx)))
         });
         let control = self.render_setting_control(d, enabled, 160.0, t, window, cx);
+        let joined = self.render_joined(d.key, t, window, cx);
 
         let mut card = fluent_card(t);
         if self
@@ -115,7 +125,8 @@ impl SettingsShellView {
                     .gap(px(8.0))
                     .child(text_col)
                     .child(h_flex().w_full().gap(px(8.0)).items_center().child(control).children(reset))
-                    .children(risk_bar),
+                    .children(risk_bar)
+                    .children(joined),
             )
             .into_any_element()
         } else {
@@ -132,10 +143,66 @@ impl SettingsShellView {
                             .children(reset)
                             .child(control),
                     )
-                    .children(risk_bar),
+                    .children(risk_bar)
+                    .children(joined),
             )
             .into_any_element()
         }
+    }
+
+    fn partly_on(&self, key: &'static str) -> bool {
+        let others = joined_switches(key);
+        let first = get_bool(&self.editor.working, key);
+        others.iter().any(|k| get_bool(&self.editor.working, k) != first)
+    }
+
+    fn render_joined(
+        &self,
+        key: &'static str,
+        t: &FluentTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let line = || div().w_full().pt(px(10.0)).border_t_1().border_color(t.card_stroke_default);
+        let mut out = Vec::new();
+        for d in joined_rows(key).iter().filter_map(|k| find_descriptor(k)) {
+            let error = self.editor.errors.get(d.key).cloned();
+            let shown = error.is_some() || joined_row_shown(d.key, &self.editor.working);
+            let reveal = crate::motion::Reveal::track(key_id("set-joined", d.key), shown, window, cx);
+            if !reveal.is_visible() {
+                continue;
+            }
+            let control = self.render_setting_control(d, shown, 160.0, t, window, cx);
+            let text = v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.0))
+                .child(body(tr(d.label)).text_color(t.text_primary))
+                .children(d.description.map(|text| caption(tr(text)).text_color(t.text_secondary)))
+                .children(error.map(|e| caption(e).text_color(t.system_critical)));
+            let row = if stack_controls(f32::from(window.viewport_size().width)) {
+                v_flex().w_full().gap(px(8.0)).child(text).child(control)
+            } else {
+                h_flex().w_full().gap(px(16.0)).items_center().child(text).child(control)
+            };
+            out.push(reveal.wrap(line().child(row)).into_any_element());
+        }
+        let secrets = match key {
+            "integrations.homeAssistant" => {
+                let set = self.integration_secret_names.iter().any(|n| n == HOME_ASSISTANT_SECRET);
+                (set || get_bool(&self.editor.working, key)).then(|| self.render_home_assistant_token(t, window, cx))
+            }
+            "integrations.webhooks" => {
+                let set = self.integration_secret_names.iter().any(|n| n != HOME_ASSISTANT_SECRET);
+                (set || get_bool(&self.editor.working, key)).then(|| self.render_webhook_secrets(t, window, cx))
+            }
+            "integrations.localApi" => {
+                (self.local_api.token_set || get_bool(&self.editor.working, key)).then(|| self.render_local_api_token(t, cx))
+            }
+            _ => None,
+        };
+        out.extend(secrets.map(|part| line().child(part).into_any_element()));
+        out
     }
 
     pub(super) fn render_setting_control(
@@ -155,7 +222,8 @@ impl SettingsShellView {
                     .into_any_element()
             }
             SettingKind::Bool => {
-                let checked = shown_bool(d.key, self.displayed_settings(d.key), &self.editor.working, || self.dev_mode_active());
+                let checked = shown_bool(d.key, self.displayed_settings(d.key), &self.editor.working, || self.dev_mode_active())
+                    || self.partly_on(d.key);
                 let weak = cx.entity().downgrade();
                 let key = d.key;
                 FluentToggleSwitch::new(key_id("set-bool", key), checked)
@@ -214,6 +282,9 @@ impl SettingsShellView {
                                 return;
                             }
                             this.editor.set_bool(key, next);
+                            for other in joined_switches(key) {
+                                this.editor.set_bool(other, next);
+                            }
                             cx.notify();
                         });
                     })
@@ -358,6 +429,28 @@ impl SettingsShellView {
                 } else {
                     div().into_any_element()
                 }
+            }
+            SettingKind::IntList if d.key == "capture.monitors" && !self.monitors.is_empty() => {
+                let chosen = get_int_list(&self.editor.working, d.key);
+                let attached: Vec<i32> = self.monitors.iter().map(|m| m.index).collect();
+                let on = |i: i32| chosen.is_empty() || chosen.contains(&i);
+                let last = attached.iter().filter(|i| on(**i)).count() == 1;
+                let boxes = self.monitors.iter().map(|m| {
+                    let index = m.index;
+                    let weak = cx.entity().downgrade();
+                    let attached = attached.clone();
+                    FluentCheckBox::new(("set-monitor", index as usize), on(index))
+                        .label(m.label(&self.monitors))
+                        .disabled(!enabled || (last && on(index)))
+                        .on_toggle(move |next, _, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                let chosen = get_int_list(&this.editor.working, "capture.monitors");
+                                this.editor.set_monitors(crate::views::settings_schema::toggle_monitor(&attached, &chosen, index, next));
+                                cx.notify();
+                            });
+                        })
+                });
+                v_flex().gap(px(4.0)).children(boxes).into_any_element()
             }
             SettingKind::IntList => {
                 if let Some(ent) = self.inputs.get(d.key) {

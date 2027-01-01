@@ -1,12 +1,13 @@
 ---
 about: switches per kind, quiet in full screen
-full: 2e4d50203f33
+full: 61b7501665a0
 ---
 Settings > Appearance & Behavior > Notifications. One switch per kind. Off stops only the Windows notification; banners and Home still show it. Stored: ids of switched-off kinds in `notifications.muted` (default empty).
 
 `notifications.quietFullscreen` "Quiet during full screen": default on. Holds notifications during full-screen game, video, presentation; afterwards one says how many.
 
 ## Capture
+One switch "New screens are not saved" sets `capturePaused`, `captureStalled` and `ocrDropped`.
 - `notifications.show.capturePaused`: default on. Drive almost full or storage limit reached.
 - `notifications.show.captureStalled`: default on. Windows gives no screen pictures.
 - `notifications.show.ocrDropped`: default on. Text recognition keeps failing, new screens not saved.
@@ -14,6 +15,7 @@ Settings > Appearance & Behavior > Notifications. One switch per kind. Off stops
 - `notifications.show.replayFailed`: default on. Replay not saved.
 
 ## Fallbacks
+One switch "Running on a fallback" (under Advanced) sets these four:
 - `notifications.show.fallbackOcr`: default on. Windows text recognition instead of BetterRecall OCR.
 - `notifications.show.fallbackWhisper`: default on. Speech model does not load, no speech to text.
 - `notifications.show.fallbackDevice`: default on. AI model moved to other device.

@@ -3933,7 +3933,7 @@ mod warning_banner_tests {
         let _why = br_testwhy::why!("Optiplex 0.7.1: the banner 'Privacy settings were restored' listed ai.enabled, ai.endpoint, ai.provider while the notification had the names of Settings; both use guarded_key_label");
         for (code, end) in [
             ("privacy-restored:ai.enabled, ai.endpoint, ai.provider", ": AI Features, Endpoint, Provider"),
-            ("privacy-tampered:ai.fullImages, mcp.fullImages, some.key", ": Full-size images, some.key"),
+            ("privacy-tampered:ai.fullImages, mcp.fullImages, some.key", ": Larger images for the AI provider, Larger images for AI apps, some.key"),
         ] {
             let shown = banners(&[code.to_string()]);
             assert!(shown[0].message.ends_with(end), "{}", shown[0].message);

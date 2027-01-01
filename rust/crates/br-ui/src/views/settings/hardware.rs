@@ -11,7 +11,7 @@ use br_contracts::{HardwareRow, HardwareState, ModelMeasurements};
 
 use crate::fluent::controls::FluentSlider;
 use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, SETTINGS as SETTINGS_GLYPH, SPEED_HIGH};
-use crate::views::settings_schema::{ADVANCED_ROWS, AMD_MODE_KEY, AMD_PACKAGES_KEY, LIMIT_ROWS, copy_setting, has_battery, is_own_choice};
+use crate::views::settings_schema::{ADVANCED_ROWS, is_advanced, AMD_MODE_KEY, AMD_PACKAGES_KEY, LIMIT_ROWS, copy_setting, has_battery, is_own_choice};
 
 const ASK_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 const SAVE_AFTER_KEY: std::time::Duration = std::time::Duration::from_millis(500);
@@ -32,7 +32,7 @@ pub(super) struct HardwarePage {
 
 impl HardwarePage {
     pub(super) fn open_for(&mut self, key: &str) {
-        self.advanced_open |= ADVANCED_ROWS.contains(&key);
+        self.advanced_open |= find_descriptor(key).is_some_and(is_advanced);
         self.sliders_open |= key == SLIDERS_KEY;
     }
 
@@ -610,7 +610,12 @@ impl SettingsShellView {
         self.perf_error = None;
         let mut next = self.agent.settings();
         next.performance.custom.retain(|c| c != d.key);
+        use crate::views::settings_schema::{joined_rows, joined_switches};
         copy_setting(&crate::mock::Settings::default(), &mut next, d);
+        for other in joined_rows(d.key).iter().chain(joined_switches(d.key)).filter_map(|k| find_descriptor(k)) {
+            copy_setting(&crate::mock::Settings::default(), &mut next, other);
+            self.editor.forget_edit(other);
+        }
         if d.key == AMD_MODE_KEY {
             copy_setting(&crate::mock::Settings::default(), &mut next, find_descriptor(AMD_PACKAGES_KEY).unwrap_or(d));
         }

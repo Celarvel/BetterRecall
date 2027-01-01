@@ -43,8 +43,8 @@ The server is a separate program. BetterRecall can't stop it from sending data o
 ## What a chat may share
 
 - **Capture details to share**: text and images, only text, or only time, app and website.
-- **Maximum captures per search** and **Maximum images per search**: how much one search in a chat may share.
-- **Full-size images**: sends the stored screenshot, up to 2048 pixels, instead of a smaller one. It can show more of the screen and costs more.
+- **Captures per search** and **Images per search**: how much one search in a chat may share.
+- **Larger images for the AI provider**: sends the stored screenshot, up to 2048 pixels, instead of a smaller one. It can show more of the screen and costs more.
 
 A picture is sent only after BetterRecall has checked it for private text.
 

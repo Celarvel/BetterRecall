@@ -352,7 +352,7 @@ pub const WHATS_NEW: &[WhatsNew] = &[
         since: (0, 4, 2),
         card: card(
             "Panic",
-            "The first press locks at once. A second press within 10 seconds deletes recent history only if Panic purge is set in Settings.",
+            "The first press locks at once. A second press within 10 seconds also deletes recent minutes, but only if you set a number of minutes in Settings.",
             "",
             Ctl::Info(|s| s.hotkeys.panic.clone()),
         ),

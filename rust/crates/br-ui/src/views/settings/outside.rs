@@ -323,7 +323,7 @@ impl SettingsShellView {
                     })
                     .child(
                         action_card_header(
-                            "Allowed programs",
+                            "Programs that may start rules",
                             "Pinned by signer, file hash or script fingerprint, not by path. Adding a program needs Windows Hello or your password.",
                             t,
                         )
@@ -359,7 +359,7 @@ impl SettingsShellView {
             let _ = weak.update(cx, |this, cx| {
                 match names {
                     Ok(n) => this.integration_secret_names = n,
-                    Err(err) => this.integration_secret_error = Some(err.message),
+                    Err(err) => this.integration_secret_error = Some((String::new(), err.message)),
                 }
                 cx.notify();
             });
@@ -371,9 +371,10 @@ impl SettingsShellView {
         if name.is_empty() || value.is_empty() || self.agent_busy {
             return;
         }
+        let named = name.clone();
         self.run_agent_call(
             move |agent| agent.set_integration_secret(&name, &value),
-            |this, res, window, cx| match res {
+            move |this, res, window, cx| match res {
                 Ok(names) => {
                     for inp in [&this.ha_token_input, &this.secret_name_input, &this.secret_value_input] {
                         inp.update(cx, |i, cx| i.set_value(String::new(), window, cx));
@@ -381,7 +382,7 @@ impl SettingsShellView {
                     this.integration_secret_names = names;
                     this.integration_secret_error = None;
                 }
-                Err(err) => this.integration_secret_error = Some(err.message),
+                Err(err) => this.integration_secret_error = Some((named, err.message)),
             },
             window,
             cx,
@@ -389,14 +390,15 @@ impl SettingsShellView {
     }
 
     pub(super) fn remove_integration_secret(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let named = name.clone();
         self.run_agent_call(
             move |agent| agent.clear_integration_secret(&name),
-            |this, res, _, _| match res {
+            move |this, res, _, _| match res {
                 Ok(names) => {
                     this.integration_secret_names = names;
                     this.integration_secret_error = None;
                 }
-                Err(err) => this.integration_secret_error = Some(err.message),
+                Err(err) => this.integration_secret_error = Some((named, err.message)),
             },
             window,
             cx,
@@ -438,7 +440,7 @@ impl SettingsShellView {
         );
     }
 
-    pub(super) fn render_local_api_card(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_local_api_token(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         let s = &self.editor.original;
         let state_text = if !s.integrations.local_api {
             tr("The localhost API is off.").to_string()
@@ -457,11 +459,7 @@ impl SettingsShellView {
             tr("No API token yet. Every call is refused until you create one.")
         };
         let token_set = self.local_api.token_set;
-        fluent_card(t)
-            .px(px(16.0))
-            .py(px(12.0))
-            .child(
-                v_flex()
+        v_flex()
                     .w_full()
                     .gap(px(8.0))
                     .child(action_card_header(
@@ -487,12 +485,11 @@ impl SettingsShellView {
                                     }
                                 })),
                         ),
-                    ),
-            )
+                    )
             .into_any_element()
     }
 
-    pub(super) fn render_integration_secrets_card(
+    pub(super) fn render_home_assistant_token(
         &self,
         t: &FluentTheme,
         window: &Window,
@@ -504,39 +501,7 @@ impl SettingsShellView {
         } else {
             tr("No Home Assistant token saved. Create a long-lived access token in your Home Assistant profile.")
         };
-        let webhook_names: Vec<String> = self
-            .integration_secret_names
-            .iter()
-            .filter(|n| n.as_str() != HOME_ASSISTANT_SECRET)
-            .cloned()
-            .collect();
-        let mut list = v_flex().w_full().gap(px(4.0));
-        if webhook_names.is_empty() {
-            list = list.child(caption(tr("No webhook secrets saved.")).text_color(t.text_secondary));
-        }
-        for (i, name) in webhook_names.into_iter().enumerate() {
-            let remove_name = name.clone();
-            list = list.child(
-                h_flex()
-                    .w_full()
-                    .gap(px(8.0))
-                    .items_center()
-                    .child(div().flex_1().child(body_strong(name).text_color(t.text_primary)))
-                    .child(
-                        FluentButton::new(("settings-webhook-secret-remove", i))
-                            .label(tr("Remove"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.remove_integration_secret(remove_name.clone(), window, cx);
-                            })),
-                    ),
-            );
-        }
-
-        fluent_card(t)
-            .px(px(16.0))
-            .py(px(12.0))
-            .child(
-                v_flex()
+        v_flex()
                     .w_full()
                     .gap(px(8.0))
                     .child(action_card_header(
@@ -545,7 +510,7 @@ impl SettingsShellView {
                         t,
                     ))
                     .child(caption(ha_state).text_color(t.text_secondary))
-                    .when_some(self.integration_secret_error.clone(), |col, err| {
+                    .when_some(self.integration_secret_error.clone().filter(|(name, _)| name.is_empty() || name == HOME_ASSISTANT_SECRET), |col, (_, err)| {
                         col.child(caption(err).text_color(t.system_critical))
                     })
                     .child(
@@ -586,12 +551,55 @@ impl SettingsShellView {
                                 )
                             }),
                     )
+            .into_any_element()
+    }
+
+    pub(super) fn render_webhook_secrets(
+        &self,
+        t: &FluentTheme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let webhook_names: Vec<String> = self
+            .integration_secret_names
+            .iter()
+            .filter(|n| n.as_str() != HOME_ASSISTANT_SECRET)
+            .cloned()
+            .collect();
+        let mut list = v_flex().w_full().gap(px(4.0));
+        if webhook_names.is_empty() {
+            list = list.child(caption(tr("No webhook secrets saved.")).text_color(t.text_secondary));
+        }
+        for (i, name) in webhook_names.into_iter().enumerate() {
+            let remove_name = name.clone();
+            list = list.child(
+                h_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .items_center()
+                    .child(div().flex_1().child(body_strong(name).text_color(t.text_primary)))
+                    .child(
+                        FluentButton::new(("settings-webhook-secret-remove", i))
+                            .label(tr("Remove"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.remove_integration_secret(remove_name.clone(), window, cx);
+                            })),
+                    ),
+            );
+        }
+
+        v_flex()
+                    .w_full()
+                    .gap(px(8.0))
                     .child(action_card_header(
                         "Webhook secrets",
                         "Rules refer to a secret by its name (secret = \"name\"). A webhook that names a secret is signed with it; one without a secret is sent unsigned. Values are never shown again after saving.",
                         t,
                     ))
                     .child(list)
+                    .when_some(self.integration_secret_error.clone().filter(|(name, _)| name != HOME_ASSISTANT_SECRET), |col, (_, err)| {
+                        col.child(caption(err).text_color(t.system_critical))
+                    })
                     .child(
                         h_flex()
                             .w_full()
@@ -634,15 +642,14 @@ impl SettingsShellView {
                                         let value = this.secret_value_input.read(cx).value().to_string();
                                         if name == HOME_ASSISTANT_SECRET {
                                             this.integration_secret_error =
-                                                Some(tr("That name is kept for the Home Assistant token.").to_string());
+                                                Some(("webhook".to_string(), tr("That name is kept for the Home Assistant token.").to_string()));
                                             cx.notify();
                                             return;
                                         }
                                         this.save_integration_secret(name, value, window, cx);
                                     })),
                             ),
-                    ),
-            )
+                    )
             .into_any_element()
     }
 }

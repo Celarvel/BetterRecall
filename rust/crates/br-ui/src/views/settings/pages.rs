@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::fluent::icons::CHECKMARK_GLYPH;
+use crate::views::settings_schema::{advanced_rows, count_rows, heading_above, is_own_choice, row_of};
 
 const QUALITY_CONTROL_W: f32 = 112.0;
 
@@ -163,14 +164,14 @@ impl SettingsShellView {
     }
 
     fn render_quality_card(&self, t: &FluentTheme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        use crate::views::settings_schema::{QUALITY_KEYS, quality_label};
+        use crate::views::settings_schema::QUALITY_KEYS;
         let working = &self.editor.working;
         let rows: Vec<AnyElement> = QUALITY_KEYS
             .into_iter()
             .enumerate()
             .filter_map(|(ix, key)| Some((ix, find_descriptor(key)?)))
             .map(|(ix, d)| {
-                let label = quality_label(d.key);
+                let label = tr(d.label);
                 let enabled = d.is_enabled(working);
                 let own = working.performance.custom.iter().any(|c| c == d.key);
                 let why = crate::views::edition::key_reason(d.key, working).or_else(|| {
@@ -668,6 +669,7 @@ impl SettingsShellView {
         }
 
         let scroll_key = scroll_key.map(|k| crate::views::settings_schema::shown_row(k, &self.editor.working));
+        let advanced = advanced_rows(group);
         for d in descriptors_in_group(group) {
             if d.needs_battery && !crate::views::settings_schema::has_battery() {
                 continue;
@@ -680,29 +682,33 @@ impl SettingsShellView {
             {
                 continue;
             }
+            if advanced.contains(&d.key) || row_of(d.key) != d.key {
+                continue;
+            }
+            if let Some(text) = heading_above(d.key) {
+                cards.push(body_strong(tr(text)).text_color(t.text_primary).mt(px(12.0)).mb(px(4.0)).into_any_element());
+            }
             if scroll_key == Some(d.key) {
                 scroll_index = Some(cards.len());
             }
             cards.push(self.render_setting_card(d, t, window, cx));
+            if d.key == "security.unlockMethod" {
+                cards.push(self.render_password_card(t, cx));
+                cards.push(self.render_recovery_card(t, cx));
+            }
+            if d.key == "ai.provider" {
+                if self.editor.working.ai.provider == "local" {
+                    cards.push(self.render_local_ai_card(t, window, cx));
+                }
+                cards.push(self.render_api_key_card(t, window, cx));
+            }
         }
 
-        if group == "index" {
+        if group == "ocr" {
             cards.push(self.render_reindex_card(t, cx));
         }
         if group == "security" {
-            cards.push(self.render_password_card(t, cx));
-            cards.push(self.render_recovery_card(t, cx));
             cards.push(self.render_protections_card(t, window, cx));
-        }
-        if group == "ai" {
-            if self.editor.working.ai.provider == "local" {
-                cards.push(self.render_local_ai_card(t, window, cx));
-            }
-            cards.push(self.render_api_key_card(t, window, cx));
-        }
-        if group == "integrations" {
-            cards.push(self.render_integration_secrets_card(t, window, cx));
-            cards.push(self.render_local_api_card(t, cx));
         }
         if group == "gate" {
             cards.push(self.render_outside_access_card(t, cx));
@@ -711,7 +717,36 @@ impl SettingsShellView {
             if scroll_key.is_some_and(|k| crate::views::settings_schema::SECTIONS.iter().any(|(s, _)| *s == k)) {
                 scroll_index = Some(cards.len());
             }
+            if group == "ipc" {
+                cards.push(body_strong(tr("Who may read your history")).text_color(t.text_primary).mt(px(12.0)).mb(px(4.0)).into_any_element());
+            }
             cards.push(view.clone().into_any_element());
+        }
+
+        let mut settled = true;
+        if !advanced.is_empty() {
+            let rows: Vec<&'static SettingDescriptor> = advanced.iter().filter_map(|k| find_descriptor(k)).collect();
+            let own: Vec<&'static str> = rows.iter().filter(|d| is_own_choice(d, &self.editor.original)).map(|d| d.key).collect();
+            let set = count_rows(&own);
+            let pending: Vec<&'static str> =
+                self.editor.changed_keys().into_iter().filter(|k| advanced.contains(k)).collect();
+            let unsaved = count_rows(&pending);
+            cards.push(self.render_advanced_card(set, unsaved, cx));
+            for (ix, d) in rows
+                .into_iter()
+                .filter(|d| row_of(d.key) == d.key)
+                .filter(|d| d.enabled_when != Some(("ai.provider", "local")) || self.editor.working.ai.provider == "local")
+                .enumerate() {
+                let reveal = crate::motion::Reveal::track((group_label(group), ix), self.hardware.advanced_open, window, cx);
+                if !reveal.is_visible() {
+                    continue;
+                }
+                if scroll_key == Some(d.key) {
+                    scroll_index = Some(cards.len());
+                }
+                settled &= !reveal.is_moving();
+                cards.push(reveal.wrap(self.render_setting_card(d, t, window, cx)).into_any_element());
+            }
         }
 
         if let Some(sc) = sub_category(group).filter(|s| !s.related.is_empty()) {
@@ -727,8 +762,26 @@ impl SettingsShellView {
             }
         }
 
-        self.scroll_to_setting(scroll_index, scroll_key, true, cx);
+        self.scroll_to_setting(scroll_index, scroll_key, settled, cx);
         self.render_page_scroll(cards, t, cx)
+    }
+
+    fn render_advanced_card(&self, set: usize, unsaved: usize, cx: &mut Context<Self>) -> AnyElement {
+        let text = if unsaved > 0 {
+            trn(unsaved as i64, "1 change in here is not saved yet.", "{0} changes in here are not saved yet.")
+        } else if set > 0 {
+            trn(set as i64, "1 setting in here is set by you.", "{0} settings in here are set by you.")
+        } else {
+            tr("Fine tuning. Most people can leave this as it is.").to_string()
+        };
+        FluentSettingsCard::new("settings-advanced", crate::fluent::icons::SETTINGS, tr("Advanced"))
+            .description(text)
+            .action_glyph(if self.hardware.advanced_open { crate::fluent::icons::CHEVRON_UP } else { crate::fluent::icons::CHEVRON_DOWN })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.hardware.advanced_open = !this.hardware.advanced_open;
+                cx.notify();
+            }))
+            .into_any_element()
     }
 
     fn scroll_to_setting(
@@ -789,7 +842,7 @@ impl SettingsShellView {
 
     pub(super) fn render_footer(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let changed = self.editor.changed_keys();
-        let pending_count = changed.len() + usize::from(self.has_typed_entry(cx));
+        let pending_count = count_rows(&changed) + usize::from(self.has_typed_entry(cx));
         let save_bar = self
             .save_bar
             .clone()

@@ -1,6 +1,6 @@
 ---
 about: what is blacked out, limits, no text recognition
-full: 1c4a083ec7ae
+full: 2b44ebfe7970
 ---
 Private text blacked out in picture and stored text, on this PC, before saving. Also window titles and speech. Settings > Privacy & Security > Redaction.
 
@@ -29,4 +29,4 @@ Pause before sensitive work.
 Text recognition switched off (`ocr.enabled`): only titles, speech, password boxes covered.
 
 ## Older captures
-New kind does not change saved pictures. Captures saved without text recognition: Settings > Capture & Search > Search and index > "Update older captures" reads and blacks out. Can't be undone.
+New kind does not change saved pictures. Captures saved without text recognition: Settings > Capture & Search > Text recognition and search > "Update older captures" reads and blacks out. Can't be undone.

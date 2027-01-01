@@ -148,6 +148,10 @@ impl SettingsShellView {
                     }
                 }
             }
+            let wrong: Vec<String> = self.editor.errors.keys().map(|k| k.to_string()).collect();
+            for key in &wrong {
+                self.hardware.open_for(key);
+            }
             let msg = if other_groups.is_empty() {
                 tr("Some values are not valid. Fix the highlighted settings.").to_string()
             } else {
@@ -332,6 +336,7 @@ impl SettingsShellView {
                 self.filter_model = FilterModel::Unknown;
                 self.save_locked = is_store_locked(&err);
                 if let Some(bad) = self.editor.note_agent_error(&err.message) {
+                    self.hardware.open_for(bad);
                     let msg = match find_descriptor(bad) {
                         Some(d) if !crate::views::settings_schema::on_page(d, &self.active_group) => {
                             trf("Some values are not valid in: {0}.", &[&group_label(d.group)])

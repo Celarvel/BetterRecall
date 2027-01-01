@@ -34,6 +34,6 @@ Page Up, Page Down, Home and End scroll the page. Tab moves to the next control 
 1. **Press once:** your history is locked and capture is paused until you unlock. Your saved history and your saved AI Ask chats are not deleted. An answer that is still being written stops.
 2. **Press again within 10 seconds:** the last minutes are deleted, if you have set that up. An AI Ask chat with a message from these minutes is deleted as a whole. This can't be undone.
 
-To set it up, choose the number of minutes in **Panic purge (minutes)** in the [privacy settings](privacy.md). With 0, the default, the second press deletes nothing. In the tray menu you have 30 seconds for the second click.
+To set it up, choose the number of minutes in **Delete on second Panic press (minutes)** in the [privacy settings](privacy.md). With 0, the default, the second press deletes nothing. In the tray menu you have 30 seconds for the second click.
 
 The first press also drops what was not saved yet, such as the last minutes kept for an instant replay.

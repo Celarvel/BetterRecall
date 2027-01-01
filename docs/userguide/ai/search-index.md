@@ -1,11 +1,11 @@
 ---
 about: search model, vector size, reindex
-full: 39ccc0546de7
+full: 8e793e921b60
 ---
-Numbers per capture describe its meaning; finds pictures by words. Settings > Capture & Search > Search and index.
+Numbers per capture describe its meaning; finds pictures by words. Settings > Capture & Search > Text recognition and search.
 - `inference.embeddingModel` "Search model" (Models page): `auto` (default), `betterrecall`, `siglip2`, `text`. Change to or from `siglip2` rereads whole history (others share one index); until done, search by meaning covers only finished captures.
-- `index.dim` "Vector size": 768 (default, most accurate), 512, 256. Smaller: less space, faster; shortens stored vectors. Going up needs the pictures.
-- `index.weakMatchBelow` "Label results below this score as weak matches (0 turns it off)": default 0.65. Label only, hides nothing.
+- `index.dim` "Search index detail": 768 (default, most accurate), 512, 256. Smaller: less space, faster; shortens stored vectors. Going up needs the pictures.
+- `index.weakMatchBelow` "Weak match limit": default 0.65. Label only, hides nothing.
 - `inference.embeddingPrecision` "Precision of the search model": Settings > Inference & Performance > Performance and hardware > Advanced, default `auto`.
 
 ## After an update

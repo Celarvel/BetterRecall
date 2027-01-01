@@ -3452,6 +3452,21 @@ const ARC: &str = "Intel(R) Arc(TM) Graphics";
 const RX: &str = "AMD Radeon RX 6600";
 const RTX: &str = "NVIDIA GeForce RTX 3050";
 
+pub fn mock_monitors() -> Vec<crate::views::settings_schema::PcMonitor> {
+    [(0, 0, 2560, 1440), (2560, 0, 1920, 1080)]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (left, top, width, height))| crate::views::settings_schema::PcMonitor {
+            index: i as i32,
+            device: format!("DISPLAY{}", i + 1),
+            left,
+            top,
+            width,
+            height,
+        })
+        .collect()
+}
+
 pub fn mock_gpus() -> Vec<GpuInfo> {
     [(ARC, "Intel"), (RX, "AMD"), (RTX, "NVIDIA")]
         .map(|(name, vendor)| GpuInfo { name: name.to_string(), vendor: vendor.to_string() })

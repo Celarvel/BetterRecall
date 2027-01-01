@@ -34,6 +34,6 @@ Each tool has its own switch in "MCP tools and approvals".
 
 The first time an app reads, BetterRecall asks. You can allow reading for 15 minutes or always, and screenshots once or for 15 minutes. Saving a replay can be allowed once, or always when BetterRecall can identify the program. Pausing capture, changing settings and changing rules ask every time. The page lists all approvals with a way to end them. Lock and the panic key end requests that are open.
 
-## Full-size images
+## Larger images
 
-**Full-size images** sends the stored screenshot, up to 2048 pixels, instead of a smaller one. It can show more of the screen. Hidden text stays hidden.
+**Larger images for AI apps** sends the stored screenshot, up to 2048 pixels, instead of a smaller one. It can show more of the screen. Hidden text stays hidden.

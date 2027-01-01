@@ -29,7 +29,7 @@ Off from the start:
 
 BetterRecall hides what it recognizes. It can miss private text and can hide harmless text. Known cases:
 
-- Very small letters can be misread, so private text in them can stay readable. A larger **Keyframe width (px)** in the [capture settings](capture.md) helps, but reading then takes longer.
+- Very small letters can be misread, so private text in them can stay readable. A larger **Largest picture width (px)** in the [capture settings](capture.md) helps, but reading then takes longer.
 - In a replay, text that has just appeared is readable until BetterRecall has read the screen.
 - A password that you made visible can be saved if the search for password boxes fails in that window.
 
@@ -43,4 +43,4 @@ If you turn off text recognition itself, only window titles, speech and password
 
 ## Older captures
 
-Turning on a new kind does not change pictures that are already saved. Captures that were saved without text recognition can be read and blacked out later with "Update older captures" in Settings > Capture & Search > Search and index. This can't be undone.
+Turning on a new kind does not change pictures that are already saved. Captures that were saved without text recognition can be read and blacked out later with "Update older captures" in Settings > Capture & Search > Text recognition and search. This can't be undone.

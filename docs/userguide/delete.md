@@ -5,9 +5,10 @@ order: 310
 summary: Delete a capture, a time, an app or everything, and take captures with you.
 asks: get rid of one screenshot | #delete-a-part remove all pictures of one program | #delete-everything start over with an empty history | I deleted something by mistake, can I get it back | #export save my screenshots as normal files
 pages: danger
+settings: danger
 related: shortcuts, storage, privacy, uninstall, replays
 ---
-You can delete one capture from its menu in Search or Timeline. The Danger zone page does the rest. What you delete can't be brought back.
+You can delete one capture from its menu in Search or Timeline. The page **Delete and export** does the rest. What you delete can't be brought back.
 
 ## Delete a part
 

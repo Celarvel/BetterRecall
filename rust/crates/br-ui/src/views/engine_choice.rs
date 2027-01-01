@@ -28,8 +28,8 @@ pub const CHOICES_NSFW_PRECISION: &[SettingChoice] = &[
     SettingChoice { value: "int8", label: "INT8 (smallest, catches a little less)" },
 ];
 
-pub const NSFW_THRESHOLD_LABEL: &str = "Sensitivity of the search-vector check";
-pub const NSFW_THRESHOLD_DESC: &str = "0.8 is the tested setting. Lower blocks more.";
+pub const NSFW_THRESHOLD_LABEL: &str = "Limit for explicit images";
+pub const NSFW_THRESHOLD_DESC: &str = "A lower value blocks more pictures, also harmless ones. 0.8 is the tested value.";
 
 pub fn filter_model_asked(old: &br_contracts::Settings, new: &br_contracts::Settings) -> bool {
     use br_contracts::nsfw::{filter_model_wanted, filter_state, level_rank};

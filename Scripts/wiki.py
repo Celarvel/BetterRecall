@@ -190,6 +190,13 @@ def check_structure(name, text, bad):
     bad += [f"{name}: the heading {n!r} is there more than once" for n in sorted({n for n in names if names.count(n) > 1})]
 
 
+SHOWN_IN = {"capture.intervalMs": 1000, "ipc.maxPauseS": 3600}
+ONE_SWITCH = {
+    "notifications.show.captureStalled", "notifications.show.ocrDropped",
+    "notifications.show.fallbackWhisper", "notifications.show.fallbackDevice", "notifications.show.fallbackOther",
+}
+
+
 def says(value, text):
     """Whether a default of Settings.json is what the text names."""
     if isinstance(value, bool):
@@ -208,7 +215,7 @@ def default_of(key):
     value = json.loads(read(ROOT, "tests", "fixtures", "contracts", "Settings.json"))
     for part in key.split("."):
         value = value[part]
-    return value
+    return value / SHOWN_IN[key] if key in SHOWN_IN else value
 
 
 def check_defaults(p, keys, bad):
@@ -397,7 +404,7 @@ def check(pages, bad):
     for p in shown:
         for key in p["keys"]:
             label = keys.get(key)
-            if label and f"**{label}**" not in p["body"]:
+            if label and key not in ONE_SWITCH and f"**{label}**" not in p["body"]:
                 bad.append(f"{p['id']}.md: the setting {key} is named {label!r} in the app, and the page has no **{label}**")
         for link in p["links"]:
             if link.startswith("https://") or link == MAIL:

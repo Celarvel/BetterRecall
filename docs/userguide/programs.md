@@ -27,20 +27,20 @@ After three questions in a row that you deny or don't answer, BetterRecall does 
 
 ## What programs may do
 
-- **Allowed programs**: only these may connect. When the list is empty, any program of yours may connect. It still has to ask before it reads.
+- **Programs that may connect**: only these may connect. When the list is empty, any program of yours may connect. It still has to ask before it reads.
 - **Allow control**: pause, resume, save a replay, and free the graphics card.
 - **Allow deleting**: programs may delete captures. It needs "Allow control".
-- **Allow previews**: programs get pictures up to 1280 pixels wide.
-- **Longest pause (seconds)**: the longest pause a program can set.
+- **Allow scripts to get screenshots**: programs get pictures up to 1280 pixels wide.
+- **Longest pause by a script (hours)** (under Advanced): the longest pause a program can set.
 - **Keep scripts, MCP and Recall Gate working while BetterRecall locks itself**: on by default. Lock and the panic key stop programs in any case.
 
 ## Limits
 
-- **Maximum results** and **Default results**: how many captures one search returns.
+- **Results per search** and **Most results per search** (under Advanced): how many captures one search returns when the program names no number, and how many it can ask for.
 - **Maximum response size (bytes)**: the size of one answer.
-- **Searches per minute**: for each connection.
+- **Searches per minute**: for all scripts together, and for all AI apps together.
 - **Idle timeout (seconds)**: closes a connection that is not used.
-- **Pipe name**: the name of the connection. Your Windows user ID is added to it.
+- **Connection name (pipe)** (under Advanced): the name of the connection. Your Windows user ID is added to it.
 
 ## The command line
 

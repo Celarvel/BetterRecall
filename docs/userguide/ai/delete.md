@@ -1,8 +1,8 @@
 ---
 about: delete captures or everything, export
-full: ffcf04ec71c7
+full: abafc360a51b
 ---
-One capture: its menu in Search or Timeline. Rest: Danger zone page. Can't be undone.
+One capture: its menu in Search or Timeline. Rest: page "Delete and export". Can't be undone.
 
 ## Delete a part
 - Time range: captures, text, transcripts; also sound that started earlier and runs into it.

@@ -716,7 +716,15 @@ impl SettingsStore {
         if had_performance && obj["performance"].get("hardwareMoved").is_some() {
             return false;
         }
+        for (sec, key) in REMOVED_ROWS {
+            if let Some(Value::Object(section)) = obj.get_mut(sec) {
+                section.remove(key);
+            }
+        }
         if had_performance {
+            if let Some(Value::Array(custom)) = obj["performance"].get_mut("custom") {
+                custom.retain(|k| !REMOVED_ROWS.iter().any(|(sec, key)| k.as_str() == Some(&format!("{sec}.{key}"))));
+            }
             keep_only_own_model_choices(obj);
         } else {
             let mut perf = Map::new();
@@ -900,6 +908,8 @@ impl SettingsStore {
         crate::atomic_file::write(&self.path, json.as_bytes())
     }
 }
+
+const REMOVED_ROWS: [(&str, &str); 2] = [("keyframes", "thumbCacheMb"), ("audio", "maxSegmentS")];
 
 const OLD_DEVICE_CHOICES: [(&str, &str); 6] = [
     ("ocr", "device"),
