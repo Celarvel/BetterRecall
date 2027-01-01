@@ -3372,7 +3372,7 @@ pub fn ocr_retry_message(r: &br_contracts::OcrRetry) -> (InfoBarSeverity, String
     if missing("ner") {
         return (
             InfoBarSeverity::Warning,
-            tr("Text recognition is tried again, but the personal data detector (BetterRecall NER 1.0) is not installed. Download it in Settings > Inference & Performance > Models.").to_string(),
+            tr("Text recognition is tried again, but the personal data detector (BetterRecall NER 2.0) is not installed. Download it in Settings > Inference & Performance > Models.").to_string(),
         );
     }
     (

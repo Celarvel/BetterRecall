@@ -1394,6 +1394,7 @@ impl AgentApi for MockAgent {
             "capture.enabled" => s.capture.enabled = value,
             "capture.eventTriggers" => s.capture.event_triggers = value,
             "capture.pauseOnFullscreen" => s.capture.pause_on_fullscreen = value,
+            "capture.ignoreWallpaper" => s.capture.ignore_wallpaper = value,
             "keyframes.enabled" => s.keyframes.enabled = value,
             "replay.enabled" => s.replay.enabled = value,
             "replay.audio" => s.replay.audio = value,
@@ -3389,7 +3390,7 @@ fn build_models_list(st: &MockState) -> ModelsList {
             },
             ModelComponent {
                 id: "ner".to_string(),
-                title: "BetterRecall NER 1.0".to_string(),
+                title: "BetterRecall NER 2.0".to_string(),
                 description: "Redaction of names, addresses and other personal data".to_string(),
                 sets: vec!["minimal".to_string(), "full".to_string()],
                 bytes: 132_300_000,

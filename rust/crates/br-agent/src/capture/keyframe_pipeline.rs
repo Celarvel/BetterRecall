@@ -21,6 +21,7 @@ use windows::Win32::System::Threading::{
 use zeroize::Zeroize;
 
 use crate::capture::change_map::{CapturePolicy, ChangeMap, ChangeResult, KeepReason, KeepReasonCounts};
+use crate::capture::desktop::DesktopCells;
 use crate::capture::dhash::{DHash, DedupFilter};
 use crate::capture::encode_governor::{EncodeGovernor, EncodeLevel};
 use crate::capture::image_codec::ImageCodec;
@@ -1983,7 +1984,12 @@ fn prepare_grab(
 
     let sw = Instant::now();
     if keep {
-        let h = match DHash::compute(g.pixels(), g.width, g.height, g.stride) {
+        let desktop = req
+            .windows
+            .as_deref()
+            .and_then(|w| DesktopCells::new(g.width, g.height, req.bounds, w))
+            .filter(DesktopCells::any);
+        let h = match DHash::compute_without(g.pixels(), g.width, g.height, g.stride, desktop.as_ref()) {
             Ok(h) => h,
             Err(e) => {
                 inner.failed.fetch_add(1, Ordering::AcqRel);
@@ -1992,7 +1998,7 @@ fn prepare_grab(
             }
         };
         let mut cm = match ChangeMap::compute(g.pixels(), g.width, g.height, g.stride) {
-            Ok(m) => m,
+            Ok(m) => m.with_desktop(desktop),
             Err(e) => {
                 inner.failed.fetch_add(1, Ordering::AcqRel);
                 AgentLog::warn_err("keyframe changemap", &e);

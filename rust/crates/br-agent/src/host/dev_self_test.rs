@@ -376,6 +376,7 @@ impl DevSelfTest {
                 bounds: Rect::default(),
                 mask_only: false,
                 foreground: false,
+                windows: None,
             };
             for c in &captures {
                 c.set_pending_keyframe(Some(req.clone()));

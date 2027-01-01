@@ -1353,6 +1353,12 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         description: Some("Stops keyframes and inference while a game or presentation is full screen."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
     },
+    SettingDescriptor {
+        key: "capture.ignoreWallpaper", group: "capture", kind: SettingKind::Bool,
+        label: "Ignore moving wallpapers",
+        description: Some("Movement on the desktop alone does not save a new picture."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
+    },
 
     SettingDescriptor {
         key: "keyframes.enabled", group: "keyframes", kind: SettingKind::Bool,
@@ -2514,6 +2520,7 @@ pub fn set_bool(s: &mut Settings, key: &str, v: bool) {
         "capture.enabled" => s.capture.enabled = v,
         "capture.eventTriggers" => s.capture.event_triggers = v,
         "capture.pauseOnFullscreen" => s.capture.pause_on_fullscreen = v,
+        "capture.ignoreWallpaper" => s.capture.ignore_wallpaper = v,
         "keyframes.enabled" => s.keyframes.enabled = v,
         "replay.enabled" => s.replay.enabled = v,
         "replay.audio" => s.replay.audio = v,

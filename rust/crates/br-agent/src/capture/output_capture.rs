@@ -39,6 +39,7 @@ use windows::core::Interface;
 use zeroize::Zeroize;
 
 use crate::capture::change_gate::ChangeGate;
+use crate::capture::desktop::DesktopCells;
 use crate::capture::gpu_devices::{
     AdapterCandidate, GpuDevice, GpuDeviceCache, GpuDevices, OutputInfo, candidate_adapters,
     output_matches_dxgi,
@@ -72,6 +73,7 @@ pub struct KeyframeRequest {
     pub bounds: Rect,
     pub mask_only: bool,
     pub foreground: bool,
+    pub windows: Option<Vec<Rect>>,
 }
 
 pub struct KeyframeGrab {
@@ -1090,6 +1092,7 @@ struct CaptureWorker {
     kf_scaler_src_w: i32,
     kf_scaler_src_h: i32,
     dirty_buf: Vec<RECT>,
+    dirty_rects: Option<Vec<Rect>>,
     move_buf: Vec<DXGI_OUTDUPL_MOVE_RECT>,
     last_retry: i64,
     keyframe_gate: ChangeGate,
@@ -1148,6 +1151,7 @@ impl CaptureWorker {
             kf_scaler_src_w: 0,
             kf_scaler_src_h: 0,
             dirty_buf: vec![RECT::default(); 64],
+            dirty_rects: None,
             move_buf: vec![DXGI_OUTDUPL_MOVE_RECT::default(); 16],
             last_retry: 0,
             keyframe_gate: ChangeGate::new(),
@@ -2187,7 +2191,7 @@ impl CaptureWorker {
                 .unwrap_or_else(|e| e.into_inner());
             *fd = DirtyMapper::union(*fd, dirty_rect);
         }
-        self.keyframe_gate.frame(dirty_pct);
+        self.keyframe_gate.frame_rects(self.dirty_rects.as_deref(), dirty_pct);
         self.sample_gate.frame(dirty_pct);
         drop(_g);
         if !self.change_told && self.sample_gate.changed(self.sample_min_percent) {
@@ -2295,6 +2299,7 @@ impl CaptureWorker {
                             Some(rects) => WgcCapture::dirty_summary(rects, self.src_w, self.src_h),
                             None => (Rect::new(0, 0, self.src_w, self.src_h), 100.0),
                         };
+                        self.dirty_rects = frame.dirty.clone();
                         self.backend = Some(Backend::Wgc(wgc));
                         self.ingest(&frame.tex, Some(extent), dirty)
                     }
@@ -2308,6 +2313,7 @@ impl CaptureWorker {
     }
 
     fn process_changes(&mut self, dup: &IDXGIOutputDuplication, metadata_size: u32) -> (Rect, f64) {
+        self.dirty_rects = None;
         if metadata_size == 0 {
             return (Rect::new(0, 0, self.src_w, self.src_h), 100.0);
         }
@@ -2365,6 +2371,7 @@ impl CaptureWorker {
             union_rect =
                 OutputRotation::texture_to_desktop(union_rect, self.tex_w, self.tex_h, self.rotation);
         }
+        self.dirty_rects = (self.rotation == 0).then_some(rects);
         (union_rect, dirty_pct)
     }
 
@@ -2392,6 +2399,11 @@ impl CaptureWorker {
         }
         if self.sample_owed && req.replay_sample && !req.mask_only {
             self.sample_gate.invalidate();
+        }
+        if req.keyframe {
+            self.keyframe_gate.set_desktop(
+                req.windows.as_deref().and_then(|w| DesktopCells::new(self.src_w, self.src_h, req.bounds, w)),
+            );
         }
         let changed = (req.keyframe && self.keyframe_gate.changed(req.dirty_min_percent))
             || (req.replay_sample && self.sample_gate.changed(req.dirty_min_percent));
@@ -2735,6 +2747,7 @@ mod tests {
             bounds: Rect::new(0, 0, 1920, 1080),
             mask_only: false,
             foreground: true,
+            windows: None,
         }
     }
 

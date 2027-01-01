@@ -1514,6 +1514,7 @@ impl CaptureService {
             return;
         }
         let ts = Utc::now();
+        let windows = if keyframe && s.capture.ignore_wallpaper { WindowInspector::windows_over_desktop() } else { None };
         let st = self.outputs.lock().unwrap_or_else(|e| e.into_inner());
         for o in &st.outputs {
             let key = Self::guard_key(st.layout_gen, o.info().index);
@@ -1582,6 +1583,7 @@ impl CaptureService {
                 bounds,
                 mask_only: false,
                 foreground: snap.foreground.as_ref().is_some_and(|f| is_on_monitor(f, info)),
+                windows: windows.clone(),
             };
             o.set_guarded_keyframe(req, self.grab_check(&snap, key, bounds, false));
         }
@@ -1688,6 +1690,7 @@ impl CaptureService {
                 bounds,
                 mask_only: true,
                 foreground: false,
+                windows: None,
             };
             o.set_guarded_keyframe(req, self.grab_check(snap, key, bounds, true));
         }

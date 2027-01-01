@@ -6,6 +6,7 @@ Entries that a later round replaced say so. Status is "fixed" unless an entry sa
 
 ## New
 
+- **BetterRecall NER 2.0** replaces NER 1.0 (catalog revision `e188b173`): 41 languages, far fewer harmless words hidden. The processor file is now `model-int8-mixed.onnx`. An update downloads all files first, then changes OCR and NER together; an interrupted download leaves the old models in use.
 - **BetterRecall OCR 2.0 and 2.0 Lite**: 41 languages in the full model, own dictionary `dict-2.txt`. Arabic, Persian and Urdu lines are put into reading order (`direction.rs`), redaction uses the edges of each character (`OcrLine.edges`). Search treats the Arabic and Persian yeh and kaf as one letter and ignores zero-width joiners. The benchmark no longer moves from the full model to Lite by itself (`ask_before_lite`); Lite is a suggestion that names the lost languages, and the Models page asks before the same change.
 - **privacy.requireTextRecognition** `97357a10`: Setting "Save only with text recognition", on by default (decision of the user 2026-12-23). On: without the text recognition model, screens are dropped and replays stay black while a text redaction is on, as in 0.7.1. Off: they are kept without text redaction, and a banner says so. A read that fails for a moment still drops the screen. Turning it off is guarded and asks first.
 - **Explicit-content filter** `5dce3b42` `0b7bbb90`: `privacy.nsfwThreshold` is used from 0.3 up (was 0.5). A stored lower value acts as 0.3. One range for slider, check and worker (F14).
@@ -696,5 +697,6 @@ Faults F2 to F16 of the visual check. The larger redesign is separate.
 
 ## Search shortcut (2027-01-01)
 
+- (D-116) New `capture.ignoreWallpaper` (default on): cells of 8 pixels that no window covers are left out of the change score, the dHash and the gate before a grab. Window list from the top down to `Progman` or `WorkerW`; windows that let clicks through do not count as windows. Replay text checks are unchanged.
 - (D-117) The default of `hotkeys.search` is Win+Shift+J, was Ctrl+Shift+Space, which gets in the way of game controls. It applies to new installs and after a reset. A saved shortcut stays.
 - (D-119) The search shortcut starts the unlock when the history is locked: Windows Hello opens by itself, with a password the box has the focus. It starts once per press and only when the search window is active. After the unlock the search window comes to the front with the focus in the search box.

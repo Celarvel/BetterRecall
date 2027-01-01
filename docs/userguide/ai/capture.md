@@ -1,6 +1,6 @@
 ---
 about: when pictures are taken, size, format
-full: 2e12582890d3
+full: c756a40b9ffb
 ---
 Pictures (keyframes) only when screen changes. Settings > Capture & Search > Screen capture, Keyframes.
 
@@ -12,6 +12,7 @@ Pictures (keyframes) only when screen changes. Settings > Capture & Search > Scr
 - `capture.dhashThreshold` "Change threshold": default 6, 0 to 32, 0 = off. Keeps layout changes below minimum change.
 - `capture.monitors` "Monitors": numbers; empty (default) = all.
 - `capture.pauseOnFullscreen` "Pause in full-screen apps": default on.
+- `capture.ignoreWallpaper` "Ignore moving wallpapers": default on. Movement on bare desktop (Wallpaper Engine, Lively) saves no picture; window changes do. New desktop icon alone not noticed; off = desktop counts.
 
 ## How it is stored
 - `capture.maxWidth` "Keyframe width (px)": default 1280, 640 to 3840. Wider: small text readable and redactable, more space and time. Processor busy: stored at 75 % of that, small colored text can blur; text is read before that, search unaffected.

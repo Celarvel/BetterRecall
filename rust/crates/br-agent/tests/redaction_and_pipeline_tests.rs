@@ -71,6 +71,7 @@ fn white_grab(
         bounds: Rect::new(0, 0, w * 2, h * 2),
         mask_only: false,
         foreground: false,
+        windows: None,
     };
     let mut g = KeyframeGrab::alloc(monitor, req, w, h, 0);
     g.pixels_mut().fill(255);
@@ -107,6 +108,7 @@ fn non_forced_grab(
         bounds: Rect::new(0, 0, w, h),
         mask_only: false,
         foreground: false,
+        windows: None,
     };
     let mut g = KeyframeGrab::alloc(monitor, req, w, h, 0);
     g.pixels_mut().fill(255);
@@ -4783,6 +4785,7 @@ fn bc2_panic_drops_pending_keyframe_requests() {
         bounds: Rect::new(0, 0, 1920, 1080),
         mask_only: false,
         foreground: false,
+        windows: None,
     }));
     assert!(out.pending_keyframe().is_some());
     cs.panic();

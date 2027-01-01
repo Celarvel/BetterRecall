@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use br_agent::capture::{
-    CapturePolicy, ChangeGate, ChangeMap, ChangeResult, DHash, DedupFilter,
+    CapturePolicy, ChangeGate, ChangeMap, ChangeResult, DHash, DedupFilter, DesktopCells,
     EncodeGovernor, EncodeLevel, GpuDeviceCache, GpuDevices, ImageCodec, KeepReason,
     KeyframeEncoder, KeyframeRequest, MonitorPin, MonitorSelection, OutputCapture, OutputInfo,
     OutputRotation, VideoScaler, VideoScalerError, VideoScalerParams,
@@ -787,6 +787,65 @@ fn identical_frames_score_zero_and_size_change_is_first() {
 }
 
 #[test]
+fn a_moving_wallpaper_is_no_change_and_a_window_over_it_is() {
+    let _why = br_testwhy::why!("verified behavior (D-116): with a moving wallpaper every look counted as a change, up to 1,800 pictures per hour; movement of the bare desktop must not count, every change of a window must");
+    let (w, h) = (1280, 720);
+    let bounds = Rect::new(0, 0, 2560, 1440);
+    let window = Rect::new(403, 205, 1610, 1003);
+    let look = |seed: u64, open: bool, typed: bool| {
+        let mut a = dhash_gradient(w, h, seed % 2 == 0, seed);
+        screen_text(&mut a, w, 0, 0, w, h, seed);
+        if open {
+            screen_rect(&mut a, w, 202, 103, 603, 398, (240, 240, 240));
+        }
+        if typed {
+            screen_text(&mut a, w, 260, 200, 320, 96, 3);
+        }
+        let windows: &[Rect] = if open { &[window] } else { &[] };
+        let desktop = DesktopCells::new(w, h, bounds, windows);
+        let hash = DHash::compute_without(&a, w, h, w * 4, desktop.as_ref()).unwrap();
+        let all = ChangeMap::compute(&a, w, h, w * 4).unwrap();
+        (all.clone().with_desktop(desktop), hash, all)
+    };
+    let (first, hash, all) = look(1, true, false);
+    let (moved, moved_hash, moved_all) = look(2, true, false);
+    assert!(ChangeMap::compare(Some(&all), &moved_all).score >= 15.0);
+    assert_eq!(0.0, ChangeMap::compare(Some(&first), &moved).score);
+    assert_eq!(hash, moved_hash);
+    assert!(ChangeMap::compare(Some(&first), &look(3, true, true).0).score >= 15.0);
+    assert!(ChangeMap::compare(Some(&first), &look(4, false, false).0).score >= 15.0);
+    assert!(ChangeMap::compare(Some(&look(5, false, false).0), &first).score >= 15.0);
+}
+
+#[test]
+fn movement_of_the_bare_desktop_alone_takes_no_picture() {
+    let _why = br_testwhy::why!("verified behavior (D-116): a moving wallpaper must not start a picture, but a window that changes, opens or closes must, also when the desktop is not found");
+    let bounds = Rect::new(0, 0, 1920, 1080);
+    let window = Rect::new(400, 200, 1200, 800);
+    let desktop = |windows: &[Rect]| DesktopCells::new(1920, 1080, bounds, windows);
+    let mut g = ChangeGate::new();
+    g.set_desktop(desktop(&[window]));
+    g.reset();
+    let wallpaper = [Rect::new(0, 0, 1920, 200), Rect::new(1200, 200, 1920, 1080)];
+    for _ in 0..100 {
+        g.frame_rects(Some(&wallpaper), 60.0);
+    }
+    g.set_desktop(desktop(&[window]));
+    assert!(!g.changed(0.5));
+    g.frame_rects(Some(&[Rect::new(500, 300, 700, 400)]), 1.0);
+    assert!(g.changed(0.5));
+    g.reset();
+    g.set_desktop(desktop(&[window, Rect::new(1300, 300, 1500, 500)]));
+    assert!(g.changed(0.5));
+    g.reset();
+    g.set_desktop(None);
+    assert!(g.changed(0.5));
+    g.reset();
+    g.frame_rects(Some(&wallpaper), 60.0);
+    assert!(g.changed(0.5));
+}
+
+#[test]
 fn flat_area_change_scores_its_share_of_the_screen() {
     let _why = br_testwhy::why!("documented: smart capture ChangeMap scores non-text tile changes at 1x their screen area percentage (agents.md 3.2)");
     let (w, h) = (1280, 720);
@@ -883,6 +942,7 @@ fn dedup_filter_compares_with_the_last_stored_keyframe() {
         bounds: Rect::default(),
         mask_only: false,
         foreground: false,
+        windows: None,
     };
     let ma = ChangeMap::compute(&a, w, h, w * 4).unwrap();
     let (r1, c1) = d.decide(&ma, 1, &req, 6, 15.0);

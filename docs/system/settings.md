@@ -29,6 +29,7 @@ The settings are in `settings.json` in the data folder. Most users change them o
 | `capture.dirtyMinPercent` | 15 | Smallest change in percent for an image by timer, 0 to 100 | M | [Capture](capture.md) |
 | `capture.eventTriggers` | on | Also capture after a change of window or typing |  | [Capture](capture.md) |
 | `capture.pauseOnFullscreen` | on | Pause images and indexing in full-screen games and presentations |  | [Capture](capture.md) |
+| `capture.ignoreWallpaper` | on | New in 0.8.0. Movement on the desktop alone does not save a new picture |  | [Capture](capture.md) |
 
 ### Images
 

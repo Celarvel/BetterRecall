@@ -510,6 +510,7 @@ impl CaptureLoadRun {
                         bounds: mon_bounds.get(&i.index).copied().unwrap_or_default(),
                         mask_only: false,
                         foreground: i.index == fg_idx,
+                        windows: None,
                     }));
                 }
             }

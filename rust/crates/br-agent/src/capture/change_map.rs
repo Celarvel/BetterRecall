@@ -3,6 +3,7 @@
 
 //! Tile signature (`ChangeMap`) and smart-capture decision (`CapturePolicy`).
 
+use crate::capture::desktop::DesktopCells;
 use zeroize::Zeroize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -39,6 +40,7 @@ pub struct ChangeMap {
     pub rows: usize,
     pub means: Vec<u8>,
     pub text: Vec<bool>,
+    pub desktop: Option<DesktopCells>,
 }
 
 impl ChangeMap {
@@ -122,7 +124,21 @@ impl ChangeMap {
             rows,
             means,
             text,
+            desktop: None,
         })
+    }
+
+    pub fn with_desktop(mut self, desktop: Option<DesktopCells>) -> Self {
+        self.desktop = desktop.filter(DesktopCells::any);
+        self
+    }
+
+    fn cell_position(&self, c: usize) -> (usize, usize) {
+        let (tile, cell) = (c / 16, c % 16);
+        (
+            tile % self.cols * Self::CELLS + cell % Self::CELLS,
+            tile / self.cols * Self::CELLS + cell / Self::CELLS,
+        )
     }
 
     pub fn compare(prev: Option<&Self>, cur: &Self) -> ChangeResult {
@@ -134,11 +150,18 @@ impl ChangeMap {
         }
         let mut changed = 0usize;
         let mut text_changed = 0usize;
+        let desktop = prev.desktop.as_ref().zip(cur.desktop.as_ref());
+        let only_desktop = |c: usize| {
+            desktop.is_some_and(|(a, b)| {
+                let (x, y) = cur.cell_position(c);
+                a.at_cell(x, y) && b.at_cell(x, y)
+            })
+        };
         for t in 0..cur.tiles() {
             let start = t * 16;
             let mut diff = false;
             for c in start..start + 16 {
-                if (prev.means[c] as i32 - cur.means[c] as i32).abs() > Self::CELL_DELTA {
+                if (prev.means[c] as i32 - cur.means[c] as i32).abs() > Self::CELL_DELTA && !only_desktop(c) {
                     diff = true;
                     break;
                 }

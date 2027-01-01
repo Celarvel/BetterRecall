@@ -5304,6 +5304,7 @@ mod tray_text_tests {
             bounds: crate::native::Rect::new(0, 0, 1920, 1080),
             mask_only: false,
             foreground: true,
+            windows: None,
         }));
         ask();
         s.privacy.redact_emails = true;
@@ -5496,6 +5497,7 @@ mod tray_text_tests {
             bounds: crate::native::Rect::new(0, 0, 64, 64),
             mask_only: false,
             foreground: false,
+            windows: None,
         };
         e.2.post(crate::capture::output_capture::KeyframeGrab::alloc(0, req, 64, 64, 0));
         let end = Instant::now() + Duration::from_secs(20);

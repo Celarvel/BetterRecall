@@ -3,9 +3,9 @@ title: Screen capture
 group: Capture and search
 order: 410
 summary: When BetterRecall takes a picture of the screen, and how it is stored.
-asks: it takes too many pictures | the pictures are blurry and I can't read them | #a-yellow-border why is there a coloured line around my monitor | record only one of my two monitors | it should not record while I play a game | does it film my screen all day
+asks: it takes too many pictures | my animated wallpaper fills the history | the pictures are blurry and I can't read them | #a-yellow-border why is there a coloured line around my monitor | record only one of my two monitors | it should not record while I play a game | does it film my screen all day
 settings: capture, keyframes
-keys: capture.enabled, capture.intervalMs, capture.monitors, capture.maxWidth, capture.dhashThreshold, capture.dirtyMinPercent, capture.eventTriggers, capture.pauseOnFullscreen, keyframes.enabled, keyframes.format, keyframes.quality, keyframes.thumbCacheMb
+keys: capture.enabled, capture.intervalMs, capture.monitors, capture.maxWidth, capture.dhashThreshold, capture.dirtyMinPercent, capture.eventTriggers, capture.pauseOnFullscreen, capture.ignoreWallpaper, keyframes.enabled, keyframes.format, keyframes.quality, keyframes.thumbCacheMb
 related: privacy, storage, performance, text-recognition
 ---
 BetterRecall does not film all day. It takes single pictures, called keyframes, when something on the screen changes. A still screen is not saved again and again.
@@ -19,6 +19,7 @@ BetterRecall does not film all day. It takes single pictures, called keyframes, 
 - **Change threshold**: keeps a picture when the layout as a whole changed, even below the minimum change. 0 turns this off.
 - **Monitors**: the numbers of the monitors to capture. Empty means all.
 - **Pause in full-screen apps**: takes no pictures while a game or presentation fills the screen. A picture taken just before that is still read and saved.
+- **Ignore moving wallpapers**: with a moving wallpaper, movement on the desktop alone does not save a new picture. Changes in a window still do. The saved picture shows the wallpaper as it was. A new icon on the desktop alone is not noticed either; turn this off if that matters to you.
 
 ## How it is stored
 

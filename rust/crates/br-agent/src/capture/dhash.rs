@@ -4,12 +4,23 @@
 //! 64-bit difference hash (`DHash`) and per-monitor `DedupFilter`.
 
 use crate::capture::change_map::{CapturePolicy, ChangeMap, ChangeResult, KeepReason};
+use crate::capture::desktop::DesktopCells;
 use crate::capture::output_capture::KeyframeRequest;
 
 pub struct DHash;
 
 impl DHash {
     pub fn compute(bgra: &[u8], width: i32, height: i32, stride: i32) -> Result<u64, String> {
+        Self::compute_without(bgra, width, height, stride, None)
+    }
+
+    pub fn compute_without(
+        bgra: &[u8],
+        width: i32,
+        height: i32,
+        stride: i32,
+        desktop: Option<&DesktopCells>,
+    ) -> Result<u64, String> {
         if width < 9 || height < 8 {
             return Err("Image too small for dHash.".to_string());
         }
@@ -29,11 +40,14 @@ impl DHash {
                     for sx in 0..SAMPLES {
                         let x =
                             x0 + (((x1 - x0) as f64) * (sx as f64 + 0.5) / SAMPLES as f64) as i32;
+                        n += 1;
+                        if desktop.is_some_and(|d| d.at_pixel(x, y)) {
+                            continue;
+                        }
                         let p = row + (x as usize) * 4;
                         sum += 0.114 * (bgra[p] as f64)
                             + 0.587 * (bgra[p + 1] as f64)
                             + 0.299 * (bgra[p + 2] as f64);
-                        n += 1;
                     }
                 }
                 gray[(cy * 9 + cx) as usize] = sum / n as f64;

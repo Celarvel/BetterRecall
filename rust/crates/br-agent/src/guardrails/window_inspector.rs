@@ -14,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow,
     GetWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, WDA_NONE, WS_EX_APPWINDOW,
-    WS_EX_TOOLWINDOW,
+    WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, w};
 
@@ -106,6 +106,8 @@ static PATH_CACHE: LazyLock<Mutex<PathCache>> =
 
 static LISTED_NAMES: LazyLock<Mutex<(i64, HashMap<u32, String>)>> =
     LazyLock::new(|| Mutex::new((i64::MIN / 2, HashMap::new())));
+
+const DESKTOP_CLASSES: [&str; 2] = ["Progman", "WorkerW"];
 
 pub(crate) const SHELL_CLASSES: &[&str] = &[
     "Progman",
@@ -274,6 +276,29 @@ impl WindowInspector {
             let _ = EnumWindows(Some(enum_proc), LPARAM((&raw mut list) as isize));
         }
         list
+    }
+
+    pub fn windows_over_desktop() -> Option<Vec<Rect>> {
+        let mut over = Vec::new();
+        for hwnd in Self::top_level_windows() {
+            if Self::state(hwnd) != WindowState::Shown {
+                continue;
+            }
+            let Some(r) = Self::try_get_bounds(hwnd) else {
+                continue;
+            };
+            let class = get_class_name(hwnd);
+            if DESKTOP_CLASSES.contains(&class.as_str()) && r.width() >= 640 && r.height() >= 480 {
+                return Some(over);
+            }
+            // SAFETY: GetWindowLongPtrW validates the HWND internally.
+            let style = unsafe { GetWindowLongPtrW(HWND(hwnd as *mut c_void), GWL_EXSTYLE) } as u32;
+            let clicks_go_through = WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0;
+            if style & clicks_go_through != clicks_go_through {
+                over.push(r);
+            }
+        }
+        None
     }
 
     pub fn state(hwnd: isize) -> WindowState {

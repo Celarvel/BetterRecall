@@ -85,6 +85,7 @@ impl Settings {
             "capture.enabled" => self.capture.enabled,
             "capture.eventTriggers" => self.capture.event_triggers,
             "capture.pauseOnFullscreen" => self.capture.pause_on_fullscreen,
+            "capture.ignoreWallpaper" => self.capture.ignore_wallpaper,
             "keyframes.enabled" => self.keyframes.enabled,
             "replay.enabled" => self.replay.enabled,
             "replay.audio" => self.replay.audio,
@@ -563,6 +564,7 @@ pub struct CaptureSettings {
     pub dirty_min_percent: f64,
     pub event_triggers: bool,
     pub pause_on_fullscreen: bool,
+    pub ignore_wallpaper: bool,
 }
 
 impl Default for CaptureSettings {
@@ -577,6 +579,7 @@ impl Default for CaptureSettings {
             dirty_min_percent: 15.0,
             event_triggers: true,
             pause_on_fullscreen: true,
+            ignore_wallpaper: true,
         }
     }
 }
