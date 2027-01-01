@@ -59,10 +59,12 @@ pub struct TimelineFilter {
 
 impl TimelineFilter {
     pub fn is_active(&self) -> bool {
-        self.kind != TypeFilter::All
-            || !self.app.is_empty()
-            || !self.site.is_empty()
-            || !self.text.trim().is_empty()
+        self.count() > 0
+    }
+
+    pub fn count(&self) -> usize {
+        usize::from(self.kind != TypeFilter::All)
+            + [self.app.as_str(), self.site.as_str(), self.text.trim()].iter().filter(|v| !v.is_empty()).count()
     }
 
     fn words(&self) -> Vec<String> {

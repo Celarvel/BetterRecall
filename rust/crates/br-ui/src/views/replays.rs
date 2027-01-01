@@ -703,6 +703,7 @@ impl ReplaysView {
                 let vp = window.viewport_size();
                 let (player_w, player_h) =
                     inapp_player_size(f32::from(vp.width), f32::from(vp.height));
+                let player_w = player_w.max(PLAYER_CONTROLS_W.min(inapp_player_room(f32::from(vp.width))));
 
                 crate::fluent::controls::note_modal();
                 Some(
@@ -771,8 +772,14 @@ impl ReplaysView {
     }
 }
 
+const PLAYER_CONTROLS_W: f32 = 420.0;
+
+fn inapp_player_room(vp_w: f32) -> f32 {
+    (vp_w - 48.0 - 2.0 * 24.0).max(160.0)
+}
+
 pub fn inapp_player_size(vp_w: f32, vp_h: f32) -> (f32, f32) {
-    let fit_w = (vp_w - 48.0 - 2.0 * 24.0).max(160.0);
+    let fit_w = inapp_player_room(vp_w);
     let w = (vp_w - 160.0).clamp(480.0, 960.0).min(fit_w);
     let h = (w * 9.0 / 16.0).min(520.0);
     let max_h = (vp_h - 390.0).max(150.0);

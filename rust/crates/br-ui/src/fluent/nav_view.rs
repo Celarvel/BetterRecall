@@ -19,7 +19,7 @@ use crate::fluent::scroll_line::ScrollLines as _;
 use crate::motion;
 
 use super::controls::{focus_visual_shadows, focus_visual_shadows_inset};
-use super::icons::{GLOBAL_NAV, glyph_icon};
+use super::icons::{GLOBAL_NAV, OPEN_IN_NEW, glyph_icon};
 use super::tokens::FluentTheme;
 use super::typography::body;
 
@@ -54,6 +54,8 @@ pub struct NavItemSpec {
     pub label: &'static str,
     pub glyph: &'static str,
     pub selected: bool,
+    pub opens_window: bool,
+    pub divider_before: bool,
 }
 
 type SelectCallback = Rc<dyn Fn(&'static str, &mut Window, &mut App)>;
@@ -313,7 +315,18 @@ fn render_nav_item(
                     .text_ellipsis()
                     .pr(px(12.0)),
             )
+            .when(item.opens_window, |d| {
+                d.child(glyph_icon(OPEN_IN_NEW, 12.0).flex_shrink_0().mr(px(14.0)))
+            })
         })
+}
+
+const NAV_ITEM_STEP: f32 = 40.0;
+const NAV_DIVIDER_H: f32 = 9.0;
+
+fn item_top(items: &[NavItemSpec], index: usize) -> f32 {
+    let dividers = items.iter().take(index + 1).filter(|i| i.divider_before).count();
+    index as f32 * NAV_ITEM_STEP + dividers as f32 * (NAV_DIVIDER_H + 4.0)
 }
 
 impl RenderOnce for FluentNavigationView {
@@ -358,8 +371,8 @@ impl RenderOnce for FluentNavigationView {
             let pill_color = t.nav_selection_indicator;
 
             let animated_pill: Option<AnyElement> = if animate_top_pill {
-                let from_y = (prev_idx.unwrap() as f32) * 40.0 + 10.0;
-                let to_y = (selected_idx.unwrap() as f32) * 40.0 + 10.0;
+                let from_y = item_top(items, prev_idx.unwrap()) + 10.0;
+                let to_y = item_top(items, selected_idx.unwrap()) + 10.0;
                 Some(
                     div()
                         .absolute()
@@ -409,8 +422,18 @@ impl RenderOnce for FluentNavigationView {
                                 .relative()
                                 .w_full()
                                 .gap(px(4.0))
-                                .children(items.iter().map(|it| {
-                                    render_nav_item(
+                                .children(items.iter().flat_map(|it| {
+                                    let divider = it.divider_before.then(|| {
+                                        div()
+                                            .w_full()
+                                            .h(px(NAV_DIVIDER_H))
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
+                                            .child(div().w_full().h(px(1.0)).bg(t.divider_stroke_default))
+                                            .into_any_element()
+                                    });
+                                    let item = render_nav_item(
                                         it,
                                         expanded,
                                         !animate_top_pill,
@@ -419,6 +442,8 @@ impl RenderOnce for FluentNavigationView {
                                         window,
                                         cx,
                                     )
+                                    .into_any_element();
+                                    divider.into_iter().chain(std::iter::once(item))
                                 }))
                                 .when_some(animated_pill, |d, pill| d.child(pill)),
                         ),

@@ -378,11 +378,11 @@ fn main() {
             let show_launcher_cb: crate::views::shell::ShowLauncherCallback = {
                 let launcher = launcher.clone();
                 let cap_fn = capturable_now.clone();
-                Rc::new(move |_window, cx| {
+                Rc::new(move |query, _window, cx| {
                     let cap = cap_fn();
                     let shown = launcher.try_with(cx, |v, window, cx| {
                         v.set_capturable(cap);
-                        v.show_launcher(None, false, window, cx);
+                        v.show_launcher(query.as_deref(), false, window, cx);
                     });
                     if let Err(e) = shown {
                         br_core::Log::warn(&format!("search window: show failed | {e}"));

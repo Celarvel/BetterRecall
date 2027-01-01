@@ -7,17 +7,17 @@ asks: see everything from one day | #when-it-is-empty why is there a gap in my d
 pages: timeline
 related: search, ai-features, delete, capture, replays
 ---
-Timeline shows the captures of one day. Pick a day, then an hour with the slider below the bars. "Whole day" shows all hours again. A gap where capture was paused is marked.
+Timeline shows the captures of one day. Pick a day next to the title. The bars show how many captures each hour has. Select a bar to see that hour, or drag over several. "Whole day" shows all hours again. A hatched part means that capture was paused.
 
 ## Search from here
 
-The wide box at the top searches your whole history, not only this day, in the same way as [Search](search.md). The best matches come first. Press Esc or empty the box to go back to the day.
+The box at the top searches your whole history, not only this day, in the same way as [Search](search.md). The best matches come first. Press Esc or empty the box to go back to the day.
 
-The smaller box below it filters what is shown by title, app or website. It does not look at the text inside the captures.
+"Filter" narrows what is shown by title, app, website or type. It does not look at the text inside the captures. Each filter in use shows as a small button that removes it.
 
 ## Look at a capture
 
-Select a capture to see it with its text, app and time. Open it in the large viewer to read small text. The left and right arrow keys go to the capture before and after, and Delete asks before it deletes.
+Select a capture to open it at the side with its text, app and time. Open it in the large viewer to read small text. The left and right arrow keys go to the capture before and after, and Delete asks before it deletes.
 
 From a capture you can copy or save the picture and copy its text. Under "On-screen text" each part of the screen is a paragraph of its own, with the largest part first.
 

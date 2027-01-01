@@ -209,7 +209,7 @@ Exit codes of `ipc`: 0 success, 1 the agent refused, 2 the agent does not run, 3
 | Feature | Code entry point | Notes |
 |---|---|---|
 | Localhost API card | `rust/crates/br-ui/src/views/settings/outside.rs`, `SettingsShellView::render_local_api_card` | Turn on, port and token of the HTTP server. |
-| MCP setup page | `rust/crates/br-ui/src/views/mcp.rs`, `McpView::new` | Finds AI programs on the PC and adds BetterRecall to them. |
+| MCP setup page | `rust/crates/br-ui/src/views/mcp.rs`, `McpView::new` | Main switch, AI programs found on the PC with Connect, Update and Remove, three permission groups, allowed programs and details. In mock mode it never touches the settings of real programs. |
 | MCP tools & approvals panel | `rust/crates/br-ui/src/views/mcp.rs`, `McpView::settings_panel` | Tool switches and approvals. |
 | Bypass permissions page part | `rust/crates/br-ui/src/views/bypass.rs`, `BypassView::new` | New in 0.8.0. Bypass permissions: a master switch, six single ones and a time. A red banner stays on every page. |
 | Programs that may read | `rust/crates/br-ui/src/views/program_access.rs`, `ProgramAccessView::new` | New in 0.8.0. Lists of programs that may read, wait or are blocked. |

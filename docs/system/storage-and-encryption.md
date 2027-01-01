@@ -76,7 +76,7 @@ All captures, images, transcripts, chats and the search history are stored encry
 
 | Feature | Code entry point | Notes |
 |---|---|---|
-| Danger zone purge & wipe | `rust/crates/br-ui/src/views/danger.rs`, `DangerZoneView::new` | Delete by time, app or site, export, delete everything, panic. |
+| Delete and export page | `rust/crates/br-ui/src/views/danger.rs`, `DangerZoneView::new` | Panic, delete recent captures, a time range, or an app or website from a list, export, delete everything. |
 
 ## Settings
 

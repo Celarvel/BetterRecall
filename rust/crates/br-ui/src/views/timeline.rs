@@ -2,8 +2,8 @@
 // Copyright (c) Celarvel
 
 //! WinUI 3 `TimelinePage` port (`src/BetterRecall.UI/Views/TimelinePage.xaml(.cs)`):
-//! Day picker toolbar, 24-hour activity histogram + slider + "Whole day" toggle,
-//! CaptureTileTemplate grid, right-hand `DetailPane` with responsive breakpoints
+//! day picker beside the title, search box and filters, bars of the day, pictures over the full
+//! width, and the `DetailPane` at the right while a capture is chosen.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -14,7 +14,7 @@ use chrono::{DateTime, Datelike as _, Local, NaiveDate, TimeZone as _, Utc};
 use gpui::AppContext as _;
 use gpui::{
     AnyElement, App, Context, FocusHandle, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ObjectFit, ParentElement as _, Point, Render, StatefulInteractiveElement as _,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _, Point, Render, StatefulInteractiveElement as _,
     Styled as _, Window, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
@@ -22,16 +22,20 @@ use gpui_component::{h_flex, v_flex};
 use crate::fluent::scroll_line::ScrollLines as _;
 use crate::args::Page;
 use crate::fluent::controls::{
-    DropdownNav, FluentButton, FluentCalendarDatePicker, FluentDropdownButton, FluentInfoBar, FluentSlider,
-    FluentToggleButton, InfoBarSeverity, MenuFlyoutEntry, measure_text_px, menu_action, render_calendar_popup,
-    render_content_dialog, render_dropdown_popup, render_fluent_text_box, render_context_menu, render_menu_flyout,
+    DropdownNav, FluentButton, FluentCalendarDatePicker, FluentDropdownButton, FluentInfoBar,
+    InfoBarSeverity, MenuFlyoutEntry, measure_font_px, measure_text_px, menu_action, render_calendar_popup,
+    render_content_dialog, render_dropdown_popup, render_fluent_text_box, render_named_text_box, render_context_menu, render_menu_flyout,
 };
 use crate::views::timeline_filter::{
     ItemKey, TimelineFilter, TypeFilter, facet_options, filtered_count_text,
 };
+use crate::views::timeline_top::{
+    BarsState, DayBars, SHEET_FIELD_W, TILE_GAP, TileGrid, drop_below, filter_chip, filter_sheet, pauses_line,
+    render_day_bars, size_probe,
+};
 use gpui_component::input::{InputEvent, InputState};
 use crate::fluent::icons::{
-    CHEVRON_LEFT, CHEVRON_RIGHT, COPY, DELETE, DISMISS, GLOBE, SAVE_AS, glyph_icon,
+    CHEVRON_LEFT, CHEVRON_RIGHT, COPY, DELETE, DISMISS, FILTER, GLOBE, SAVE_AS, SEARCH, glyph_icon,
 };
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
@@ -62,12 +66,12 @@ const SEARCH_ITEMS: usize = 100;
 const TYPING_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
 const MAX_DAY_ITEMS: usize = 50_000;
 const MAX_THUMB_FETCHES: usize = 12;
-const TILE_H: f32 = 180.0;
 const DETAIL_WIDE_BREAKPOINT: f32 = 900.0;
 const DETAIL_OVERLAY_BREAKPOINT: f32 = 720.0;
-const TILE_ROW_H: f32 = 184.0;
-const HOUR_GAP: f32 = 2.0;
-const TEXT_BOX_PAD: f32 = 26.0;
+const PAGE_PAD: f32 = 24.0;
+const ROOM_FOR_PICTURES: f32 = 260.0;
+const SEARCH_BOX_PAD: f32 = 52.0;
+const SECOND_CLICK: std::time::Duration = std::time::Duration::from_millis(1000);
 
 #[derive(Debug, Clone)]
 struct CardMenuState {
@@ -166,7 +170,7 @@ pub struct TimelineView {
     visible: Vec<usize>,
     hour_counts: [usize; 24],
     selected_hour: Option<u32>,
-    slider_hour: u32,
+    last_hour: Option<u32>,
     selected_id: Option<String>,
     detail: DetailState,
     locked: bool,
@@ -178,7 +182,6 @@ pub struct TimelineView {
     card_menu: Option<CardMenuState>,
     dialog: Option<TimelineDialog>,
     describe_seq: u64,
-    last_grid_cols: usize,
     day_seq: u64,
     detail_seq: u64,
     grid_scroll: gpui::ScrollHandle,
@@ -198,7 +201,20 @@ pub struct TimelineView {
     search_input: Option<(gpui::Entity<InputState>, gpui::Subscription)>,
     last_lang: &'static str,
     scroll_velocity: ScrollVelocity,
-    grid_cols: usize,
+    grid: TileGrid,
+    grid_top: f32,
+    page_box: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    top_box: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    bars: BarsState,
+    bars_held: bool,
+    sheet_open: bool,
+    sheet_focus: FocusHandle,
+    sheet_blur: Option<gpui::Subscription>,
+    filter_button: FocusHandle,
+    filter_button_box: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    tile_press: Option<(String, std::time::Instant)>,
+    to_show: Option<String>,
+    reveal_chosen: bool,
     items_rev: u64,
     loading_more: bool,
     load_more_failed: bool,
@@ -246,7 +262,7 @@ impl TimelineView {
             visible: Vec::new(),
             hour_counts: [0; 24],
             selected_hour: None,
-            slider_hour: 0,
+            last_hour: None,
             selected_id: None,
             detail: DetailState::default(),
             locked: false,
@@ -265,7 +281,20 @@ impl TimelineView {
             search_input: None,
             last_lang: crate::i18n::current(),
             scroll_velocity: ScrollVelocity::default(),
-            grid_cols: 3,
+            grid: TileGrid::fit(0.0),
+            grid_top: 0.0,
+            page_box: Default::default(),
+            top_box: Default::default(),
+            bars: BarsState { focus: cx.focus_handle().tab_stop(true), bounds: Default::default() },
+            bars_held: false,
+            sheet_open: false,
+            sheet_focus: cx.focus_handle().tab_stop(true),
+            sheet_blur: None,
+            filter_button: cx.focus_handle().tab_stop(true),
+            filter_button_box: Default::default(),
+            tile_press: None,
+            to_show: None,
+            reveal_chosen: false,
             items_rev: 0,
             loading_more: false,
             load_more_failed: false,
@@ -275,7 +304,6 @@ impl TimelineView {
             card_menu: None,
             dialog: None,
             describe_seq: 0,
-            last_grid_cols: 3,
             pauses: Vec::new(),
             day_seq: 0,
             detail_seq: 0,
@@ -322,13 +350,80 @@ impl TimelineView {
         let Some(idx) = self.selected_index() else {
             return;
         };
-        clear_timeline_popups(&mut self.cal_open, &mut self.filter_open, &mut self.card_menu);
+        self.close_popups();
         let mut state = ViewerState::new(cx.focus_handle().tab_stop(true));
         state.last_index = idx;
         window.focus(&state.focus, cx);
         self.viewer = Some(state);
         fetch_viewer_info(self, cx);
         cx.notify();
+    }
+
+    fn close_popups(&mut self) {
+        clear_timeline_popups(&mut self.cal_open, &mut self.filter_open, &mut self.card_menu);
+        self.close_sheet();
+    }
+
+    fn close_sheet(&mut self) {
+        self.sheet_open = false;
+        self.sheet_blur = None;
+        self.filter_open = None;
+    }
+
+    fn open_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cal_open = false;
+        self.card_menu = None;
+        self.sheet_open = true;
+        window.focus(&self.sheet_focus, cx);
+        let weak = cx.entity().downgrade();
+        self.sheet_blur = Some(window.on_focus_out(&self.sheet_focus, cx, move |_, _, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                this.close_sheet();
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub fn show_capture(&mut self, id: String, ts: DateTime<Utc>, cx: &mut Context<Self>) {
+        let day = ts.with_timezone(&Local).date_naive();
+        if self.locked || day > self.agent.now().with_timezone(&Local).date_naive() {
+            return;
+        }
+        self.filter = TimelineFilter::default();
+        self.set_day(day, cx);
+        self.to_show = Some(id);
+    }
+
+    fn show_waiting_capture(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.to_show.clone() else {
+            return;
+        };
+        let at = self.shown_items().position(|i| i.id == id);
+        if let Some(idx) = at {
+            self.to_show = None;
+            self.select_index(idx, cx);
+            self.reveal_chosen = true;
+        } else if !self.loading_more {
+            self.to_show = None;
+        }
+    }
+
+    fn second_press(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, at)) = self.tile_press.take() else {
+            return;
+        };
+        if ev.button == MouseButton::Left
+            && ev.click_count == 2
+            && at.elapsed() < SECOND_CLICK
+            && self.selected_id.as_deref() == Some(id.as_str())
+            && self.viewer.is_none()
+            && self.dialog.is_none()
+            && self.card_menu.is_none()
+        {
+            self.open_viewer(window, cx);
+            cx.stop_propagation();
+        }
     }
 
     fn clear_result(&mut self) {
@@ -401,7 +496,11 @@ impl TimelineView {
     pub fn drop_data(&mut self, cx: &mut Context<Self>) {
         self.close_dialog();
         self.describe_seq = self.describe_seq.wrapping_add(1);
-        clear_timeline_popups(&mut self.cal_open, &mut self.filter_open, &mut self.card_menu);
+        self.to_show = None;
+        self.reveal_chosen = false;
+        self.tile_press = None;
+        self.bars_held = false;
+        self.close_popups();
         self.drop_day_counts();
         self.day_seq = self.day_seq.wrapping_add(1);
         self.detail_seq = self.detail_seq.wrapping_add(1);
@@ -510,12 +609,13 @@ impl TimelineView {
         if day > today {
             return;
         }
+        self.to_show = None;
         self.day = day;
         self.search.clear();
         self.last_today = today;
         self.cal_year = day.year();
         self.cal_month = day.month();
-        clear_timeline_popups(&mut self.cal_open, &mut self.filter_open, &mut self.card_menu);
+        self.close_popups();
         self.selected_hour = None;
         self.selected_id = None;
         self.detail.clear();
@@ -593,6 +693,7 @@ impl TimelineView {
         if st.locked {
             self.busy = false;
             self.locked = true;
+            self.to_show = None;
             self.clear_items();
             self.pauses.clear();
             self.selected_id = None;
@@ -698,11 +799,12 @@ impl TimelineView {
         if text == self.search {
             return;
         }
+        self.to_show = None;
         self.search = text;
         self.selected_hour = None;
         self.selected_id = None;
         self.detail.clear();
-        clear_timeline_popups(&mut self.cal_open, &mut self.filter_open, &mut self.card_menu);
+        self.close_popups();
         self.grid_scroll.set_offset(point(px(0.0), px(0.0)));
         self.scroll_velocity.reset();
         self.clear_items();
@@ -725,7 +827,7 @@ impl TimelineView {
 
     fn search_box(&mut self, room: f32, window: &mut Window, cx: &mut Context<Self>) -> gpui::Entity<InputState> {
         let hint = crate::views::edition::search_hint(&self.agent.settings());
-        let hint = if measure_text_px(&hint.into(), FontWeight::NORMAL, window) + TEXT_BOX_PAD > room { tr("Search") } else { hint };
+        let hint = if measure_text_px(&hint.into(), FontWeight::NORMAL, window) + SEARCH_BOX_PAD > room { tr("Search") } else { hint };
         if self.search_input.is_none() {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
             let sub = cx.subscribe_in(&input, window, |this, state, ev: &InputEvent, _, cx| {
@@ -787,10 +889,12 @@ impl TimelineView {
                 } else {
                     self.refresh_visible();
                 }
+                self.show_waiting_capture(cx);
                 if more { next_to } else { None }
             }
             Err(err) => {
                 self.loading_more = false;
+                self.to_show = None;
                 if !first {
                     self.load_more_failed = true;
                     return None;
@@ -842,13 +946,6 @@ impl TimelineView {
         }
     }
 
-    fn pause_marker(&self) -> Option<String> {
-        if self.locked {
-            return None;
-        }
-        pause_marker_text(&self.pauses, self.day, self.selected_hour)
-    }
-
     fn apply_hour_filter(&mut self, reload: bool, cx: &mut Context<Self>) {
         self.scan_items();
         if let Some(ref sel_id) = self.selected_id.clone() {
@@ -867,11 +964,31 @@ impl TimelineView {
     fn select_hour(&mut self, hour: Option<u32>, cx: &mut Context<Self>) {
         self.selected_hour = hour;
         if let Some(h) = hour {
-            self.slider_hour = h.min(23);
+            self.last_hour = Some(h.min(23));
         }
         self.card_menu = None;
         self.apply_hour_filter(false, cx);
         cx.notify();
+    }
+
+    fn start_hour(&self) -> u32 {
+        self.last_hour
+            .or_else(|| self.hour_counts.iter().rposition(|n| *n > 0).map(|h| h as u32))
+            .unwrap_or(0)
+    }
+
+    fn drag_over_bars(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if !self.bars_held {
+            return;
+        }
+        if ev.pressed_button != Some(MouseButton::Left) {
+            self.bars_held = false;
+            return;
+        }
+        let hour = self.bars.hour_at(ev.position.x);
+        if hour.is_some() && hour != self.selected_hour {
+            self.select_hour(hour, cx);
+        }
     }
 
     fn select_index(&mut self, idx: usize, cx: &mut Context<Self>) {
@@ -1116,15 +1233,11 @@ impl TimelineView {
         self.refilter(cx);
     }
 
-    fn render_filter_row(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn title_filter_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Entity<InputState> {
+        let hint = tr("Filter by title, app or website");
+        let lang = crate::i18n::current();
         if self.filter_input.is_none() {
-            let input = cx.new(|cx| {
-                InputState::new(window, cx).placeholder(tr("Filter by title, app or website"))
-            });
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
             let sub = cx.subscribe_in(&input, window, |this, state, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) {
                     let text = state.read(cx).value().to_string();
@@ -1135,120 +1248,149 @@ impl TimelineView {
                 }
             });
             self.filter_input = Some((input, sub));
-            self.last_lang = crate::i18n::current();
+            self.last_lang = lang;
         }
-        let lang = crate::i18n::current();
+        let input = self.filter_input.as_ref().expect("filter box").0.clone();
         if self.last_lang != lang {
             self.last_lang = lang;
-            if let Some((input, _)) = &self.filter_input {
-                input.update(cx, |st, cx| {
-                    st.set_placeholder(tr("Filter by title, app or website"), window, cx)
-                });
-            }
+            input.update(cx, |st, cx| st.set_placeholder(hint, window, cx));
         }
-        let input = self.filter_input.as_ref().map(|(i, _)| i.clone());
-        let combo = |this: &Self, which: FilterBox, id: &'static str, min_w: f32, cx: &mut Context<Self>| {
-            let choices = this.filter_choices(which);
-            let sel = this.filter_selected(which, &choices);
-            let label = choices.get(sel).map(|(l, _)| l.clone()).unwrap_or_default();
-            let bounds = this.filter_bounds.clone();
-            div()
-                .relative()
-                .child(
-                    FluentDropdownButton::new(id, label)
-                        .min_w(px(min_w))
-                        .max_w(px(240.0))
-                        .disabled(which != FilterBox::Type && choices.len() <= 1)
-                        .open(this.filter_open == Some(which))
-                        .keyboard(
-                            choices.len(),
-                            Some(sel),
-                            this.filter_hi.filter(|_| this.filter_open == Some(which)),
-                            cx.listener(move |this, nav: &DropdownNav, _, cx| this.filter_nav(which, *nav, cx)),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.filter_open = if this.filter_open == Some(which) {
-                                None
-                            } else {
-                                Some(which)
-                            };
-                            this.filter_hi = None;
-                            this.cal_open = false;
-                            this.card_menu = None;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    gpui::canvas(
-                        move |b, _, _| {
-                            bounds.borrow_mut().insert(which, b);
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .inset_0(),
-                )
-        };
-        let active = self.filter.is_active();
-        let text_secondary = FluentTheme::of(cx).text_secondary;
-        h_flex()
-            .w_full()
-            .pr(px(24.0))
-            .pt(px(8.0))
-            .gap(px(8.0))
-            .items_center()
-            .flex_wrap()
-            .child(combo(self, FilterBox::Type, "timeline-filter-type", 130.0, cx))
-            .child(combo(self, FilterBox::App, "timeline-filter-app", 150.0, cx))
-            .child(combo(self, FilterBox::Site, "timeline-filter-site", 150.0, cx))
-            .when_some(input, |d, input| {
-                d.child(
-                    div()
-                        .flex_basis(px(200.0))
-                        .flex_grow_1()
-                        .max_w(px(240.0))
-                        .child(render_fluent_text_box("timeline-filter-text", &input, false, false, Some(200.0), window, cx)),
-                )
-            })
-            .when(active, |d| {
-                d.child(
-                    FluentButton::new("timeline-filter-clear")
-                        .label(tr("Clear filters"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.clear_filters(window, cx);
-                        })),
-                )
-            })
+        if self.filter.text.is_empty() && !input.read(cx).value().is_empty() {
+            input.update(cx, |st, cx| st.set_value("", window, cx));
+        }
+        input
+    }
+
+    fn filter_combo(&self, which: FilterBox, id: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let choices = self.filter_choices(which);
+        let sel = self.filter_selected(which, &choices);
+        let label = choices.get(sel).map(|(l, _)| l.clone()).unwrap_or_default();
+        let bounds = self.filter_bounds.clone();
+        div()
+            .relative()
             .child(
-                h_flex()
-                    .flex_1()
-                    .min_w(px(230.0))
-                    .gap(px(8.0))
-                    .items_center()
-                    .child(
-                        body(self.message_text())
-                            .text_color(text_secondary)
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .line_clamp(3)
-                            .text_ellipsis(),
+                FluentDropdownButton::new(id, label)
+                    .min_w(px(SHEET_FIELD_W))
+                    .max_w(px(SHEET_FIELD_W))
+                    .disabled(which != FilterBox::Type && choices.len() <= 1)
+                    .open(self.filter_open == Some(which))
+                    .keyboard(
+                        choices.len(),
+                        Some(sel),
+                        self.filter_hi.filter(|_| self.filter_open == Some(which)),
+                        cx.listener(move |this, nav: &DropdownNav, _, cx| this.filter_nav(which, *nav, cx)),
                     )
-                    .when(self.search.is_empty(), |d| {
-                        let weak = cx.entity().downgrade();
-                        d.child(
-                            FluentToggleButton::new("timeline-all-day", self.selected_hour.is_none())
-                                .label(tr("Whole day"))
-                                .on_toggle(move |checked, _, cx| {
-                                    let _ = weak.update(cx, |this, cx| {
-                                        let hour = (!checked).then_some(this.slider_hour);
-                                        this.select_hour(hour, cx);
-                                    });
-                                }),
-                        )
-                    }),
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.filter_open = if this.filter_open == Some(which) { None } else { Some(which) };
+                        this.filter_hi = None;
+                        this.cal_open = false;
+                        this.card_menu = None;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                gpui::canvas(
+                    move |b, _, _| {
+                        bounds.borrow_mut().insert(which, b);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
             )
             .into_any_element()
+    }
+
+    fn render_filter_sheet(
+        &mut self,
+        t: &FluentTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let input = self.title_filter_input(window, cx);
+        if !self.sheet_open {
+            return None;
+        }
+        let fields = vec![
+            (tr("Type"), self.filter_combo(FilterBox::Type, "timeline-filter-type", cx)),
+            (tr("App"), self.filter_combo(FilterBox::App, "timeline-filter-app", cx)),
+            (tr("Website"), self.filter_combo(FilterBox::Site, "timeline-filter-site", cx)),
+            (
+                tr("Title"),
+                render_named_text_box("timeline-filter-text", tr("Title"), &input, false, false, None, window, cx)
+                    .w_full()
+                    .into_any_element(),
+            ),
+        ];
+        let clear = FluentButton::new("timeline-filter-clear")
+            .label(tr("Clear filters"))
+            .disabled(!self.filter.is_active())
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.clear_filters(window, cx);
+                window.focus(&this.sheet_focus, cx);
+            }));
+        let sheet = filter_sheet(&self.sheet_focus, fields, clear, t, window);
+        let anchor = self.filter_button_box.get();
+        Some(crate::fluent::controls::render_popup_layer(
+            "timeline-sheet-backdrop",
+            anchor,
+            drop_below(anchor, true, sheet),
+            cx.listener(|this, _, _, cx| {
+                this.close_sheet();
+                cx.notify();
+            }),
+        ))
+    }
+
+    fn drop_filter(&mut self, part: impl Fn(&mut TimelineFilter), window: &mut Window, cx: &mut Context<Self>) {
+        part(&mut self.filter);
+        window.focus(&self.filter_button, cx);
+        self.refilter(cx);
+    }
+
+    fn render_chips(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.filter.is_active() {
+            return None;
+        }
+        let f = &self.filter;
+        let mut row = h_flex().w_full().pt(px(8.0)).gap(px(8.0)).flex_wrap();
+        if f.kind != TypeFilter::All {
+            row = row.child(filter_chip(
+                "timeline-chip-type",
+                tr("Type"),
+                f.kind.label(),
+                t,
+                cx.listener(|this, _, window, cx| this.drop_filter(|f| f.kind = TypeFilter::All, window, cx)),
+            ));
+        }
+        if !f.app.is_empty() {
+            row = row.child(filter_chip(
+                "timeline-chip-app",
+                tr("App"),
+                br_contracts::app_names::label(&f.app),
+                t,
+                cx.listener(|this, _, window, cx| this.drop_filter(|f| f.app.clear(), window, cx)),
+            ));
+        }
+        if !f.site.is_empty() {
+            row = row.child(filter_chip(
+                "timeline-chip-site",
+                tr("Website"),
+                &f.site,
+                t,
+                cx.listener(|this, _, window, cx| this.drop_filter(|f| f.site.clear(), window, cx)),
+            ));
+        }
+        if !f.text.trim().is_empty() {
+            row = row.child(filter_chip(
+                "timeline-chip-text",
+                tr("Title"),
+                f.text.trim(),
+                t,
+                cx.listener(|this, _, window, cx| this.drop_filter(|f| f.text.clear(), window, cx)),
+            ));
+        }
+        Some(row.into_any_element())
     }
 
     fn render_filter_popup(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1273,7 +1415,7 @@ impl TimelineView {
         Some(crate::fluent::controls::render_popup_layer(
             "timeline-filter-backdrop",
             anchor,
-            crate::fluent::controls::below_anchor(anchor, 4.0, popup),
+            drop_below(anchor, false, popup),
             cx.listener(|this, _, _, cx| {
                 this.filter_open = None;
                 cx.notify();
@@ -1284,6 +1426,12 @@ impl TimelineView {
     fn message_text(&self) -> String {
         if let Some(ref err) = self.error_message {
             return err.clone();
+        }
+        let whole = !self.truncated && !self.load_more_failed && !self.loading_more;
+        let part = self.filter.is_active() || (self.selected_hour.is_some() && !self.visible.is_empty());
+        if part && whole && self.search.is_empty() && !self.all_items.is_empty() {
+            let today = self.agent.now().with_timezone(&Local).date_naive();
+            return part_of_day_text(self.visible.len(), self.all_items.len(), self.day == today);
         }
         if self.filter.is_active() && !self.all_items.is_empty() {
             let text = filtered_count_text(self.visible.len(), self.period_total);
@@ -1498,21 +1646,34 @@ impl TimelineView {
         }
     }
 
-    fn measured_grid_cols(&self) -> usize {
-        let width = f32::from(self.grid_scroll.bounds().size.width);
-        if width > 0.0 {
-            (((width - 8.0 + 4.0) / 236.0).floor() as usize).max(1)
-        } else {
-            self.last_grid_cols.max(1)
+    fn scroll_index_into_view(&mut self, idx: usize) {
+        let y = -f32::from(self.grid_scroll.offset().y) - self.grid_top;
+        let h = f32::from(self.grid_scroll.bounds().size.height);
+        if let Some(ny) = scroll_to_row(idx / self.grid.cols, y, h, self.grid.row_h(), self.grid.tile_h) {
+            self.grid_scroll.set_offset(point(px(0.0), px(-(ny + self.grid_top))));
         }
     }
 
-    fn scroll_index_into_view(&mut self, idx: usize) {
-        let cols = self.grid_cols.max(1);
-        let y = -f32::from(self.grid_scroll.offset().y);
+    fn lay_out_grid(&mut self, grid: TileGrid, top: f32) {
+        let (old, old_top) = (self.grid, self.grid_top);
+        if old == grid && old_top == top {
+            return;
+        }
+        let y = -f32::from(self.grid_scroll.offset().y) - old_top;
         let h = f32::from(self.grid_scroll.bounds().size.height);
-        if let Some(ny) = scroll_to_row(idx / cols, y, h, TILE_ROW_H, TILE_H) {
-            self.grid_scroll.set_offset(point(px(0.0), px(-ny)));
+        (self.grid, self.grid_top) = (grid, top);
+        let chosen = self.selected_index().filter(|i| {
+            let at = (i / old.cols) as f32 * old.row_h() - y;
+            at > -old.tile_h && at < h
+        });
+        if y > 0.0 {
+            let first = (y / old.row_h()) as usize * old.cols;
+            let into_row = y % old.row_h();
+            let new_y = (first / grid.cols) as f32 * grid.row_h() + into_row;
+            self.grid_scroll.set_offset(point(px(0.0), px(-(new_y + top))));
+        }
+        if let Some(idx) = chosen {
+            self.scroll_index_into_view(idx);
         }
     }
 
@@ -1642,6 +1803,16 @@ impl TimelineView {
             return;
         }
 
+        if self.sheet_open {
+            if key == "escape" {
+                self.close_sheet();
+                window.focus(&self.filter_button, cx);
+                cx.notify();
+                cx.stop_propagation();
+            }
+            return;
+        }
+
         if key == "escape" && self.selected_id.is_some() {
             self.clear_selection(cx);
             cx.stop_propagation();
@@ -1689,13 +1860,13 @@ impl TimelineView {
 
         if (shift && key == "f10") || key == "menu" || key == "contextmenu" {
             if let Some(idx) = self.selected_index() {
-                let cols = self.grid_cols.max(1);
+                let cols = self.grid.cols;
                 let col = idx % cols;
                 let row = idx / cols;
                 let grid = self.grid_scroll.bounds().origin;
                 let anchor = point(
-                    grid.x + px(8.0 + col as f32 * 236.0),
-                    grid.y + self.grid_scroll.offset().y + px(40.0 + row as f32 * TILE_ROW_H),
+                    grid.x + px(PAGE_PAD + 8.0 + col as f32 * (self.grid.tile_w + TILE_GAP)),
+                    grid.y + self.grid_scroll.offset().y + px(self.grid_top + 40.0 + row as f32 * self.grid.row_h()),
                 );
                 self.open_card_menu(idx, anchor, true, cx);
                 cx.stop_propagation();
@@ -1713,7 +1884,7 @@ impl TimelineView {
             return;
         }
         let len = self.visible.len();
-        let cols = self.grid_cols.max(1);
+        let cols = self.grid.cols;
         let cur = self.selected_index();
         let next = match key {
             "right" => Some(cur.map(|i| (i + 1).min(len - 1)).unwrap_or(0)),
@@ -1955,18 +2126,19 @@ impl Render for TimelineView {
         } else {
             (viewport_w - 48.0).max(320.0)
         };
+        let page_w = self.page_box.get().map_or(content_w, |b| f32::from(b.size.width)).max(240.0);
 
-        let is_overlay_detail = content_w < DETAIL_OVERLAY_BREAKPOINT;
-        let side_detail_w = if is_overlay_detail {
-            0.0
-        } else if content_w < DETAIL_WIDE_BREAKPOINT {
+        let is_overlay_detail = page_w < DETAIL_OVERLAY_BREAKPOINT;
+        let detail_w = if is_overlay_detail {
+            (page_w - 24.0).clamp(216.0, 380.0)
+        } else if page_w < DETAIL_WIDE_BREAKPOINT {
             280.0
         } else {
             380.0
         };
-        let overlay_detail_w = (content_w - 24.0).clamp(260.0, 380.0);
-        let left_w = (content_w - side_detail_w - 32.0).max(232.0);
-        self.last_grid_cols = ((left_w + 4.0) / 236.0).floor().max(1.0) as usize;
+        let detail_open = self.selected_id.is_some();
+        let side_w = if detail_open && !is_overlay_detail { detail_w } else { 0.0 };
+        let left_w = page_w - side_w - 2.0 * PAGE_PAD;
 
         if self.locked {
             return v_flex()
@@ -2010,167 +2182,206 @@ impl Render for TimelineView {
 
         let prev_day = self.day - chrono::Duration::days(1);
         let next_day = self.day + chrono::Duration::days(1);
-        let toolbar = h_flex()
-            .w_full()
-            .pr(px(24.0))
-            .gap(px(8.0))
+        let day_step = |id: &'static str, name: &'static str, glyph: &'static str| {
+            FluentButton::new(id)
+                .accessible_name(name)
+                .size(px(38.0), px(32.0))
+                .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                .content(glyph_icon(glyph, 14.0))
+        };
+        let day_picker = h_flex()
+            .flex_shrink_0()
+            .gap(px(4.0))
             .items_center()
             .child(
-                FluentButton::new("timeline-prev-day")
-                    .accessible_name(tr("Previous day"))
-                    .size(px(38.0), px(27.0))
-                    .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                    .content(glyph_icon(CHEVRON_LEFT, 14.0))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_day(prev_day, cx);
-                    })),
+                day_step("timeline-prev-day", tr("Previous day"), CHEVRON_LEFT)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_day(prev_day, cx))),
             )
             .child(
                 div()
                     .relative()
                     .child(
-                        FluentCalendarDatePicker::new(
-                            "timeline-day-picker",
-                            format_short_naive_date(self.day),
-                        )
-                        .open(self.cal_open)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_calendar(cx);
-                            this.card_menu = None;
-                            this.filter_open = None;
-                            cx.notify();
-                        })),
+                        FluentCalendarDatePicker::new("timeline-day-picker", format_short_naive_date(self.day))
+                            .open(self.cal_open)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_calendar(cx);
+                                this.card_menu = None;
+                                this.close_sheet();
+                                cx.notify();
+                            })),
                     )
                     .child(crate::fluent::controls::bounds_probe(&self.cal_bounds)),
             )
             .child(
-                FluentButton::new("timeline-next-day")
-                    .accessible_name(tr("Next day"))
-                    .size(px(38.0), px(27.0))
-                    .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                    .content(glyph_icon(CHEVRON_RIGHT, 14.0))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_day(next_day, cx);
-                    })),
+                day_step("timeline-next-day", tr("Next day"), CHEVRON_RIGHT)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_day(next_day, cx))),
             )
             .child(
                 FluentButton::new("timeline-today")
                     .label(tr("Today"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_day(today, cx);
-                    })),
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_day(today, cx))),
+            )
+            .child(
+                div().relative().w(px(20.0)).h(px(16.0)).flex_shrink_0().when(self.busy || self.loading_more, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left(px(4.0))
+                            .child(crate::fluent::controls::FluentProgressRing::new("timeline-busy").size(16.0)),
+                    )
+                }),
+            );
+
+        let text_w = |s: &str| measure_text_px(&s.to_string().into(), FontWeight::NORMAL, window);
+        let title_w = measure_font_px(
+            &tr("Timeline").into(),
+            crate::fluent::typography::FONT_DISPLAY,
+            28.0,
+            FontWeight::SEMIBOLD,
+            window,
+        );
+        let date_w = (text_w(&format_short_naive_date(self.day)) + 47.0).max(111.0);
+        let picker_w = 2.0 * 38.0 + date_w + text_w(tr("Today")) + 24.0 + 20.0 + 4.0 * 4.0;
+        let learn_w = text_w(tr("Learn more")) + 24.0;
+        let one_line = title_w + 16.0 + picker_w + 12.0 + learn_w <= left_w;
+        let page_title = title(tr("Timeline")).text_color(t.text_primary).flex_shrink_0().min_h(px(38.0));
+        let header = if one_line {
+            let named = h_flex().gap(px(16.0)).items_center().child(page_title).child(day_picker);
+            crate::wiki::titled(named, "timeline", cx).items_center()
+        } else {
+            v_flex()
+                .w_full()
+                .gap(px(8.0))
+                .child(crate::wiki::titled(page_title, "timeline", cx).items_center())
+                .child(day_picker)
+        };
+
+        let filters_on = self.filter.count();
+        let filter_text = match filters_on {
+            0 => tr("Filter").to_string(),
+            n => format!("{} ({n})", tr("Filter")),
+        };
+        let search_input = self.search_box(left_w - 8.0 - text_w(&filter_text) - 46.0, window, cx);
+        let search_row = h_flex()
+            .w_full()
+            .pt(px(11.0))
+            .gap(px(8.0))
+            .items_center()
+            .child(
+                render_fluent_text_box("timeline-search", &search_input, false, false, Some(120.0), window, cx)
+                    .flex_1()
+                    .pl(px(26.0))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(10.0))
+                            .top(px(7.0))
+                            .child(glyph_icon(SEARCH, 16.0).text_color(t.text_secondary)),
+                    ),
             )
             .child(
                 div()
                     .relative()
-                    .w(px(8.0))
-                    .h(px(16.0))
                     .flex_shrink_0()
-                    .when(self.busy || self.loading_more, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .left(px(-4.0))
-                                .child(crate::fluent::controls::FluentProgressRing::new("timeline-busy").size(16.0)),
-                        )
-                    }),
-            )
-            .child({
-                let date_w = measure_text_px(&format_short_naive_date(self.day).into(), FontWeight::NORMAL, window) + 52.0;
-                let today_w = measure_text_px(&tr("Today").into(), FontWeight::NORMAL, window) + 24.0;
-                let room = left_w - 16.0 - (2.0 * 38.0 + 8.0 + 5.0 * 8.0) - date_w - today_w;
-                let input = self.search_box(room, window, cx);
-                div()
+                    .child(
+                        FluentButton::new("timeline-filter")
+                            .accessible_name(filter_text.clone())
+                            .focus_handle(self.filter_button.clone())
+                            .content(
+                                h_flex().gap(px(8.0)).child(glyph_icon(FILTER, 16.0)).child(filter_text),
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.sheet_open {
+                                    this.close_sheet();
+                                    cx.notify();
+                                } else {
+                                    this.open_sheet(window, cx);
+                                }
+                            })),
+                    )
+                    .child(crate::fluent::controls::bounds_probe(&self.filter_button_box)),
+            );
+        let chips = self.render_chips(&t, cx);
+
+        let pauses = pauses_line(&self.pauses, self.day).filter(|_| self.search.is_empty());
+        let count_text = [Some(self.message_text()).filter(|m| !m.is_empty()), pauses]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("  ·  ");
+        let count_row = h_flex()
+            .w_full()
+            .pt(px(if chips.is_some() { 8.0 } else { 12.0 }))
+            .gap(px(8.0))
+            .items_center()
+            .child(
+                body(count_text)
+                    .text_color(t.text_secondary)
                     .flex_1()
-                    .min_w(px(120.0))
-                    .child(render_fluent_text_box("timeline-search", &input, false, false, Some(120.0), window, cx))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .line_clamp(3)
+                    .text_ellipsis(),
+            )
+            .child(div().w(px(0.0)).h(px(32.0)).flex_shrink_0())
+            .when(self.search.is_empty() && self.selected_hour.is_some(), |d| {
+                d.child(FluentButton::new("timeline-all-day").label(tr("Whole day")).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.select_hour(None, cx);
+                        window.focus(&this.bars.focus, cx);
+                    },
+                )))
             });
 
-        let max_count = self.hour_counts.iter().copied().max().unwrap_or(1).max(1);
-        let selected_hour = self.selected_hour;
-        let hour_bars = h_flex()
-            .w_full()
-            .h(px(56.0))
-            .gap(px(HOUR_GAP))
-            .items_end()
-            .children((0u32..24).map(|h| {
-                let count = self.hour_counts[h as usize];
-                let bar_h = if count == 0 {
-                    2.0
-                } else {
-                    6.0 + 46.0 * (count as f32 / max_count as f32)
-                };
-                let bar_color = if selected_hour == Some(h) || count > 0 {
-                    t.accent_fill_default
-                } else {
-                    t.control_strong_fill_disabled
-                };
-                let bar_opacity = if selected_hour.is_none() || selected_hour == Some(h) {
-                    1.0
-                } else {
-                    0.45
-                };
-                div()
-                    .id(("timeline-hbar", h))
-                    .flex_1()
-                    .h_full()
-                    .flex()
-                    .items_end()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_hour(Some(h), cx);
-                    }))
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(bar_h))
-                            .rounded(px(2.0))
-                            .bg(bar_color)
-                            .opacity(bar_opacity),
-                    )
-            }));
-
-        let slider_hour = self.slider_hour;
-        let scrubber = v_flex()
-            .w_full()
-            .mt(px(4.0))
-            .pr(px(24.0))
-            .gap(px(2.0))
-            .child(hour_bars)
-            .child(
-                div().w_full().child({
-                    let weak_sl = cx.entity().downgrade();
-                    FluentSlider::new("timeline-hour-slider", 0.0, 23.0, slider_hour as f32)
-                        .step(1.0)
-                        .cells(24, HOUR_GAP)
-                        .height(24.0)
-                        .on_change(move |val, _, cx| {
-                            let h = (val.round() as i32).clamp(0, 23) as u32;
-                            let _ = weak_sl.update(cx, |this, cx| {
-                                if this.selected_hour != Some(h) || this.slider_hour != h {
-                                    this.select_hour(Some(h), cx);
-                                }
-                            });
-                        })
+        let day_bars = self.search.is_empty().then(|| {
+            let weak = cx.entity().downgrade();
+            render_day_bars(
+                DayBars {
+                    counts: &self.hour_counts,
+                    chosen: self.selected_hour,
+                    start: self.start_hour(),
+                    pauses: &self.pauses,
+                    day: self.day,
+                    width: left_w,
+                },
+                &self.bars,
+                &t,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    window.focus(&this.bars.focus, cx);
+                    this.bars_held = true;
+                    let hour = this.bars.hour_at(ev.position.x);
+                    if hour.is_some() && hour != this.selected_hour {
+                        this.select_hour(hour, cx);
+                    }
+                    cx.stop_propagation();
                 }),
+                move |hour, _, cx| {
+                    let _ = weak.update(cx, |this, cx| this.select_hour(hour, cx));
+                },
             )
-            .child(hour_marks(&t));
+        });
 
         let is_live = self.agent.is_live();
-        let cols = self.measured_grid_cols();
-        self.grid_cols = cols;
+        let page_h = self
+            .page_box
+            .get()
+            .map_or(f32::from(window.viewport_size().height) - 92.0, |b| f32::from(b.size.height));
+        let top_part_h = self.top_box.get().map_or(240.0, |b| f32::from(b.size.height));
+        let top_scrolls = page_h - top_part_h < ROOM_FOR_PICTURES;
+        self.lay_out_grid(TileGrid::fit(left_w), if top_scrolls { top_part_h } else { 0.0 });
+        let view_h = f32::from(self.grid_scroll.bounds().size.height);
+        if self.reveal_chosen && view_h > 0.0 {
+            self.reveal_chosen = false;
+            if let Some(idx) = self.selected_index() {
+                self.scroll_index_into_view(idx);
+            }
+        }
+        let (cols, row_h) = (self.grid.cols, self.grid.row_h());
         let total_rows = self.visible.len().div_ceil(cols);
-        let scroll_y = -f32::from(self.grid_scroll.offset().y);
-        let speed = self
-            .scroll_velocity
-            .update(scroll_y, TILE_ROW_H, std::time::Instant::now());
-        let win = tile_windows(
-            scroll_y,
-            f32::from(self.grid_scroll.bounds().size.height),
-            TILE_ROW_H,
-            total_rows,
-            speed,
-        );
+        let scroll_y = -f32::from(self.grid_scroll.offset().y) - self.grid_top;
+        let speed = self.scroll_velocity.update(scroll_y, row_h, std::time::Instant::now());
+        let seen_h = if view_h > 0.0 { (view_h + scroll_y.min(0.0)).max(1.0) } else { view_h };
+        let win = tile_windows(scroll_y, seen_h, row_h, total_rows, speed);
         if is_live {
             self.update_thumb_windows(&win, cols, cx);
         }
@@ -2198,9 +2409,13 @@ impl Render for TimelineView {
                 thumb,
                 is_sel,
                 self.search.is_empty(),
+                (self.grid.tile_w, self.grid.tile_h),
                 &t,
                 cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                     this.select_index(idx, cx);
+                    this.tile_press = (ev.click_count() == 1)
+                        .then(|| this.selected_id.clone().map(|id| (id, std::time::Instant::now())))
+                        .flatten();
                     if opens_viewer(ev.click_count(), ev.is_right_click()) {
                         this.open_viewer(window, cx);
                     } else {
@@ -2217,15 +2432,86 @@ impl Render for TimelineView {
               div()
                   .flex()
                   .flex_none()
-                  .gap(px(4.0))
-                  .h(px(TILE_ROW_H))
+                  .gap(px(TILE_GAP))
+                  .h(px(row_h))
                   .children(tiles)
                   .into_any_element(),
           );
         }
-        let top_h = win.render.start as f32 * TILE_ROW_H;
-        let bottom_h = total_rows.saturating_sub(win.render.end) as f32 * TILE_ROW_H;
+        let top_h = win.render.start as f32 * row_h;
+        let bottom_h = total_rows.saturating_sub(win.render.end) as f32 * row_h;
 
+        let top_part = v_flex()
+            .relative()
+            .flex_shrink_0()
+            .w_full()
+            .pt(px(12.0))
+            .px(px(PAGE_PAD))
+            .pb(px(12.0))
+            .child(header)
+            .child(search_row)
+            .children(chips)
+            .child(count_row)
+            .children(day_bars)
+            .when_some(models_notice, |d, (title, text)| {
+                let on_nav = self.on_navigate.clone();
+                d.child(
+                    div().mt(px(8.0)).child(
+                        FluentInfoBar::new(
+                            "timeline-models-bar",
+                            InfoBarSeverity::Warning,
+                            tr(title),
+                            tr(text),
+                        )
+                        .closable(false)
+                        .available_width(left_w.max(200.0))
+                        .action(tr("Open Models"), move |_, window, cx| {
+                            on_nav(Page::Settings, Some("models".to_string()), window, cx)
+                        }),
+                    ),
+                )
+            })
+            .when_some(index_queue_text, |d, msg| {
+                let on_capture = self.on_navigate.clone();
+                let on_perf = self.on_navigate.clone();
+                d.child(
+                    div().mt(px(8.0)).child(
+                        FluentInfoBar::new(
+                            "timeline-index-queue-bar",
+                            InfoBarSeverity::Warning,
+                            tr("Long index queue"),
+                            msg,
+                        )
+                        .closable(true)
+                        .on_close(|_, _, cx| crate::mock::types::close_index_queue_banner(cx))
+                        .available_width(left_w.max(200.0))
+                        .action(tr("Capture settings"), move |_, window, cx| {
+                            on_capture(Page::Settings, Some("capture".to_string()), window, cx)
+                        })
+                        .secondary_action(tr("Performance mode"), move |_, window, cx| {
+                            on_perf(Page::Settings, Some("performance".to_string()), window, cx)
+                        }),
+                    ),
+                )
+            })
+            .when_some(self.save_result.clone(), |d, (sev, msg)| {
+                d.child(
+                    div().mt(px(8.0)).child(
+                        FluentInfoBar::new("timeline-save-bar", sev, "", msg)
+
+                            .closable(true)
+                            .available_width(left_w.max(200.0))
+                            .on_close(cx.listener(|this, _, _, cx| {
+                                this.save_result = None;
+                                cx.notify();
+                            })),
+                    ),
+                )
+            })
+            .child(size_probe(&self.top_box, redraw(cx)));
+
+        let mut top_part = Some(top_part);
+        let scrolled_top = if top_scrolls { top_part.take() } else { None };
         let grid_scroll = div()
             .id("timeline-grid-scroll")
             .role(gpui::Role::ListBox)
@@ -2238,100 +2524,23 @@ impl Render for TimelineView {
             .child(
                 div()
                     .w_full()
-                    .pr(px(8.0))
-                    .pb(px(24.0))
                     .flex()
                     .flex_col()
-                    .child(div().flex_none().h(px(top_h)))
-                    .children(rows)
-                    .child(div().flex_none().h(px(bottom_h))),
+                    .children(scrolled_top)
+                    .child(
+                        div()
+                            .w_full()
+                            .px(px(PAGE_PAD))
+                            .pb(px(PAGE_PAD - TILE_GAP))
+                            .flex()
+                            .flex_col()
+                            .child(div().flex_none().h(px(top_h)))
+                            .children(rows)
+                            .child(div().flex_none().h(px(bottom_h))),
+                    ),
             );
 
-        let left_column = v_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .pt(px(8.0))
-            .pl(px(24.0))
-            .gap(px(8.0))
-            .child(
-                crate::wiki::titled(title(tr("Timeline"))
-                    .text_color(t.text_primary)
-                    .min_h(px(38.0))
-                    .mb(px(12.0)), "timeline", cx),
-            )
-            .child(toolbar)
-            .child(self.render_filter_row(window, cx))
-            .when(self.search.is_empty(), |d| d.child(scrubber))
-            .when_some(self.pause_marker(), |d, msg| {
-                d.child(
-                    div().pr(px(24.0)).child(
-                        FluentInfoBar::new(
-                            "timeline-pause-bar",
-                            InfoBarSeverity::Informational,
-                            tr("Capture paused"),
-                            msg,
-                        )
-                        .available_width((left_w - 24.0).max(200.0)),
-                    ),
-                )
-            })
-            .when_some(models_notice, |d, (title, text)| {
-                let on_nav = self.on_navigate.clone();
-                d.child(
-                    div().pr(px(24.0)).child(
-                        FluentInfoBar::new(
-                            "timeline-models-bar",
-                            InfoBarSeverity::Warning,
-                            tr(title),
-                            tr(text),
-                        )
-                        .closable(false)
-                        .available_width((left_w - 24.0).max(200.0))
-                        .action(tr("Open Models"), move |_, window, cx| {
-                            on_nav(Page::Settings, Some("models".to_string()), window, cx)
-                        }),
-                    ),
-                )
-            })
-            .when_some(index_queue_text, |d, msg| {
-                let on_capture = self.on_navigate.clone();
-                let on_perf = self.on_navigate.clone();
-                d.child(
-                    div().pr(px(24.0)).child(
-                        FluentInfoBar::new(
-                            "timeline-index-queue-bar",
-                            InfoBarSeverity::Warning,
-                            tr("Long index queue"),
-                            msg,
-                        )
-                        .closable(true)
-                        .on_close(|_, _, cx| crate::mock::types::close_index_queue_banner(cx))
-                        .available_width((left_w - 24.0).max(200.0))
-                        .action(tr("Capture settings"), move |_, window, cx| {
-                            on_capture(Page::Settings, Some("capture".to_string()), window, cx)
-                        })
-                        .secondary_action(tr("Performance mode"), move |_, window, cx| {
-                            on_perf(Page::Settings, Some("performance".to_string()), window, cx)
-                        }),
-                    ),
-                )
-            })
-            .when_some(self.save_result.clone(), |d, (sev, msg)| {
-                d.child(
-                    div().pr(px(24.0)).child(
-                        FluentInfoBar::new("timeline-save-bar", sev, "", msg)
-
-                            .closable(true)
-                            .available_width((left_w - 24.0).max(200.0))
-                            .on_close(cx.listener(|this, _, _, cx| {
-                                this.save_result = None;
-                                cx.notify();
-                            })),
-                    ),
-                )
-            })
-            .child(grid_scroll);
+        let left_column = v_flex().flex_1().min_w_0().h_full().children(top_part).child(grid_scroll);
 
         let detail_img = self
             .detail
@@ -2347,11 +2556,6 @@ impl Render for TimelineView {
                     &i.title,
                 )
             });
-        let detail_w = if is_overlay_detail {
-            overlay_detail_w
-        } else {
-            side_detail_w
-        };
         let on_nav = self.on_navigate.clone();
         let detail_callbacks = DetailCallbacks {
             on_open_replay: Rc::new(move |replay_id, offset_ms, window, cx| {
@@ -2390,7 +2594,56 @@ impl Render for TimelineView {
             detail_callbacks,
         );
 
-        let show_overlay_detail = is_overlay_detail && self.selected_id.is_some();
+        let detail_pane = detail_open.then(|| {
+            v_flex()
+                .id("timeline-detail")
+                .role(gpui::Role::Group)
+                .aria_label(tr("Capture"))
+                .w(px(detail_w))
+                .h_full()
+                .flex_shrink_0()
+                .border_l_1()
+                .border_color(t.card_stroke_default)
+                .when(!is_overlay_detail, |d| d.bg(t.layer_fill_default))
+                .when(is_overlay_detail, |d| {
+                    d.absolute()
+                        .top_0()
+                        .right_0()
+                        .bottom_0()
+                        .bg(t.solid_bg_quarternary)
+                        .border_t_1()
+                        .occlude()
+                        .capture_any_mouse_down(cx.listener(Self::second_press))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| window.focus(&this.focus_handle, cx)),
+                        )
+                })
+                .child(
+                    h_flex()
+                        .w_full()
+                        .flex_shrink_0()
+                        .justify_between()
+                        .pt(px(8.0))
+                        .pl(px(16.0))
+                        .pr(px(8.0))
+                        .child(body_strong(tr("Capture")).text_color(t.text_primary))
+                        .child(
+                            FluentButton::new("timeline-close-detail")
+                                .accessible_name(tr("Close detail"))
+                                .subtle()
+                                .size(px(32.0), px(32.0))
+                                .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                                .content(glyph_icon(DISMISS, 12.0))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.clear_selection(cx);
+                                    window.focus(&this.focus_handle, cx);
+                                    cx.stop_propagation();
+                                })),
+                        ),
+                )
+                .child(div().flex_1().min_h_0().w_full().child(detail_body))
+        });
 
         let cal_overlay = self.cal_open.then(|| {
             let cy = self.cal_year;
@@ -2429,7 +2682,7 @@ impl Render for TimelineView {
             crate::fluent::controls::render_popup_layer(
                 "timeline-cal-backdrop",
                 self.cal_bounds.get(),
-                div().absolute().left(px(70.0)).top(px(94.0)).occlude().child(popup),
+                drop_below(self.cal_bounds.get(), false, popup),
                 cx.listener(|this, _, _, cx| {
                     this.cal_open = false;
                     cx.notify();
@@ -2438,6 +2691,7 @@ impl Render for TimelineView {
         });
 
         let menu_overlay = self.render_card_menu(&t, cx);
+        let sheet_overlay = self.render_filter_sheet(&t, window, cx);
         let filter_overlay = self.render_filter_popup(&t, cx);
         let viewer_vp = if self.viewer.as_ref().is_some_and(|v| v.full_window) {
             (viewport_w, f32::from(window.viewport_size().height))
@@ -2447,120 +2701,29 @@ impl Render for TimelineView {
         let viewer_overlay = render_viewer(self, viewer_vp, window, cx);
         let dialog_overlay = self.render_dialog(&t, cx);
 
+        let (side_pane, over_pane) = if is_overlay_detail { (None, detail_pane) } else { (detail_pane, None) };
+
         div()
             .id("timeline-page")
             .relative()
             .size_full()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
+            .capture_any_mouse_down(cx.listener(Self::second_press))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.drag_over_bars(ev, cx)))
             .child(
                 h_flex()
                     .size_full()
                     .min_w_0()
                     .min_h_0()
                     .child(left_column)
-                    .when(!is_overlay_detail, |d| {
-                        d.child(
-                            div()
-                                .w(px(side_detail_w))
-                                .h_full()
-                                .flex_shrink_0()
-                                .bg(t.layer_fill_default)
-                                .border_l_1()
-                                .border_color(t.card_stroke_default)
-                                .child(detail_body),
-                        )
-                    }),
+                    .children(side_pane),
             )
-            .when(show_overlay_detail, |d| {
-                let overlay_img = self
-                    .detail
-                    .item
-                    .as_ref()
-                    .filter(|i| i.has_image())
-                    .and_then(|i| {
-                        self.thumbs.resolve_keyframe_nonblocking(
-                            is_live,
-                            self.assets_dir.as_deref(),
-                            &i.id,
-                            &i.app,
-                            &i.title,
-                        )
-                    });
-                let on_nav_ov = self.on_navigate.clone();
-                let ov_callbacks = DetailCallbacks {
-                    on_open_replay: Rc::new(move |replay_id, offset_ms, window, cx| {
-                        on_nav_ov(
-                            Page::Replays,
-                            Some(format!("{replay_id}@{offset_ms}")),
-                            window,
-                            cx,
-                        );
-                    }),
-                    on_describe: Rc::new({
-                        let weak = cx.entity().downgrade();
-                        move |capture_id, _window, cx| {
-                            let _ = weak.update(cx, |this, cx| {
-                                this.card_menu = None;
-                                request_describe(this, capture_id, cx);
-                            });
-                        }
-                    }),
-                    on_close_describe: Rc::new({
-                        let weak = cx.entity().downgrade();
-                        move |_, _window, cx| {
-                            let _ = weak.update(cx, |this, cx| {
-                                this.detail.close_describe();
-                                cx.notify();
-                            });
-                        }
-                    }),
-                };
-                let ov_detail = render_detail_pane(
-                    &self.detail,
-                    overlay_img,
-                    ai_enabled,
-                    overlay_detail_w,
-                    &t,
-                    ov_callbacks,
-                );
-                d.child(
-                    v_flex()
-                        .id("timeline-detail-overlay")
-                        .absolute()
-                        .top(px(0.0))
-                        .right(px(0.0))
-                        .bottom(px(0.0))
-                        .w(px(overlay_detail_w))
-                        .bg(t.solid_bg_secondary)
-                        .border_l_1()
-                        .border_t_1()
-                        .border_color(t.card_stroke_default)
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .justify_end()
-                                .pt(px(8.0))
-                                .pr(px(8.0))
-                                .child(
-                                    FluentButton::new("timeline-close-detail")
-                                        .accessible_name(tr("Close detail"))
-                                        .subtle()
-                                        .size(px(32.0), px(28.0))
-                                        .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                                        .content(
-                                            glyph_icon(DISMISS, 12.0),
-                                        )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.clear_selection(cx);
-                                        })),
-                                ),
-                        )
-                        .child(div().flex_1().min_h_0().w_full().child(ov_detail)),
-                )
-            })
+            .child(size_probe(&self.page_box, redraw(cx)))
+            .children(over_pane)
             .when_some(cal_overlay, |d, el| d.child(el))
             .when_some(menu_overlay, |d, el| d.child(el))
+            .children(sheet_overlay)
             .when_some(filter_overlay, |d, el| d.child(el))
             .when_some(viewer_overlay, |d, el| d.child(el))
             .when_some(dialog_overlay, |d, el| d.child(el))
@@ -2569,29 +2732,11 @@ impl Render for TimelineView {
     }
 }
 
-fn hour_marks(t: &FluentTheme) -> gpui::Div {
-    const LABEL_W: f32 = 40.0;
-    div().relative().w_full().h(px(20.0)).children([0u32, 6, 12, 18, 24].map(|h| {
-        let at = h as f32 / 24.0;
-        let (shift, tick) = match h {
-            0 => (0.0, 0.0),
-            24 => (-LABEL_W, LABEL_W - 1.0),
-            _ => (-LABEL_W / 2.0 - HOUR_GAP / 2.0, LABEL_W / 2.0),
-        };
-        div()
-            .absolute()
-            .top_0()
-            .left(gpui::relative(at))
-            .ml(px(shift))
-            .w(px(LABEL_W))
-            .child(div().ml(px(tick)).w(px(1.0)).h(px(4.0)).bg(t.control_strong_fill_default))
-            .child(
-                caption(format!("{h:02}"))
-                    .text_color(t.text_secondary)
-                    .when(h == 24, |d| d.text_right())
-                    .when(h != 0 && h != 24, |d| d.text_center()),
-            )
-    }))
+fn redraw(cx: &Context<TimelineView>) -> impl Fn(&mut Window, &mut App) + 'static {
+    let weak = cx.entity().downgrade();
+    move |_, cx| {
+        let _ = weak.update(cx, |_, cx| cx.notify());
+    }
 }
 
 fn day_count_text(count: usize, is_today: bool) -> String {
@@ -2600,6 +2745,15 @@ fn day_count_text(count: usize, is_today: bool) -> String {
         trn(n, "{0} capture today", "{0} captures today")
     } else {
         trn(n, "{0} capture this day", "{0} captures this day")
+    }
+}
+
+fn part_of_day_text(shown: usize, all: usize, is_today: bool) -> String {
+    let n = |v: usize| format_int_commas(v as i64);
+    if is_today {
+        trf("{0} of {1} captures today", &[&n(shown), &n(all)])
+    } else {
+        trf("{0} of {1} captures this day", &[&n(shown), &n(all)])
     }
 }
 

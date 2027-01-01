@@ -23,7 +23,7 @@ use crate::args::{LaunchArgs, Page};
 use crate::fluent::controls::{
     FluentButton, FluentInfoBar, InfoBarSeverity, fluent_card, render_fluent_text_box,
 };
-use crate::fluent::icons::{CHAT, CODE_PROMPT, HISTORY, HOME, ROBOT, SETTINGS, VIDEO, WARNING};
+use crate::fluent::icons::{CHAT, CODE_PROMPT, DELETE, HISTORY, HOME, ROBOT, SEARCH, SETTINGS, VIDEO};
 use crate::fluent::nav_view::{
     COMPACT_PANE_LENGTH, FluentNavigationView, MINIMAL_CONTENT_INDENT, NavDisplayMode, NavItemSpec,
     OPEN_PANE_LENGTH,
@@ -49,9 +49,10 @@ use crate::views::consent::ConsentEvent;
 use crate::views::onboarding::{OnboardingEvent, OnboardingMode, OnboardingView};
 use crate::views::help::{HelpEvent, HelpView};
 use crate::views::home::{HomeAgentCall, HomeCallbacks, home_banners, render_home_page};
+use crate::views::home_recent::{HomeRecent, HomeRecentCallbacks, LATEST_KEY};
 use crate::views::templates::{flush_retired_images, flush_retired_images_later};
 use crate::views::bypass::BypassView;
-use crate::views::mcp::McpView;
+use crate::views::mcp::{McpMode, McpView};
 use crate::views::program_access::ProgramAccessView;
 use crate::views::capture_actions::CaptureHost as _;
 use crate::views::player::PlayerView;
@@ -62,7 +63,7 @@ use crate::views::timeline::TimelineView;
 use crate::views::unlock::UnlockPanelView;
 use crate::views::update_page::SettingsChangedCallback;
 
-pub type ShowLauncherCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+pub type ShowLauncherCallback = Rc<dyn Fn(Option<String>, &mut Window, &mut App)>;
 
 const DIALOG_PAGE_MIN_H: f32 = 640.0;
 
@@ -80,10 +81,12 @@ const NAV_MENU: [(Page, &str, &str, &str); 7] = [
     (Page::Timeline, "timeline", "Timeline", HISTORY),
     (Page::Chat, "chat", "AI Ask", CHAT),
     (Page::Replays, "replays", "Replays", VIDEO),
-    (Page::Danger, "danger", "Danger zone", WARNING),
-    (Page::Mcp, "mcp", "MCP", ROBOT),
     (Page::Gate, "gate", "Recall Gate", CODE_PROMPT),
+    (Page::Mcp, "mcp", "AI assistants (MCP)", ROBOT),
+    (Page::Danger, "danger", "Delete and export", DELETE),
 ];
+
+const NAV_SEARCH: &str = "search-window";
 
 fn in_settings(page: Page) -> bool {
     page == Page::Settings || crate::views::settings_schema::group_of_page(page).is_some()
@@ -155,6 +158,7 @@ pub struct MainShell {
     on_show_launcher: ShowLauncherCallback,
     on_settings_changed: SettingsChangedCallback,
     timeline_view: Entity<TimelineView>,
+    home_recent: Entity<HomeRecent>,
     chat_view: Entity<ChatPageView>,
     replays_view: Entity<ReplaysView>,
     danger_view: Entity<DangerZoneView>,
@@ -248,6 +252,31 @@ impl MainShell {
         });
 
         let nav_tl = make_nav_cb(cx);
+        let weak_for_home = cx.entity().downgrade();
+        let home_recent = {
+            let (nav, show, switch) = (weak_for_home.clone(), weak_for_home.clone(), weak_for_home);
+            let on_search = on_show_launcher.clone();
+            let (agent, assets_dir) = (agent.clone(), assets_dir.clone());
+            cx.new(|_| {
+                HomeRecent::new(agent, assets_dir, HomeRecentCallbacks {
+                    on_search,
+                    on_show_capture: Rc::new(move |id, ts, window, cx| {
+                        let _ = show.update(cx, |this, cx| {
+                            this.navigate(Page::Timeline, None, window, cx);
+                            this.timeline_view.update(cx, |v, cx| v.show_capture(id, ts, cx));
+                        });
+                    }),
+                    on_navigate: Rc::new(move |page, param, window, cx| {
+                        let _ = nav.update(cx, |this, cx| this.navigate(page, param, window, cx));
+                    }),
+                    on_switch_latest: Rc::new(move |on, window, cx| {
+                        let _ = switch.update(cx, |this, cx| {
+                            this.run_home_call(HomeAgentCall::SetBool(LATEST_KEY, on), window, cx);
+                        });
+                    }),
+                })
+            })
+        };
         let weak_for_timeline = cx.entity().downgrade();
         let timeline_view = cx.new(|cx| {
             let mut v = TimelineView::new(agent.clone(), assets_dir.clone(), nav_tl, cx);
@@ -383,7 +412,7 @@ impl MainShell {
         let show_tips = args.mock_tips;
         let mcp_agent = agent.clone();
         let mcp_view =
-            cx.new(|cx| McpView::new(mcp_agent, mcp_home.as_deref(), show_tips, window, cx));
+            cx.new(|cx| McpView::new(mcp_agent, McpMode::from_flags(args.mock, mcp_home.as_deref()), show_tips, window, cx));
         let mcp_settings_view = cx.new(|cx| McpView::settings_panel(agent.clone(), window, cx));
         let weak_mcp_settings = cx.entity().downgrade();
         mcp_view.update(cx, |v, _| {
@@ -426,6 +455,7 @@ impl MainShell {
         })));
         let bypass_view = cx.new(|cx| BypassView::new(agent.clone(), window, cx));
         let program_access_view = cx.new(|cx| ProgramAccessView::new(agent.clone(), window, cx));
+        mcp_view.update(cx, |v, cx| v.set_programs(program_access_view.clone(), on_settings_changed_shell.clone(), cx));
         settings_view.update(cx, |v, _| {
             v.set_page_view("shortcuts", shortcuts_view.clone().into());
             v.set_page_view("audit", audit_view.clone().into());
@@ -460,8 +490,13 @@ impl MainShell {
                 OnboardingEvent::Done(page, param) => {
                     this.show_intro_wizard = false;
                     this.whats_new_checked = true;
-                    this.navigate(*page, param.clone(), window, cx);
+                    let search = param.as_deref() == Some(crate::views::onboarding::OPEN_SEARCH);
+                    this.navigate(*page, param.clone().filter(|_| !search), window, cx);
                     window.focus(&this.focus_handle, cx);
+                    if search {
+                        let open = this.on_show_launcher.clone();
+                        window.defer(cx, move |window, cx| open(None, window, cx));
+                    }
                     this.maybe_show_donate(true, window, cx);
                     cx.notify();
                 }
@@ -636,6 +671,7 @@ impl MainShell {
             on_show_launcher,
             on_settings_changed,
             timeline_view,
+            home_recent,
             chat_view,
             replays_view,
             danger_view,
@@ -700,6 +736,7 @@ impl MainShell {
             return;
         }
         match self.active_page {
+            Page::Home => self.home_recent.update(cx, |v, cx| v.reload(cx)),
             Page::Timeline => self.timeline_view.update(cx, |v, cx| v.reload(cx)),
             Page::Chat => self.chat_view.update(cx, |v, cx| v.reload(cx)),
             Page::Replays => self.replays_view.update(cx, |v, cx| v.reload(cx)),
@@ -792,6 +829,7 @@ impl MainShell {
                 });
                 self.timeline_full_window = false;
             }
+            Page::Home => self.home_recent.update(cx, |v, cx| v.drop_data(cx)),
             Page::Replays => self.replays_view.update(cx, |r, cx| r.on_leave(cx)),
             Page::Chat => self.chat_view.update(cx, |c, cx| c.on_leave(window, cx)),
             Page::Danger => self.danger_view.update(cx, |d, cx| d.on_leave(window, cx)),
@@ -811,6 +849,9 @@ impl MainShell {
     pub fn on_status_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.shown && self.is_show_unlock(self.agent.status().locked) {
             self.unlock_view.update(cx, |v, cx| v.follow_mode(window, cx));
+        }
+        if self.shown && self.active_page == Page::Home {
+            self.home_recent.update(cx, |v, cx| v.follow_status(cx));
         }
         let now = self.agent.status().reindex;
         if crate::views::reindex::pictures_may_have_changed(self.last_reindex.as_ref(), now.as_ref()) {
@@ -1059,6 +1100,7 @@ impl MainShell {
             self.player_full_window = false;
         }
         self.replays_view.update(cx, |r, cx| r.on_lock(window, cx));
+        self.home_recent.update(cx, |v, cx| v.drop_data(cx));
         self.timeline_view.update(cx, |v, cx| {
             v.close_viewer(window, cx);
             v.on_lock(window, cx);
@@ -1362,6 +1404,9 @@ impl MainShell {
         }
         self.donate_deferred = false;
         self.donate_checked = true;
+        if !crate::views::donate::used_long_enough(self.agent.status().store.oldest, self.agent.now()) {
+            return;
+        }
         let agent = self.agent.clone();
         cx.background_spawn(async move {
             let _ = agent.set_string_setting("ui.donateShown", current.to_string());
@@ -1484,7 +1529,7 @@ impl MainShell {
         if !in_settings(page) || self.settings_view.read(cx).route().sub() != Some("security") {
             self.bypass_view.update(cx, |v, cx| v.drop_prompts(window, cx));
         }
-        if !in_settings(page) || self.settings_view.read(cx).route().sub() != Some("ipc") {
+        if page != Page::Mcp && (!in_settings(page) || self.settings_view.read(cx).route().sub() != Some("ipc")) {
             self.program_access_view.update(cx, |v, cx| v.drop_prompts(window, cx));
         }
         if page != Page::Gate && (!in_settings(page) || self.settings_view.read(cx).route().sub() != Some("gate")) {
@@ -1519,6 +1564,9 @@ impl MainShell {
         } else if self.active_page == Page::Mcp {
             self.mcp_view.update(cx, |v, cx| v.refresh(cx));
         }
+        if self.active_page == Page::Home && self.shown {
+            self.home_recent.update(cx, |v, cx| v.reload(cx));
+        }
         self.chat_view.update(cx, |_, cx| cx.notify());
         self.mcp_view.update(cx, |_, cx| cx.notify());
         self.mcp_settings_view.update(cx, |_, cx| cx.notify());
@@ -1528,6 +1576,9 @@ impl MainShell {
     pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
         if self.active_page == Page::Timeline && self.shown {
             self.timeline_view.update(cx, |v, cx| v.on_removed(ev, cx));
+        }
+        if self.active_page == Page::Home && self.shown {
+            self.home_recent.update(cx, |v, cx| v.reload(cx));
         }
         self.chat_view.update(cx, |v, cx| v.on_removed(ev, cx));
         cx.notify();
@@ -1589,6 +1640,8 @@ impl MainShell {
             self.replays_view.update(cx, |r, cx| r.on_leave(cx));
         } else if prev == Page::Chat && page != Page::Chat {
             self.chat_view.update(cx, |c, cx| c.on_leave(window, cx));
+        } else if prev == Page::Home && page != Page::Home {
+            self.home_recent.update(cx, |v, cx| v.drop_data(cx));
         } else if prev == Page::Danger && page != Page::Danger {
             self.danger_view.update(cx, |d, cx| d.on_leave(window, cx));
         }
@@ -1624,6 +1677,7 @@ impl MainShell {
         }
 
         match page {
+            Page::Home => self.home_recent.update(cx, |v, cx| v.reload(cx)),
             Page::Timeline => {
                 self.timeline_view.update(cx, |v, cx| v.reload(cx));
                 let h = self.timeline_view.read(cx).focus_handle();
@@ -1698,7 +1752,6 @@ impl MainShell {
                 let h = self.gate_main.read(cx).focus_handle();
                 window.focus(&h, cx);
             }
-            _ => {}
         }
         cx.notify();
     }
@@ -1733,7 +1786,6 @@ impl MainShell {
         };
         let user_paused = is_user_paused(&st);
         let is_locked = st.locked;
-        let show_launcher = self.on_show_launcher.clone();
         let call_busy = self.agent_call_busy;
 
         h_flex()
@@ -1794,13 +1846,6 @@ impl MainShell {
                                 }
                                 this.lock_from_status_bar(window, cx);
                             })),
-                    )
-                    .child(
-                        FluentButton::new("status-search-btn")
-                            .label(tr("Search"))
-                            .on_click(move |_, window, cx| {
-                                show_launcher(window, cx);
-                            }),
                     ),
             )
     }
@@ -1920,7 +1965,7 @@ impl Render for MainShell {
             br_contracts::Feature::InstantReplay,
             &self.agent.settings(),
         );
-        let nav_items: Vec<NavItemSpec> = NAV_MENU
+        let mut nav_items: Vec<NavItemSpec> = NAV_MENU
             .iter()
             .filter(|(page, ..)| *page != Page::Replays || replays_on)
             .map(|(page, id, label, glyph)| NavItemSpec {
@@ -1928,13 +1973,25 @@ impl Render for MainShell {
                 label: tr(label),
                 glyph,
                 selected: !self.show_intro_wizard && self.active_page == *page,
+                opens_window: false,
+                divider_before: *page == Page::Danger,
             })
             .collect();
+        nav_items.insert(1, NavItemSpec {
+            id: NAV_SEARCH,
+            label: tr("Search"),
+            glyph: SEARCH,
+            selected: false,
+            opens_window: true,
+            divider_before: false,
+        });
         let footer_item = Some(NavItemSpec {
             id: "settings",
             label: tr("Settings"),
             glyph: SETTINGS,
             selected: !self.show_intro_wizard && in_settings(self.active_page),
+            opens_window: false,
+            divider_before: false,
         });
 
         let st = self.agent.status();
@@ -2061,16 +2118,20 @@ impl Render for MainShell {
                     let entity_nav = cx.entity().downgrade();
                     let entity_unlock = cx.entity().downgrade();
                     let entity_call = cx.entity().downgrade();
-                    let entity_donate = cx.entity().downgrade();
                     let entity_news = cx.entity().downgrade();
-                    let show_launcher = self.on_show_launcher.clone();
+                    let entity_panic = cx.entity().downgrade();
+                    self.home_recent.update(cx, |v, _| v.set_width(crate::fluent::page::row_width(content_width)));
                     let callbacks = HomeCallbacks {
                         on_navigate: Rc::new(move |page, group, window, cx| {
                             let _ = entity_nav.update(cx, |this, cx| {
                                 this.navigate(page, group, window, cx);
                             });
                         }),
-                        on_show_launcher: show_launcher,
+                        on_panic: Rc::new(move |window, cx| {
+                            let _ = entity_panic.update(cx, |this, cx| {
+                                this.danger_view.update(cx, |v, cx| v.run_panic(window, cx));
+                            });
+                        }),
                         on_show_unlock: Rc::new(move |window, cx| {
                             let _ = entity_unlock.update(cx, |this, cx| {
                                 this.show_unlock_overlay(window, cx);
@@ -2079,11 +2140,6 @@ impl Render for MainShell {
                         on_agent_call: Rc::new(move |call, window, cx| {
                             let _ = entity_call.update(cx, |this, cx| {
                                 this.run_home_call(call, window, cx);
-                            });
-                        }),
-                        on_show_donate: Rc::new(move |window, cx| {
-                            let _ = entity_donate.update(cx, |this, cx| {
-                                this.open_donate(false, window, cx);
                             });
                         }),
                         on_whats_new: Rc::new(move |_, cx| {
@@ -2097,6 +2153,7 @@ impl Render for MainShell {
                         content_width,
                         self.agent_call_busy,
                         self.home_presence.switches(),
+                        self.home_recent.clone(),
                         callbacks,
                         window,
                         cx,
@@ -2823,6 +2880,7 @@ impl Render for MainShell {
         let entity_select = cx.entity().downgrade();
         let entity_toggle = cx.entity().downgrade();
 
+        let nav_search = self.on_show_launcher.clone();
         let nav_view = FluentNavigationView::new(
             display_mode,
             pane_visible,
@@ -2833,7 +2891,9 @@ impl Render for MainShell {
         )
         .toggle_focus(self.nav_toggle_focus.clone(), false)
         .on_select(move |id, window, cx| {
-            if let Some(page) = Page::from_nav_id(id) {
+            if id == NAV_SEARCH {
+                nav_search(None, window, cx);
+            } else if let Some(page) = Page::from_nav_id(id) {
                 let _ = entity_select.update(cx, |this, cx| {
                     this.navigate(page, None, window, cx);
                 });

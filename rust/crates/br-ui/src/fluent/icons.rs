@@ -54,6 +54,7 @@ pub const MORE: &str = "\u{E712}";
 pub const COPY: &str = "\u{E8C8}";
 pub const EDIT: &str = "\u{E70F}";
 pub const SAVE_AS: &str = "\u{E792}";
+pub const APPS: &str = "\u{ECAA}";
 pub const GLOBE: &str = "\u{E774}";
 pub const ADD: &str = "\u{E710}";
 pub const SEND: &str = "\u{E724}";
@@ -69,7 +70,6 @@ pub const STORAGE: &str = "\u{EDA2}";
 pub const DOCUMENT: &str = "\u{E8A5}";
 pub const CLOUD: &str = "\u{E753}";
 pub const DOWNLOAD: &str = "\u{E896}";
-pub const SYNC: &str = "\u{E777}";
 
 pub const SWITCH: &str = "\u{E8AB}";
 pub const FLAG: &str = "\u{E7C1}";

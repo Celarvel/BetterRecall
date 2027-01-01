@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Home page in the Windows 11 Settings / PowerToys Home layout: app header with status items, then Quick access, Shortcuts and the Features switches.
+//! Home page in the Windows 11 Settings / PowerToys Home layout: search box and latest captures, one status card, then the Features switches and Shortcuts.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -20,17 +20,17 @@ use crate::fluent::controls::{
     fluent_card, fluent_keycap,
 };
 use crate::fluent::icons::{
-    CHAT, CHEVRON_RIGHT, CLOUD, CODE_PROMPT, DIAGNOSTIC, FONT_SIZE, HISTORY, MICROPHONE, MONITOR,
-    ROBOT, SEARCH, SETTINGS, SHIELD, SYNC, VIDEO, VOLUME, WARNING, glyph_icon,
+    CHEVRON_RIGHT, CLOUD, CODE_PROMPT, FONT_SIZE, MICROPHONE, MONITOR, ROBOT, SHIELD, VIDEO,
+    VOLUME, glyph_icon,
 };
-use crate::fluent::page::{page_column, row_width};
-use crate::fluent::tokens::{FillStyle, FluentTheme};
-use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
+use crate::fluent::page::page_column;
+use crate::fluent::tokens::FluentTheme;
+use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::i18n::{tr, trf, trn};
 use crate::mock::{
-    AgentApi, AgentErrorKind, Settings, UpdateStatus, device_display_text,
-    format_date_time_g, format_int_commas, format_short_date, friendly_error_text,
-    held_settings, is_held, is_user_paused, pause_button_label, provider_display_name, status_state_parts,
+    AgentApi, AgentErrorKind, UpdateStatus, device_display_text,
+    format_int_commas, format_short_date, friendly_error_text,
+    held_settings, is_user_paused, pause_button_label, provider_display_name, status_state_parts,
 };
 use crate::views::presence::LiveSwitches;
 use crate::views::settings::{TurnOnWarning, render_turn_on_dialog};
@@ -42,18 +42,6 @@ thread_local! {
 pub fn clear_pending_warning() {
     PENDING_WARNING.with(|p| *p.borrow_mut() = None);
 }
-
-const TILES: [(&str, &str, Option<Page>); 9] = [
-    (SEARCH, "Search", None),
-    (HISTORY, "Timeline", Some(Page::Timeline)),
-    (VIDEO, "Replays", Some(Page::Replays)),
-    (CODE_PROMPT, "Recall Gate", Some(Page::Gate)),
-    (ROBOT, "MCP", Some(Page::Mcp)),
-    (CHAT, "AI Ask", Some(Page::Chat)),
-    (DIAGNOSTIC, "Audit log", Some(Page::Audit)),
-    (WARNING, "Danger zone", Some(Page::Danger)),
-    (SETTINGS, "Settings", Some(Page::Settings)),
-];
 
 const FEATURES: [(&str, &str, &str, &str); 9] = [
     ("capture.enabled", MONITOR, "Capture the screen", "capture"),
@@ -109,10 +97,9 @@ pub type AgentCallFn = Rc<dyn Fn(HomeAgentCall, &mut Window, &mut App)>;
 
 pub struct HomeCallbacks {
     pub on_navigate: NavigateFn,
-    pub on_show_launcher: WindowFn,
+    pub on_panic: WindowFn,
     pub on_show_unlock: WindowFn,
     pub on_agent_call: AgentCallFn,
-    pub on_show_donate: WindowFn,
     pub on_whats_new: WindowFn,
 }
 
@@ -123,54 +110,27 @@ enum Tone {
     Caution,
 }
 
-struct StatusItem {
-    glyph: &'static str,
-    title: String,
-    detail: String,
-    tone: Tone,
-    target: (Page, Option<&'static str>),
-}
-
 fn tone_color(tone: Tone, t: &FluentTheme) -> Hsla {
     match tone {
-        Tone::Neutral => t.accent_text_primary,
+        Tone::Neutral => t.text_secondary,
         Tone::Good => t.system_success,
         Tone::Caution => t.system_caution,
     }
 }
 
-fn update_item(u: &UpdateStatus) -> StatusItem {
-    let (title, detail, tone) = if u.state == "applying" {
-        (tr("Installing update").to_string(), tr("BetterRecall will restart").to_string(), Tone::Caution)
+fn update_text(u: &UpdateStatus) -> String {
+    if u.state == "applying" {
+        tr("Installing update").to_string()
     } else if u.available {
-        (
-            tr("Update available").to_string(),
-            trf("Version {0}", &[&u.latest_version.as_deref().unwrap_or("")]),
-            Tone::Caution,
-        )
-    } else if let Some(ts) = u.last_check {
-        (
-            tr("Up to date").to_string(),
-            trf("Last checked: {0}", &[&format_date_time_g(ts)]),
-            Tone::Good,
-        )
+        trf("Version {0} is available", &[&u.latest_version.as_deref().unwrap_or("")])
+    } else if u.last_check.is_some() {
+        tr("Up to date").to_string()
     } else {
-        (tr("Updates").to_string(), tr("Not checked yet").to_string(), Tone::Neutral)
-    };
-    StatusItem { glyph: SYNC, title, detail, tone, target: (Page::Settings, Some("about")) }
-}
-
-fn gate_item(s: &Settings) -> StatusItem {
-    StatusItem {
-        glyph: CODE_PROMPT,
-        title: tr("Recall Gate").to_string(),
-        detail: tr(if s.gate.enabled { "On" } else { "Off" }).to_string(),
-        tone: Tone::Neutral,
-        target: (Page::Gate, None),
+        tr("Updates not checked yet").to_string()
     }
 }
 
-fn fallback_item(active: &[br_contracts::ActiveFallback]) -> StatusItem {
+fn fallback_text(active: &[br_contracts::ActiveFallback]) -> Option<String> {
     let off = active.iter().filter(|f| f.component.starts_with("isolation-")).count() as i64;
     let notes = active.iter().filter(|f| matches!(f.component.as_str(), "shortage" | "hardware-moved")).count() as i64;
     let parts = active.len() as i64 - off - notes;
@@ -181,18 +141,7 @@ fn fallback_item(active: &[br_contracts::ActiveFallback]) -> StatusItem {
     if parts > 0 {
         lines.push(trn(parts, "1 part runs on a fallback", "{0} parts run on a fallback"));
     }
-    let (detail, tone) = if lines.is_empty() {
-        (tr("None active").to_string(), Tone::Good)
-    } else {
-        (lines.join(" · "), Tone::Caution)
-    };
-    StatusItem {
-        glyph: WARNING,
-        title: tr("Fallback alerts").to_string(),
-        detail,
-        tone,
-        target: (Page::Settings, Some("log")),
-    }
+    (!lines.is_empty()).then(|| lines.join("  ·  "))
 }
 
 fn home_card(
@@ -214,9 +163,10 @@ fn home_card(
                 .py(px(12.0))
                 .gap(px(8.0))
                 .items_center()
+                .when(description.is_none(), |d| d.flex_wrap())
                 .child(
                     v_flex()
-                        .flex_1()
+                        .map(|d| if description.is_none() { d.flex_auto() } else { d.flex_1() })
                         .min_w_0()
                         .gap(px(2.0))
                         .child(body_strong(heading.to_string()).text_color(t.text_primary))
@@ -237,11 +187,13 @@ fn card_row(t: &FluentTheme) -> Div {
         .border_color(t.divider_stroke_default)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_home_page(
     agent: &Arc<dyn AgentApi>,
     content_width: f32,
     call_busy: bool,
     switches: &LiveSwitches,
+    recent: gpui::Entity<crate::views::home_recent::HomeRecent>,
     callbacks: HomeCallbacks,
     window: &mut Window,
     cx: &App,
@@ -250,147 +202,24 @@ pub fn render_home_page(
     let st = agent.status();
     let audio_models_missing = st.audio.models_missing;
     let settings = agent.settings();
-    let replays_on =
-        crate::views::edition::is_on(br_contracts::Feature::InstantReplay, &settings);
     let now = agent.now();
     let narrow = content_width < 820.0;
     let conn = agent.connection_state();
     let is_offline = matches!(conn, AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted);
     let is_connecting = !is_offline && !agent.has_status();
-    let col_w = if narrow {
-        row_width(content_width)
+    let (state_text, tone) = if is_offline {
+        (friendly_error_text(conn, None), Tone::Neutral)
+    } else if is_connecting {
+        (tr("Connecting to BetterRecall…").to_string(), Tone::Neutral)
     } else {
-        (row_width(content_width) - 16.0) / 2.0
-    };
-
-    let capture_item = {
-        let (detail, tone) = if is_offline {
-            (friendly_error_text(conn, None), Tone::Neutral)
-        } else if is_connecting {
-            (tr("Connecting to BetterRecall…").to_string(), Tone::Neutral)
+        let tone = if st.paused || (st.capturing && st.excluded_visible) || crate::mock::types::drops_without_text(&st) {
+            Tone::Caution
+        } else if st.capturing {
+            Tone::Good
         } else {
-            let tone = if st.paused || (st.capturing && st.excluded_visible) || crate::mock::types::drops_without_text(&st) {
-                Tone::Caution
-            } else if st.capturing {
-                Tone::Good
-            } else {
-                Tone::Neutral
-            };
-            (status_state_parts(&st, now).join("  ·  "), tone)
+            Tone::Neutral
         };
-        StatusItem {
-            glyph: MONITOR,
-            title: tr("Capture").to_string(),
-            detail,
-            tone,
-            target: (Page::Settings, Some("capture")),
-        }
-    };
-    let mut status_items = vec![capture_item, update_item(&agent.update_status())];
-    if !is_offline && !is_connecting {
-        status_items.push(gate_item(&settings));
-        status_items.push(fallback_item(&st.fallbacks));
-    }
-
-    let app_block = h_flex()
-        .gap(px(16.0))
-        .items_center()
-        .flex_shrink_0()
-        .child({
-            let show_donate = callbacks.on_show_donate.clone();
-            div()
-                .id("home-app-icon")
-                .w(px(52.0))
-                .h(px(52.0))
-                .flex_shrink_0()
-                .rounded(px(10.0))
-                .bg(t.accent_fill_default)
-                .hover(|s| s.bg(t.accent_fill_secondary))
-                .active(|s| s.bg(t.accent_fill_tertiary))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .justify_center()
-                .on_click(move |_, window, cx| show_donate(window, cx))
-                .child(glyph_icon(HISTORY, 26.0).text_color(t.text_on_accent_primary))
-        })
-        .child({
-            let whats_new = callbacks.on_whats_new.clone();
-            v_flex()
-                .min_w_0()
-                .items_start()
-                .child(subtitle("BetterRecall").text_color(t.text_primary))
-                .child(
-                    caption(trf("Version {0}", &[&env!("CARGO_PKG_VERSION")]))
-                        .text_color(t.text_secondary),
-                )
-                .child(
-                    div().ml(px(-4.0)).child(
-                        FluentHyperlinkButton::new("home-whats-new", tr("What's new"))
-                            .padding(px(2.0), px(4.0), px(2.0), px(4.0))
-                            .on_click(move |_, window, cx| whats_new(window, cx)),
-                    ),
-                )
-        });
-
-    let status_row = h_flex()
-        .min_w_0()
-        .flex_wrap()
-        .gap(px(4.0))
-        .items_center()
-        .when(!narrow, |d| d.flex_1().justify_end())
-        .children(status_items.into_iter().enumerate().map(|(idx, item)| {
-            let nav = callbacks.on_navigate.clone();
-            let (page, group) = item.target;
-            FluentButton::new(("home-status", idx))
-                .subtle()
-                .accessible_name(format!("{}: {}", item.title, item.detail))
-                .padding(px(6.0), px(10.0), px(6.0), px(10.0))
-                .content(
-                    h_flex()
-                        .gap(px(12.0))
-                        .items_center()
-                        .child(
-                            glyph_icon(item.glyph, 20.0)
-                                .flex_shrink_0()
-                                .text_color(tone_color(item.tone, &t)),
-                        )
-                        .child(
-                            v_flex()
-                                .items_start()
-                                .min_w_0()
-                                .child(
-                                    body_strong(item.title)
-                                        .text_color(t.text_primary)
-                                        .whitespace_nowrap(),
-                                )
-                                .child(
-                                    caption(item.detail)
-                                        .text_color(t.text_secondary)
-                                        .max_w(px(260.0)),
-                                ),
-                        ),
-                )
-                .on_click(move |_, window, cx| {
-                    nav(page, group.map(str::to_string), window, cx);
-                })
-        }));
-
-    let header = if narrow {
-        v_flex()
-            .w_full()
-            .gap(px(12.0))
-            .child(app_block)
-            .child(status_row)
-            .into_any_element()
-    } else {
-        h_flex()
-            .w_full()
-            .gap(px(24.0))
-            .items_center()
-            .child(app_block)
-            .child(status_row)
-            .into_any_element()
+        (status_state_parts(&st, now).join("  ·  "), tone)
     };
 
     let call_pause = callbacks.on_agent_call.clone();
@@ -399,30 +228,36 @@ pub fn render_home_page(
     let show_unlock = callbacks.on_show_unlock.clone();
     let is_locked = st.locked;
 
-    let mut stats: Vec<(&'static str, String)> = Vec::with_capacity(7);
-    if !st.locked {
-        stats.push(("Captures", format_int_commas(st.store.rows)));
-        stats.push(("Storage", crate::views::settings_schema::format_size(st.store.bytes)));
-        stats.push((
-            "Oldest capture",
-            st.store
-                .oldest
-                .map(format_short_date)
-                .unwrap_or_else(|| "-".to_string()),
-        ));
-        stats.push(("Waiting to index", format_int_commas(i64::from(st.queue.pending))));
+    let mut facts: Vec<String> = Vec::with_capacity(7);
+    if !is_offline && !is_connecting {
+        if !st.locked {
+            facts.push(if st.store.rows > 0 {
+                format!(
+                    "{}, {}",
+                    trn(st.store.rows, "1 capture", "{0} captures"),
+                    crate::views::settings_schema::format_size(st.store.bytes)
+                )
+            } else {
+                tr("No captures yet").to_string()
+            });
+            if let Some(oldest) = st.store.oldest {
+                facts.push(trf("Oldest: {0}", &[&format_short_date(oldest)]));
+            }
+            if st.queue.pending > 0 {
+                facts.push(trf("{0} waiting to be searchable", &[&format_int_commas(i64::from(st.queue.pending))]));
+            }
+        }
+        facts.push(trn(i64::from(st.retention_days), "Kept for 1 day", "Kept for {0} days"));
+        facts.push(trf("Search runs on {0}", &[&device_display_text(&st.device)]));
+        if let Some(g) = st.gpu_yield.as_ref() {
+            facts.push(trf("GPU: {0}", &[&gpu_yield_text(g)]));
+        }
     }
-    stats.push(("Search runs on", device_display_text(&st.device).to_string()));
-    if let Some(g) = st.gpu_yield.as_ref() {
-        stats.push(("GPU", gpu_yield_text(g)));
-    }
-    stats.push((
-        "Kept for",
-        trn(i64::from(st.retention_days), "1 day", "{0} days"),
-    ));
+    let panic_call = callbacks.on_panic.clone();
 
     let history_buttons = h_flex()
-        .flex_shrink_0()
+        .map(|d| if narrow { d.max_w_full() } else { d.flex_shrink_0() })
+        .flex_wrap()
         .gap(px(8.0))
         .items_center()
         .when_some(held_settings(&st).filter(|_| !is_offline && !is_connecting), |d, (label, group)| {
@@ -435,7 +270,7 @@ pub fn render_home_page(
             )
         })
         .child(
-            if is_held(&st) { FluentButton::new("home-pause-btn") } else { FluentButton::new("home-pause-btn").accent() }
+            FluentButton::new("home-pause-btn")
                 .min_w(px(96.0))
                 .disabled(
                     is_offline
@@ -466,81 +301,58 @@ pub fn render_home_page(
                     call_lock(HomeAgentCall::Lock, window, cx);
                 }),
         )
+        .child(
+            FluentButton::new("home-panic-btn")
+                .min_w(px(96.0))
+                .disabled(is_offline || is_connecting || call_busy)
+                .label(tr("Panic"))
+                .on_click(move |_, window, cx| panic_call(window, cx)),
+        )
         .into_any_element();
 
-    let history_card = home_card(&t, tr("History"), None, Some(history_buttons)).child({
-        let cols = stat_columns(stats.len(), stats_width(col_w), STAT_W);
-        let mut rows = v_flex().w_full();
-        let mut stats = stats.into_iter().peekable();
-        while stats.peek().is_some() {
-            let row: Vec<_> = stats.by_ref().take(cols).collect();
-            rows = rows.child(h_flex().w_full().items_start().children(row.into_iter().map(
-                |(label, value)| {
-                    v_flex()
-                        .w(px(STAT_W))
-                        .pr(px(STAT_GAP))
-                        .min_h(px(48.0))
-                        .gap(px(2.0))
-                        .child(
-                            caption(tr(label))
-                                .text_color(t.text_secondary)
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis(),
-                        )
-                        .child(
-                            body_strong(value)
-                                .text_color(t.text_primary)
-                                .w_full()
-                                .overflow_hidden(),
-                        )
-                },
-            )));
-        }
-        card_row(&t).px(px(16.0)).pt(px(12.0)).pb(px(4.0)).child(rows)
+    let fallback = fallback_text(&st.fallbacks).filter(|_| !is_offline && !is_connecting).map(|text| {
+        let nav = callbacks.on_navigate.clone();
+        FluentHyperlinkButton::new("home-fallbacks", text)
+            .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+            .on_click(move |_, window, cx| nav(Page::Settings, Some("log".to_string()), window, cx))
     });
-
-    let quick_access_card = home_card(&t, tr("Quick access"), None, None).child(
-        card_row(&t)
-            .flex_wrap()
-            .gap(px(8.0))
-            .px(px(12.0))
+    let status_text = v_flex()
+        .min_w_0()
+        .gap(px(2.0))
+        .items_start()
+        .child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(8.0))
+                .items_center()
+                .child(div().w(px(8.0)).h(px(8.0)).flex_shrink_0().rounded_full().bg(tone_color(tone, &t)))
+                .child(body_strong(state_text).text_color(t.text_primary).flex_1().min_w_0()),
+        )
+        .when(!facts.is_empty(), |d| {
+            d.child(caption(facts.join("  ·  ")).text_color(t.text_secondary).w_full())
+        })
+        .children(fallback);
+    let status_card = fluent_card(&t).p(px(0.0)).child(if narrow {
+        v_flex()
+            .w_full()
+            .px(px(16.0))
             .py(px(12.0))
-            .children(
-                TILES
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, (_, _, target))| *target != Some(Page::Replays) || replays_on)
-                    .map(|(idx, (glyph, label, target))| {
-                        let nav = callbacks.on_navigate.clone();
-                        let launch = callbacks.on_show_launcher.clone();
-                        let target = *target;
-                        FluentButton::new(("home-tile", idx))
-                            .accessible_name(tr(label))
-                            .subtle()
-                            .size(px(116.0), px(84.0))
-                            .padding(px(4.0), px(4.0), px(4.0), px(4.0))
-                            .content(
-                                v_flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap(px(8.0))
-                                    .child(glyph_icon(glyph, 24.0).text_in_fill(&t, t.accent_text_primary))
-                                    .child(
-                                        body(tr(label))
-                                            .max_w(px(108.0))
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis(),
-                                    ),
-                            )
-                            .on_click(move |_, window, cx| match target {
-                                Some(page) => nav(page, None, window, cx),
-                                None => launch(window, cx),
-                            })
-                    }),
-            ),
-    );
+            .gap(px(12.0))
+            .child(status_text.w_full())
+            .child(history_buttons)
+            .into_any_element()
+    } else {
+        h_flex()
+            .w_full()
+            .px(px(16.0))
+            .py(px(12.0))
+            .gap(px(16.0))
+            .items_center()
+            .child(status_text.flex_1())
+            .child(history_buttons)
+            .into_any_element()
+    });
 
     let nav_shortcuts = callbacks.on_navigate.clone();
     let replays_on =
@@ -674,28 +486,45 @@ pub fn render_home_page(
         }),
     );
 
-    let left_col = v_flex()
+    let whats_new = callbacks.on_whats_new.clone();
+    let nav_about = callbacks.on_navigate.clone();
+    let version_row = h_flex()
+        .w_full()
+        .flex_wrap()
+        .gap(px(4.0))
+        .items_center()
+        .child(
+            caption(trf("Version {0}", &[&env!("CARGO_PKG_VERSION")])).text_color(t.text_secondary),
+        )
+        .child(
+            FluentHyperlinkButton::new("home-updates", update_text(&agent.update_status()))
+                .on_click(move |_, window, cx| nav_about(Page::Settings, Some("about".to_string()), window, cx)),
+        )
+        .child(
+            FluentHyperlinkButton::new("home-whats-new", tr("What's new"))
+                .on_click(move |_, window, cx| whats_new(window, cx)),
+        );
+    let right_col = v_flex()
         .w_full()
         .min_w_0()
-        .gap(px(16.0))
-        .child(history_card)
-        .child(quick_access_card)
-        .child(shortcuts_card);
+        .gap(px(8.0))
+        .child(shortcuts_card)
+        .child(version_row);
 
     let grid = if narrow {
         v_flex()
             .w_full()
             .gap(px(16.0))
-            .child(left_col)
             .child(features_card)
+            .child(right_col)
             .into_any_element()
     } else {
         h_flex()
             .w_full()
             .gap(px(16.0))
             .items_start()
-            .child(div().flex_1().min_w_0().child(left_col))
             .child(div().flex_1().min_w_0().child(features_card))
+            .child(div().flex_1().min_w_0().child(right_col))
             .into_any_element()
     };
 
@@ -750,7 +579,8 @@ pub fn render_home_page(
                         .min_h(px(38.0))
                         .mb(px(4.0)), "home", cx),
                 )
-                .child(header)
+                .child(recent)
+                .child(status_card)
                 .when_some(reindex_card, |d, card| d.child(card))
                 .child(grid),
         )
@@ -817,9 +647,6 @@ pub fn home_banners(
     bars
 }
 
-const STAT_W: f32 = 150.0;
-const STAT_GAP: f32 = 12.0;
-
 fn gpu_yield_text(g: &br_contracts::GpuYieldStatus) -> String {
     match g.programs.split_first() {
         None => tr("Left to another program").to_string(),
@@ -828,10 +655,7 @@ fn gpu_yield_text(g: &br_contracts::GpuYieldStatus) -> String {
     }
 }
 
-fn stats_width(col_w: f32) -> f32 {
-    col_w - 32.0 - 2.0
-}
-
+#[cfg(test)]
 fn stat_columns(n: usize, avail_w: f32, item_w: f32) -> usize {
     let fit = ((avail_w / item_w).floor() as usize).max(1);
     if n == 0 {
@@ -856,12 +680,13 @@ mod tests {
             failures: 1,
             since_unix_ms: 0,
         };
-        let text = |list: &[&str]| fallback_item(&list.iter().map(|c| f(c)).collect::<Vec<_>>()).detail;
-        assert_eq!("None active", text(&[]));
-        assert_eq!("1 protection could not be turned on", text(&["isolation-wer"]));
-        assert_eq!("2 parts run on a fallback", text(&["device-ocr", "whisper-off"]));
-        assert_eq!("None active", text(&["shortage", "hardware-moved"]), "0.8.0 Auto hardware: two messages were counted as parts on a fallback");
-        assert_eq!("1 protection could not be turned on · 1 part runs on a fallback", text(&["device-ocr", "isolation-wer"]));
+        let text = |list: &[&str]| fallback_text(&list.iter().map(|c| f(c)).collect::<Vec<_>>());
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(None, text(&[]));
+        assert_eq!(some("1 protection could not be turned on"), text(&["isolation-wer"]));
+        assert_eq!(some("2 parts run on a fallback"), text(&["device-ocr", "whisper-off"]));
+        assert_eq!(None, text(&["shortage", "hardware-moved"]), "0.8.0 Auto hardware: two messages were counted as parts on a fallback");
+        assert_eq!(some("1 protection could not be turned on  ·  1 part runs on a fallback"), text(&["device-ocr", "isolation-wer"]));
     }
 
     #[test]

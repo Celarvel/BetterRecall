@@ -148,7 +148,7 @@ pub const SUB_CATEGORIES: &[SubCategory] = &[
     sub("backup", "Back up and restore the history", SubTarget::View),
     sub("osIntegrity", "Check Windows startup locations for changes", SubTarget::View),
     SubCategory {
-        related: &[("mcpTools", "MCP tools and approvals"), ("mcpClients", "MCP clients")],
+        related: &[("mcpClients", "AI assistants (MCP)"), ("mcpTools", "MCP tools and approvals")],
         ..sub("ipc", "Local scripts and AI assistants", SubTarget::Schema)
     },
     sub(
@@ -395,7 +395,6 @@ pub fn heading_above(key: &str) -> Option<&'static str> {
         "security.foregroundRelockMin" => "Lock again",
         "security.keyProtection" => "Protection",
         "ipc.enabled" => "Scripts and programs",
-        "mcp.enabled" => "AI assistants",
         "ipc.workWhileLocked" => "While the history is locked",
         "notifications.show.capturePaused" => "Capture and replays",
         "notifications.show.privacy" => "Privacy and security",
@@ -1410,6 +1409,13 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     },
 
     SettingDescriptor {
+        key: "ui.homeLatest", group: "appearance", kind: SettingKind::Bool,
+        label: "Latest captures on Home",
+        description: Some("Shows your newest captures on Home while the history is unlocked."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None, needs_battery: false,
+    },
+
+    SettingDescriptor {
         key: "ui.startMinimized", group: "appearance", kind: SettingKind::Bool,
         label: "Start minimized",
         description: Some("When BetterRecall starts, show only the tray icon. Off opens Home."),
@@ -2095,7 +2101,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     },
 
     SettingDescriptor {
-        key: "mcp.enabled", group: "ipc", kind: SettingKind::Bool,
+        key: "mcp.enabled", group: "mcpClients", kind: SettingKind::Bool,
         label: "Allow AI assistants (MCP)",
         description: Some("Lets betterrecall-mcp.exe search your history for an assistant such as Claude Desktop."),
         min: None, max: None, choices: &[],
@@ -2915,6 +2921,7 @@ pub fn set_bool(s: &mut Settings, key: &str, v: bool) {
         "integrations.localApi" => s.integrations.local_api = v,
         "storage.overwrite" => s.storage.overwrite = v,
         "ui.searchAlwaysOnTop" => s.ui.search_always_on_top = v,
+        "ui.homeLatest" => s.ui.home_latest = v,
         "ui.startMinimized" => s.ui.start_minimized = v,
         "ai.enabled" => s.ai.enabled = v,
         "ai.chatHistory" => s.ai.chat_history = v,
@@ -4274,7 +4281,11 @@ mod tests {
         assert_eq!("Pause indexing on battery", first("battery").label);
         assert_eq!(SettingsRoute::Sub("performance"), first("slow").route);
         assert_eq!("Record sound in replays", first("sound").label, "a name ranks before a page about it");
-        assert_eq!(SettingsRoute::Sub("replay"), first("replay").route, "notification switches rank behind the page");
+        let replay = search_settings_in("replay", usize::MAX, &|en| en);
+        let at = |f: &dyn Fn(&SettingsRoute) -> bool| replay.iter().position(|h| f(&h.route)).expect("hit");
+        let page = at(&|r| *r == SettingsRoute::Sub("replay"));
+        let switch = at(&|r| matches!(r, SettingsRoute::Setting { key, .. } if key.starts_with("notifications.")));
+        assert!(page < switch, "notification switches rank behind the page");
         assert_eq!("Replay saved", first("replay saved").label, "but an exact name is first");
         for q in ["disk", "battery", "password", "model", "search"] {
             let hits = search_settings_in(q, usize::MAX, &|en| en);
@@ -4557,7 +4568,7 @@ mod tests {
     fn search_hits_for_related_only_pages_use_parent_category() {
         let _why = br_testwhy::why!("s03 verified 2026-12-21: mcpClients and gateRules have no nav group; search showed raw id under Appearance & Behavior, now related label under parent category");
         let id = |e: &'static str| e;
-        for (q, sub, label, parent) in [("Cursor", "mcpClients", "MCP clients", "ipc"), ("import and export", "gateRules", "Recall Gate rules", "gate")] {
+        for (q, sub, label, parent) in [("Cursor", "mcpClients", "AI assistants (MCP)", "ipc"), ("import and export", "gateRules", "Recall Gate rules", "gate")] {
             let hit = search_settings_in(q, 50, &id)
                 .into_iter()
                 .find(|h| h.route == SettingsRoute::Sub(sub))

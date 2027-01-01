@@ -1454,6 +1454,7 @@ impl AgentApi for MockAgent {
             "integrations.localApi" => s.integrations.local_api = value,
             "mcp.enabled" => s.mcp.enabled = value,
             "ui.searchAlwaysOnTop" => s.ui.search_always_on_top = value,
+            "ui.homeLatest" => s.ui.home_latest = value,
             "ui.startMinimized" => s.ui.start_minimized = value,
             "ui.donateHidden" => s.ui.donate_hidden = value,
             "ocr.enabled" => s.ocr.enabled = value,

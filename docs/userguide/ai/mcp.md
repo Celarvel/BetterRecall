@@ -1,16 +1,16 @@
 ---
 about: connecting AI apps, tools, approvals
-full: 41913a20124d
+full: c6c24ee403a7
 ---
 AI apps read history through tools. Cloud assistant sends what it reads to its provider: no-network guarantee off while on.
 
 ## Connect an app
-1. Settings > Privacy & Security > IPC and MCP > "Allow AI assistants (MCP)" (`mcp.enabled`, default off).
-2. MCP page: Claude Desktop, Claude Code, Cursor, VS Code, Windsurf, Gemini CLI, Codex CLI and others.
-3. Add writes the entry into that app's settings; some apps: copy and paste. Remove takes it out.
+1. Page "AI assistants (MCP)" > "Let AI assistants search your history" (`mcp.enabled`, default off; also in Settings > Privacy & Security > IPC and MCP).
+2. "Your assistants": found apps. Known: Claude Desktop, Claude Code, Cursor, VS Code, Windsurf, Gemini CLI, Codex CLI and others.
+3. Connect writes the entry into that app's settings; some apps: copy and paste. Remove takes it out. "Needs an update": old path, select Update. "Others": config to copy.
 
 ## Tools
-Switch per tool: "MCP tools and approvals" (`mcp.tools`, default as here).
+Group switches on the page: "Read text", "See screenshots", "Change things". Switch per tool: "All tools" (`mcp.tools`, default as here).
 - On: reading text (search, one capture, apps and times, transcripts, replay list; private details hidden), status, `lock`, `wiki`.
 - Off: screenshots, actions (save replay, pause), `change_settings`, Recall Gate rules.
 - `wiki`: this guide. Never asks, nothing of the user in it, works while locked.
@@ -22,7 +22,7 @@ Switch per tool: "MCP tools and approvals" (`mcp.tools`, default as here).
 - Saving replay: once; always if program identifiable.
 - Pause, settings, rule changes: every time.
 
-MCP page lists approvals, ends them. Lock and panic key end open requests.
+"Allowed and blocked programs" lists approvals, ends them. Lock and panic key end open requests.
 
 ## Larger images
 `mcp.fullImages` "Larger images for AI apps": default off. Stored screenshot up to 2048 px instead of smaller one. Redaction stays.

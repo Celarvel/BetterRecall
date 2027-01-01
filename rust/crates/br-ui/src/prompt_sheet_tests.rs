@@ -72,7 +72,7 @@ impl Stage {
         let win = cx
             .open_window(size(px(w), px(h)), |window, cx| {
                 let s = cx.new(|cx| {
-                    MainShell::new(agent, &args, true, None, Rc::new(|_, _| {}), Rc::new(|_, _| {}), window, cx)
+                    MainShell::new(agent, &args, true, None, Rc::new(|_, _, _| {}), Rc::new(|_, _| {}), window, cx)
                 });
                 shell = Some(s.clone());
                 let host = cx.new(|_| Host(s));

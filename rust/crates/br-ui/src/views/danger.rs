@@ -23,17 +23,18 @@ use gpui_component::{h_flex, v_flex};
 use crate::fluent::scroll_line::ScrollLines as _;
 use crate::fluent::controls::{
     FluentButton, FluentCalendarDatePicker, FluentCheckBox, FluentInfoBar, FluentProgressRing,
-    FluentTimePicker, InfoBarSeverity, fluent_card, render_calendar_popup,
+    DropdownNav, FluentDropdownButton, FluentHyperlinkButton, FluentTimePicker, InfoBarSeverity, fluent_card, render_dropdown_popup, render_calendar_popup,
     render_content_dialog_focused, render_fluent_text_box, render_time_picker_popup,
     time_picker_hour_index,
 };
 use crate::fluent::tokens::FluentTheme;
-use crate::fluent::typography::{body, body_strong, title};
-use crate::i18n::{tr, trf};
+use crate::fluent::icons::{APPS, GLOBE, glyph_icon};
+use crate::fluent::typography::{body, body_strong, caption, title};
+use crate::i18n::{tr, trf, trn};
 use crate::mock::{
     AgentApi, AgentError, AgentErrors, EffectiveUnlockMode, ExportResult, FreshPurge,
     PURGE_CONFIRM_ROUNDS, PurgeScope, effective_unlock_mode, format_date_time_g,
-    format_int_commas, friendly_error_text, friendly_server_error, purge_confirm_fresh,
+    app_name, format_int_commas, friendly_error_text, friendly_server_error, purge_confirm_fresh,
 };
 
 pub type DangerStatusCb = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -142,7 +143,17 @@ enum PickerSlot {
 enum PickerKind {
     Date,
     Time,
+    App,
 }
+
+#[derive(Debug, Clone)]
+struct Source {
+    name: String,
+    is_site: bool,
+    count: usize,
+}
+
+const SOURCES_SHORT: usize = 5;
 
 type PickerBounds = Rc<RefCell<HashMap<(PickerSlot, PickerKind), Bounds<Pixels>>>>;
 
@@ -164,11 +175,15 @@ pub struct DangerZoneView {
     wipe_refused: bool,
 
     export_range: RangePick,
-    export_app_input: Entity<InputState>,
+    export_app: Option<String>,
+    export_app_hi: Option<usize>,
     export_jpeg: bool,
 
     purge_range: RangePick,
-    purge_app_input: Entity<InputState>,
+    source_filter: Entity<InputState>,
+    sources: Vec<Source>,
+    sources_all: bool,
+    sources_seq: u64,
 
     open_picker: Option<(PickerSlot, PickerKind)>,
     cal_year: i32,
@@ -204,8 +219,8 @@ impl DangerZoneView {
         let today = now_local.date();
         let day_so_far = RangePick::today(now_local);
 
-        let export_app_input = cx.new(|cx| InputState::new(window, cx).placeholder("chrome"));
-        let purge_app_input = cx.new(|cx| InputState::new(window, cx).placeholder("chrome.exe"));
+        let source_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Find an app or website")));
         let all_phrase_input = cx.new(|cx| InputState::new(window, cx));
         let all_pass_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -219,6 +234,12 @@ impl DangerZoneView {
             }
         });
         let sub2 = cx.subscribe_in(&all_pass_input, window, |_, _, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+
+        let sub3 = cx.subscribe_in(&source_filter, window, |_, _, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Change) {
                 cx.notify();
             }
@@ -242,10 +263,14 @@ impl DangerZoneView {
             force_pass: false,
             wipe_refused: false,
             export_range: day_so_far,
-            export_app_input,
+            export_app: None,
+            export_app_hi: None,
             export_jpeg: false,
             purge_range: day_so_far,
-            purge_app_input,
+            source_filter,
+            sources: Vec::new(),
+            sources_all: false,
+            sources_seq: 0,
             open_picker: None,
             cal_year: today.year(),
             cal_month: today.month(),
@@ -266,7 +291,7 @@ impl DangerZoneView {
                 cx.focus_handle().tab_stop(true),
                 cx.focus_handle().tab_stop(true),
             ),
-            _subscriptions: vec![sub1, sub2],
+            _subscriptions: vec![sub1, sub2, sub3],
         }
     }
 
@@ -295,7 +320,43 @@ impl DangerZoneView {
                 .update(cx, |i, cx| i.set_value(String::new(), window, cx));
             self.all_phrase_input.update(cx, |i, cx| i.focus(window, cx));
         }
+        self.load_sources(cx);
         cx.notify();
+    }
+
+    fn load_sources(&mut self, cx: &mut Context<Self>) {
+        self.sources_seq = self.sources_seq.wrapping_add(1);
+        if self.agent.status().locked {
+            self.sources.clear();
+            return;
+        }
+        let (seq, agent) = (self.sources_seq, self.agent.clone());
+        cx.spawn(async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.facets(None, None) }).await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.sources_seq != seq || this.agent.status().locked {
+                    return;
+                }
+                match res {
+                    Ok(f) => {
+                        let source = |is_site| move |c: crate::mock::FacetCount| Source { name: c.name, is_site, count: c.count };
+                        this.sources = f.apps.into_iter().map(source(false)).chain(f.sites.into_iter().map(source(true))).collect();
+                        this.sources.sort_by_key(|s| std::cmp::Reverse(s.count));
+                    }
+                    Err(e) => br_core::Log::warn(&format!("delete page: no list of apps | {}", e.message)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn drop_sources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sources_seq = self.sources_seq.wrapping_add(1);
+        self.sources.clear();
+        self.sources_all = false;
+        self.export_app = None;
+        self.source_filter.update(cx, |i, cx| i.set_value(String::new(), window, cx));
     }
 
     fn shows_export_bar(&self) -> bool {
@@ -320,6 +381,7 @@ impl DangerZoneView {
             self.result_bar = None;
             self.result_action = None;
         }
+        self.drop_sources(window, cx);
         self.dialog = None;
         self.open_picker = None;
         if self.all_confirm_open {
@@ -359,8 +421,7 @@ impl DangerZoneView {
             cx.notify();
             return;
         }
-        let app_txt = self.export_app_input.read(cx).value().trim().to_string();
-        let app = (!app_txt.is_empty()).then_some(app_txt);
+        let app = self.export_app.clone();
         let jpeg = self.export_jpeg;
         let agent = self.agent.clone();
         let visit = self.visit;
@@ -412,65 +473,35 @@ impl DangerZoneView {
             cx.notify();
             return;
         }
+        let what = trf(
+            "Delete everything captured from {0} to {1}?",
+            &[&format_date_time_g(from), &format_date_time_g(to)],
+        );
+        self.start_purge(PurgeScope::Range { from, to }, what, cx);
+    }
+
+    fn start_purge_recent(&mut self, from: DateTime<Utc>, cx: &mut Context<Self>) {
+        let to = self.agent.now();
+        let what = trf(
+            "Delete everything captured from {0} to {1}?",
+            &[&format_date_time_g(from), &format_date_time_g(to)],
+        );
+        self.start_purge(PurgeScope::Range { from, to }, what, cx);
+    }
+
+    fn start_purge(&mut self, scope: PurgeScope, what: String, cx: &mut Context<Self>) {
         let agent = self.agent.clone();
         let visit = self.visit;
+        let preview = scope.clone();
         cx.spawn(async move |weak, cx| {
-            let res = cx
-                .background_spawn(async move { agent.purge_preview(PurgeScope::Range { from, to }) })
-                .await;
+            let res = cx.background_spawn(async move { agent.purge_preview(preview) }).await;
             let _ = weak.update(cx, |this, cx| {
                 match res {
                     _ if this.visit != visit => {}
                     Ok(_) if this.agent.status().locked => {}
                     Ok(reply) => {
                         let rows = reply.rows.unwrap_or(0);
-                        let what = trf(
-                            "Delete everything captured from {0} to {1}?",
-                            &[&format_date_time_g(from), &format_date_time_g(to)],
-                        );
-                        this.open_dialog(DangerDialog::PurgeConfirm {
-                            what,
-                            rows,
-                            scope: PurgeScope::Range { from, to },
-                            round: 1,
-                        });
-                    }
-                    Err(e) => {
-                        this.result_bar = Some((InfoBarSeverity::Error, e.message));
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn start_purge_app(&mut self, cx: &mut Context<Self>) {
-        let app = self.purge_app_input.read(cx).value().trim().to_string();
-        if app.is_empty() {
-            return;
-        }
-        let agent = self.agent.clone();
-        let visit = self.visit;
-        cx.spawn(async move |weak, cx| {
-            let res = cx
-                .background_spawn(async move {
-                    agent.purge_preview(PurgeScope::App(app.clone())).map(|r| (r, app))
-                })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                match res {
-                    _ if this.visit != visit => {}
-                    Ok(_) if this.agent.status().locked => {}
-                    Ok((reply, app)) => {
-                        let rows = reply.rows.unwrap_or(0);
-                        let what = trf("Delete everything captured from {0}?", &[&app]);
-                        this.open_dialog(DangerDialog::PurgeConfirm {
-                            what,
-                            rows,
-                            scope: PurgeScope::App(app),
-                            round: 1,
-                        });
+                        this.open_dialog(DangerDialog::PurgeConfirm { what, rows, scope, round: 1 });
                     }
                     Err(e) => {
                         this.result_bar = Some((InfoBarSeverity::Error, e.message));
@@ -744,6 +775,7 @@ impl DangerZoneView {
 
     pub fn on_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.visit += 1;
+        self.drop_sources(window, cx);
         self.open_picker = None;
         self.dialog = None;
         if self.all_confirm_open && !self.wipe_only {
@@ -971,6 +1003,20 @@ impl DangerZoneView {
                     },
                 )
             }
+            PickerKind::App => {
+                let apps = self.export_apps();
+                let at = self.export_app.as_ref().and_then(|a| apps.iter().position(|x| x == a)).map_or(0, |i| i + 1);
+                let items: Vec<gpui::SharedString> = std::iter::once(gpui::SharedString::from(tr("All apps")))
+                    .chain(apps.iter().map(|a| app_name(a).to_string().into()))
+                    .collect();
+                let weak = cx.entity().downgrade();
+                render_dropdown_popup("danger-export-app-list", &items, at, self.export_app_hi, 180.0, t, move |i, _, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.pick_export_app(i);
+                        cx.notify();
+                    });
+                })
+            }
             PickerKind::Time => {
                 let (ph, pm) = self.pending_time;
                 let weak_change = cx.entity().downgrade();
@@ -1100,12 +1146,198 @@ impl DangerZoneView {
                     trf("Deleted {0} captures.", &[&format_int_commas(n as i64)]),
                 ));
                 (self.on_status_changed)(window, cx);
+                self.load_sources(cx);
             }
             Err(e) => {
                 self.result_bar = Some((InfoBarSeverity::Error, e.message));
             }
         }
         cx.notify();
+    }
+
+    fn export_apps(&self) -> Vec<String> {
+        self.sources.iter().filter(|s| !s.is_site).map(|s| s.name.clone()).collect()
+    }
+
+    fn export_app_nav(&mut self, nav: DropdownNav, cx: &mut Context<Self>) {
+        match nav {
+            DropdownNav::Open(at) => {
+                self.open_picker = Some((PickerSlot::ExportFrom, PickerKind::App));
+                self.export_app_hi = at;
+            }
+            DropdownNav::Move(i) => self.export_app_hi = Some(i),
+            DropdownNav::Pick(i) => self.pick_export_app(i),
+            DropdownNav::Close => self.open_picker = None,
+            DropdownNav::Ignore => return,
+        }
+        cx.notify();
+    }
+
+    fn pick_export_app(&mut self, i: usize) {
+        self.export_app = i.checked_sub(1).and_then(|i| self.export_apps().get(i).cloned());
+        self.open_picker = None;
+        self.export_app_hi = None;
+    }
+
+    fn render_export_app(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let key = (PickerSlot::ExportFrom, PickerKind::App);
+        let apps = self.export_apps();
+        let at = self.export_app.as_ref().and_then(|a| apps.iter().position(|x| x == a)).map_or(0, |i| i + 1);
+        let open = self.open_picker == Some(key);
+        let label = self.export_app.as_deref().map_or_else(|| tr("All apps").to_string(), |a| app_name(a).to_string());
+        v_flex()
+            .gap(px(8.0))
+            .child(body(tr("App")).text_color(t.text_primary))
+            .child(
+                div()
+                    .relative()
+                    .child(
+                        FluentDropdownButton::new("danger-export-app", label)
+                            .min_w(px(180.0))
+                            .max_w(px(240.0))
+                            .open(open)
+                            .keyboard(
+                                apps.len() + 1,
+                                Some(at),
+                                self.export_app_hi.filter(|_| open),
+                                cx.listener(|this, nav: &DropdownNav, _, cx| this.export_app_nav(*nav, cx)),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_picker = (this.open_picker != Some(key)).then_some(key);
+                                this.export_app_hi = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(self.picker_bounds_probe(key)),
+            )
+            .into_any_element()
+    }
+
+    fn render_recent(&self, stacked: bool, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let text = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(px(2.0))
+            .child(body_strong(tr("Delete recent captures")).text_color(t.text_primary))
+            .child(
+                body(tr("You see how many captures first. Saved replays are kept.")).text_color(t.text_secondary),
+            );
+        let buttons = h_flex()
+            .flex_wrap()
+            .gap(px(8.0))
+            .child(FluentButton::new("danger-last-15").label(tr("Last 15 minutes\u{2026}")).on_click(cx.listener(
+                |this, _, _, cx| this.start_purge_recent(this.agent.now() - chrono::Duration::minutes(15), cx),
+            )))
+            .child(FluentButton::new("danger-last-60").label(tr("Last hour\u{2026}")).on_click(cx.listener(
+                |this, _, _, cx| this.start_purge_recent(this.agent.now() - chrono::Duration::hours(1), cx),
+            )))
+            .child(FluentButton::new("danger-today").label(tr("Today\u{2026}")).on_click(cx.listener(
+                |this, _, _, cx| {
+                    let now = this.agent.now().with_timezone(&Local).naive_local();
+                    this.start_purge_recent(RangePick::today(now).from.start_utc(), cx);
+                },
+            )));
+        let card = fluent_card(t).px(px(16.0)).py(px(12.0));
+        if stacked {
+            card.child(v_flex().w_full().gap(px(8.0)).child(text.flex_none()).child(buttons)).into_any_element()
+        } else {
+            card.child(h_flex().w_full().gap(px(16.0)).items_center().child(text).child(buttons.flex_shrink_0()))
+                .into_any_element()
+        }
+    }
+
+    fn render_sources(&self, stacked: bool, t: &FluentTheme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let typed = self.source_filter.read(cx).value().trim().to_string();
+        let wanted = typed.to_lowercase();
+        let found: Vec<&Source> = self.sources.iter().filter(|s| s.name.to_lowercase().contains(&wanted)).collect();
+        let total = found.len();
+        let shown = if self.sources_all { total } else { total.min(SOURCES_SHORT) };
+        let mut rows: Vec<AnyElement> = Vec::with_capacity(shown + 1);
+        for (i, source) in found.into_iter().take(shown).enumerate() {
+            rows.push(self.render_source_row(i, source.clone(), true, t, cx));
+        }
+        if total == 0 && !typed.is_empty() {
+            let is_site = typed.contains('.') && !wanted.ends_with(".exe");
+            rows.push(self.render_source_row(0, Source { name: typed, is_site, count: 0 }, false, t, cx));
+        }
+        let heading = body_strong(tr("Delete an app or website")).text_color(t.text_primary);
+        let filter = render_fluent_text_box("danger-source-filter", &self.source_filter, false, false, Some(260.0), window, cx)
+            .w(px(260.0));
+        fluent_card(t)
+            .px(px(16.0))
+            .py(px(12.0))
+            .child(
+                v_flex()
+                    .w_full()
+                    .child(if stacked {
+                        v_flex().w_full().gap(px(8.0)).pb(px(8.0)).child(heading).child(filter).into_any_element()
+                    } else {
+                        h_flex()
+                            .w_full()
+                            .pb(px(8.0))
+                            .items_center()
+                            .justify_between()
+                            .child(heading)
+                            .child(filter)
+                            .into_any_element()
+                    })
+                    .children(rows)
+                    .when(total > SOURCES_SHORT, |d| {
+                        let label = if self.sources_all {
+                            tr("Show fewer").to_string()
+                        } else {
+                            trf("Show all ({0})", &[&total])
+                        };
+                        d.child(h_flex().pt(px(6.0)).child(
+                            FluentHyperlinkButton::new("danger-sources-all", label).padding(px(0.0), px(4.0), px(0.0), px(4.0)).on_click(cx.listener(|this, _, _, cx| {
+                                this.sources_all = !this.sources_all;
+                                cx.notify();
+                            })),
+                        ))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn render_source_row(&self, idx: usize, source: Source, counted: bool, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let shown = if source.is_site { source.name.clone() } else { app_name(&source.name).to_string() };
+        let button = FluentButton::new(("danger-source", idx))
+            .accessible_name(trf("Delete captures of {0}", &[&shown]))
+            .label(tr("Delete\u{2026}"))
+            .on_click({
+                let source = source.clone();
+                cx.listener(move |this, _, _, cx| {
+                    let what = trf("Delete everything captured from {0}?", &[&source.name]);
+                    let scope = if source.is_site {
+                        PurgeScope::Site(source.name.clone())
+                    } else {
+                        PurgeScope::App(source.name.clone())
+                    };
+                    this.start_purge(scope, what, cx);
+                })
+            });
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .min_h(px(44.0))
+            .py(px(5.0))
+            .gap(px(12.0))
+            .items_center()
+            .border_t_1()
+            .border_color(t.divider_stroke_default)
+            .child(glyph_icon(if source.is_site { GLOBE } else { APPS }, 16.0).flex_shrink_0().text_color(t.text_secondary))
+            .child(
+                body(shown).text_color(t.text_primary).flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis(),
+            )
+            .when(counted, |d| {
+                d.child(
+                    caption(trn(source.count as i64, "1 capture", "{0} captures"))
+                        .flex_shrink_0()
+                        .text_color(t.text_secondary),
+                )
+            })
+            .child(button)
+            .into_any_element()
     }
 }
 
@@ -1331,7 +1563,7 @@ impl Render for DangerZoneView {
                             .pb(px(24.0))
                             .gap(px(12.0))
                             .child(
-                                crate::wiki::titled(title(tr("Danger zone"))
+                                crate::wiki::titled(title(tr("Delete and export"))
                                     .text_color(t.text_primary)
                                     .min_h(px(38.0))
                                     .mb(px(12.0)), "danger", cx),
@@ -1418,7 +1650,6 @@ impl Render for DangerZoneView {
                                             )
                                             .child(
                                                 FluentButton::new("danger-panic-btn")
-                                                    .danger()
                                                     .label(tr("Panic now"))
                                                     .disabled(self.panic_busy)
                                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -1428,111 +1659,7 @@ impl Render for DangerZoneView {
                                     ),
                                 )
                             })
-                            .when(!wipe, |col| {
-                                let exp_from = picker_row(
-                                    self.render_date_field(
-                                        "exp-from-date",
-                                        "From",
-                                        PickerSlot::ExportFrom,
-                                        &t,
-                                        cx,
-                                    ),
-                                    self.render_time_field(
-                                        "exp-from-time",
-                                        "From time",
-                                        PickerSlot::ExportFrom,
-                                        &t,
-                                        cx,
-                                    ),
-                                );
-                                let exp_to = picker_row(
-                                    self.render_date_field(
-                                        "exp-to-date",
-                                        "To",
-                                        PickerSlot::ExportTo,
-                                        &t,
-                                        cx,
-                                    ),
-                                    self.render_time_field(
-                                        "exp-to-time",
-                                        "To time",
-                                        PickerSlot::ExportTo,
-                                        &t,
-                                        cx,
-                                    ),
-                                );
-
-                                col.child(
-                                    fluent_card(&t).px(px(16.0)).py(px(12.0)).child(
-                                        v_flex()
-                                            .w_full()
-                                            .gap(px(8.0))
-                                            .child(
-                                                body_strong(tr("Export captures"))
-                                                    .text_color(t.text_primary),
-                                            )
-                                            .child(
-                                                body(tr("Writes the captures of a time range, optionally of one app, to a zip file: the images plus captures.json with time, app, title and text."))
-                                                    .text_color(t.text_secondary),
-                                            )
-                                            .child(exp_from)
-                                            .child(exp_to)
-                                            .child(
-                                                v_flex()
-                                                    .gap(px(8.0))
-                                                    .child(
-                                                        body(tr("Process name (optional)"))
-                                                            .text_color(t.text_primary),
-                                                    )
-                                                    .child(
-                                                        render_fluent_text_box(
-                                                            "danger-export-app",
-                                                            &self.export_app_input,
-                                                            false,
-                                                            false,
-                                                            Some(240.0),
-                                                            window,
-                                                            cx,
-                                                        )
-                                                        .w(px(240.0)),
-                                                    ),
-                                            )
-                                            .child({
-                                                let weak = cx.entity().downgrade();
-                                                FluentCheckBox::new(
-                                                    "danger-export-jpeg",
-                                                    self.export_jpeg,
-                                                )
-                                                .label(tr("Convert images to JPEG"))
-                                                .on_toggle(move |next, _, cx| {
-                                                    let _ = weak.update(cx, |this, cx| {
-                                                        this.export_jpeg = next;
-                                                        cx.notify();
-                                                    });
-                                                })
-                                            })
-                                            .child(
-                                                h_flex()
-                                                    .gap(px(8.0))
-                                                    .items_center()
-                                                    .child(
-                                                        FluentButton::new("danger-export-btn")
-                                                            .label(tr("Export\u{2026}"))
-                                                            .disabled(self.export_cancel.is_some())
-                                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                                this.start_export(cx);
-                                                            })),
-                                                    )
-                                                    .when(self.export_cancel.is_some(), |d| {
-                                                        d.child(
-                                                            FluentProgressRing::new("danger-export-busy")
-                                                                .size(20.0),
-                                                        )
-                                                    }),
-                                            ),
-                                    ),
-                                )
-                            })
+                            .when(!wipe, |col| col.child(self.render_recent(stack_pickers, &t, cx)))
                             .when(!wipe, |col| {
                                 let rng_from = picker_row(
                                     self.render_date_field(
@@ -1594,53 +1721,89 @@ impl Render for DangerZoneView {
                                     ),
                                 )
                             })
+                            .when(!wipe, |col| col.child(self.render_sources(stack_pickers, &t, window, cx)))
                             .when(!wipe, |col| {
+                                let exp_from = picker_row(
+                                    self.render_date_field(
+                                        "exp-from-date",
+                                        "From",
+                                        PickerSlot::ExportFrom,
+                                        &t,
+                                        cx,
+                                    ),
+                                    self.render_time_field(
+                                        "exp-from-time",
+                                        "From time",
+                                        PickerSlot::ExportFrom,
+                                        &t,
+                                        cx,
+                                    ),
+                                );
+                                let exp_to = picker_row(
+                                    self.render_date_field(
+                                        "exp-to-date",
+                                        "To",
+                                        PickerSlot::ExportTo,
+                                        &t,
+                                        cx,
+                                    ),
+                                    self.render_time_field(
+                                        "exp-to-time",
+                                        "To time",
+                                        PickerSlot::ExportTo,
+                                        &t,
+                                        cx,
+                                    ),
+                                );
+
                                 col.child(
                                     fluent_card(&t).px(px(16.0)).py(px(12.0)).child(
                                         v_flex()
                                             .w_full()
                                             .gap(px(8.0))
                                             .child(
-                                                body_strong(tr("Delete one app"))
+                                                body_strong(tr("Export captures"))
                                                     .text_color(t.text_primary),
                                             )
                                             .child(
-                                                body(tr("Deletes every capture of one app, by process name. Saved replays are kept."))
+                                                body(tr("Writes the captures of a time range, optionally of one app, to a zip file: the images plus captures.json with time, app, title and text."))
                                                     .text_color(t.text_secondary),
                                             )
+                                            .child(exp_from)
+                                            .child(exp_to)
+                                            .child(self.render_export_app(&t, cx))
+                                            .child({
+                                                let weak = cx.entity().downgrade();
+                                                FluentCheckBox::new(
+                                                    "danger-export-jpeg",
+                                                    self.export_jpeg,
+                                                )
+                                                .label(tr("Convert images to JPEG"))
+                                                .on_toggle(move |next, _, cx| {
+                                                    let _ = weak.update(cx, |this, cx| {
+                                                        this.export_jpeg = next;
+                                                        cx.notify();
+                                                    });
+                                                })
+                                            })
                                             .child(
                                                 h_flex()
                                                     .gap(px(8.0))
-                                                    .items_end()
+                                                    .items_center()
                                                     .child(
-                                                        v_flex()
-                                                            .gap(px(8.0))
-                                                            .child(
-                                                                body(tr("Process name"))
-                                                                    .text_color(t.text_primary),
-                                                            )
-                                                            .child(
-                                                                render_fluent_text_box(
-                                                                    "danger-app-input",
-                                                                    &self.purge_app_input,
-                                                                    false,
-                                                                    false,
-                                                                    Some(240.0),
-                                                                    window,
-                                                                    cx,
-                                                                )
-                                                                .w(px(240.0)),
-                                                            ),
+                                                        FluentButton::new("danger-export-btn")
+                                                            .label(tr("Export\u{2026}"))
+                                                            .disabled(self.export_cancel.is_some())
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                this.start_export(cx);
+                                                            })),
                                                     )
-                                                    .child(
-                                                        FluentButton::new("danger-app-btn")
-                                                            .label(tr("Delete app\u{2026}"))
-                                                            .on_click(cx.listener(
-                                                                |this, _, _, cx| {
-                                                                    this.start_purge_app(cx);
-                                                                },
-                                                            )),
-                                                    ),
+                                                    .when(self.export_cancel.is_some(), |d| {
+                                                        d.child(
+                                                            FluentProgressRing::new("danger-export-busy")
+                                                                .size(20.0),
+                                                        )
+                                                    }),
                                             ),
                                     ),
                                 )
@@ -1667,6 +1830,7 @@ impl Render for DangerZoneView {
                                                 c.child(
                                                     h_flex().child(
                                                         FluentButton::new("danger-all-start")
+                                                            .danger()
                                                             .label(tr("Delete everything\u{2026}"))
                                                             .on_click(cx.listener(
                                                                 |this, _, window, cx| {

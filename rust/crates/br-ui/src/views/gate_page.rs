@@ -1359,6 +1359,7 @@ impl GateView {
                 tr("Rules keep running while BetterRecall is locked"),
                 v_flex()
                     .w(px(480.0))
+                    .max_w_full()
                     .gap(px(8.0))
                     .child(
                         body(tr("\"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on by default. Recall Gate rules keep running after BetterRecall locks itself on a timer, when minimized or in the tray. They always stop when you lock BetterRecall yourself or press the panic key."))

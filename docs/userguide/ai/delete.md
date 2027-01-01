@@ -1,12 +1,13 @@
 ---
 about: delete captures or everything, export
-full: abafc360a51b
+full: e087115a8ee8
 ---
 One capture: its menu in Search or Timeline. Rest: page "Delete and export". Can't be undone.
 
 ## Delete a part
+- Recent: last 15 minutes, last hour, today.
 - Time range: captures, text, transcripts; also sound that started earlier and runs into it.
-- One app: all its captures.
+- App or website: all its captures. List by number of captures, with a filter box.
 
 Count shown before confirming. Saved replays stay; delete on Replays page.
 

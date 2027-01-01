@@ -12,7 +12,7 @@ use gpui::{
 
 use crate::fluent::catppuccin::{Flavor, accent_color};
 use crate::fluent::icons::{
-    CHECKMARK_GLYPH, CLOUD, FONT_SIZE, LIGHTNING, LOCK, MICROPHONE, MONITOR, ROBOT, SHIELD,
+    CHECKMARK_GLYPH, CLOUD, FONT_SIZE, LIGHTNING, LOCK, MICROPHONE, MONITOR, ROBOT, SEARCH, SHIELD,
     glyph_icon,
 };
 use crate::fluent::tokens::FluentTheme;
@@ -28,6 +28,7 @@ pub enum Art {
     Connections,
     Protected,
     New,
+    Search,
 }
 
 pub const ART_W: f32 = 240.0;
@@ -313,6 +314,24 @@ pub fn render_art(art: Art, t: &FluentTheme, scale: f32, animate: bool) -> AnyEl
                         .absolute()
                         .left(px(146.0 * s))
                         .top(px(108.0 * s)),
+                );
+        }
+        Art::Search => {
+            root = root
+                .child(pulse(
+                    at(s, 64.0, 28.0, 112.0, 112.0)
+                        .rounded_full()
+                        .border_2()
+                        .border_color(accent),
+                    "onb-art-search",
+                    0.25,
+                    animate,
+                ))
+                .child(
+                    badge(SEARCH, 88.0 * s, accent, on_accent)
+                        .absolute()
+                        .left(px(76.0 * s))
+                        .top(px(40.0 * s)),
                 );
         }
         Art::New => {

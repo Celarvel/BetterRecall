@@ -9,6 +9,7 @@ use gpui::{
     div, px,
 };
 use gpui_component::v_flex;
+use chrono::{DateTime, Utc};
 
 use crate::fluent::scroll_line::ScrollLines as _;
 use crate::fluent::controls::{FluentCheckBox, render_content_dialog_focused};
@@ -30,6 +31,12 @@ pub const HIDE_LABEL: &str = "Don't show this again";
 
 pub fn should_auto_show(hidden: bool, shown: &str, onboarded: &str, current: &str) -> bool {
     !hidden && !onboarded.is_empty() && shown != current
+}
+
+pub const DONATE_AFTER_DAYS: i64 = 7;
+
+pub fn used_long_enough(oldest: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+    oldest.is_some_and(|t| now - t >= chrono::Duration::days(DONATE_AFTER_DAYS))
 }
 
 pub struct DonateFocus {

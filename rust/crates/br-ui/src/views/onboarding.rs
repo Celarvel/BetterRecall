@@ -22,12 +22,12 @@ use crate::fluent::scroll_line::ScrollLines as _;
 use crate::args::Page;
 use crate::fluent::controls::{
     DropdownNav, FluentButton, FluentCheckBox, FluentDropdownButton, FluentHyperlinkButton, FluentToggleSwitch,
-    fluent_card, focus_visual_shadows, render_content_dialog, render_content_dialog3, render_dropdown_popup, render_fluent_text_box,
+    fluent_card, fluent_keycap, focus_visual_shadows, keyboard_target, keyed_focus_handle, render_content_dialog, render_content_dialog3, render_dropdown_popup, render_fluent_text_box,
 };
-use crate::fluent::icons::{CHECKMARK_GLYPH, WARNING, glyph_icon};
+use crate::fluent::icons::{CHECKMARK_GLYPH, CHEVRON_DOWN, CHEVRON_UP, PAUSE, SHIELD, VIDEO, WARNING, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
-use crate::fluent::typography::{body, body_strong, caption, title};
-use crate::i18n::{tr, trf};
+use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
+use crate::i18n::{tr, trf, trn};
 use crate::mock::{AgentApi, AgentErrorKind, ModelComponent, Settings};
 use crate::views::onboarding_art::{ART_H, ART_W, Art, render_art};
 use crate::views::presence::{
@@ -403,7 +403,7 @@ pub const MOCK_PAGES: &[(usize, &str)] = &[
     (5, "lock"),
     (6, "audio"),
     (7, "connections"),
-    (8, "protections"),
+    (8, "ready"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -411,6 +411,7 @@ pub enum Step {
     Page(usize),
     WhatsNew,
     Protections,
+    Ready,
 }
 
 pub fn steps(mode: OnboardingMode, onboarded: &str, audio_ready: bool) -> Vec<Step> {
@@ -420,7 +421,7 @@ pub fn steps(mode: OnboardingMode, onboarded: &str, audio_ready: bool) -> Vec<St
             .enumerate()
             .filter(|(_, p)| p.id != "audio" || audio_ready)
             .map(|(i, _)| Step::Page(i))
-            .chain([Step::Protections])
+            .chain([Step::Ready])
             .collect(),
         OnboardingMode::WhatsNew => {
             let mut v = Vec::new();
@@ -512,7 +513,7 @@ fn has_unlock_card(step: Step, onboarded: &str) -> bool {
     match step {
         Step::Page(i) => PAGES[i].cards.iter().any(unlock),
         Step::WhatsNew => whats_new_since(onboarded).into_iter().any(unlock),
-        Step::Protections => false,
+        Step::Protections | Step::Ready => false,
     }
 }
 
@@ -569,6 +570,7 @@ pub struct OnboardingView {
     presence_epoch: DialogEpoch,
     show_all_pages: bool,
     leave_prompt: bool,
+    protections_open: Option<bool>,
     no_password_prompt: bool,
     no_password_ok: bool,
     no_password_check: bool,
@@ -607,6 +609,7 @@ impl OnboardingView {
             presence_epoch: DialogEpoch::default(),
             show_all_pages: false,
             leave_prompt: false,
+            protections_open: None,
             no_password_prompt: false,
             no_password_ok: false,
             no_password_check: false,
@@ -1413,7 +1416,7 @@ impl OnboardingView {
             .into_any_element()
     }
 
-    fn render_protections(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+    fn protections(&self) -> (Vec<crate::views::protections::ProtectionLine>, Option<&'static str>) {
         let current = self.agent.settings();
         let preview = finish_settings(&current, &self.touched);
         let pw = self.agent.password_status();
@@ -1430,59 +1433,188 @@ impl OnboardingView {
         };
         let lines = protection_lines(&preview, ctx);
         let note = crate::views::protections::missing_redaction_note(&preview, ctx);
-        let weak = cx.entity().downgrade();
-        let weak2 = weak.clone();
+        (lines, note)
+    }
+
+    fn render_protections(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let (lines, note) = self.protections();
         v_flex()
             .w_full()
             .gap(px(12.0))
-            .child(
-                fluent_card(t).px(px(16.0)).py(px(12.0)).child(
-                    v_flex().w_full().gap(px(10.0)).children(lines.into_iter().map(|l| {
-                        let (glyph, color) = if l.id == NO_UNLOCK {
-                            (WARNING, t.system_caution)
-                        } else {
-                            (CHECKMARK_GLYPH, t.accent_text_primary)
-                        };
-                        h_flex()
-                            .w_full()
-                            .gap(px(12.0))
-                            .items_start()
-                            .child(
-                                glyph_icon(glyph, 16.0)
-                                    .flex_none()
-                                    .mt(px(2.0))
-                                    .text_color(color),
-                            )
-                            .child(body(l.text).flex_1().min_w_0().text_color(t.text_primary))
-                    })),
+            .child(fluent_card(t).px(px(16.0)).py(px(12.0)).child(protection_rows(lines, t)))
+            .children(protection_notes(note, t))
+            .child(self.end_links(cx))
+            .into_any_element()
+    }
+
+    fn end_links(&self, cx: &mut Context<Self>) -> AnyElement {
+        let link = |id: &'static str, label: &'static str| {
+            FluentHyperlinkButton::new(id, tr(label)).padding(px(0.0), px(0.0), px(0.0), px(16.0))
+        };
+        h_flex()
+            .flex_wrap()
+            .gap(px(8.0))
+            .child(link("onb-backup", "Back up and restore the history").on_click(cx.listener(|this, _, window, cx| {
+                this.finish(Page::Settings, Some("backup".to_string()), window, cx)
+            })))
+            .child(link("onb-guide", "Open the user guide").on_click(
+                cx.listener(|this, _, window, cx| this.finish(Page::Help, None, window, cx)),
+            ))
+            .into_any_element()
+    }
+
+    fn render_ready(&self, t: &FluentTheme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let s = finish_settings(&self.agent.settings(), &self.touched);
+        let search = s.hotkeys.get("search");
+        let big = fluent_card(t).px(px(16.0)).py(px(24.0)).child(
+            v_flex()
+                .w_full()
+                .items_center()
+                .gap(px(8.0))
+                .when(!search.is_empty(), |d| {
+                    d.child(h_flex().flex_wrap().justify_center().gap(px(10.0)).pb(px(8.0)).children(
+                        search.split('+').map(|k| {
+                            div()
+                                .px(px(18.0))
+                                .py(px(10.0))
+                                .rounded(px(6.0))
+                                .bg(t.control_fill_default)
+                                .border_1()
+                                .border_b_2()
+                                .border_color(t.control_stroke_default)
+                                .child(subtitle(k.to_string()).text_color(t.text_primary))
+                        }),
+                    ))
+                })
+                .child(
+                    body_strong(if search.is_empty() {
+                        tr("Search what you have seen")
+                    } else {
+                        tr("Press this anywhere to search what you have seen")
+                    })
+                    .text_center()
+                    .text_color(t.text_primary),
+                )
+                .child(
+                    caption(tr("The first results show up after a few minutes of work."))
+                        .text_center()
+                        .text_color(t.text_secondary),
+                )
+                .child(
+                    div().pt(px(8.0)).child(FluentButton::new("onb-try").label(tr("Try it now")).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.finish(Page::Home, Some(OPEN_SEARCH.to_string()), window, cx)
+                        }),
+                    )),
                 ),
-            )
-            .when_some(note, |d, note| d.child(caption(note).text_color(t.system_caution)))
-            .child(
-                caption(tr("Change any of these later in Settings > Privacy & Security."))
-                    .text_color(t.text_secondary),
-            )
-            .child(
+        );
+        let replays_on = crate::views::edition::is_on(br_contracts::Feature::InstantReplay, &s);
+        let seconds = s.replay.seconds;
+        let replay_text = if seconds % 60 == 0 {
+            trn(i64::from(seconds / 60), "The last minute of your screen", "The last {0} minutes of your screen")
+        } else {
+            trf("The last {0} seconds of your screen", &[&seconds])
+        };
+        let rows = [
+            ("pause", PAUSE, tr("Pause capture"), tr("Or use the tray icon").to_string()),
+            ("replay", VIDEO, tr("Save instant replay"), replay_text),
+            ("panic", SHIELD, tr("Panic"), tr("Locks your history and pauses capture").to_string()),
+        ]
+        .into_iter()
+        .filter(|(action, ..)| crate::views::shortcuts::shortcut_shown(action, replays_on))
+        .enumerate()
+        .map(|(i, (action, glyph, label, text))| {
+            let keys = s.hotkeys.get(action);
+            let right = if keys.is_empty() {
+                FluentHyperlinkButton::new(("onb-set-shortcut", i), tr("Set a shortcut"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.finish(Page::Settings, Some("shortcuts".to_string()), window, cx)
+                    }))
+                    .into_any_element()
+            } else {
                 h_flex()
-                    .flex_wrap()
-                    .gap(px(8.0))
-                    .child(
-                        FluentHyperlinkButton::new("onb-backup", tr("Back up and restore the history"))
-                            .padding(px(0.0), px(0.0), px(0.0), px(16.0))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.finish(Page::Settings, Some("backup".to_string()), window, cx)
-                            })),
-                    )
-                    .child(
-                        FluentHyperlinkButton::new("onb-guide", tr("Open the user guide"))
-                            .padding(px(0.0), px(0.0), px(0.0), px(16.0))
-                            .on_click(move |_, window, cx| {
-                                let _ = weak2.update(cx, |this, cx| {
-                                    this.finish(Page::Help, None, window, cx)
-                                });
-                            }),
-                    ),
-            )
+                    .flex_shrink_0()
+                    .gap(px(4.0))
+                    .children(keys.split('+').map(|k| fluent_keycap(k.to_string(), t)))
+                    .into_any_element()
+            };
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .px(px(16.0))
+                .py(px(10.0))
+                .gap(px(12.0))
+                .items_center()
+                .when(i > 0, |d| d.border_t_1().border_color(t.divider_stroke_default))
+                .child(glyph_icon(glyph, 16.0).flex_shrink_0().text_color(t.text_primary))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(body(label).text_color(t.text_primary))
+                        .child(caption(text).text_color(t.text_secondary)),
+                )
+                .child(right)
+        })
+        .collect::<Vec<_>>();
+        let (lines, note) = self.protections();
+        let warns = note.is_some() || lines.iter().any(|l| l.id == NO_UNLOCK);
+        let open = self.protections_open.unwrap_or(warns);
+        let focus = keyed_focus_handle(window, cx, &"onb-protections".into(), "onb-protections-focus");
+        let header = keyboard_target(
+            div().id("onb-protections"),
+            &focus,
+            gpui::Role::Button,
+            tr("What protects your history"),
+            t,
+        )
+        .aria_expanded(open)
+        .w_full()
+        .rounded(px(8.0))
+        .px(px(16.0))
+        .py(px(10.0))
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.protections_open = Some(!open);
+            cx.notify();
+        }))
+        .child(
+            h_flex()
+                .w_full()
+                .gap(px(12.0))
+                .items_center()
+                .child(glyph_icon(CHECKMARK_GLYPH, 16.0).flex_shrink_0().text_color(t.text_primary))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(body(tr("What protects your history")).text_color(t.text_primary))
+                        .child(caption(tr("With the choices you made")).text_color(t.text_secondary)),
+                )
+                .child(
+                    glyph_icon(if open { CHEVRON_UP } else { CHEVRON_DOWN }, 12.0)
+                        .flex_shrink_0()
+                        .text_color(t.text_primary),
+                ),
+        );
+        v_flex()
+            .w_full()
+            .gap(px(8.0))
+            .child(big)
+            .child(fluent_card(t).p(px(0.0)).child(v_flex().w_full().children(rows)))
+            .child(fluent_card(t).p(px(0.0)).child(v_flex().w_full().child(header).when(open, |d| {
+                d.child(
+                    v_flex()
+                        .w_full()
+                        .px(px(16.0))
+                        .pt(px(4.0))
+                        .pb(px(12.0))
+                        .gap(px(10.0))
+                        .child(protection_rows(lines, t))
+                        .children(protection_notes(note, t)),
+                )
+            })))
+            .child(div().pt(px(4.0)).child(self.end_links(cx)))
             .into_any_element()
     }
 
@@ -1569,6 +1701,33 @@ impl OnboardingView {
         ))
     }
 }
+
+fn protection_rows(lines: Vec<crate::views::protections::ProtectionLine>, t: &FluentTheme) -> gpui::Div {
+    v_flex().w_full().gap(px(10.0)).children(lines.into_iter().map(|l| {
+        let (glyph, color) = if l.id == NO_UNLOCK {
+            (WARNING, t.system_caution)
+        } else {
+            (CHECKMARK_GLYPH, t.accent_text_primary)
+        };
+        h_flex()
+            .w_full()
+            .gap(px(12.0))
+            .items_start()
+            .child(glyph_icon(glyph, 16.0).flex_none().mt(px(2.0)).text_color(color))
+            .child(body(l.text).flex_1().min_w_0().text_color(t.text_primary))
+    }))
+}
+
+fn protection_notes(note: Option<&'static str>, t: &FluentTheme) -> Vec<AnyElement> {
+    note.map(|n| caption(n).text_color(t.system_caution).into_any_element())
+        .into_iter()
+        .chain([caption(tr("Change any of these later in Settings > Privacy & Security."))
+            .text_color(t.text_secondary)
+            .into_any_element()])
+        .collect()
+}
+
+pub const OPEN_SEARCH: &str = "open-search";
 
 pub const VALUE_MAX_W: f32 = 360.0;
 
@@ -1707,7 +1866,7 @@ impl Render for OnboardingView {
         self.sync_page(&steps);
         let count = steps.len().max(1);
         let idx = self.page.min(count - 1);
-        let step = steps.get(idx).copied().unwrap_or(Step::Protections);
+        let step = steps.get(idx).copied().unwrap_or(Step::Ready);
         let last = idx + 1 == count;
 
         let (heading, intro, cards, art): (String, String, Vec<Card>, Art) = match step {
@@ -1723,6 +1882,7 @@ impl Render for OnboardingView {
                 Vec::new(),
                 Art::Protected,
             ),
+            Step::Ready => (tr("Ready").to_string(), String::new(), Vec::new(), Art::Search),
             Step::Page(i) => {
                 let p = &PAGES[i];
                 (tr(p.title).to_string(), tr(p.intro).to_string(), p.cards.to_vec(), p.art)
@@ -1754,6 +1914,8 @@ impl Render for OnboardingView {
         };
         let body_el: AnyElement = if step == Step::Protections {
             self.render_protections(&t, cx)
+        } else if step == Step::Ready {
+            self.render_ready(&t, window, cx)
         } else {
             v_flex()
                 .w_full()
@@ -2271,22 +2433,23 @@ mod tests {
     }
 
     #[test]
-    fn steps_audio_only_when_ready_and_protections_last() {
-        let _why = br_testwhy::why!("documented: onboarding includes Audio only when Whisper is ready, ends on Protections, and offers no benchmark since the hardware is balanced automatically (agents.md 3.12)");
+    fn steps_audio_only_when_ready_and_the_ready_page_last() {
+        let _why = br_testwhy::why!("documented: onboarding includes Audio only when Whisper is ready, ends on the Ready page (updates end on Protections), and offers no benchmark since the hardware is balanced automatically (agents.md 3.12)");
         let audio = PAGES.iter().position(|p| p.id == "audio").unwrap();
         let without = steps(OnboardingMode::Full, "", false);
         let with = steps(OnboardingMode::Full, "", true);
         assert!(!without.contains(&Step::Page(audio)));
         assert!(with.contains(&Step::Page(audio)));
         assert_eq!(with.len(), without.len() + 1);
-        assert_eq!(Some(&Step::Protections), with.last());
-        assert_eq!(Some(&Step::Protections), without.last());
+        assert_eq!(Some(&Step::Ready), with.last());
+        assert_eq!(Some(&Step::Ready), without.last());
         assert_eq!(MOCK_PAGES.len(), with.len());
         for (i, (n, id)) in MOCK_PAGES.iter().enumerate() {
             assert_eq!(*n, i + 1);
             let shown = match with[i] {
                 Step::Page(p) => PAGES[p].id,
                 Step::Protections => "protections",
+                Step::Ready => "ready",
                 Step::WhatsNew => "whatsnew",
             };
             assert_eq!(*id, shown, "page {n}");

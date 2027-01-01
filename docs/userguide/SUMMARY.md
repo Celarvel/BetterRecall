@@ -8,11 +8,11 @@ The same pages are built into BetterRecall: Settings > User guide. They describe
 
 - [Install and upgrade](install.md): What Setup asks, what the PC needs, and how an upgrade works.
 - [The full edition and Lite](editions.md): What Lite leaves out, and how to switch without losing anything.
-- [First start](first-start.md): Consent, the guide with the first choices, and the test of your PC.
+- [First start](first-start.md): Consent, and the guide with the first choices.
 
 ## Every day
 
-- [Home](home.md): What is running now, with the most used switches.
+- [Home](home.md): Search, what is running now, and the most used switches.
 - [Search](search.md): Find a screen or something that was said, in your own words.
 - [Timeline](timeline.md): Go through a day hour by hour.
 - [AI Ask](ai-ask.md): Ask questions about your captures, with your own AI provider.
@@ -31,7 +31,7 @@ The same pages are built into BetterRecall: Settings > User guide. They describe
 - [Recovery code and forgotten passwords](recovery.md): Get back into your history, and what to prepare for that.
 - [Bypass permissions](bypass.md): Stop the questions for a time you choose.
 - [Scripts and other programs](programs.md): Let your own scripts read or control BetterRecall, and see who may do so.
-- [AI clients (MCP)](mcp.md): Let Claude, Cursor and other AI apps search your history.
+- [AI assistants (MCP)](mcp.md): Let Claude, Cursor and other AI apps search your history.
 - [Audit log](audit-log.md): See which programs and AI features asked for your data.
 - [OS Integrity](os-integrity.md): Check Windows for common backdoors and weak settings.
 - [Delete and export](delete.md): Delete a capture, a time, an app or everything, and take captures with you.

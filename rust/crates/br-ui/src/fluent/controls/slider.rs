@@ -19,7 +19,6 @@ pub struct FluentSlider {
     max: f32,
     step: f32,
     value: f32,
-    cells: Option<(usize, f32)>,
     disabled: bool,
     height_px: f32,
     on_change: Option<SliderValueHandler>,
@@ -37,7 +36,6 @@ impl FluentSlider {
             max,
             step: 0.0,
             value,
-            cells: None,
             disabled: false,
             height_px: 32.0,
             on_change: None,
@@ -65,11 +63,6 @@ impl FluentSlider {
 
     pub fn on_key_value(mut self, f: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self {
         self.on_key_value = Some(Rc::new(f));
-        self
-    }
-
-    pub fn cells(mut self, count: usize, gap: f32) -> Self {
-        self.cells = (count >= 2).then_some((count, gap));
         self
     }
 
@@ -119,6 +112,10 @@ pub(super) fn slider_value_from_x(
     snapped.clamp(min, max)
 }
 
+pub fn cell_at(x: Pixels, bounds: Bounds<Pixels>, count: usize, gap: f32) -> usize {
+    slider_value_from_x(x, bounds, 0.0, count.saturating_sub(1) as f32, 1.0, Some((count, gap))) as usize
+}
+
 impl RenderOnce for FluentSlider {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = FluentTheme::of(cx);
@@ -148,7 +145,6 @@ impl RenderOnce for FluentSlider {
         let step = self.step;
         let value = self.value.clamp(min, max);
         let ratio = ((value - min) / (max - min)).clamp(0.0, 1.0);
-        let cells = self.cells;
         let disabled = self.disabled;
 
         let track_inactive = if disabled {
@@ -210,13 +206,10 @@ impl RenderOnce for FluentSlider {
                     return;
                 }
                 let thumb_r = 10.0_f32;
-                let inset = slider_inset(w, cells);
+                let inset = slider_inset(w, None);
                 let left_x = f32::from(bounds.origin.x) + inset;
                 let span = (w - 2.0 * inset).max(1.0);
-                let (track_x, track_w) = match cells {
-                    Some(_) => (f32::from(bounds.origin.x), w),
-                    None => (left_x - 2.0, span + 4.0),
-                };
+                let (track_x, track_w) = (left_x - 2.0, span + 4.0);
                 let track_cy = f32::from(bounds.origin.y) + h * 0.5;
                 let thumb_cx = left_x + span * ratio;
 
@@ -326,7 +319,7 @@ impl RenderOnce for FluentSlider {
                 })
                 .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, cx| {
                     window.focus(&focus_down, cx);
-                    let v = slider_value_from_x(ev.position.x, bounds_down.get(), min, max, step, cells);
+                    let v = slider_value_from_x(ev.position.x, bounds_down.get(), min, max, step, None);
                     state_down.update(cx, |st, cx| {
                         st.dragging = true;
                         st.last_value = v;
@@ -353,7 +346,7 @@ impl RenderOnce for FluentSlider {
                         }
                         return;
                     }
-                    let v = slider_value_from_x(ev.position.x, bounds_move.get(), min, max, step, cells);
+                    let v = slider_value_from_x(ev.position.x, bounds_move.get(), min, max, step, None);
                     state_move.update(cx, |st, _| st.last_value = v);
                     if let Some(ref cb) = on_change_move {
                         cb(v, window, cx);

@@ -4,7 +4,7 @@ The window program shows the search window, the main window and the small window
 
 ## What it does
 
-The search window opens with a shortcut and closes after use. The main window has Home, Timeline, AI Ask, Replays, Recall Gate, the Danger zone and MCP, and Settings with a search. A guide leads through the first start. The app has 10 languages, light, dark and high-contrast themes, and can be used with the keyboard and a screen reader. Since 0.8.0 the user guide is part of Settings.
+The search window opens with a shortcut and closes after use. The main window has Home, Timeline, AI Ask, Replays, Recall Gate, AI assistants (MCP), Delete and export, and Settings with a search. A guide leads through the first start. The app has 10 languages, light, dark and high-contrast themes, and can be used with the keyboard and a screen reader. Since 0.8.0 the user guide is part of Settings.
 
 ## How it works
 
@@ -81,14 +81,15 @@ The search window opens with a shortcut and closes after use. The main window ha
 | Graphics adapter fallback log | `rust/crates/br-ui/src/graphics_log.rs`, `install` | If a graphics card fails, the next one is used, then software drawing. |
 | Prompt Allow delay | `rust/crates/br-ui/src/prompt_guard.rs`, `AllowDelay` | Allow and Send buttons work only after the window was active for 500 ms. |
 | Dialog epoch | `rust/crates/br-ui/src/views/presence.rs`, `DialogEpoch` | An answer that comes after Cancel or a lock is dropped. |
-| Home dashboard | `rust/crates/br-ui/src/views/home.rs`, `render_home_page` | State of capture, updates and Recall Gate, history, shortcuts and quick access. |
+| Home dashboard | `rust/crates/br-ui/src/views/home.rs`, `render_home_page` | One state card with Pause, Lock and Panic, the feature switches, shortcuts and version. New layout in 0.8.0. |
+| Home search and latest captures | `rust/crates/br-ui/src/views/home_recent.rs`, `HomeRecent` | New in 0.8.0. Search box, last searches, and the newest captures when `ui.homeLatest` is on. Everything is dropped when the history locks or the page closes. |
 | Home feature switches | `rust/crates/br-ui/src/views/home.rs`, `FEATURES` | 9 switches for the main functions, the same as in Settings. The detail switches (AI Ask, integrations, IPC and so on) are only in Settings. |
 | No-network guarantee state | `rust/crates/br-ui/src/views/notices.rs`, `guarantee_status` | The About page lists every function that can send data out of the PC and leads to its setting. Since 0.8.0 it says "Not available" with the reason, for example "Not available: cloud AI is on". |
 | No-network integrations reason | `rust/crates/br-ui/src/views/notices.rs`, `integrations_reach_network` | Webhooks and Home Assistant as reasons. |
 | No-network localhost API + screenshots reasons | `rust/crates/br-ui/src/views/notices.rs`, `local_api_on` | The localhost API and screenshots of rules as reasons. |
 | Page reload when store opens later | `rust/crates/br-ui/src/agent/pipe.rs`, `StoreRetry` | Pages load again when the history opens later. |
 | First page + reconnect load | `rust/crates/br-ui/src/views/shell.rs`, `MainShell::load_first_page` | A new window loads its page at once and again after a reconnect. |
-| OOBE onboarding & What's new | `rust/crates/br-ui/src/views/onboarding.rs`, `start_mode` | Guided first start and the guide after an upgrade. |
+| OOBE onboarding & What's new | `rust/crates/br-ui/src/views/onboarding.rs`, `start_mode` | Guided first start and the guide after an upgrade. Since 0.8.0 the first guide ends with the page "Ready": shortcuts, protections and a button that opens the search. |
 | Capture consent view | `rust/crates/br-ui/src/views/consent.rs`, `ConsentView::new` | Consent before the first capture. |
 | Categorized Settings shell | `rust/crates/br-ui/src/views/settings.rs`, `SettingsShellView::new` | Settings in categories (6 since 0.8.0, before 5) with a search over names, pages and descriptions. |
 | Page keys & focus scroll | `rust/crates/br-ui/src/fluent/controls/dialog.rs`, `page_scroll` | New in 0.8.0. Page Up, Page Down, Home and End scroll. The focused control comes into view. |
@@ -104,7 +105,7 @@ The search window opens with a shortcut and closes after use. The main window ha
 | Settings schema & routes | `rust/crates/br-ui/src/views/settings_schema.rs`, `resolve_route` | The table of all settings with their pages, names and limits. |
 | Release notes viewer | `rust/crates/br-ui/src/views/release_notes.rs`, `load_notes` | Shows the release notes that belong to the version. Since 0.8.0 also the 10 versions before. |
 | Shortcuts editor & probe | `rust/crates/br-ui/src/views/shortcuts.rs`, `ShortcutsView::new` | Records a shortcut and tests if it is free. |
-| Donate prompt & Help | `rust/crates/br-ui/src/views/donate.rs`, `render_donate_dialog` | A request for support after the first start and after an update. Since 0.8.0 it waits until the window knows whether BetterRecall is locked. "Report a problem" opens a GitHub issue. |
+| Donate prompt & Help | `rust/crates/br-ui/src/views/donate.rs`, `render_donate_dialog` | A request for support after an update, and at the earliest when the oldest capture is 7 days old. Since 0.8.0 it waits until the window knows whether BetterRecall is locked. "Report a problem" opens a GitHub issue. |
 | User guide pages | `rust/crates/br-ui/src/views/help.rs`, `HelpView::arrive` | New in 0.8.0. The user guide inside Settings, with a tree and search. |
 | What's new window | `rust/crates/br-ui/src/views/whats_new.rs`, `open` | New in 0.7.0. A window with the changes, once after an update. |
 

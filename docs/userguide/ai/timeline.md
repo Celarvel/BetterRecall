@@ -1,8 +1,8 @@
 ---
 about: captures by day and hour, viewer
-full: a29c090f2dad
+full: 84e81f809ff9
 ---
-Pick day, then hour (slider below bars; "Whole day" = all hours). Paused gaps marked. Wide top box searches whole history like Search, best matches first; Esc or empty box: back to day. Smaller box filters title, app, website, not capture text.
+Pick day, then hour (click a bar, or drag over several; "Whole day" = all hours). Paused parts hatched. Top box searches whole history like Search, best matches first; Esc or empty box: back to day. "Filter": title, app, website, type, not capture text; chips remove a filter.
 
 ## Look at a capture
 Large viewer: Left and Right change capture, Delete asks, then deletes. Copy or save picture, copy text, open replay of that moment if one covers it. On-screen text: one paragraph per screen part, largest first.

@@ -104,7 +104,8 @@ impl AgentHost {
             }
             "consent" => "Waiting for consent".to_string(),
             "keylocked" => "Locked: enter passphrase".to_string(),
-            "keylost" => "Paused: the history cannot be opened with this Windows account. A recovery code can open it".to_string(),
+            "keylost" if self.core.keys().wrong_account() => "Paused: the history belongs to another Windows account".to_string(),
+            "keylost" => "Paused: the history cannot be opened".to_string(),
             "storeerror" => "Paused: storage could not be opened, retrying".to_string(),
             PAUSE_HISTORY_NEWER if self.key_lost_detail.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(br_contracts::HISTORY_UNREADABLE) => {
                 "Paused: the history is damaged. Restore a backup".to_string()

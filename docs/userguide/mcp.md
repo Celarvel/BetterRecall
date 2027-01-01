@@ -1,5 +1,5 @@
 ---
-title: AI clients (MCP)
+title: AI assistants (MCP)
 group: Privacy and security
 order: 280
 summary: Let Claude, Cursor and other AI apps search your history.
@@ -13,15 +13,15 @@ MCP is a way for AI apps to use tools. With it, an AI app can search your histor
 
 ## Connect an app
 
-1. Turn on "Allow AI assistants (MCP)" in Settings > Privacy & Security > IPC and MCP.
-2. Open the MCP page. It lists the apps it knows, among them Claude Desktop, Claude Code, Cursor, VS Code, Windsurf, Gemini CLI and Codex CLI.
-3. Select Add. BetterRecall writes its entry to the settings of that app. For some apps you copy the text and paste it yourself.
+1. Open the page "AI assistants (MCP)" and turn on "Let AI assistants search your history".
+2. "Your assistants" lists the apps found on this PC. BetterRecall knows Claude Desktop, Claude Code, Cursor, VS Code, Windsurf, Gemini CLI, Codex CLI and others. "Others" has a text to copy for every other program.
+3. Select Connect. BetterRecall writes its entry to the settings of that app. For some apps you copy the text and paste it yourself.
 
-Nothing is changed in another app until you select Add. Remove takes the entry out again.
+Nothing is changed in another app until you select Connect. Remove takes the entry out again. "Needs an update" means that the entry points to an old place. Select Update.
 
 ## Tools
 
-Each tool has its own switch in "MCP tools and approvals".
+"What they may do" has one switch for each group: "Read text", "See screenshots" and "Change things". "All tools" opens the list where each tool has its own switch.
 
 - Tools that read text are on: search, one capture, apps and times, transcripts, the list of replays. E-mail addresses, phone numbers, passwords and similar are hidden in the text they get.
 - The tool `wiki` is on. It gives the AI app the pages of this user guide, so it can answer questions about BetterRecall. It never asks, because it reads nothing of yours, and it works while your history is locked.
@@ -32,7 +32,7 @@ Each tool has its own switch in "MCP tools and approvals".
 
 ## Approvals
 
-The first time an app reads, BetterRecall asks. You can allow reading for 15 minutes or always, and screenshots once or for 15 minutes. Saving a replay can be allowed once, or always when BetterRecall can identify the program. Pausing capture, changing settings and changing rules ask every time. The page lists all approvals with a way to end them. Lock and the panic key end requests that are open.
+The first time an app reads, BetterRecall asks. You can allow reading for 15 minutes or always, and screenshots once or for 15 minutes. Saving a replay can be allowed once, or always when BetterRecall can identify the program. Pausing capture, changing settings and changing rules ask every time. "Allowed and blocked programs" lists all approvals with a way to end them. Lock and the panic key end requests that are open.
 
 ## Larger images
 

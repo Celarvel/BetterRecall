@@ -144,6 +144,7 @@ impl Settings {
             "ai.fullImages" => self.ai.full_images,
             k if k.starts_with("mcp.tools.") => self.mcp.tool_on(&k["mcp.tools.".len()..]),
             "ui.searchAlwaysOnTop" => self.ui.search_always_on_top,
+            "ui.homeLatest" => self.ui.home_latest,
             "ui.startMinimized" => self.ui.start_minimized,
             "ui.donateHidden" => self.ui.donate_hidden,
             "ocr.enabled" => self.ocr.enabled,
@@ -486,6 +487,7 @@ pub struct UiSettings {
     pub language: String,
     pub search_always_on_top: bool,
     pub start_minimized: bool,
+    pub home_latest: bool,
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub motion: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
@@ -514,6 +516,7 @@ impl Default for UiSettings {
             language: "auto".to_string(),
             search_always_on_top: true,
             start_minimized: true,
+            home_latest: false,
             motion: "system".to_string(),
             onboarded: String::new(),
             donate_shown: String::new(),

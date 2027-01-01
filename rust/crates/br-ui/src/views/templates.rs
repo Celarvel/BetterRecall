@@ -19,7 +19,7 @@ use image::{Frame, RgbaImage};
 use smallvec::smallvec;
 
 use crate::fluent::controls::FluentButton;
-use crate::fluent::icons::{MICROPHONE, MORE, glyph_icon};
+use crate::fluent::icons::{ACCEPT, MICROPHONE, MORE, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{FONT_TEXT, caption};
 use crate::i18n::tr;
@@ -685,6 +685,7 @@ pub fn render_capture_tile(
     thumb: Option<CaptureImageSource>,
     selected: bool,
     one_day: bool,
+    (tile_w, tile_h): (f32, f32),
     t: &FluentTheme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_context: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
@@ -694,7 +695,8 @@ pub fn render_capture_tile(
     let mut media = div()
         .relative()
         .w_full()
-        .h(px(132.0))
+        .flex_1()
+        .min_h_0()
         .bg(t.passive_fill(t.subtle_fill_secondary))
         .overflow_hidden();
 
@@ -730,13 +732,31 @@ pub fn render_capture_tile(
         );
     }
 
+    if selected {
+        media = media.child(
+            div()
+                .absolute()
+                .top(px(4.0))
+                .left(px(4.0))
+                .size(px(22.0))
+                .rounded(px(11.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(t.accent_fill_default)
+                .border_2()
+                .border_color(t.solid_bg_base)
+                .child(glyph_icon(ACCEPT, 11.0).text_color(t.text_on_accent_primary)),
+        );
+    }
+
     v_flex()
         .id(("capture-tile", idx))
         .role(gpui::Role::ListBoxOption)
         .aria_label(item.name_lines().replace('\n', ", "))
         .aria_selected(selected)
-        .w(px(232.0))
-        .h(px(180.0))
+        .w(px(tile_w))
+        .h(px(tile_h))
         .flex_shrink_0()
         .rounded(px(6.0))
         .bg(t.card_bg_default)
@@ -756,6 +776,7 @@ pub fn render_capture_tile(
         .child(media)
         .child(
             v_flex()
+                .flex_shrink_0()
                 .px(px(10.0))
                 .pt(px(7.0))
                 .pb(px(5.0))

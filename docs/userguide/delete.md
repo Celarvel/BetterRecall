@@ -12,8 +12,9 @@ You can delete one capture from its menu in Search or Timeline. The page **Delet
 
 ## Delete a part
 
+- Recent captures: the last 15 minutes, the last hour or today.
 - A time range: captures, text and transcripts between two times. Sound that started earlier and runs into that time is deleted too.
-- One app: every capture of a program.
+- An app or a website: every capture of it. The list shows the ones with the most captures first. Type in the box to find another one.
 
 You see how many captures this is before you confirm. Saved replays stay. BetterRecall tells you when saved replays from that time are left. Delete those on the Replays page.
 

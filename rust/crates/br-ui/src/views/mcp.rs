@@ -13,25 +13,29 @@ use br_mcp_clients::{
     McpTarget, Snippet,
 };
 use gpui::{
-    AppContext as _, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     px,
 };
+use gpui::prelude::FluentBuilder as _;
 use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::scroll_line::ScrollLines as _;
-use crate::fluent::controls::{FluentButton, FluentToggleSwitch, fluent_card, keyboard_target, keyed_focus_handle};
-use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_RIGHT, CHEVRON_UP, SETTINGS, glyph_icon};
-use crate::mock::{AgentApi, McpStandingApproval, McpTemporaryApproval};
+use crate::fluent::controls::{FluentButton, FluentHyperlinkButton, FluentToggleSwitch, dialog_error, fluent_card, keyboard_target, keyed_focus_handle};
+use crate::fluent::icons::{CHECKMARK_GLYPH, CHEVRON_DOWN, CHEVRON_RIGHT, CHEVRON_UP, DISMISS, EDIT, FONT_SIZE, PHOTO, ROBOT, glyph_icon};
+use crate::mock::{AgentApi, AgentErrorKind, McpStandingApproval, McpTemporaryApproval};
 use br_contracts::bypass::BypassFeature;
 use crate::views::bypass;
-use crate::views::presence::PresencePrompt;
+use crate::views::presence::{PresencePrompt, escape_cancels};
+use crate::views::program_access::{ProgramAccessView, list_row};
+use crate::views::settings::{TurnOnWarning, render_turn_on_dialog};
+use crate::views::settings_schema::{SettingsRoute, find_descriptor, state_text};
 use crate::fluent::page::page_column;
 use crate::fluent::tokens::{FillStyle, FluentTheme};
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::platform;
 use crate::views::tip::render_tip;
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trn};
 
 pub const MOCK_RELAY_PATH: &str = r"%LOCALAPPDATA%\BetterRecall\app\bin\betterrecall-mcp.exe";
 
@@ -403,13 +407,6 @@ impl McpMode {
             (None, false) => Self::System,
         }
     }
-
-    fn from_process_args(mock_mcp_home: Option<&Path>) -> Self {
-        let mock = crate::args::LaunchArgs::try_parse(std::env::args().skip(1))
-            .map(|a| a.mock)
-            .unwrap_or(true);
-        Self::from_flags(mock, mock_mcp_home)
-    }
 }
 
 pub fn build_backend(mode: &McpMode) -> Arc<dyn McpBackend> {
@@ -451,23 +448,14 @@ fn add_or_update_label(client: &ClientStatus) -> Option<&'static str> {
         return None;
     }
     match client.state {
-        EntryState::Absent => Some(tr("Add")),
+        EntryState::Absent => Some(tr("Connect")),
         EntryState::Present { matches: false, .. } => Some(tr("Update")),
         _ => None,
     }
 }
 
-fn entry_state_label(client: &ClientStatus) -> String {
-    if matches!(client.kind, ClientKind::Snippet) {
-        return tr("Copy the config").to_string();
-    }
-    match &client.state {
-        EntryState::Present { matches: true, .. } => tr("Configured").to_string(),
-        EntryState::Present { matches: false, .. } => tr("Configured, different command").to_string(),
-        EntryState::Absent => tr("Not configured").to_string(),
-        EntryState::Unreadable(reason) => trf("Can't read config: {0}", &[reason]),
-        EntryState::Unknown => tr("Copy the config").to_string(),
-    }
+fn is_found(client: &ClientStatus) -> bool {
+    client.detected || matches!(client.state, EntryState::Present { .. })
 }
 
 type Snapshot = (Vec<ClientStatus>, HashMap<&'static str, String>, ServerInfo);
@@ -493,6 +481,37 @@ enum BusyAction {
 
 pub type McpOpenSettingsFn = Rc<dyn Fn(&'static str, &mut Window, &mut gpui::App)>;
 
+pub type McpChangedFn = Rc<dyn Fn(&mut Window, &mut gpui::App)>;
+
+const MAIN_SWITCH: &str = "mcp.enabled";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Permission {
+    Read,
+    Images,
+    Change,
+}
+
+impl Permission {
+    const ALL: [Self; 3] = [Self::Read, Self::Images, Self::Change];
+
+    fn holds(self, d: &br_contracts::mcp_tools::McpToolDef) -> bool {
+        match self {
+            Self::Read => d.group == "read",
+            Self::Images => d.group == "images",
+            Self::Change => !matches!(d.group, "read" | "images") && d.name != "lock",
+        }
+    }
+
+    fn tools(self, s: &crate::mock::Settings) -> Vec<&'static str> {
+        br_contracts::mcp_tools::MCP_TOOLS
+            .iter()
+            .filter(|d| self.holds(d) && !edition_blocked(&format!("mcp.tools.{}", d.name), s))
+            .map(|d| d.name)
+            .collect()
+    }
+}
+
 pub struct McpView {
     agent: Arc<dyn AgentApi>,
     settings_only: bool,
@@ -502,6 +521,12 @@ pub struct McpView {
     approvals: Vec<McpStandingApproval>,
     temporary: Vec<McpTemporaryApproval>,
     settings_msg: Option<(bool, String)>,
+    programs: Option<(Entity<ProgramAccessView>, Subscription)>,
+    on_changed: Option<McpChangedFn>,
+    others_open: bool,
+    details_open: bool,
+    ask_turn_on: bool,
+    tools_busy: bool,
     backend: Arc<dyn McpBackend>,
     clients: Vec<ClientStatus>,
     target_hints: HashMap<&'static str, String>,
@@ -517,16 +542,6 @@ pub struct McpView {
 
 impl McpView {
     pub fn new(
-        agent: Arc<dyn AgentApi>,
-        mock_mcp_home: Option<&Path>,
-        show_tip: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        Self::with_mode(agent, McpMode::from_process_args(mock_mcp_home), show_tip, window, cx)
-    }
-
-    pub fn with_mode(
         agent: Arc<dyn AgentApi>,
         mode: McpMode,
         show_tip: bool,
@@ -558,6 +573,12 @@ impl McpView {
             approvals,
             temporary,
             settings_msg: None,
+            programs: None,
+            on_changed: None,
+            others_open: false,
+            details_open: false,
+            ask_turn_on: false,
+            tools_busy: false,
             backend,
             clients,
             target_hints,
@@ -573,7 +594,7 @@ impl McpView {
     }
 
     pub fn settings_panel(agent: Arc<dyn AgentApi>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut view = Self::with_mode(agent, McpMode::Fake, false, window, cx);
+        let mut view = Self::new(agent, McpMode::Fake, false, window, cx);
         view.settings_only = true;
         view
     }
@@ -582,51 +603,22 @@ impl McpView {
         self.on_open_settings = Some(f);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn settings_link(
-        &self,
-        t: &FluentTheme,
-        id: &'static str,
-        group: &'static str,
-        header: &'static str,
-        desc: &'static str,
-        window: &mut Window,
-        cx: &mut gpui::App,
-    ) -> gpui::AnyElement {
-        let nav = self.on_open_settings.clone();
-        let focus = keyed_focus_handle(window, cx, &id.into(), "mcp-link-focus");
-        keyboard_target(fluent_card(t).id(id), &focus, gpui::Role::Button, tr(header), t)
-            .px(px(16.0))
-            .py(px(12.0))
-            .cursor_pointer()
-            .text_color(t.text_primary)
-            .hover(|d| d.painted(t.fill(t.subtle_fill_secondary, t.text_primary)))
-            .on_click(move |_, window, cx| {
-                if let Some(nav) = nav.as_ref() {
-                    nav(group, window, cx);
-                }
-            })
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap(px(12.0))
-                    .items_center()
-                    .child(glyph_icon(SETTINGS, 16.0))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .child(body(tr(header)))
-                            .child(caption(tr(desc)).text_in_fill(t, t.text_secondary)),
-                    )
-                    .child(glyph_icon(CHEVRON_RIGHT, 12.0)),
-            )
-            .into_any_element()
+    pub fn set_programs(&mut self, programs: Entity<ProgramAccessView>, on_changed: McpChangedFn, cx: &mut Context<Self>) {
+        let seen = cx.observe(&programs, |_, _, cx| cx.notify());
+        self.programs = Some((programs, seen));
+        self.on_changed = Some(on_changed);
+    }
+
+    fn open_settings(&self, place: &'static str, window: &mut Window, cx: &mut gpui::App) {
+        if let Some(nav) = self.on_open_settings.clone() {
+            window.defer(cx, move |window, cx| nav(place, window, cx));
+        }
     }
 
     fn presence_done(
         &mut self,
         res: Result<(), String>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let ok = res.is_ok();
@@ -634,6 +626,52 @@ impl McpView {
         if ok {
             self.refresh(cx);
         }
+        if let Some(changed) = self.on_changed.clone() {
+            window.defer(cx, move |window, cx| changed(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn tools_done(&mut self, res: Result<(), String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.tools_busy = false;
+        self.presence_done(res, window, cx);
+    }
+
+    fn set_tools(&mut self, names: Vec<&'static str>, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tools_busy {
+            return;
+        }
+        self.tools_busy = true;
+        self.settings_msg = None;
+        PresencePrompt::call_with_presence(
+            |v: &mut Self| &mut v.presence,
+            self.agent.clone(),
+            Arc::new(move |agent| names.iter().try_for_each(|n| agent.set_bool_setting(&format!("mcp.tools.{n}"), on).map(|_| ()))),
+            Self::tools_done,
+            window,
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn set_main(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if on {
+            self.ask_turn_on = true;
+            cx.notify();
+        } else {
+            self.set_switch(MAIN_SWITCH.to_string(), false, window, cx);
+        }
+    }
+
+    fn answer_turn_on(&mut self, yes: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.ask_turn_on) {
+            return;
+        }
+        if yes {
+            self.settings_msg = None;
+            self.set_switch(MAIN_SWITCH.to_string(), true, window, cx);
+        }
+        window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 
@@ -649,16 +687,14 @@ impl McpView {
         let epoch = self.refresh_gen;
         let backend = self.backend.clone();
         let agent = self.agent.clone();
-        let want_approvals = self.settings_only;
+        if let Some((programs, _)) = &self.programs {
+            programs.update(cx, |p, cx| p.reload(cx));
+        }
         cx.spawn(async move |weak, cx| {
             let (clients, hints, server, approvals) = cx
                 .background_spawn(async move {
                     let (c, h, s) = collect_clients_and_hints(backend.as_ref());
-                    let a = if want_approvals {
-                        agent.mcp_approvals().ok().zip(agent.mcp_temporary().ok())
-                    } else {
-                        None
-                    };
+                    let a = agent.mcp_approvals().ok().zip(agent.mcp_temporary().ok());
                     (c, h, s, a)
                 })
                 .await;
@@ -761,6 +797,9 @@ impl McpView {
 
     // PRIVACY: A check that is still running when the page is left or locked must not turn anything on.
     pub fn drop_prompts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.ask_turn_on) {
+            cx.notify();
+        }
         if self.presence.is_waiting() {
             PresencePrompt::cancel(
                 |v: &mut Self| &mut v.presence,
@@ -857,10 +896,14 @@ pub(crate) fn edition_blocked(key: &str, s: &crate::mock::Settings) -> bool {
     crate::views::edition::key_reason(key, s).is_some()
 }
 
-pub(crate) fn tools_summary(m: &crate::mock::McpSettings) -> String {
+fn tools_on(m: &crate::mock::McpSettings) -> (usize, usize) {
     let all = br_contracts::mcp_tools::MCP_TOOLS;
-    let on = all.iter().filter(|d| m.tool_on(d.name)).count();
-    trf("Choose which tools AI clients can use. {0} of {1} on.", &[&on, &all.len()])
+    (all.iter().filter(|d| m.tool_on(d.name)).count(), all.len())
+}
+
+pub(crate) fn tools_summary(m: &crate::mock::McpSettings) -> String {
+    let (on, all) = tools_on(m);
+    trf("Choose which tools AI clients can use. {0} of {1} on.", &[&on, &all])
 }
 
 fn settings_card(
@@ -963,168 +1006,7 @@ impl Render for McpView {
                 .into_any_element();
         }
 
-        let server_link = self.settings_link(
-            &t,
-            "mcp-server-settings-link",
-            "ipc",
-            "MCP server",
-            "Turn the MCP server on or off",
-            window,
-            cx,
-        );
-        let tools_link = self.settings_link(
-            &t,
-            "mcp-tools-settings-link",
-            "mcpTools",
-            "MCP tools and approvals",
-            "Tools and approvals for AI assistants",
-            window,
-            cx,
-        );
-
-        let server_row = |label: &'static str, value: String| {
-            h_flex()
-                .w_full()
-                .justify_between()
-                .items_center()
-                .gap(px(16.0))
-                .child(body_strong(tr(label)).text_color(t.text_primary).flex_shrink_0())
-                .child(body(value).text_color(t.text_secondary).min_w_0().text_right())
-        };
-
-        let busy_action = self.busy_action;
-        let busy_any = busy_action.is_some();
-
-        let client_cards: Vec<_> = self
-            .clients
-            .iter()
-            .enumerate()
-            .map(|(idx, client)| {
-                let id = client.id;
-                let is_file = matches!(client.kind, ClientKind::File { .. });
-                let add_label = add_or_update_label(client);
-                let is_present = is_file && matches!(client.state, EntryState::Present { .. });
-                let primary_is_remove = add_label.is_none() && is_present;
-                let show_secondary_remove = add_label.is_some() && is_present;
-                let detected_label = detected_status_label(client);
-                let state_label = entry_state_label(client);
-                let target_hint = self.target_hints.get(id).cloned();
-                let inline_msg = self.row_messages.get(id).cloned();
-
-                let primary_loading = busy_action == Some((id, BusyAction::Primary));
-                let primary_disabled = busy_any && !primary_loading;
-                let remove_loading = busy_action == Some((id, BusyAction::Remove));
-                let remove_disabled = busy_any && !remove_loading;
-
-                fluent_card(&t).px(px(16.0)).py(px(12.0)).child(
-                    v_flex()
-                        .id(("mcp-client-row", idx))
-                        .w_full()
-                        .gap(px(8.0))
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(16.0))
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap(px(2.0))
-                                        .child(
-                                            h_flex()
-                                                .w_full()
-                                                .flex_wrap()
-                                                .gap_x(px(8.0))
-                                                .items_center()
-                                                .child(
-                                                    body_strong(client.name)
-                                                        .text_color(t.text_primary),
-                                                )
-                                                .child(
-                                                    caption(format!(
-                                                        "{detected_label} · {state_label}"
-                                                    ))
-                                                    .text_color(t.text_secondary)
-                                                    .min_w_0(),
-                                                ),
-                                        )
-                                        .children(target_hint.map(|hint| {
-                                            caption(crate::views::detail_pane::breakable(&hint))
-                                                .text_color(t.text_secondary)
-                                                .w_full()
-                                                .min_w_0()
-                                        })),
-                                )
-                                .child(
-                                    h_flex()
-                                        .gap(px(8.0))
-                                        .items_center()
-                                        .children(add_label.map(|label| {
-                                            FluentButton::new(("mcp-primary", idx))
-                                                .disabled(primary_disabled || primary_loading)
-                                                .label(if primary_loading { "..." } else { label })
-                                                .on_click(cx.listener(move |this, _, window, cx| {
-                                                    this.run_add(id, window, cx);
-                                                }))
-                                        }))
-                                        .children(primary_is_remove.then(|| {
-                                            FluentButton::new(("mcp-primary", idx))
-                                                .danger()
-                                                .disabled(primary_disabled || primary_loading)
-                                                .label(if primary_loading {
-                                                    "..."
-                                                } else {
-                                                    tr("Remove")
-                                                })
-                                                .on_click(cx.listener(move |this, _, window, cx| {
-                                                    this.run_remove(
-                                                        id,
-                                                        BusyAction::Primary,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }))
-                                        }))
-                                        .children(show_secondary_remove.then(|| {
-                                            FluentButton::new(("mcp-remove", idx))
-                                                .danger()
-                                                .disabled(remove_disabled || remove_loading)
-                                                .label(if remove_loading {
-                                                    "..."
-                                                } else {
-                                                    tr("Remove")
-                                                })
-                                                .on_click(cx.listener(move |this, _, window, cx| {
-                                                    this.run_remove(
-                                                        id,
-                                                        BusyAction::Remove,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }))
-                                        }))
-                                        .child(
-                                            FluentButton::new(("mcp-copy", idx))
-                                                .label(tr("Copy config"))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.copy_config(id, cx);
-                                                })),
-                                        ),
-                                ),
-                        )
-                        .children(inline_msg.map(|(is_err, msg)| {
-                            caption(msg).text_color(if is_err {
-                                t.system_critical
-                            } else {
-                                t.text_secondary
-                            })
-                        })),
-                )
-            })
-            .collect();
-
+        let sections = self.render_sections(&t, window, cx);
         let page = div()
             .id("mcp-scroll")
             .track_focus(&self.focus_handle)
@@ -1139,12 +1021,12 @@ impl Render for McpView {
             }))
             .child(
                 page_column()
-                    .gap(px(12.0))
+                    .gap(px(4.0))
                     .children(self.tip_visible.then(|| {
                         render_tip(
                             "mcp-tip-dismiss",
                             "MCP clients",
-                            "Connect an AI app to your history. Nothing is changed until you press Add.",
+                            "Connect an AI app to your history. Nothing is changed until you press Connect.",
                             cx.listener(|this, _, window, cx| {
                                 this.tip_visible = false;
                                 window.focus(&this.focus_handle, cx);
@@ -1154,46 +1036,507 @@ impl Render for McpView {
                         )
                     }))
                     .child(
-                        crate::wiki::titled(title(tr("MCP"))
+                        crate::wiki::titled(title(tr("AI assistants (MCP)"))
                             .text_color(t.text_primary)
-                            .min_h(px(38.0)), "mcp", cx),
+                            .min_h(px(38.0)), "mcp", cx)
+                            .mb(px(8.0)),
                     )
-                    .child(
-                        fluent_card(&t).p(px(16.0)).child(
-                            v_flex()
-                                .gap(px(8.0))
-                                .child(body_strong(tr("Server status")).text_color(t.text_primary))
-                                .child(server_row(
-                                    "MCP server",
-                                    tr(if self.server.mcp_enabled { "On" } else { "Off" }).to_string(),
-                                ))
-                                .child(server_row(
-                                    "Agent pipe",
-                                    tr(if self.server.agent_running {
-                                        "Running"
-                                    } else {
-                                        "Not running"
-                                    })
-                                    .to_string(),
-                                ))
-                                .child(server_row("Relay", crate::views::detail_pane::breakable(&self.server.relay)))
-                                .children(self.server.relay_problem.clone().map(|msg| {
-                                    caption(msg).text_color(t.system_critical)
-                                })),
-                        ),
-                    )
-                    .child(body_strong(tr("Clients")).text_color(t.text_primary))
-                    .children(client_cards)
-                    .child(body_strong(tr("Related settings")).text_color(t.text_primary))
-                    .child(server_link)
-                    .child(tools_link),
+                    .children(sections),
             );
         div()
             .relative()
             .size_full()
             .child(bypass::page_frame(&t, bypassed, page))
+            .children(self.ask_turn_on.then(|| {
+                let dialog = render_turn_on_dialog(
+                    &TurnOnWarning::Mcp,
+                    &t,
+                    cx.listener(|this, _, window, cx| this.answer_turn_on(true, window, cx)),
+                    cx.listener(|this, _, window, cx| this.answer_turn_on(false, window, cx)),
+                );
+                escape_cancels(dialog, Rc::new(cx.listener(|this, _: &gpui::ClickEvent, window, cx| this.answer_turn_on(false, window, cx))))
+            }))
             .children(presence_dialog)
             .into_any_element()
+    }
+}
+
+impl McpView {
+    fn render_sections(&mut self, t: &FluentTheme, window: &mut Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let s = self.agent.settings();
+        let offline = self.agent.connection_state() != AgentErrorKind::None;
+        let off = !s.mcp.enabled;
+        let mut out = vec![self.main_card(t, &s, offline, cx)];
+        out.extend(self.settings_msg.clone().map(|(_, msg)| dialog_error(msg, t).into_any_element()));
+
+        let heading = |text: &'static str| {
+            body_strong(text).text_color(if off { t.text_disabled } else { t.text_primary })
+        };
+        out.push(heading(tr("Your assistants")).mt(px(16.0)).mb(px(4.0)).into_any_element());
+        out.push(self.found_card(t, off, cx));
+        out.extend(self.others_card(t, off, window, cx));
+
+        let (on, all) = tools_on(&s.mcp);
+        let tools = trf("All tools ({0} of {1} on)", &[&on, &all]);
+        out.push(
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .justify_between()
+                .items_center()
+                .gap_x(px(12.0))
+                .mt(px(10.0))
+                .child(heading(tr("What they may do")))
+                .child(if off {
+                    body(tools).text_color(t.text_disabled).py(px(6.0)).into_any_element()
+                } else {
+                    div()
+                        .mr(px(-5.0))
+                        .child(
+                            FluentHyperlinkButton::new("mcp-all-tools", tools)
+                                .padding(px(5.0), px(4.0), px(6.0), px(4.0))
+                                .on_click(cx.listener(|this, _, window, cx| this.open_settings("mcpTools", window, cx))),
+                        )
+                        .into_any_element()
+                })
+                .into_any_element(),
+        );
+        out.push(self.permissions_card(t, &s, off, offline, cx));
+
+        out.push(heading(tr("Allowed and blocked programs")).mt(px(16.0)).mb(px(4.0)).into_any_element());
+        out.extend(self.programs_card(t, off, cx));
+        out.push(self.details_card(t, &s, off, window, cx));
+        out
+    }
+
+    fn main_card(&self, t: &FluentTheme, s: &crate::mock::Settings, offline: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let weak = cx.entity().downgrade();
+        let name = tr("Let AI assistants search your history");
+        let on = self.presence.switches().shown(MAIN_SWITCH, s.mcp.enabled);
+        fluent_card(t)
+            .px(px(16.0))
+            .py(px(12.0))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(16.0))
+                    .items_center()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.0))
+                            .child(body_strong(name).text_color(t.text_primary))
+                            .child(
+                                caption(tr("An assistant that uses a cloud model sends what it reads to its provider. The no-network guarantee is off while this is on."))
+                                    .text_color(t.text_secondary),
+                            )
+                            .children(self.server.relay_problem.clone().filter(|_| s.mcp.enabled).map(|msg| {
+                                caption(crate::views::detail_pane::breakable(&msg)).text_color(t.system_critical)
+                            })),
+                    )
+                    .child(
+                        div().flex_shrink_0().child(
+                            FluentToggleSwitch::new("mcp-main-switch", on)
+                                .disabled(offline)
+                                .accessible_name(name)
+                                .on_off_content(tr("On"), tr("Off"))
+                                .on_toggle(move |next, window, cx| {
+                                    let _ = weak.update(cx, |this, cx| this.set_main(next, window, cx));
+                                }),
+                        ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn found_card(&self, t: &FluentTheme, off: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let mut card = expander_shell(t);
+        let mut first = true;
+        for client in self.clients.iter().filter(|c| is_found(c)) {
+            card = card.child(self.found_row(t, client, off, first, cx));
+            first = false;
+        }
+        if first {
+            card = card.child(list_row(t, true, off, None, tr("No known AI assistant found on this PC."), None, div()));
+        }
+        card.into_any_element()
+    }
+
+    fn found_row(&self, t: &FluentTheme, client: &ClientStatus, off: bool, first: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let id = client.id;
+        let name = client.name;
+        let connected = matches!(client.state, EntryState::Present { .. });
+        let by_hand = matches!(client.kind, ClientKind::Snippet) || matches!(client.state, EntryState::Unreadable(_));
+        let (glyph, color, state) = match &client.state {
+            EntryState::Present { matches: true, .. } => (CHECKMARK_GLYPH, t.system_success, tr("Connected")),
+            EntryState::Present { matches: false, .. } => (crate::fluent::icons::WARNING, t.system_caution, tr("Needs an update")),
+            EntryState::Absent => (DISMISS, t.text_secondary, tr("Not connected")),
+            EntryState::Unreadable(_) => (crate::fluent::icons::WARNING, t.system_caution, tr("Cannot be read")),
+            EntryState::Unknown => (EDIT, t.text_secondary, tr("Set up by hand")),
+        };
+        let dim = off && !connected;
+        let text = if dim { t.text_disabled } else { t.text_secondary };
+        let note = match &client.state {
+            EntryState::Unreadable(reason) => Some(trf("Can't read config: {0}", &[reason])),
+            EntryState::Unknown => self.target_hints.get(id).cloned(),
+            _ => None,
+        };
+        let busy_any = self.busy_action.is_some();
+        let button = |slot: BusyAction, label: &'static str| {
+            let busy = self.busy_action == Some((id, slot));
+            FluentButton::new(gpui::ElementId::Name(format!("mcp-{}-{id}", if slot == BusyAction::Primary { "primary" } else { "remove" }).into()))
+                .min_w(px(100.0))
+                .label(if busy { "..." } else { label })
+                .accessible_name(format!("{name}: {label}"))
+                .disabled(busy_any)
+        };
+        let update = add_or_update_label(client);
+        let mut buttons = h_flex().gap(px(8.0)).flex_wrap();
+        if let Some(label) = update {
+            buttons = buttons.child(
+                button(BusyAction::Primary, label)
+                    .disabled(busy_any || off)
+                    .on_click(cx.listener(move |this, _, window, cx| this.run_add(id, window, cx))),
+            );
+        }
+        if connected {
+            let slot = if update.is_some() { BusyAction::Remove } else { BusyAction::Primary };
+            buttons = buttons.child(
+                button(slot, tr("Remove")).on_click(cx.listener(move |this, _, window, cx| this.run_remove(id, slot, window, cx))),
+            );
+        }
+        if by_hand {
+            buttons = buttons.child(self.copy_button(id, name, off, cx));
+        }
+        let right = h_flex()
+            .gap(px(12.0))
+            .items_center()
+            .child(
+                h_flex()
+                    .w(px(130.0))
+                    .gap(px(8.0))
+                    .items_center()
+                    .child(glyph_icon(glyph, 14.0).flex_none().text_color(if dim { text } else { color }))
+                    .child(body(state).text_color(text)),
+            )
+            .child(buttons);
+        v_flex()
+            .w_full()
+            .child(list_row(t, first, dim, Some(ROBOT), name, note, right))
+            .children(self.row_message(t, id))
+            .into_any_element()
+    }
+
+    fn row_message(&self, t: &FluentTheme, id: &'static str) -> Option<gpui::AnyElement> {
+        let (is_err, msg) = self.row_messages.get(id)?;
+        Some(
+            div()
+                .w_full()
+                .pl(px(44.0))
+                .pr(px(16.0))
+                .pb(px(10.0))
+                .child(
+                    caption(crate::views::detail_pane::breakable(msg))
+                        .text_color(if *is_err { t.system_critical } else { t.text_secondary }),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn copy_button(&self, id: &'static str, name: &'static str, off: bool, cx: &mut Context<Self>) -> FluentButton {
+        FluentButton::new(gpui::ElementId::Name(format!("mcp-copy-{id}").into()))
+            .label(tr("Copy config"))
+            .min_w(px(100.0))
+            .accessible_name(format!("{name}: {}", tr("Copy config")))
+            .disabled(off)
+            .on_click(cx.listener(move |this, _, _, cx| this.copy_config(id, cx)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fold_header(
+        &self,
+        t: &FluentTheme,
+        id: &'static str,
+        header: &'static str,
+        text: String,
+        open: bool,
+        off: bool,
+        on_click: fn(&mut Self),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let (main, second) = if off { (t.text_disabled, t.text_disabled) } else { (t.text_primary, t.text_secondary) };
+        let line = h_flex()
+            .w_full()
+            .min_h(px(24.0))
+            .gap(px(16.0))
+            .items_center()
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x(px(8.0))
+                    .child(body(header).text_color(main))
+                    .child(caption(text.clone()).text_color(second).min_w_0()),
+            )
+            .child(glyph_icon(if open { CHEVRON_UP } else { CHEVRON_DOWN }, 12.0).flex_none().text_color(main));
+        let base = div().id(id).w_full().px(px(16.0)).py(px(12.0)).child(line);
+        if off {
+            return base.role(gpui::Role::Button).aria_label(header).aria_disabled(true).into_any_element();
+        }
+        let focus = keyed_focus_handle(window, cx, &id.into(), "mcp-fold-focus");
+        keyboard_target(base, &focus, gpui::Role::Button, header, t)
+            .aria_description(text)
+            .aria_expanded(open)
+            .rounded(px(8.0))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                on_click(this);
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    fn others_card(&self, t: &FluentTheme, off: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let others: Vec<&ClientStatus> = self.clients.iter().filter(|c| !is_found(c)).collect();
+        if others.is_empty() {
+            return None;
+        }
+        let named = others.iter().filter(|c| c.id != "other").count();
+        let text = if named == 0 {
+            tr("A config to copy for any other program").to_string()
+        } else {
+            trn(named as i64, "1 program not found on this PC, with a config to copy", "{0} programs not found on this PC, with a config to copy")
+        };
+        let open = self.others_open && !off;
+        let header = self.fold_header(t, "mcp-others", tr("Others"), text, open, off, |this| this.others_open = !this.others_open, window, cx);
+        let reveal = crate::motion::Reveal::track("mcp-others-reveal", open, window, cx);
+        let mut card = expander_shell(t).child(header);
+        if reveal.is_visible() {
+            let rows = others.iter().map(|c| {
+                let right = h_flex()
+                    .gap(px(12.0))
+                    .items_center()
+                    .child(caption(detected_status_label(c)).text_color(t.text_secondary))
+                    .child(self.copy_button(c.id, c.name, off, cx));
+                v_flex()
+                    .w_full()
+                    .child(list_row(t, false, off, Some(ROBOT), c.name, self.target_hints.get(c.id).cloned(), right))
+                    .children(self.row_message(t, c.id))
+            });
+            card = card.child(reveal.wrap(v_flex().w_full().children(rows.collect::<Vec<_>>())));
+        }
+        Some(card.into_any_element())
+    }
+
+    fn permissions_card(&self, t: &FluentTheme, s: &crate::mock::Settings, off: bool, offline: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let status = self.agent.status();
+        let counts = Permission::ALL.map(|p| {
+            let tools = p.tools(s);
+            (tools.iter().filter(|n| s.mcp.tool_on(n)).count(), tools)
+        });
+        let mixed = counts.iter().any(|(on, tools)| *on > 0 && *on < tools.len());
+        let mut card = expander_shell(t);
+        for (i, (p, (on, tools))) in Permission::ALL.into_iter().zip(counts).enumerate() {
+            let (id, glyph, name, text, asks, bypass) = match p {
+                Permission::Read => (
+                    "mcp-may-read",
+                    FONT_SIZE,
+                    tr("Read text"),
+                    tr("Searches and reads text. Passwords, phone numbers and similar are hidden.").to_string(),
+                    tr("Asks once per program"),
+                    BypassFeature::Mcp,
+                ),
+                Permission::Images => (
+                    "mcp-may-see",
+                    PHOTO,
+                    tr("See screenshots"),
+                    tr("Your redaction settings decide what is hidden.").to_string(),
+                    tr("Asks every time"),
+                    BypassFeature::McpImages,
+                ),
+                Permission::Change => (
+                    "mcp-may-change",
+                    EDIT,
+                    tr("Change things"),
+                    if s.mcp.tool_on("lock") {
+                        tr("Save a replay, pause, settings, Recall Gate rules. Lock history is already on.").to_string()
+                    } else {
+                        tr("Save a replay, pause, settings, Recall Gate rules.").to_string()
+                    },
+                    tr("Asks before most changes"),
+                    BypassFeature::Mcp,
+                ),
+            };
+            let blocked = br_contracts::mcp_tools::MCP_TOOLS
+                .iter()
+                .find(|d| p.holds(d))
+                .filter(|_| tools.is_empty())
+                .and_then(|d| br_contracts::edition::tool_feature(d.name))
+                .and_then(|f| crate::views::edition::feature(f, s).reason());
+            let bypassed = !off && bypass::feature_on(&status, &[bypass]);
+            let asks = if bypassed { tr("Runs without asking") } else { asks };
+            let all = tools.len();
+            let some = on > 0 && on < all;
+            let shown = trf("{0} of {1} on", &[&on, &all]);
+            let weak = cx.entity().downgrade();
+            let switch = FluentToggleSwitch::new(id, on > 0)
+                .disabled(off || offline || all == 0 || self.tools_busy)
+                .accessible_name(if some { format!("{name}, {shown}") } else { name.to_string() })
+                .on_off_content(if some { shown.as_str() } else { tr("On") }.to_string(), tr("Off"))
+                .on_toggle(move |next, window, cx| {
+                    let names = tools.clone();
+                    let _ = weak.update(cx, |this, cx| {
+                        let m = this.agent.settings().mcp;
+                        let names = names.into_iter().filter(|n| m.tool_on(n) != next).collect();
+                        this.set_tools(names, next, window, cx);
+                    });
+                });
+            let right = h_flex()
+                .gap(px(16.0))
+                .items_center()
+                .child(
+                    caption(blocked.unwrap_or_else(|| asks.to_string()))
+                        .w(px(150.0))
+                        .text_color(if off {
+                            t.text_disabled
+                        } else if bypassed {
+                            t.system_critical
+                        } else {
+                            t.text_secondary
+                        }),
+                )
+                .child(div().w(px(if mixed { 120.0 } else { 72.0 })).child(switch));
+            card = card.child(list_row(t, i == 0, off, Some(glyph), name, Some(text), right));
+        }
+        card.into_any_element()
+    }
+
+    fn programs_card(&self, t: &FluentTheme, off: bool, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let Some((programs, _)) = &self.programs else {
+            return Vec::new();
+        };
+        let locked = self.agent.status().locked;
+        let list = programs.update(cx, |p, cx| p.render_list(off, cx));
+        let mut rows = list.rows;
+        for (name, detail, button) in self.approval_rows(locked, cx) {
+            rows.push(list_row(t, rows.is_empty(), false, Some(CHECKMARK_GLYPH), &name, Some(detail), button).into_any_element());
+        }
+        let message = list.message.filter(|_| rows.is_empty());
+        let card = expander_shell(t)
+            .when_some(message, |d, m| {
+                d.child(
+                    div()
+                        .px(px(16.0))
+                        .py(px(12.0))
+                        .child(body(m).text_color(if off { t.text_disabled } else { t.text_secondary })),
+                )
+            })
+            .children(rows);
+        list.error
+            .map(|e| dialog_error(e, t).into_any_element())
+            .into_iter()
+            .chain([card.into_any_element()])
+            .collect()
+    }
+
+    fn details_card(&self, t: &FluentTheme, s: &crate::mock::Settings, off: bool, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let open = self.details_open && !off;
+        let header = self.fold_header(
+            t,
+            "mcp-details",
+            tr("Details"),
+            tr("Background program, relay path, limits, waiting time").to_string(),
+            open,
+            off,
+            |this| this.details_open = !this.details_open,
+            window,
+            cx,
+        );
+        let reveal = crate::motion::Reveal::track("mcp-details-reveal", open, window, cx);
+        let mut card = expander_shell(t).mt(px(16.0)).child(header);
+        if reveal.is_visible() {
+            let running = tr(if self.server.agent_running { "Running" } else { "Not running" });
+            let value = |text: String| body(text).text_color(t.text_secondary);
+            let mut rows = v_flex()
+                .w_full()
+                .child(list_row(t, false, false, None, tr("Background program"), None, value(running.to_string())))
+                .child(list_row(t, false, false, None, tr("Relay"), Some(self.server.relay.clone()), div()));
+            let full = tr(if s.mcp.full_images { "On" } else { "Off" }).to_string();
+            let links = [
+                "ipc.maxSearchPerMinute",
+                "ipc.defaultResults",
+                "ipc.maxResults",
+                "ipc.maxResponseBytes",
+                "ipc.idleTimeoutS",
+                "ipc.workWhileLocked",
+            ]
+            .into_iter()
+            .filter_map(|key| {
+                let d = find_descriptor(key)?;
+                let shown = state_text(SettingsRoute::Setting { sub: d.group, key: d.key }, s, |_| None, false)?;
+                Some((d.key, tr(d.label), shown))
+            })
+            .chain([("mcpTools", tr("Larger images for AI apps"), full)]);
+            for (place, name, shown) in links {
+                let id = gpui::ElementId::Name(format!("mcp-detail-{place}").into());
+                let focus = keyed_focus_handle(window, cx, &id, "mcp-detail-focus");
+                let right = h_flex()
+                    .gap(px(12.0))
+                    .items_center()
+                    .child(value(shown.clone()))
+                    .child(glyph_icon(CHEVRON_RIGHT, 12.0).text_color(t.text_primary));
+                rows = rows.child(
+                    keyboard_target(div().id(id), &focus, gpui::Role::Button, name, t)
+                        .aria_description(shown)
+                        .w_full()
+                        .cursor_pointer()
+                        .hover(|d| d.painted(t.fill(t.subtle_fill_secondary, t.text_primary)))
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_settings(place, window, cx)))
+                        .child(list_row(t, false, false, None, name, None, right)),
+                );
+            }
+            card = card.child(reveal.wrap(rows));
+        }
+        card.into_any_element()
+    }
+
+    fn approval_rows(&self, locked: bool, cx: &mut Context<Self>) -> Vec<(String, String, gpui::AnyElement)> {
+        let short = |display: &str| display.split(" (").next().unwrap_or(display).to_string();
+        let title = |tool: &str| br_contracts::mcp_tools::mcp_tool(tool).map_or_else(|| tool.to_string(), |d| tr(d.title).to_string());
+        let mut out = Vec::new();
+        for (i, a) in self.temporary.iter().enumerate() {
+            let id = a.id.clone();
+            let name = short(&a.display);
+            let left = crate::views::program_access::minutes_left(a.minutes_left);
+            let detail = trf("{0}: allowed without asking, {1}", &[&title(&a.tool), &left]);
+            let button = FluentButton::new(("mcp-approval-end", i))
+                .label(tr("Ask again now"))
+                .disabled(locked)
+                .accessible_name(format!("{name}: {}", tr("Ask again now")))
+                .on_click(cx.listener(move |this, _, _, cx| this.end_temporary(id.clone(), cx)))
+                .into_any_element();
+            out.push((name, detail, button));
+        }
+        for (i, a) in self.approvals.iter().enumerate() {
+            let client = a.client.clone();
+            let name = short(&a.display);
+            let tools: Vec<String> = a.tools.iter().map(|n| title(n)).collect();
+            let detail = trf("{0}. Tools: {1}", &[&a.display, &tools.join(", ")]);
+            let button = FluentButton::new(("mcp-approval-remove", i))
+                .label(tr("Remove"))
+                .disabled(locked)
+                .accessible_name(format!("{name}: {}", tr("Remove")))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.remove_approval(client.clone(), window, cx);
+                }))
+                .into_any_element();
+            out.push((name, detail, button));
+        }
+        out
     }
 }
 
@@ -1359,43 +1702,8 @@ impl McpView {
                     None,
                 ));
             }
-            for (i, a) in self.temporary.iter().enumerate() {
-                let id = a.id.clone();
-                let name = a.display.split(" (").next().unwrap_or(&a.display).to_string();
-                let tool = br_contracts::mcp_tools::mcp_tool(&a.tool).map_or(a.tool.as_str(), |d| tr(d.title));
-                let left = crate::views::program_access::minutes_left(a.minutes_left);
-                approvals_body = approvals_body.child(expander_item(
-                    t,
-                    name.clone(),
-                    trf("{0}: allowed without asking, {1}", &[&tool, &left]),
-                    Some(
-                        FluentButton::new(("mcp-approval-end", i))
-                            .label(tr("Ask again now"))
-                            .disabled(locked)
-                            .accessible_name(format!("{name}: {}", tr("Ask again now")))
-                            .on_click(cx.listener(move |this, _, _, cx| this.end_temporary(id.clone(), cx)))
-                            .into_any_element(),
-                    ),
-                ));
-            }
-            for (i, a) in self.approvals.iter().enumerate() {
-                let client = a.client.clone();
-                let name = a.display.split(" (").next().unwrap_or(&a.display).to_string();
-                let detail = trf("{0}. Tools: {1}", &[&a.display, &a.tools.join(", ")]);
-                approvals_body = approvals_body.child(expander_item(
-                    t,
-                    name,
-                    detail,
-                    Some(
-                        FluentButton::new(("mcp-approval-remove", i))
-                            .label(tr("Remove"))
-                            .disabled(locked)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.remove_approval(client.clone(), window, cx);
-                            }))
-                            .into_any_element(),
-                    ),
-                ));
+            for (name, detail, button) in self.approval_rows(locked, cx) {
+                approvals_body = approvals_body.child(expander_item(t, name, detail, Some(button)));
             }
             approvals = approvals.child(approvals_reveal.wrap(approvals_body));
         }
@@ -1481,7 +1789,7 @@ mod tests {
             detected: true,
             state: EntryState::Absent,
         };
-        assert_eq!(add_or_update_label(&absent), Some("Add"));
+        assert_eq!(add_or_update_label(&absent), Some("Connect"));
 
         let mismatched = ClientStatus {
             state: EntryState::Present {

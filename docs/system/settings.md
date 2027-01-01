@@ -229,6 +229,7 @@ The settings are in `settings.json` in the data folder. Most users change them o
 | `ui.catppuccinAccent` | `mauve` | Accent colour of the Catppuccin themes |  | [User interface](user-interface.md) |
 | `ui.language` | `auto` | `auto` or one of 10 languages |  | [User interface](user-interface.md) |
 | `ui.searchAlwaysOnTop` | on | Search window above other windows |  | [User interface](user-interface.md) |
+| `ui.homeLatest` | off | Newest captures on Home while the history is unlocked |  | [User interface](user-interface.md) |
 | `ui.startMinimized` | on | Do not open Home when the agent starts |  | [User interface](user-interface.md) |
 | `ui.motion` | `system` | Animations: `system`, `full` or `reduced` |  | [User interface](user-interface.md) |
 | `ui.hardwareNotice` | empty | Internal: `new` until the user was told that device choices are automatic, then `told` |  | [User interface](user-interface.md) |

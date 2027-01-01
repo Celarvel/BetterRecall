@@ -1079,7 +1079,7 @@ pub fn pause_reason_text(reason: Option<&str>) -> &'static str {
         "keylocked" => tr("waiting for passphrase"),
         "storeerror" => tr("storage could not be opened, retrying"),
         br_contracts::PAUSE_HISTORY_NEWER => tr("this history needs a newer version of BetterRecall"),
-        "keylost" => tr("the history cannot be opened with this Windows account, a recovery code can open it"),
+        "keylost" => tr("the history cannot be opened"),
         "lock" => tr("session locked"),
         "panic" => tr("after panic, unlock to resume"),
         "storage" => tr("storage limit"),
@@ -1173,6 +1173,8 @@ pub fn status_state_parts(st: &AgentStatus, now: DateTime<Utc>) -> Vec<String> {
             tr("drive nearly full")
         } else if st.pause_detail.as_deref() == Some(br_contracts::HISTORY_UNREADABLE) {
             tr("this history is damaged")
+        } else if st.wrong_account && st.pause_reason.as_deref() == Some("keylost") {
+            tr("the history belongs to another Windows account")
         } else {
             pause_reason_text(st.pause_reason.as_deref())
         };
@@ -1628,6 +1630,18 @@ mod tests {
         assert!(!storage_bar_texts(&st).1.contains("turn on"), "it is on already");
         let setting = crate::views::settings_schema::ALL_SETTINGS.iter().find(|s| s.key == "storage.minFreeGb").unwrap();
         assert!(setting.description.unwrap().contains(&format!("below {} MB", br_contracts::StorageSettings::FLOOR_MB)));
+    }
+
+    #[test]
+    fn status_of_a_history_that_cannot_be_opened_gives_the_reason_only() {
+        let _why = br_testwhy::why!("0.8.0 F1: the status line told people to delete everything, and for data of another Windows account it said something else than the banner; it names only the reason");
+        use crate::mock::{AgentApi, MockAgent, MockOptions};
+        let mut st = MockAgent::new(MockOptions::default()).status();
+        st.paused = true;
+        st.pause_reason = Some("keylost".to_string());
+        assert_eq!("Paused: the history cannot be opened", status_state_parts(&st, Utc::now())[0]);
+        st.wrong_account = true;
+        assert_eq!("Paused: the history belongs to another Windows account", status_state_parts(&st, Utc::now())[0]);
     }
 
     #[test]

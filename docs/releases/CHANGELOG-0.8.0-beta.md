@@ -675,6 +675,13 @@ Faults F2 to F16 of the visual check. The larger redesign is separate.
 - **F15 OS Integrity.** The banner does not show on its own page.
 - **F16 Tray.** Menu and tip are in the language of the app and follow a change without a restart. New first item "Open BetterRecall".
 
+### Second look (2027-01-02)
+
+- **F1 Status.** The status line, Home and the tray name only the reason: "the history cannot be opened" or "the history belongs to another Windows account". The banner says what to do.
+- **F5 Home.** In a narrow History card the three buttons go below the title. "Storage settings" covered it.
+- **Replay player (check 76).** In a small window the player is wide enough for its buttons. The full window button was cut off.
+- **Recall Gate message (check 25).** "Rules keep running while BetterRecall is locked" is no longer wider than its dialog in the smallest window.
+
 ## Hand-check round 1 (2026-12-29)
 
 - **Auto hardware used only the processor.** OpenVINO names a single Intel card `GPU` in its list and `GPU.0` when it runs a model, and the check took them for two devices. The stored answers of text recognition, search and the filter were of the 0.7.1 models. Now checked on an Intel card (all four models) and an NPU (all but the name model).
@@ -712,3 +719,14 @@ Faults F2 to F16 of the visual check. The larger redesign is separate.
 - (U-A) `capture.intervalMs` is shown in seconds and `ipc.maxPauseS` in hours. The stored units are the same. `capture.monitors` is a check box for each monitor, in the order the capture uses.
 - (U-A) `keyframes.thumbCacheMb`, `audio.maxSegmentS` and `capture.consented` have no row any more. The first two go back to their defaults once, at the first start, together with the change to automatic devices.
 - (U-A, fixed) "Searches per minute" said "per connection". The limit is for all scripts together and for all AI apps together.
+
+## New layout of five pages (2027-01-02)
+
+- (U-C) Home: search box with the last searches, one card for the state with Pause, Lock and Panic, features and shortcuts side by side. The version moved below the shortcuts. New setting `ui.homeLatest` (off) shows the newest captures.
+- (U-C) Delete and export: buttons for the last 15 minutes, the last hour and today. Apps and websites come from a list with the number of captures, with a filter box. The export has a list of apps instead of a text box. Only "Delete everything" is red.
+- (U-C) Timeline: day picker beside the title, one search box, filters in a window with a chip for each, bars that also select hours, pauses as a hatched part, pictures over the full width until one is selected.
+- (U-C) AI assistants (MCP): main switch on the page, found programs with their state, three permission groups, allowed and blocked programs, details closed.
+- (U-C) The guide of the first start ends with the shortcuts and a button that opens the search. The protections are a closed list there. It is open when there is no way to unlock or something is not hidden.
+- (U-C) The request for support comes at the earliest 7 days after the oldest capture, no longer right after the first guide.
+- (U-C) Navigation: Search opens the search window, the button in the status bar is gone, Delete and export stands below a line.
+- (Fixed, tests only) The test that presses every control on every page used the real settings of AI programs on the PC. It could add or remove the BetterRecall entry there. The page now gets the mock flag.
