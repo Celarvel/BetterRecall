@@ -1800,6 +1800,20 @@ fn remove_old_models_deletes_retired_nsfw_folders() {
 }
 
 #[test]
+fn a_model_placed_by_hand_is_not_removed_as_an_old_one() {
+    let _why = br_testwhy::why!("Optiplex round 2a, 2027-01-02: the explicit text model is not in the catalog yet, so every start deleted its folder and the check never ran");
+    let dir = TestDir::new("by-hand");
+    let models = dir.path().join("models");
+    let d = models.join("adult-text");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("manifest.json"), b"{}").unwrap();
+    fs::write(d.join("model.onnx"), b"w").unwrap();
+    let catalog = Catalog::embedded().unwrap();
+    assert!(remove_old_models(&models, &catalog, false).unwrap().is_empty());
+    assert!(d.join("model.onnx").is_file());
+}
+
+#[test]
 fn embedded_catalog_tags_both_backends_of_twin_models() {
     let _why = br_testwhy::why!("3130939: tagging ONNX-only models with backend skipped them on Intel OpenVINO PCs; only IR+ONNX twin siglip2-base is backend-tagged");
     let cat = Catalog::embedded().unwrap();
