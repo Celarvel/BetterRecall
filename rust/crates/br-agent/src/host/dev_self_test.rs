@@ -377,6 +377,7 @@ impl DevSelfTest {
                 mask_only: false,
                 foreground: false,
                 windows: None,
+                titled: Arc::default(),
             };
             for c in &captures {
                 c.set_pending_keyframe(Some(req.clone()));

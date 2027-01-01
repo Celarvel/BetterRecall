@@ -4,6 +4,7 @@
 pub mod catalog;
 pub mod embedding_table;
 pub mod embedder;
+pub mod explicit_text;
 pub mod image_pipeline;
 pub mod manifest;
 pub mod needs;

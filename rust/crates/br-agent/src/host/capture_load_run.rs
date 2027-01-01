@@ -511,6 +511,7 @@ impl CaptureLoadRun {
                         mask_only: false,
                         foreground: i.index == fg_idx,
                         windows: None,
+                        titled: Arc::default(),
                     }));
                 }
             }

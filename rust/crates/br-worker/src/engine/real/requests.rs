@@ -306,6 +306,11 @@ impl IWorkerEngine for RealEngine {
         self.run_embedder(st, false, |emb| emb.embed_text(text, kind)).1
     }
 
+    fn explicit_text(&self, items: &[br_contracts::explicit_text::ExplicitItem]) -> Result<Option<Vec<f32>>, WorkerError> {
+        let model = self.state.lock().expect("real engine lock").explicit_text_model()?;
+        model.map(|m| m.judge(items)).transpose()
+    }
+
     fn embed_words_if_loaded(&self, text: &str) -> Result<Option<Vec<f32>>, WorkerError> {
         let st = self.state.lock().expect("real engine lock");
         if st.preload.embedder {

@@ -10,6 +10,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use br_contracts::explicit_text::{ExplicitItem, ExplicitScore};
 use br_contracts::{
     CaptureKind, CaptureMeta, NewScreenCapture, OcrResult, Settings,
 };
@@ -29,6 +30,7 @@ use crate::capture::keyframe_encoder::KeyframeEncoder;
 use crate::capture::output_capture::KeyframeGrab;
 use crate::guardrails::GuardrailPolicy;
 use crate::native::{Rect, current_thread_cpu_ms, liveness_now_ms, tick_count64};
+use crate::privacy::window_text;
 use crate::privacy::{PixelBox, RedactionMasks, RedactionOptions, Redactor};
 use crate::seams::{KeyframeDropCounts, KeyframeSubsystem};
 use crate::security::MemoryIsolation;
@@ -59,6 +61,10 @@ pub trait KeyframeReader: Send + Sync {
         ct: &CancelToken,
     ) -> Result<OcrResult, WorkerError> {
         self.read(bgra, width, height, stride, entities, ct)
+    }
+
+    fn explicit_text(&self, _items: &[ExplicitItem]) -> Result<Option<Vec<ExplicitScore>>, WorkerError> {
+        Ok(None)
     }
 
     fn keyframe_waiting(&self) -> bool {
@@ -114,6 +120,10 @@ impl WorkerKeyframeReader {
 }
 
 impl KeyframeReader for WorkerKeyframeReader {
+    fn explicit_text(&self, items: &[ExplicitItem]) -> Result<Option<Vec<ExplicitScore>>, WorkerError> {
+        self.worker.explicit_text(items, &CancelToken::none())
+    }
+
     fn read(
         &self,
         bgra: &[u8],
@@ -2414,6 +2424,24 @@ fn retry_held_frame(
     );
 }
 
+fn judge_windows(reader: &dyn KeyframeReader, ocr: &OcrResult, grab: &KeyframeGrab) {
+    let windows = &grab.request.titled;
+    if windows.is_empty() || !window_text::wanted() {
+        return;
+    }
+    let started = std::time::Instant::now();
+    let parts = window_text::split(&ocr.lines, (grab.width, grab.height), grab.request.bounds, windows);
+    match reader.explicit_text(&window_text::items(&parts, windows)) {
+        Ok(Some(scores)) => {
+            for line in window_text::note(grab.monitor, &parts, &scores, started.elapsed().as_micros() as u64) {
+                AgentLog::info(&line);
+            }
+        }
+        Ok(None) => window_text::stop(),
+        Err(e) => AgentLog::info(&format!("explicit text (log only): not checked ({e})")),
+    }
+}
+
 fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
     let FinishGrabArgs {
         p,
@@ -2500,6 +2528,9 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
         inner.set_ocr_missing(false, false);
         inner.ocr_read.fetch_add(1, Ordering::AcqRel);
         inner.last_read_ok_ms.store(tick_count64(), Ordering::Release);
+    }
+    if keep && let (Some(o), Some(reader)) = (ocr.as_ref(), inner.reader.as_ref()) {
+        judge_windows(&**reader, o, &grab);
     }
     let places = ocr.is_some().then(|| r.places_on(grab.width, grab.height));
     let text = if ocr.is_some() { Some(r.text) } else { None };

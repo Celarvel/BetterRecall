@@ -72,6 +72,7 @@ fn white_grab(
         mask_only: false,
         foreground: false,
         windows: None,
+        titled: Arc::default(),
     };
     let mut g = KeyframeGrab::alloc(monitor, req, w, h, 0);
     g.pixels_mut().fill(255);
@@ -109,6 +110,7 @@ fn non_forced_grab(
         mask_only: false,
         foreground: false,
         windows: None,
+        titled: Arc::default(),
     };
     let mut g = KeyframeGrab::alloc(monitor, req, w, h, 0);
     g.pixels_mut().fill(255);
@@ -4797,6 +4799,7 @@ fn bc2_panic_drops_pending_keyframe_requests() {
         mask_only: false,
         foreground: false,
         windows: None,
+        titled: Arc::default(),
     }));
     assert!(out.pending_keyframe().is_some());
     cs.panic();

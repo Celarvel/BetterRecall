@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use br_contracts::explicit_text::{ExplicitItem, ExplicitScore};
 use br_contracts::{
     BinaryFrame, NsfwScores, OcrResult, TranscribeResult,
     WorkerRequest,
@@ -373,6 +374,16 @@ impl WorkerClient {
             model: reply.header.model,
             revision: reply.header.revision,
         })
+    }
+
+    pub fn explicit_text(&self, items: &[ExplicitItem], ct: &CancelToken) -> Result<Option<Vec<ExplicitScore>>, WorkerError> {
+        let req = WorkerRequest {
+            op: br_contracts::explicit_text::OP.to_string(),
+            text: Some(serde_json::to_string(items).unwrap_or_default()),
+            ..Default::default()
+        };
+        let reply = self.call(req, &[], ct, WorkerLane::Keyframe)?;
+        Ok(reply.header.dropped.is_none().then(|| ExplicitScore::from_floats(&BinaryFrame::bytes_to_floats(&reply.payload))))
     }
 
     pub fn embed_words_if_loaded(&self, text: &str, ct: &CancelToken) -> Option<Vec<f32>> {

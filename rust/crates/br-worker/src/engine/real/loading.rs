@@ -555,6 +555,36 @@ impl RealState {
         ))
     }
 
+    pub(super) fn explicit_text_model(&mut self) -> Result<Option<Arc<ExplicitText>>, WorkerError> {
+        if self.explicit_text.is_some() || self.explicit_text_failed {
+            return Ok(self.explicit_text.clone());
+        }
+        let path = ExplicitText::file(&self.s.model_dir);
+        if !ExplicitText::is_ours(&path) {
+            self.explicit_text_failed = true;
+            Log::info("explicit text: model not installed");
+            return Ok(None);
+        }
+        let started = Instant::now();
+        let cpu = self.cpu_ort_backend()?;
+        let device = cpu
+            .devices()
+            .iter()
+            .find(|d| d.kind == DeviceKind::Cpu)
+            .cloned()
+            .ok_or_else(|| WorkerError::Internal("explicit text: no processor device".into()))?;
+        match ExplicitText::new(cpu.as_ref(), &device, &path, None) {
+            Ok(m) => self.explicit_text = Some(Arc::new(m)),
+            Err(e) => {
+                self.explicit_text_failed = true;
+                return Err(e);
+            }
+        }
+        Log::info(&format!("explicit text: loaded on CPU in {} ms", started.elapsed().as_millis()));
+        crate::memory::log_step("load_explicit_text");
+        Ok(self.explicit_text.clone())
+    }
+
     pub(super) fn load_ner(&mut self) -> Result<(), WorkerError> {
         if self.ner.is_some() {
             return Ok(());

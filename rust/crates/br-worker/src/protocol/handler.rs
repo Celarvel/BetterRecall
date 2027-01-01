@@ -322,6 +322,22 @@ impl<'a> RequestHandler<'a> {
                     shutdown: false,
                 })
             }
+            br_contracts::explicit_text::OP => {
+                let text = r.text.as_deref().ok_or_else(|| WorkerError::bad_request("text missing"))?;
+                let items = serde_json::from_str::<Vec<br_contracts::explicit_text::ExplicitItem>>(text)
+                    .map_err(|_| WorkerError::bad_request("text"))?;
+                let scores = self.engine.explicit_text(&items)?;
+                let mut resp = WorkerResponse::ok(r.id);
+                resp.ms = Some(ms(sw));
+                if scores.is_none() {
+                    resp.dropped = Some(br_contracts::DROPPED_NOT_LOADED.to_string());
+                }
+                Ok(WorkerReply {
+                    header: resp,
+                    payload: BinaryFrame::floats_to_bytes(&scores.unwrap_or_default()),
+                    shutdown: false,
+                })
+            }
             "ocr" => {
                 let image = Self::validate_image(r, payload)?;
                 let mut result = self.engine.ocr(&image, r.entities == Some(true))?;

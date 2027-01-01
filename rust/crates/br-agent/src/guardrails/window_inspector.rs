@@ -19,6 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, HSTRING, PCWSTR, w};
 
 use crate::guardrails::policy::{BadgeResult, GuardDecision, GuardReason, GuardrailPolicy, WindowInfo};
+use crate::privacy::window_text::TitledWindow;
 use crate::native::{
     Rect, get_class_name, get_window_text, is_cloaked, tick_count64,
 };
@@ -279,6 +280,19 @@ impl WindowInspector {
     }
 
     pub fn windows_over_desktop() -> Option<Vec<Rect>> {
+        let (over, desktop) = Self::shown_over_desktop();
+        desktop.then(|| over.into_iter().map(|w| w.1).collect())
+    }
+
+    pub fn titled_over_desktop() -> Vec<TitledWindow> {
+        Self::shown_over_desktop()
+            .0
+            .into_iter()
+            .map(|(hwnd, area)| TitledWindow { area, title: get_window_text(hwnd) })
+            .collect()
+    }
+
+    fn shown_over_desktop() -> (Vec<(isize, Rect)>, bool) {
         let mut over = Vec::new();
         for hwnd in Self::top_level_windows() {
             if Self::state(hwnd) != WindowState::Shown {
@@ -289,16 +303,16 @@ impl WindowInspector {
             };
             let class = get_class_name(hwnd);
             if DESKTOP_CLASSES.contains(&class.as_str()) && r.width() >= 640 && r.height() >= 480 {
-                return Some(over);
+                return (over, true);
             }
             // SAFETY: GetWindowLongPtrW validates the HWND internally.
             let style = unsafe { GetWindowLongPtrW(HWND(hwnd as *mut c_void), GWL_EXSTYLE) } as u32;
             let clicks_go_through = WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0;
             if style & clicks_go_through != clicks_go_through {
-                over.push(r);
+                over.push((hwnd, r));
             }
         }
-        None
+        (over, false)
     }
 
     pub fn state(hwnd: isize) -> WindowState {

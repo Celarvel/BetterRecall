@@ -49,6 +49,7 @@ pub mod replay_folders;
 pub mod run_times;
 pub mod settings;
 pub mod text;
+pub mod explicit_text;
 pub mod text_places;
 pub mod usage;
 pub mod whisper_languages;

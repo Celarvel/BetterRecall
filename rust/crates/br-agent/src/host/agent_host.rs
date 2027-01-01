@@ -1415,6 +1415,7 @@ impl AgentHost {
         }
         *self.reindex.lock().unwrap_or_else(|e| e.into_inner()) = Some(reindex.clone());
 
+        crate::privacy::window_text::look_for_model(&DataPaths::models_dir(&self.opt.home, &self.settings()));
         let core_for_kf = self.core.clone();
         let me_for_kf_s = Arc::downgrade(self);
         let me_for_kf_stored = Arc::downgrade(self);
@@ -5305,6 +5306,7 @@ mod tray_text_tests {
             mask_only: false,
             foreground: true,
             windows: None,
+            titled: Arc::default(),
         }));
         ask();
         s.privacy.redact_emails = true;
@@ -5498,6 +5500,7 @@ mod tray_text_tests {
             mask_only: false,
             foreground: false,
             windows: None,
+            titled: Arc::default(),
         };
         e.2.post(crate::capture::output_capture::KeyframeGrab::alloc(0, req, 64, 64, 0));
         let end = Instant::now() + Duration::from_secs(20);

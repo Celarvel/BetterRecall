@@ -28,6 +28,7 @@ use crate::guardrails::{
     WindowInspector,
 };
 use crate::native::{MASK_EVERYTHING, Rect, last_input_and_idle_ms, qpc, tick_count64};
+use crate::privacy::window_text::{self, TitledWindow};
 use crate::privacy::{RedactionMasks, RedactionOptions};
 use crate::replay::{MediaFoundationRuntime, ReplayEngine, ReplayEngineConfig};
 use crate::seams::CaptureSubsystem;
@@ -1515,6 +1516,7 @@ impl CaptureService {
         }
         let ts = Utc::now();
         let windows = if keyframe && s.capture.ignore_wallpaper { WindowInspector::windows_over_desktop() } else { None };
+        let titled: Arc<[TitledWindow]> = if keyframe && window_text::wanted() { WindowInspector::titled_over_desktop().into() } else { Arc::default() };
         let st = self.outputs.lock().unwrap_or_else(|e| e.into_inner());
         for o in &st.outputs {
             let key = Self::guard_key(st.layout_gen, o.info().index);
@@ -1584,6 +1586,7 @@ impl CaptureService {
                 mask_only: false,
                 foreground: snap.foreground.as_ref().is_some_and(|f| is_on_monitor(f, info)),
                 windows: windows.clone(),
+                titled: titled.clone(),
             };
             o.set_guarded_keyframe(req, self.grab_check(&snap, key, bounds, false));
         }
@@ -1691,6 +1694,7 @@ impl CaptureService {
                 mask_only: true,
                 foreground: false,
                 windows: None,
+                titled: Arc::default(),
             };
             o.set_guarded_keyframe(req, self.grab_check(snap, key, bounds, true));
         }

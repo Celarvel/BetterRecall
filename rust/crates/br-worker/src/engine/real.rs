@@ -44,6 +44,7 @@ use crate::models::catalog::ModelCatalog;
 use crate::models::embedder::Embedder;
 use crate::models::image_pipeline::{ImagePipeline, RgbImage};
 use crate::models::manifest::{ModelManifest, OcrRecSpec, OcrSpec};
+use crate::models::explicit_text::ExplicitText;
 use crate::models::ner::{NerGate, PiiNer};
 use crate::models::nsfw_gate::{NsfwCandidate, NsfwGate};
 use crate::models::nsfw_head::NsfwHead;
@@ -153,6 +154,8 @@ struct RealState {
     win_ocr: Option<WindowsOcr>,
     ner: Option<PiiNer>,
     ner_missing_noted: bool,
+    explicit_text: Option<Arc<ExplicitText>>,
+    explicit_text_failed: bool,
     probe_dml: bool,
     failed_devices: HashSet<String>,
     run_failures: HashMap<String, usize>,
@@ -738,6 +741,8 @@ impl RealState {
             win_ocr: None,
             ner: None,
             ner_missing_noted: false,
+            explicit_text: None,
+            explicit_text_failed: false,
             probe_dml,
             failed_devices: HashSet::new(),
             run_failures: HashMap::new(),

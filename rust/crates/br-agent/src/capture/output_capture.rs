@@ -51,6 +51,7 @@ use crate::capture::video_scaler::{VideoScaler, VideoScalerError, VideoScalerPar
 use crate::capture::wgc_borderless::{Borderless, BorderlessGate, BorderlessGateOps};
 use crate::capture::wgc_capture::WgcCapture;
 use crate::native::{Rect, qpc, tick_count64};
+use crate::privacy::window_text::TitledWindow;
 use crate::util::{AgentLog, HighResTimer, RetryBackoff};
 
 static UNSUPPORTED_LOGGED: AtomicU64 = AtomicU64::new(0);
@@ -74,6 +75,7 @@ pub struct KeyframeRequest {
     pub mask_only: bool,
     pub foreground: bool,
     pub windows: Option<Vec<Rect>>,
+    pub titled: Arc<[TitledWindow]>,
 }
 
 pub struct KeyframeGrab {
@@ -2748,6 +2750,7 @@ mod tests {
             mask_only: false,
             foreground: true,
             windows: None,
+            titled: Arc::default(),
         }
     }
 
