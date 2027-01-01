@@ -13,7 +13,7 @@ All models run locally. One reads the text on the screen, one makes captures sea
 | BetterRecall Embedding (1.2 in 0.8.0) | Search by meaning for text and images, first stage of the explicit-image filter | Yes | Yes | Text-only version |
 | Celarvel NSFW Filter (1.1 in 0.8.0) | Explicit-image filter | Yes | Yes | Yes |
 | BetterRecall OCR (2.0 and 2.0 Lite in 0.8.0) | Text recognition | Yes | Yes | Yes |
-| BetterRecall NER 1.0 | Names, addresses and other private values | Yes | Yes | No |
+| BetterRecall NER (2.0 in 0.8.0) | Names, addresses and other private values | Yes | Yes | No |
 | SigLIP 2 | Image search if the main model does not fit the device | If needed | No | No |
 | Whisper large-v3-turbo, small, base | Speech to text | Yes | On demand | No |
 | Silero VAD | Finds speech | Yes | On demand | No |
@@ -82,7 +82,7 @@ Minimal is a download choice in Setup and on the Models page. It is not an editi
 | OCR geometry, CTC & router | `rust/crates/br-worker/src/models/ocr/ocr_math.rs`, `OcrMath::boxes` | Geometry, decoding and the choice of the model for each script. |
 | Long low lines in parts | `rust/crates/br-worker/src/models/ocr/ocr_math.rs`, `OcrMath::join_parts` | Reads very long lines in overlapping parts and joins them. |
 | Windows WinRT OCR fallback | `rust/crates/br-worker/src/models/ocr/windows_ocr.rs`, `WindowsOcr::read` | `ocr.engine` set to `windows`, or on battery with the matching `inference.laptopMode`. It does not stand in while the other model loads. |
-| PII NER 1.0 detector | `rust/crates/br-worker/src/models/ner/pii_ner.rs`, `PiiNer::find` | Finds names, addresses, phone numbers, mail addresses, IDs and dates for redaction. |
+| PII NER 2.0 detector | `rust/crates/br-worker/src/models/ner/pii_ner.rs`, `PiiNer::find` | Finds names, addresses, phone numbers, mail addresses, IDs and dates for redaction. |
 | NER failure backoff gate | `rust/crates/br-worker/src/models/ner/ner_gate.rs`, `NerGate::apply` | Pauses the name model for 10 minutes after repeated failures. The text is still returned with a warning. |
 | Silero VAD speech gate | `rust/crates/br-worker/src/audio/silero_vad.rs`, `SileroVad::speech_ms` | Finds out if there is speech at all before the speech model runs. |
 | Speech to text | `rust/crates/br-worker/src/audio/whisper_genai.rs`, `WhisperGenAi::transcribe` | Turns speech into text on the AI accelerator or the processor. |

@@ -1,7 +1,7 @@
 {
   "repo": "Celarvel/BetterRecall-models",
-  "revision": "7946810a996a801e71a6520032679fb889e6f302",
-  "baseUrl": "https://huggingface.co/Celarvel/BetterRecall-models/resolve/7946810a996a801e71a6520032679fb889e6f302/",
+  "revision": "e188b173e7a8c5f5c5a865f5e5576acd31600b1f",
+  "baseUrl": "https://huggingface.co/Celarvel/BetterRecall-models/resolve/e188b173e7a8c5f5c5a865f5e5576acd31600b1f/",
   "components": [
     {
       "id": "embeddinggemma-2",
@@ -171,7 +171,7 @@
         "full",
         "minimal"
       ],
-      "bytes": 266570555,
+      "bytes": 269452066,
       "files": [
         {
           "path": "LICENSE",
@@ -180,28 +180,28 @@
         },
         {
           "path": "config.json",
-          "size": 5688,
-          "sha256": "3f07065571e22bb73eba28ddb1fae4509c0cf703762e3bfa7a6ab2111cf7cb88"
+          "size": 5497,
+          "sha256": "1d95e2b153cd81223ff6d717fd9c4ab7c56b4e62ab6cf04c1a744901a93bd034"
         },
         {
           "path": "manifest.json",
-          "size": 4076,
-          "sha256": "57f5b87cce3c81f368885fea1607e3e11091fae84ecc155602b9781bb5400349"
+          "size": 4080,
+          "sha256": "f2ea9ca7c23d151c08b2bc0cd39104a2b40ede20f9cddde943258b4fbf6e6da2"
         },
         {
-          "path": "model.int8.onnx",
-          "size": 115438844,
-          "sha256": "a56c606cc5be3f53a1198662719b3293dfa09023edd59e68e0258f10dfde3932"
+          "path": "model-int8-mixed.onnx",
+          "size": 116791676,
+          "sha256": "3a3c510d3a02485b1f601137f4bca1d635dd6ac8c8ba5bb9e09b9b407da99666"
         },
         {
           "path": "model.onnx",
-          "size": 138730912,
-          "sha256": "9a29e1211217c49ad32519e1fc043813d4d273211de0b56c0d796877d467c8c3"
+          "size": 140083744,
+          "sha256": "c3aede4232587414aaa9b50131b6886b95e67ea9f4872a3d57d5e7888fa69bf6"
         },
         {
           "path": "tokenizer.json",
-          "size": 12389891,
-          "sha256": "c299144e68dfec1dc536204a7ae3712710c5c6cade9269a83f5042250d47d8de"
+          "size": 12565925,
+          "sha256": "c426c944de9a63a16fbca4b211b7fa52a0489b2760af234b047bcc448193a050"
         }
       ]
     },

@@ -31,7 +31,7 @@ const COMPONENT_META: [(&str, &str, &str); 10] = [
     ),
     ("nsfw-filter", "Celarvel NSFW Filter 1.1", "Explicit-image filter"),
     ("ocr", "BetterRecall OCR", "On-screen text"),
-    ("ner", "BetterRecall NER 1.0", "Redaction of names, addresses and other personal data"),
+    ("ner", "BetterRecall NER 2.0", "Redaction of names, addresses and other personal data"),
     ("siglip2-base", "SigLIP 2", "NPU image search fallback"),
     ("whisper-large-v3-turbo", "Whisper", "Audio transcription"),
     ("whisper-small", "Whisper small", "Audio transcription (smaller, CPU-friendly)"),
@@ -149,7 +149,9 @@ pub fn runtime_setting_needs(
     }
     let ner_file = match s.inference.ner_precision.trim() {
         "full" => Some(br_contracts::ner_models::FULL_FILE),
-        "int8" => Some(br_contracts::ner_models::CPU_FILE),
+        "int8" if !models_dir.join("ner").join(br_contracts::ner_models::OLD_CPU_FILE).is_file() => {
+            Some(br_contracts::ner_models::CPU_FILE)
+        }
         _ => None,
     };
     if let Some(f) = ner_file {
@@ -1060,7 +1062,7 @@ mod tests {
         cat.components[0].files = vec![file("rec-br.onnx"), file("rec-br.int8.onnx"), file("dict-vi.txt")];
         let mut ner = cat.components[0].clone();
         ner.id = "ner".to_string();
-        ner.files = vec![file("model.onnx"), file("model.int8.onnx")];
+        ner.files = vec![file("model.onnx"), file("model-int8-mixed.onnx")];
         cat.components.push(ner);
         let mut s = br_contracts::Settings::default();
         s.ocr.enabled = true;
@@ -1082,7 +1084,7 @@ mod tests {
         let ocr: Vec<&str> = n.components["ocr"].iter().map(String::as_str).collect();
         assert_eq!(vec!["rec-br.onnx"], ocr);
         let ner: Vec<&str> = n.components["ner"].iter().map(String::as_str).collect();
-        assert_eq!(vec!["model.int8.onnx"], ner);
+        assert_eq!(vec!["model-int8-mixed.onnx"], ner);
         s.ocr.model = "auto".to_string();
         s.inference.ner_precision = "auto".to_string();
         assert!(runtime_setting_needs(&base, &cat, &s, false, false).components.is_empty());

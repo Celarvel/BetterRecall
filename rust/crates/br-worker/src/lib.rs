@@ -229,8 +229,8 @@ fn answer_task(engine: &crate::engine::real::RealEngine, task: &[String]) -> Opt
             serde_json::to_string(&result).ok()?
         }
         #[cfg(debug_assertions)]
-        [flag] if flag == "--make-check-results" => {
-            let rows = engine.known_answers().map_err(|e| Log::error(&format!("check results: {e}"))).ok()?;
+        [flag, only @ ..] if flag == "--make-check-results" => {
+            let rows = engine.known_answers(only.first().map(String::as_str)).map_err(|e| Log::error(&format!("check results: {e}"))).ok()?;
             serde_json::to_string(&rows).ok()?
         }
         _ => return None,

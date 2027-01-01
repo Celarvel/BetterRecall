@@ -101,7 +101,7 @@ fn models_list_reports_missing_partial_and_complete_on_test_home() {
     assert_eq!(list.components[0].state, "missing");
 
     assert_eq!(list.components[1].id, "ner");
-    assert_eq!(list.components[1].title, "BetterRecall NER 1.0");
+    assert_eq!(list.components[1].title, "BetterRecall NER 2.0");
     assert_eq!(list.components[1].state, "partial");
 
     assert_eq!(list.components[2].id, "silero-vad");
@@ -2226,7 +2226,7 @@ fn saved_settings_record_the_files_they_need_at_once() {
             files: vec![
                 catalog_file("manifest.json", &manifest),
                 catalog_file("model.onnx", &full),
-                catalog_file("model.int8.onnx", &int8),
+                catalog_file("model-int8-mixed.onnx", &int8),
             ],
         }],
     );
@@ -2240,7 +2240,7 @@ fn saved_settings_record_the_files_they_need_at_once() {
     host.record_settings_needs_for_test();
     let recorded = br_contracts::ModelFileList::load(&DataPaths::models_needed(&home));
     let ner: Vec<&str> = recorded.components["ner"].iter().map(String::as_str).collect();
-    assert_eq!(vec!["model.int8.onnx"], ner);
+    assert_eq!(vec!["model-int8-mixed.onnx"], ner);
     let list = host.models_list().unwrap();
     assert_eq!(1, list.needed.len());
     assert_eq!("ner", list.needed[0].id);

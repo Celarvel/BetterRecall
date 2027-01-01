@@ -4,6 +4,7 @@
 
 Usage: python -X utf8 Scripts/make_model_checks.py pages
        python -X utf8 Scripts/make_model_checks.py results --worker <br-worker.exe> --home <empty folder> [--models <folder>]
+           [--only ocr|embedder|nsfw|ner]
 """
 
 import argparse
@@ -145,9 +146,14 @@ def results(args):
     home = Path(args.home)
     home.mkdir(parents=True, exist_ok=True)
     settings = {"inference": {"modelDir": args.models}} if args.models else {}
-    done = subprocess.run([args.worker, "--prepare-models", "--home", str(home), "--make-check-results"],
+    done = subprocess.run([args.worker, "--prepare-models", "--home", str(home), "--make-check-results"] + ([args.only] if args.only else []),
                           input=json.dumps(settings).encode(), stdout=subprocess.PIPE, creationflags=0x08000000, check=True)
     rows = json.loads(done.stdout)
+    if args.only:
+        kept = json.loads((OUT / "results.json").read_text(encoding="utf-8"))
+        at = next((i for i, r in enumerate(kept) if r["model"] == args.only), len(kept))
+        others = [r for r in kept if r["model"] != args.only]
+        rows = others[:at] + rows + others[at:]
     text = "[\n" + ",\n".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")) for r in rows) + "\n]\n"
     (OUT / "results.json").write_text(text, encoding="utf-8", newline="\n")
     for r in rows:
@@ -162,6 +168,7 @@ def main():
     r.add_argument("--worker", required=True)
     r.add_argument("--home", required=True)
     r.add_argument("--models")
+    r.add_argument("--only", choices=["ocr", "embedder", "nsfw", "ner"])
     args = p.parse_args()
     if args.what == "pages":
         OUT.mkdir(exist_ok=True)

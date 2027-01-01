@@ -474,7 +474,7 @@ impl RealState {
     }
 
     #[cfg(debug_assertions)]
-    fn known_answers(&mut self) -> Result<Vec<Known>, WorkerError> {
+    fn known_answers(&mut self, only: Option<&str>) -> Result<Vec<Known>, WorkerError> {
         let on = |precision: &str| br_contracts::ModelPlacement {
             device: DeviceId::cpu(),
             precision: Some(precision.to_string()),
@@ -490,6 +490,7 @@ impl RealState {
         self.tests.helper = true;
         let lite = (KIND_EMBEDDER, kinds[1].1, kinds[1].2);
         let all = kinds.into_iter().map(|k| (k, false)).chain([(lite, true)]);
+        let all = all.filter(|((kind, ..), _)| only.is_none_or(|o| o == *kind));
         for ((kind, variants, precisions), lite) in all {
             self.s.lite_edition = lite;
             for (variant, precision) in variants.iter().flat_map(|v| precisions.iter().map(move |p| (v, p))) {
@@ -520,7 +521,7 @@ impl RealEngine {
     }
 
     #[cfg(debug_assertions)]
-    pub fn known_answers(&self) -> Result<Vec<Known>, WorkerError> {
-        self.state.lock().expect("real engine lock").known_answers()
+    pub fn known_answers(&self, only: Option<&str>) -> Result<Vec<Known>, WorkerError> {
+        self.state.lock().expect("real engine lock").known_answers(only)
     }
 }
