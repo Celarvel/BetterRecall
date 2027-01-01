@@ -70,7 +70,7 @@ Paths are below `rust/crates/`. The picture names refer to a local set of pictur
 Left menu: Home, **Search**, Timeline, AI Ask, Replays, Recall Gate, MCP; below a line, Danger zone; Settings at the bottom.
 1. Title "Home"; "Learn more" at the right, as today.
 2. Problem card, only if there is a problem: one sentence and one button.
-3. Search box over the full width, 48 high, magnifier at the left, hint "Search everything you have seen or heard", the shortcut Win+Shift+F as keys at the right. Click or typing opens the search window with the text.
+3. Search box over the full width, 48 high, magnifier at the left, hint "Search everything you have seen or heard", the shortcut Win+Shift+J as keys at the right. Click or typing opens the search window with the text.
 4. Under it up to four recent searches as small buttons. With no history yet: one line "BetterRecall has started. Work for a few minutes, then search for a word you saw."
 5. "Continue where you were": one row of the last 4 to 6 captures with app and time, and "Open Timeline". When locked: a lock and "Unlock".
 6. Status card, one line: green dot, "Capturing", "Unlocked until 21:45", at the right "Pause" and "Lock" as normal buttons. Second line in small text: captures, size, oldest day.

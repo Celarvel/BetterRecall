@@ -1,10 +1,10 @@
 ---
 about: global keys, changing them, panic key
-full: 4d09446f1f9e
+full: 18b60f4818ad
 ---
 Work in every app while BetterRecall runs.
 
-- `hotkeys.search`: open or hide search. Default Win+Shift+F.
+- `hotkeys.search`: open or hide search. Default Win+Shift+J.
 - `hotkeys.timeline`: open Timeline. Default none.
 - `hotkeys.home`: open Home. Default none.
 - `hotkeys.pause`: pause or resume capture. Default Ctrl+Alt+P.

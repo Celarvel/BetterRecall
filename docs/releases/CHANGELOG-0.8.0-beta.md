@@ -696,4 +696,4 @@ Faults F2 to F16 of the visual check. The larger redesign is separate.
 
 ## Search shortcut (2027-01-01)
 
-- (D-117) The default of `hotkeys.search` is Win+Shift+F, was Ctrl+Shift+Space, which gets in the way of game controls. It applies to new installs and after a reset. A saved shortcut stays.
+- (D-117) The default of `hotkeys.search` is Win+Shift+J, was Ctrl+Shift+Space, which gets in the way of game controls. It applies to new installs and after a reset. A saved shortcut stays.

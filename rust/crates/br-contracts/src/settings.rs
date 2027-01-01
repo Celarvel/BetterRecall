@@ -1002,7 +1002,7 @@ pub struct HotkeySettings {
 impl Default for HotkeySettings {
     fn default() -> Self {
         Self {
-            search: "Win+Shift+F".to_string(),
+            search: "Win+Shift+J".to_string(),
             pause: "Ctrl+Alt+P".to_string(),
             replay: "Ctrl+Alt+R".to_string(),
             panic: "Ctrl+Alt+Shift+X".to_string(),
