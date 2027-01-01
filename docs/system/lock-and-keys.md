@@ -87,6 +87,7 @@ A new key file is read back and compared before it replaces the old one. A new d
 |---|---|---|
 | Unlock in place | `rust/crates/br-ui/src/views/shell.rs`, `MainShell::show_unlock_overlay` | Unlocks on the page that is open. |
 | Unlock & recovery panel | `rust/crates/br-ui/src/views/unlock.rs`, `UnlockPanelView::new` | Unlock with Windows Hello, password, passphrase or recovery code. |
+| Unlock from the search shortcut | `rust/crates/br-ui/src/views/launcher.rs`, `LauncherView::start_unlock_when_ready` | New in 0.8.0. Starts Windows Hello, or focuses the password box, once per press and only when the search window is active. After the unlock the search box has the focus. |
 | Recovery code on locked screen | `rust/crates/br-ui/src/views/unlock.rs`, `UnlockPanelView::submit_code` | The recovery code can be entered on the lock page. Typed secrets are cleared when the page hides. |
 | New key passphrase dialog | `rust/crates/br-ui/src/views/settings/saving.rs`, `SettingsShellView::submit_new_passphrase` | Sets a first passphrase. |
 | Unknown recovery status retry | `rust/crates/br-ui/src/views/settings.rs`, `SettingsShellView::load_security_status` | Asks again every 5 seconds while the state of the recovery code is unknown. |

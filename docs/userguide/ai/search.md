@@ -1,8 +1,8 @@
 ---
 about: search window, filters, result actions
-full: 72f3e84a56f2
+full: 1dc652235bbc
 ---
-Win+Shift+J opens it. Arrow keys move, Esc hides.
+Win+Shift+J opens it. Arrow keys move, Esc hides. Locked: the shortcut starts Windows Hello at once or focuses the password box, then the search box.
 
 ## What it finds
 - Screen text, window titles

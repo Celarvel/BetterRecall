@@ -1,6 +1,6 @@
 ---
 about: global keys, changing them, panic key
-full: 18b60f4818ad
+full: 111a38550894
 ---
 Work in every app while BetterRecall runs.
 

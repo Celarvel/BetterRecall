@@ -697,3 +697,4 @@ Faults F2 to F16 of the visual check. The larger redesign is separate.
 ## Search shortcut (2027-01-01)
 
 - (D-117) The default of `hotkeys.search` is Win+Shift+J, was Ctrl+Shift+Space, which gets in the way of game controls. It applies to new installs and after a reset. A saved shortcut stays.
+- (D-119) The search shortcut starts the unlock when the history is locked: Windows Hello opens by itself, with a password the box has the focus. It starts once per press and only when the search window is active. After the unlock the search window comes to the front with the focus in the search box.

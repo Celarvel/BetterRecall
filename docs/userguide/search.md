@@ -8,6 +8,8 @@ related: timeline, ai-ask, search-index, text-recognition, privacy
 ---
 Press Win+Shift+J to open the search window. Type what you remember: words on the screen, an app, or something that was said. The arrow keys move through the results and Esc hides the window.
 
+If BetterRecall is locked, the shortcut asks for Windows Hello right away, or puts the cursor in the password box. After you unlock, you can type your search at once. If you cancel Windows Hello, it does not ask again until you press the shortcut again or choose the unlock button.
+
 ## What it finds
 
 - Text on the screen, and window titles

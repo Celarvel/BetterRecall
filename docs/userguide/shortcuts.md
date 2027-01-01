@@ -13,7 +13,7 @@ These shortcuts work in any app while BetterRecall runs.
 
 | Action | Default | What it does |
 |---|---|---|
-| **Search** | Win+Shift+J | Opens the search window. Press it again to hide it. |
+| **Search** | Win+Shift+J | Opens the search window, and asks you to unlock if BetterRecall is locked. Press it again to hide it. |
 | **Open timeline** | none | Opens Timeline in the main window. |
 | **Open home** | none | Opens the main window on Home. |
 | **Pause and resume** | Ctrl+Alt+P | Pauses capture, or resumes it. |

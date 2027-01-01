@@ -155,6 +155,7 @@ pub struct LauncherView {
     history_focus: FocusHandle,
 
     is_shown: bool,
+    unlock_on_focus: bool,
     shown_at: Option<std::time::Instant>,
     ask_mode: bool,
     chat_view: Entity<ChatView>,
@@ -356,6 +357,7 @@ impl LauncherView {
                     this.hide_launcher(window, cx);
                 }
             }
+            this.start_unlock_when_ready(window, cx);
             cx.notify();
         }));
 
@@ -406,6 +408,11 @@ impl LauncherView {
                 agent.clone(),
                 Rc::new(move |window, cx| {
                     let _ = weak_for_unlock.update(cx, |this, cx| {
+                        if !this.is_shown {
+                            return;
+                        }
+                        this.shown_at = Some(std::time::Instant::now());
+                        window.activate();
                         this.load_side_data(cx);
                         this.focus_search(window, cx);
                         if !this.query_text.trim().is_empty() {
@@ -445,6 +452,7 @@ impl LauncherView {
             results_scroll: gpui::ScrollHandle::new(),
             history_focus,
             is_shown: false,
+            unlock_on_focus: false,
             shown_at: None,
             ask_mode: false,
             chat_view,
@@ -580,6 +588,7 @@ impl LauncherView {
     pub fn on_status_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_shown && self.agent.status().locked {
             self.unlock_view.update(cx, |v, cx| v.follow_mode(window, cx));
+            self.start_unlock_when_ready(window, cx);
         }
         let now = self.agent.status().reindex;
         if pictures_may_have_changed(self.last_reindex.as_ref(), now.as_ref()) {
@@ -629,6 +638,7 @@ impl LauncherView {
             flush_retired_images_later(cx);
             if self.is_shown && first {
                 self.unlock_view.update(cx, |v, cx| v.refresh(true, window, cx));
+                self.start_unlock_when_ready(window, cx);
             } else if self.is_shown {
                 br_core::Log::debug("search window: hidden by a lock");
                 self.hide_launcher(window, cx);
@@ -882,8 +892,26 @@ impl LauncherView {
     pub fn toggle_launcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match toggle_action(self.is_shown && self.closing.is_none(), window.is_window_active()) {
             ToggleAction::Hide => self.hide_launcher(window, cx),
-            ToggleAction::Focus => self.focus_shown_launcher(window, cx),
-            ToggleAction::Show => self.show_launcher(None, false, window, cx),
+            ToggleAction::Focus => {
+                self.focus_shown_launcher(window, cx);
+                self.unlock_on_focus = true;
+                self.start_unlock_when_ready(window, cx);
+            }
+            ToggleAction::Show => {
+                self.show_launcher(None, false, window, cx);
+                self.unlock_on_focus = true;
+                self.start_unlock_when_ready(window, cx);
+            }
+        }
+    }
+
+    fn start_unlock_when_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.unlock_on_focus || !self.is_shown || !window.is_window_active() || !self.agent.has_status() {
+            return;
+        }
+        self.unlock_on_focus = false;
+        if self.agent.status().locked {
+            self.unlock_view.update(cx, |v, cx| v.start(window, cx));
         }
     }
 
@@ -926,6 +954,7 @@ impl LauncherView {
             self.commit_history(cx);
         }
         self.is_shown = false;
+        self.unlock_on_focus = false;
         self.pending_open_menu = false;
         if let Some(hwnd) = platform::hwnd_from_window(window) {
             platform::exclude_before_hide(hwnd);

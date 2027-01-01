@@ -330,6 +330,17 @@ impl UnlockPanelView {
         cx.notify();
     }
 
+    pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.code_open || self.reset_open {
+            return;
+        }
+        if effective_unlock_mode(self.agent.as_ref()) == EffectiveUnlockMode::Hello {
+            self.submit_hello(window, cx);
+        } else {
+            self.pass_input.update(cx, |inp, cx| inp.focus(window, cx));
+        }
+    }
+
     fn submit_hello(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -349,7 +360,12 @@ impl UnlockPanelView {
                         this.error = None;
                         (this.on_unlocked)(window, cx);
                     }
-                    Err(e) => this.set_error(e.message, ErrField::Panel),
+                    Err(e) => {
+                        if effective_unlock_mode(this.agent.as_ref()) != EffectiveUnlockMode::Hello {
+                            this.refresh(true, window, cx);
+                        }
+                        this.set_error(e.message, ErrField::Panel);
+                    }
                 }
                 cx.notify();
             });
