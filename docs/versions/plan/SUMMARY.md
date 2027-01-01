@@ -6,6 +6,7 @@ What was planned, why it was decided so, and what is planned next. Plans are wor
 
 | Plan | State and content |
 |---|---|
+| [v1.1.0-plan](v1.1.0-plan.md) | Future. Linux version and the protected installation with a vault service |
 | [v1.0.0-plan](v1.0.0-plan.md) | Next. What must hold before 1.0.0 |
 | [v0.8.0-plan](v0.8.0-plan.md) | In work. Features, fixes, open points and hand checks of 0.8.0 |
 | [v0.7.1-plan](v0.7.1-plan.md) | Released 2026-12-28. Fixes and optimizations after sweeps 21 to 23 |
