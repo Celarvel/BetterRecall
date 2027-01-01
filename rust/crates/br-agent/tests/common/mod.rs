@@ -137,6 +137,7 @@ pub fn new_screen_capture(image: Vec<u8>) -> NewScreenCapture {
         change: None,
         switch: false,
         text: None,
+        places: None,
         ocr_rev: None,
     }
 }
@@ -1530,6 +1531,7 @@ pub fn ocr_line(text: &str, x: i32, y: i32, h: i32, entities: Option<Vec<OcrEnti
     let len = text.chars().count();
     let cuts: Vec<i32> = (0..=len).map(|i| x + (i as i32) * 10).collect();
     OcrLine {
+        icon_chars: 0,
         text: text.to_string(),
         x,
         y,

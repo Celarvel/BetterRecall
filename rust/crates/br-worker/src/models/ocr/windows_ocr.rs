@@ -256,6 +256,7 @@ impl WindowsOcr {
                 *slot = x0 + (x1 - x0) * (i as i32) / (u16_len as i32);
             }
             return Some(OcrLine {
+                icon_chars: 0,
                 text: text.to_string(),
                 x: x0,
                 y: y0,
@@ -271,6 +272,7 @@ impl WindowsOcr {
             *slot = prev_end;
         }
         Some(OcrLine {
+            icon_chars: 0,
             text: text.to_string(),
             x: x0,
             y: y0,

@@ -1931,6 +1931,7 @@ impl AgentApi for MockAgent {
             } else {
                 String::new()
             },
+            places: Vec::new(),
         })
     }
 

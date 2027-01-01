@@ -468,6 +468,17 @@ impl AgentControl for AgentHost {
         Ok(br_contracts::OcrRetry { retried: true, models_missing })
     }
 
+    fn read_again(&self, id: &str) -> Result<bool, AgentError> {
+        let (Some(rx), Some(store)) = (self.reindex(), self.store()) else {
+            return Err(AgentError::InvalidOperation("Reindex runner not ready.".to_string()));
+        };
+        let queued = store
+            .queue_redo_first(id, br_core::store::encrypted_store::redo::REDO_READ)
+            .map_err(|e| AgentError::InvalidOperation(e.to_string()))?;
+        rx.signal();
+        Ok(queued)
+    }
+
     fn reindex_start(&self) -> Result<br_contracts::ReindexStatus, AgentError> {
         let rx = self
             .reindex()

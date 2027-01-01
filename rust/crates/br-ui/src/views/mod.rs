@@ -41,6 +41,7 @@ pub mod shell;
 pub mod shortcuts;
 pub mod templates;
 pub mod tile_window;
+pub mod text_pick;
 pub mod timeline;
 pub mod timeline_filter;
 pub mod tip;

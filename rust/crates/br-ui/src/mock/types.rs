@@ -53,6 +53,7 @@ pub struct CaptureDetail {
     pub replay_id: Option<String>,
     pub replay_offset_ms: Option<i32>,
     pub fg_app: String,
+    pub places: Vec<u8>,
 }
 
 pub fn audio_source_text(app: &str, fg_app: &str) -> String {

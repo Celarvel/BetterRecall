@@ -79,6 +79,20 @@ impl EncryptedStore {
         Ok(n)
     }
 
+    pub fn queue_redo_first(&self, id: &str, what: i32) -> Result<bool, StoreError> {
+        let st = self.wl.lock();
+        st.check_open()?;
+        let w = st.w()?;
+        let n = w.execute(
+            "INSERT INTO redo_queue(rid, what, tries)
+             SELECT rid, $what, -1 FROM captures WHERE id = $id AND kind IN (0, 2) AND state = 1 AND has_keyframe = 1
+             ON CONFLICT(rid) DO UPDATE SET what = (redo_queue.what | excluded.what), tries = -1",
+            &[("$what", Value::Int(what)), ("$id", Value::Text(id))],
+        )?;
+        self.count_redo(w)?;
+        Ok(n > 0)
+    }
+
     pub fn queue_vectors_again(&self, from_ms: i64, to_ms: i64) -> Result<usize, StoreError> {
         let st = self.wl.lock();
         st.check_open()?;

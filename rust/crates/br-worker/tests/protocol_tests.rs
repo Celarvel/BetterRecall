@@ -841,6 +841,7 @@ fn ocr_screen(lines: usize, chars: usize, c: char) -> Vec<OcrLine> {
     let cuts: Vec<i32> = (0..=chars).map(|i| (i * 8) as i32).collect();
     (0..lines)
         .map(|i| OcrLine {
+            icon_chars: 0,
             text: text.clone(),
             x: 0,
             y: (i * 16) as i32,

@@ -379,6 +379,7 @@ fn ctc_takes_the_first_of_equal_maxima_in_every_column() {
 fn cuts_cover_text_monotonically_inside_the_crop() {
     let _why = br_testwhy::why!("documented: OCR per-character cuts span crop x..x+w monotonically with text.len()+1 entries for PII redaction bounding boxes (agents.md 3.3)");
     let ctc = CtcResult {
+        sure: Vec::new(),
         text: "abc".to_string(),
         confidence: 0.95,
         step_start: vec![1, 4, 8],
@@ -723,6 +724,7 @@ fn ner_gate_keeps_ocr_lines_on_model_missing_and_backs_off_on_failure() {
 
     let sample_lines = || {
         vec![OcrLine {
+            icon_chars: 0,
             text: "John Carter".into(),
             x: 10,
             y: 20,
@@ -1015,6 +1017,7 @@ fn c12_non_finite_detector_or_recogniser_output_fails_device() {
 fn outer_cuts_pin_to_crop_edges_and_cover_first_glyph() {
     let _why = br_testwhy::why!("documented: OcrMath::cuts pins outer cuts to crop edges [x, x+w] so PII redaction masks always cover the first and last glyph (agents.md 3.3)");
     let single = CtcResult {
+        sure: Vec::new(),
         text: "A".into(),
         confidence: 0.9,
         step_start: vec![3],
@@ -1023,6 +1026,7 @@ fn outer_cuts_pin_to_crop_edges_and_cover_first_glyph() {
     assert_eq!(vec![20, 60], OcrMath::cuts(&single, 10, 256, 48, 20, 40));
 
     let drift = CtcResult {
+        sure: Vec::new(),
         text: "abc".into(),
         confidence: 0.9,
         step_start: vec![0, 5, 19],
@@ -1034,6 +1038,7 @@ fn outer_cuts_pin_to_crop_edges_and_cover_first_glyph() {
     assert!(cuts[1] <= cuts[2] && cuts[2] <= cuts[3]);
 
     let line = CtcResult {
+        sure: Vec::new(),
         text: "Anna Schmidt".into(),
         confidence: 0.95,
         step_start: vec![2, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25],

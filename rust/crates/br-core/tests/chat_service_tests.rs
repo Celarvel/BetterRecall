@@ -278,6 +278,7 @@ fn caps_hits_and_images_and_tool_text_for_empty_and_declined() {
         max_images: 2,
         detail: &|_| {
             Some(CaptureDetail {
+                places: Vec::new(),
                 id: "s".into(),
                 ts: Utc::now(),
                 kind: CaptureKind::Screen,

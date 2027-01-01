@@ -19,7 +19,13 @@ The smaller box below it filters what is shown by title, app or website. It does
 
 Select a capture to see it with its text, app and time. Open it in the large viewer to read small text. The left and right arrow keys go to the capture before and after, and Delete asks before it deletes.
 
-From a capture you can copy or save the picture and copy its text. When an instant replay covers that moment, you can open the replay there.
+From a capture you can copy or save the picture and copy its text. Under "On-screen text" each part of the screen is a paragraph of its own, with the largest part first.
+
+In the large viewer you can select the text on the picture itself. Drag over it, double-click a word or triple-click a line. Hold Shift and click to extend the selection. It stays in the part of the screen where it began. Ctrl+A selects everything, Ctrl+C copies the selection, and Esc clears it. Without a selection, Ctrl+C copies the picture. Right-click for all copy commands.
+
+Captures from before version 0.8.0 don't know where their text is. Right-click one and choose "Select text", and BetterRecall reads the picture again. Text that was hidden for privacy can't be selected.
+
+When an instant replay covers that moment, you can open the replay there.
 
 ## Describe
 

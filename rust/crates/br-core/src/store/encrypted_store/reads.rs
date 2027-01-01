@@ -268,7 +268,7 @@ impl EncryptedStore {
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
         let mut stmt = r.prepare(
-            "SELECT c.id, c.ts, c.kind, c.app, c.title, c.text, c.has_keyframe, c.duration_ms, c.site, r.replay_id, r.offset_ms, c.fg_app
+            "SELECT c.id, c.ts, c.kind, c.app, c.title, c.text, c.has_keyframe, c.duration_ms, c.site, r.replay_id, r.offset_ms, c.fg_app, c.places
              FROM captures c LEFT JOIN replay_frames r ON r.rid = c.rid WHERE c.id=$id AND c.state=1",
         )?;
         stmt.bind_named("$id", Value::Text(id))?;
@@ -304,6 +304,10 @@ impl EncryptedStore {
             site: stmt.get_string(8)?,
             replay_id: stmt.get_opt_string(9)?,
             replay_offset_ms: stmt.get_opt_i32(10)?,
+            places: match stmt.column_type(12) {
+                crate::sqlite::ffi::SQLITE_NULL => Vec::new(),
+                _ => Self::unpack_places(&stmt.get_blob(12)?).unwrap_or_default(),
+            },
             fg_app: {
                 let fg = stmt.get_string(11)?;
                 if audio && !fg.eq_ignore_ascii_case(&stmt.get_string(3)?) {

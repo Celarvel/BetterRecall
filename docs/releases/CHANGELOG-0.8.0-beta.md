@@ -697,6 +697,9 @@ Faults F2 to F16 of the visual check. The larger redesign is separate.
 
 ## Search shortcut (2027-01-01)
 
+- (D-113) The saved text follows blocks and columns instead of the height on the screen, with an empty line between blocks. Redaction still reads all lines in the old order. The places of the letters are saved in the new column `places`, encrypted and after redaction, about 0.3 to 1 KB per capture. Only the window gets them.
+- (D-114) The large viewer selects text on the picture. Ctrl+C copies the selection, or the picture without one. New `reindex one <id>` reads an older capture again so its text can be selected.
+- (D-115) Signs made up from icons are left out of the saved text when the model was unsure. A word keeps to one script, and lost spaces between words are put back.
 - (D-116) New `capture.ignoreWallpaper` (default on): cells of 8 pixels that no window covers are left out of the change score, the dHash and the gate before a grab. Window list from the top down to `Progman` or `WorkerW`; windows that let clicks through do not count as windows. Replay text checks are unchanged.
 - (D-117) The default of `hotkeys.search` is Win+Shift+J, was Ctrl+Shift+Space, which gets in the way of game controls. It applies to new installs and after a reset. A saved shortcut stays.
 - (D-119) The search shortcut starts the unlock when the history is locked: Windows Hello opens by itself, with a password the box has the focus. It starts once per press and only when the search window is active. After the unlock the search window comes to the front with the focus in the search box.

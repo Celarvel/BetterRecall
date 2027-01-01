@@ -184,6 +184,9 @@ pub trait AgentControl: Send + Sync {
         Err(AgentError::NotSupported)
     }
 
+    fn read_again(&self, _id: &str) -> Result<bool, AgentError> {
+        Err(AgentError::NotSupported)
+    }
     fn reindex_start(&self) -> Result<ReindexStatus, AgentError> {
         Err(AgentError::NotSupported)
     }

@@ -130,6 +130,9 @@ impl EncryptedStore {
         if !cols.contains("gave_up") {
             w.exec_batch("ALTER TABLE captures ADD COLUMN gave_up INTEGER")?;
         }
+        if !cols.contains("places") {
+            w.exec_batch("ALTER TABLE captures ADD COLUMN places BLOB")?;
+        }
         Self::migrate_storage(w, &cols)?;
         w.exec_batch(
             "CREATE INDEX IF NOT EXISTS ix_captures_site ON captures(site, ts);

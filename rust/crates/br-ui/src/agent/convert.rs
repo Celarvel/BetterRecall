@@ -335,6 +335,7 @@ pub fn to_ui_capture_detail(d: c::CaptureDetail) -> ui::CaptureDetail {
         replay_id: d.replay_id,
         replay_offset_ms: d.replay_offset_ms,
         fg_app: d.fg_app,
+        places: d.places,
     }
 }
 

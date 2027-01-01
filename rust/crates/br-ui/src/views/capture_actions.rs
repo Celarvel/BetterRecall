@@ -418,6 +418,61 @@ pub fn confirm_describe<H: CaptureHost>(host: &mut H, preview: &DescribePreview,
     .detach();
 }
 
+const READ_AGAIN_TRIES: usize = 30;
+
+pub fn read_for_picking<H: CaptureHost>(host: &mut H, cx: &mut Context<H>) {
+    let parts = host.parts();
+    let Some(id) = parts.detail.item.as_ref().filter(|i| i.has_image()).map(|i| i.id.clone()) else {
+        return;
+    };
+    let agent = parts.agent.clone();
+    host.show_result(InfoBarSeverity::Informational, tr("Reading the text on this screen…").to_string());
+    cx.notify();
+    cx.spawn(async move |weak, cx| {
+        let (asked, api) = (id.clone(), agent.clone());
+        let started = cx.background_spawn(async move { api.read_again(&asked) }).await;
+        let mut found = None;
+        if started.is_ok() {
+            for _ in 0..READ_AGAIN_TRIES {
+                cx.background_executor().timer(std::time::Duration::from_millis(700)).await;
+                let still = weak.update(cx, |this, _| {
+                    this.parts().viewer.is_some() && this.parts().detail.item.as_ref().is_some_and(|i| i.id == id)
+                });
+                if !still.unwrap_or(false) {
+                    return;
+                }
+                let (asked, api) = (id.clone(), agent.clone());
+                let got = cx.background_spawn(async move { api.get_capture(&asked) }).await;
+                if let Some(d) = got.ok().filter(|d| !d.places.is_empty()) {
+                    found = Some(d);
+                    break;
+                }
+            }
+        }
+        let _ = weak.update(cx, |this, cx| {
+            if this.parts().detail.item.as_ref().is_none_or(|i| i.id != id) {
+                return;
+            }
+            let (severity, message) = match (found, started) {
+                (Some(d), _) => {
+                    let detail = this.parts().detail;
+                    detail.set_text(d.text);
+                    detail.set_places(&d.places);
+                    (InfoBarSeverity::Success, tr("You can select the text on the picture now.").to_string())
+                }
+                (None, Err(e)) => (InfoBarSeverity::Error, friendly_error_text(e.kind, Some(&e.message))),
+                (None, Ok(())) => (
+                    InfoBarSeverity::Informational,
+                    tr("BetterRecall reads this screen as soon as your PC has time. Open it again later to select its text.").to_string(),
+                ),
+            };
+            this.show_result(severity, message);
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
 pub fn fetch_viewer_info<H: CaptureHost>(host: &mut H, cx: &mut Context<H>) {
     let parts = host.parts();
     let Some(id) = parts.detail.item.as_ref().map(|i| i.id.clone()) else {
@@ -446,6 +501,16 @@ pub fn fetch_viewer_info<H: CaptureHost>(host: &mut H, cx: &mut Context<H>) {
     .detach();
 }
 
+fn copy_picked<H: CaptureHost>(host: &mut H, cx: &mut Context<H>) -> bool {
+    let Some(text) = host.parts().viewer.as_ref().and_then(|v| v.pick.text()) else {
+        return false;
+    };
+    let (severity, message) = copy_result(clipboard::copy_text_excluded(&text));
+    host.show_result(severity, message);
+    cx.notify();
+    true
+}
+
 pub fn viewer_key_action<H: CaptureHost>(
     host: &mut H,
     k: ViewerKey,
@@ -453,13 +518,29 @@ pub fn viewer_key_action<H: CaptureHost>(
     cx: &mut Context<H>,
 ) {
     match k {
-        ViewerKey::Escape => host.viewer_escape(window, cx),
+        ViewerKey::Escape => {
+            if host.parts().viewer.as_ref().is_some_and(|v| v.pick.clear()) {
+                cx.notify();
+            } else {
+                host.viewer_escape(window, cx);
+            }
+        }
         ViewerKey::Step(key) => host.viewer_go(key, window, cx),
         ViewerKey::ToggleFull => host.viewer_toggle_full(window, cx),
         ViewerKey::OsFullscreen => host.viewer_os_fullscreen(window, cx),
         ViewerKey::ToggleDetails => {
             if let Some(v) = host.parts().viewer.as_mut() {
                 v.details_open = !v.details_open;
+                cx.notify();
+            }
+        }
+        ViewerKey::Copy => {
+            if !copy_picked(host, cx) {
+                viewer_key_action(host, ViewerKey::CopyImage, window, cx);
+            }
+        }
+        ViewerKey::SelectAll => {
+            if host.parts().viewer.as_ref().is_some_and(|v| v.pick.select_all()) {
                 cx.notify();
             }
         }
@@ -530,6 +611,12 @@ pub fn render_viewer<H: CaptureHost>(
         }),
         on_copy_image: act(|this, window, cx| viewer_key_action(this, ViewerKey::CopyImage, window, cx)),
         on_copy_text: act(|this, window, cx| viewer_key_action(this, ViewerKey::CopyText, window, cx)),
+        on_copy_picked: act(|this, _window, cx| {
+            copy_picked(this, cx);
+        }),
+        on_select_all: act(|this, window, cx| viewer_key_action(this, ViewerKey::SelectAll, window, cx)),
+        on_changed: act(|_, _, cx| cx.notify()),
+        on_read_again: act(|this, _window, cx| read_for_picking(this, cx)),
         on_save: act(|this, window, cx| viewer_key_action(this, ViewerKey::Save, window, cx)),
         on_delete: act(|this, window, cx| viewer_key_action(this, ViewerKey::Delete, window, cx)),
         on_close_result: act(|this, _window, cx| {
@@ -565,7 +652,7 @@ pub fn render_viewer<H: CaptureHost>(
         scale: window.scale_factor(),
         can_save: true,
     };
-    Some(render_capture_viewer(input, &t, cb))
+    Some(render_capture_viewer(input, &t, cb, window))
 }
 
 #[cfg(test)]

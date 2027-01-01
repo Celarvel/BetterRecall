@@ -429,6 +429,7 @@ struct PendingEncode {
     reason: KeepReason,
     title: String,
     text: Option<String>,
+    places: Option<Vec<u8>>,
     ocr_rev: Option<String>,
 }
 
@@ -532,6 +533,7 @@ struct StoreKeyframeArgs<'a> {
     reason: KeepReason,
     title: String,
     text: Option<String>,
+    places: Option<Vec<u8>>,
     ocr_rev: Option<String>,
     bytes: Vec<u8>,
     format: &'a str,
@@ -937,6 +939,7 @@ impl PipelineInner {
             reason,
             title,
             text,
+            places,
             ocr_rev,
             mut bytes,
             format,
@@ -964,6 +967,7 @@ impl PipelineInner {
             },
             switch: matches!(reason, KeepReason::First | KeepReason::Switch),
             text,
+            places,
             ocr_rev,
         };
         let mut cap = cap;
@@ -2497,6 +2501,7 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
         inner.ocr_read.fetch_add(1, Ordering::AcqRel);
         inner.last_read_ok_ms.store(tick_count64(), Ordering::Release);
     }
+    let places = ocr.is_some().then(|| r.places_on(grab.width, grab.height));
     let text = if ocr.is_some() { Some(r.text) } else { None };
     let ocr_rev = if let Some(o) = ocr.as_ref().filter(|o| o.engine == "onnx") {
         o.model
@@ -2623,6 +2628,7 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
                 reason,
                 title: r.title,
                 text,
+                places,
                 ocr_rev,
                 bytes: copy,
                 format: sample_format,
@@ -2652,6 +2658,7 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
         reason,
         title: r.title,
         text,
+        places,
         ocr_rev,
     };
     let ticket = {
@@ -2956,6 +2963,7 @@ fn encode_and_store(
         reason: p.reason,
         title: p.title.clone(),
         text: p.text.clone(),
+        places: p.places.clone(),
         ocr_rev: p.ocr_rev.clone(),
         bytes,
         format,

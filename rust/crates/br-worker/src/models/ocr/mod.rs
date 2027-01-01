@@ -2,6 +2,8 @@
 // Copyright (c) Celarvel
 
 pub mod direction;
+pub mod icons;
+pub mod look_alikes;
 pub mod ocr_math;
 pub mod paddle_ocr;
 pub mod windows_ocr;

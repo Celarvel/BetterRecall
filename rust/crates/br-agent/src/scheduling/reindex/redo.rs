@@ -165,6 +165,7 @@ impl ReindexRunner {
         let requeue = !embeds_screen_images(s, image_embedding);
         let saved = store
             .replace_capture_text(row.rid, &row.id, &redacted.text, cur, requeue)
+            .and_then(|()| store.set_text_places(row.rid, &row.id, &redacted.text, &redacted.places_on(w, h)))
             .and_then(|()| store.redo_done(&row.id, REDO_READ));
         if let Err(e) = saved {
             AgentLog::warn_err("a screen to read again", &e);

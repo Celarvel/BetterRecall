@@ -917,6 +917,7 @@ impl TimelineView {
                 match res {
                     Ok(detail) => {
                         this.detail.set_text(detail.text);
+                        this.detail.set_places(&detail.places);
                         this.detail.fg_app = detail.fg_app;
                         this.detail.error_message = None;
                     }

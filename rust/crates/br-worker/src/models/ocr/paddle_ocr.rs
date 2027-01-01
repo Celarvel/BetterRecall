@@ -11,7 +11,7 @@ use br_contracts::OcrLine;
 use crate::inference::{DeviceInfo, DeviceKind, HostTensor, IInferenceBackend, IInferenceSession};
 use crate::models::image_pipeline::{ImagePipeline, RgbImage};
 use crate::models::manifest::{ModelManifest, OcrDetSpec, OcrRecSpec};
-use crate::models::ocr::direction;
+use crate::models::ocr::{direction, icons, look_alikes};
 use crate::models::ocr::ocr_math::{OcrMath, PartRead, TextBox};
 use crate::protocol::WorkerError;
 
@@ -304,6 +304,7 @@ struct Piece {
 }
 
 fn line_of(text: String, confidence: f32, cuts: Vec<i32>, b: TextBox) -> OcrLine {
+    let text = look_alikes::one_script(text);
     let (text, cuts, edges) = match direction::reading_order(&text) {
         None => (text, cuts, Vec::new()),
         Some(r) => {
@@ -320,7 +321,7 @@ fn line_of(text: String, confidence: f32, cuts: Vec<i32>, b: TextBox) -> OcrLine
             (r.text, Vec::new(), edges)
         }
     };
-    OcrLine { text, x: b.x, y: b.y, w: b.w, h: b.h, confidence, cuts, edges, entities: None }
+    OcrLine { text, x: b.x, y: b.y, w: b.w, h: b.h, confidence, cuts, edges, entities: None, icon_chars: 0 }
 }
 
 fn recognise_with(
@@ -422,7 +423,7 @@ fn recognise_with(
                 let probs = floats
                     .get(start..start + row_elems)
                     .ok_or_else(|| WorkerError::DeviceFailed("ocr recogniser output shape".into()))?;
-                let ctc = OcrMath::ctc(probs, steps, classes, &r.table);
+                let mut ctc = OcrMath::ctc(probs, steps, classes, &r.table);
                 if !ctc.confidence.is_finite() {
                     return Err(WorkerError::DeviceFailed(format!(
                         "{} ocr recogniser output not finite",
@@ -438,8 +439,13 @@ fn recognise_with(
                     continue;
                 }
                 let b = boxes[orig_idx];
+                let step = width as f32 / steps.max(1) as f32 * b.w as f32 / resized[k].width.max(1) as f32;
+                OcrMath::add_lost_spaces(&mut ctc, step / b.h.max(1) as f32);
                 let cuts = OcrMath::cuts(&ctc, steps, width, resized[k].width, b.x, b.w);
-                result[orig_idx] = Some(line_of(ctc.text, ctc.confidence, cuts, b));
+                let icon_chars = icons::joined(&ctc.text, &ctc.sure, &cuts, b.h);
+                let line = line_of(ctc.text, ctc.confidence, cuts, b);
+                let icon_chars = if line.edges.is_empty() { icon_chars } else { 0 };
+                result[orig_idx] = Some(OcrLine { icon_chars, ..line });
             }
             Ok(())
         })?;
@@ -452,5 +458,6 @@ fn recognise_with(
             result[i] = Some(line_of(text, confidence, cuts, b));
         }
     }
+    icons::mark_alone(&mut result);
     Ok(result)
 }

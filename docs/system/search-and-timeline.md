@@ -57,6 +57,7 @@ The two lists are merged by rank. Hits without a matching word and with low simi
 | Warm search launcher | `rust/crates/br-ui/src/views/launcher.rs`, `LauncherView::new` | The search window. A second press of the shortcut hides it. Searches 120 ms after the last key. |
 | Windowed Timeline | `rust/crates/br-ui/src/views/timeline.rs`, `TimelineView::new` | Shows up to 50,000 captures per day, with hours, filters and pauses. |
 | Full-window capture viewer | `rust/crates/br-ui/src/views/viewer.rs`, `render_capture_viewer` | One capture in full size with its text and details. |
+| Selecting text on the picture (0.8.0) | `rust/crates/br-ui/src/views/text_pick.rs`, `TextPage`, `TextPick` | Uses the saved places of the letters. A capture without places is read again on request ("Select text"), before all other waiting work. |
 | Detail & Describe pane | `rust/crates/br-ui/src/views/detail_pane.rs`, `render_detail_pane` | Text, sound source and the function Describe beside the list. |
 | Calendar capture rings | `rust/crates/br-ui/src/views/timeline.rs`, `TimelineView::load_day_counts` | New in 0.8.0. Rings in the calendar show how much was captured per day. |
 

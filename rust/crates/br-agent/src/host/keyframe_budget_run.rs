@@ -322,6 +322,7 @@ impl KeyframeBudgetRun {
                                 change: None,
                                 switch: false,
                                 text: item.text.clone(),
+                                places: None,
                                 ocr_rev: None,
                             };
                             match st.add_screen_capture(&cap) {

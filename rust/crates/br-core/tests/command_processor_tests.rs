@@ -366,6 +366,7 @@ fn get_returns_text_and_fit_detail_cuts_to_budget() {
     assert_eq!("full transcript body", d.unwrap()["text"].as_str().unwrap());
 
     let big = CaptureDetail {
+        places: Vec::new(),
         id: "s_1".to_string(),
         ts: Utc::now(),
         kind: CaptureKind::Audio,

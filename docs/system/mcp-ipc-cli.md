@@ -179,7 +179,7 @@ Exit codes of `ipc`: 0 success, 1 the agent refused, 2 the agent does not run, 3
 | `notice` | `rust/crates/br-core/src/ipc/command_processor.rs`, `notice` | Window only. Closes certain warnings. |
 | `capture` | `rust/crates/br-core/src/ipc/command_processor.rs`, `capture` | Window only. Tests again if borderless screenshots are allowed. |
 | `ocr` | `rust/crates/br-core/src/ipc/command_processor.rs`, `ocr` | Window only. Tries text recognition again. |
-| `reindex` | `rust/crates/br-core/src/ipc/command_processor.rs`, `reindex` | Window only. Starts and stops the update of older captures. |
+| `reindex` | `rust/crates/br-core/src/ipc/command_processor.rs`, `reindex` | Window only. Starts and stops the update of older captures. `reindex one <id>` reads one capture again first (0.8.0), for "Select text". The places of the letters go only to the window, never to AI apps or the command line. |
 | `embedding-switch-estimate` | `rust/crates/br-core/src/ipc/command_processor.rs`, `embedding-switch-estimate` | Window only. How long a change of the search model would take. |
 | `ai` | `rust/crates/br-core/src/ipc/command_processor.rs`, `ai` | Window only. State, key, local servers and AI Rule Assist. |
 | `describe` | `rust/crates/br-core/src/ipc/command_processor/ai.rs`, `describe` | Window only. Preview and send of one screenshot. The preview is valid for 120 seconds and one use. |

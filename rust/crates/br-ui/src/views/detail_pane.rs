@@ -22,6 +22,7 @@ use crate::fluent::icons::{MICROPHONE, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong};
 use crate::i18n::{tr, trf};
+use crate::views::text_pick::TextPage;
 use crate::mock::{CaptureItem, format_duration};
 use crate::views::templates::CaptureImageSource;
 
@@ -38,6 +39,7 @@ pub struct DetailState {
     pub item: Option<CaptureItem>,
     text: SharedString,
     paragraphs: Vec<SharedString>,
+    page: Option<std::rc::Rc<TextPage>>,
     pub fg_app: String,
     pub error_message: Option<String>,
     pub is_busy: bool,
@@ -55,6 +57,15 @@ impl DetailState {
     pub fn set_text(&mut self, text: String) {
         self.paragraphs = ocr_paragraphs(&text).iter().map(|p| breakable(p).into()).collect();
         self.text = text.into();
+        self.page = None;
+    }
+
+    pub fn set_places(&mut self, places: &[u8]) {
+        self.page = TextPage::new(&self.text, places).map(std::rc::Rc::new);
+    }
+
+    pub fn page(&self) -> Option<&std::rc::Rc<TextPage>> {
+        self.page.as_ref().filter(|_| !self.is_busy)
     }
 
     pub fn shown_paragraphs(&self, item: &CaptureItem) -> &[SharedString] {
@@ -466,6 +477,12 @@ fn ocr_paragraphs(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     for raw in text.lines() {
+        if raw.is_empty() {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            continue;
+        }
         let clean: String = raw.chars().filter(|c| !is_junk_char(*c)).collect();
         let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
         if clean.chars().filter(|c| c.is_alphanumeric()).count() < 2 {

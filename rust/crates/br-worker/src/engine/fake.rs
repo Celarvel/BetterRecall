@@ -215,6 +215,7 @@ impl IWorkerEngine for FakeEngine {
         let cuts: Vec<i32> = (0..=len).map(|i| 8 + i * 10).collect();
         Ok(OcrResult {
             lines: vec![OcrLine {
+                icon_chars: 0,
                 text,
                 x: 8,
                 y: 8,

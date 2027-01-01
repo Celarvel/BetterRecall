@@ -238,6 +238,7 @@ impl KeyframeReader for FakeReader {
     ) -> Result<OcrResult, WorkerError> {
         Ok(OcrResult {
             lines: vec![OcrLine {
+                icon_chars: 0,
                 text: self.text.clone(),
                 x: 0,
                 y: 0,
@@ -581,6 +582,7 @@ fn reindex_ocr_backs_off_on_windows_ocr_stand_in() {
         ) -> Result<OcrResult, WorkerError> {
             Ok(OcrResult {
                 lines: vec![OcrLine {
+                    icon_chars: 0,
                     text: "windows fallback text".into(),
                     x: 0,
                     y: 0,
@@ -658,6 +660,7 @@ fn reindex_ocr_backs_off_when_ner_detector_missing_and_names_wanted() {
         ) -> Result<OcrResult, WorkerError> {
             Ok(OcrResult {
                 lines: vec![OcrLine {
+                    icon_chars: 0,
                     text: "Jane Doe 12 Main Street".into(),
                     x: 0,
                     y: 0,
@@ -1038,6 +1041,7 @@ impl KeyframeReader for ScriptReader {
 
 fn card_read() -> OcrResult {
     let line = |text: &str, y: i32| OcrLine {
+        icon_chars: 0,
         text: text.to_string(),
         x: 20,
         y,

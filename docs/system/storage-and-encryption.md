@@ -14,6 +14,8 @@ All captures, images, transcripts, chats and the search history are stored encry
 
 **Writing.** Capture, search and maintenance share the database. Maintenance works in short steps and gives way to captures. A new capture is hidden until the scheduler has handled it.
 
+**Places of the text.** Since 0.8.0 a capture also holds where each letter of its saved text is on the picture (column `places`, packed, about 0.3 to 1 KB). Hidden private text has no place. They are in the same row as the capture, so they are deleted with it. New text without places clears the old ones.
+
 **Deleting.** Deleted rows are overwritten in the file (`secure_delete`), also in the word index. A delete also reaches the running replay, waiting jobs, small pictures in memory and chats that quote the capture. Captures that were on their way when the user deleted their time are refused. Since 0.8.0 large deletes run in steps of 500 rows, so capture can go on.
 
 **Delete everything** removes the key and all files and starts a new empty history. It asks for Windows Hello or the password.

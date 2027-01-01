@@ -6,15 +6,16 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, FocusHandle, InteractiveElement as _, IntoElement, MouseButton, ObjectFit,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, Bounds, ColorExt as _, CursorStyle, FocusHandle, HitboxBehavior, InteractiveElement as _, IntoElement, MouseButton, ObjectFit,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, anchored,
+    canvas, deferred, div, point, prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::scroll_line::ScrollLines as _;
 use crate::fluent::controls::{
-    FluentButton, FluentInfoBar, FluentProgressRing, InfoBarSeverity, note_modal,
+    FluentButton, FluentInfoBar, FluentProgressRing, InfoBarSeverity, MenuFlyoutEntry, note_modal,
+    render_menu_flyout,
 };
 use crate::fluent::icons::{
     BACK_TO_WINDOW, CHEVRON_LEFT, CHEVRON_RIGHT, COPY, DELETE, DISMISS, FULL_SCREEN, INFO,
@@ -26,6 +27,7 @@ use crate::i18n::{tr, trf};
 use crate::mock::{CaptureItem, format_date_time_upper_g, format_duration};
 use crate::views::detail_pane::{DetailCallbacks, DetailState};
 use crate::views::templates::CaptureImageSource;
+use crate::views::text_pick::TextPick;
 
 pub const VIEWER_MARGIN: f32 = 24.0;
 pub const VIEWER_TOP_BAR_H: f32 = 48.0;
@@ -45,6 +47,7 @@ pub struct ViewerState {
     pub last_index: usize,
     pub close_requested: bool,
     pub focus: FocusHandle,
+    pub pick: TextPick,
 }
 
 impl ViewerState {
@@ -61,6 +64,7 @@ impl ViewerState {
             last_index: 0,
             close_requested: false,
             focus,
+            pick: TextPick::default(),
         }
     }
 
@@ -102,8 +106,10 @@ pub enum ViewerKey {
     ToggleFull,
     OsFullscreen,
     ToggleDetails,
+    Copy,
     CopyImage,
     CopyText,
+    SelectAll,
     Save,
     Delete,
     Swallow,
@@ -124,7 +130,8 @@ pub fn viewer_key(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<Viewe
         "f11" if plain => ViewerKey::OsFullscreen,
         "i" if plain => ViewerKey::ToggleDetails,
         "c" if ctrl && shift => ViewerKey::CopyText,
-        "c" if ctrl => ViewerKey::CopyImage,
+        "c" if ctrl => ViewerKey::Copy,
+        "a" if ctrl && !shift => ViewerKey::SelectAll,
         "s" if ctrl && !shift => ViewerKey::Save,
         "delete" if plain => ViewerKey::Delete,
         "enter" | "space" | "up" | "down" => ViewerKey::Swallow,
@@ -246,6 +253,10 @@ pub struct ViewerCallbacks {
     pub on_toggle_actual: ViewerAction,
     pub on_copy_image: ViewerAction,
     pub on_copy_text: ViewerAction,
+    pub on_copy_picked: ViewerAction,
+    pub on_select_all: ViewerAction,
+    pub on_changed: ViewerAction,
+    pub on_read_again: ViewerAction,
     pub on_save: ViewerAction,
     pub on_delete: ViewerAction,
     pub on_close_result: ViewerAction,
@@ -281,7 +292,113 @@ fn icon_button(
         .on_click(move |_, window, cx| action(window, cx))
 }
 
-pub fn render_capture_viewer(v: ViewerInput, t: &FluentTheme, cb: ViewerCallbacks) -> AnyElement {
+fn pick_layer(pick: &TextPick, t: &FluentTheme, changed: &ViewerAction) -> AnyElement {
+    let (shown, over) = (pick.clone(), pick.clone());
+    let color = t.accent_fill_default.opacity(0.35);
+    let (down, moved, up, menu) = (pick.clone(), pick.clone(), pick.clone(), pick.clone());
+    let out = pick.clone();
+    let (on_down, on_moved, on_menu) = (changed.clone(), changed.clone(), changed.clone());
+    div()
+        .id("viewer-text-layer")
+        .absolute()
+        .inset_0()
+        .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+            if down.press(ev.position, ev.click_count, ev.modifiers.shift) {
+                on_down(window, cx);
+            }
+        })
+        .on_mouse_move(move |ev, window, cx| {
+            if ev.pressed_button == Some(MouseButton::Left) && moved.drag(ev.position) {
+                on_moved(window, cx);
+            }
+        })
+        .on_mouse_up(MouseButton::Left, move |_, _, _| up.release())
+        .on_mouse_up_out(MouseButton::Left, move |_, _, _| out.release())
+        .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+            menu.open_menu(ev.position);
+            on_menu(window, cx);
+        })
+        .child(
+            canvas(
+                move |area, window, _| (shown.place(area), shown, window.insert_hitbox(area, HitboxBehavior::Normal)),
+                move |_, (at, shown, hitbox), window, _| {
+                    let Some(page) = shown.page() else {
+                        return;
+                    };
+                    let k = f32::from(at.size.width) / page.width;
+                    for [x, y, w, h] in shown.range().map(|r| page.marks(r)).unwrap_or_default() {
+                        let origin = point(at.origin.x + px(x * k), at.origin.y + px(y * k));
+                        window.paint_quad(gpui::PaintQuad::new(Bounds { origin, size: size(px(w * k), px(h * k)) }).background(color));
+                    }
+                    window.set_cursor_style_with(&hitbox, move |p| over.is_over_text(p).then_some(CursorStyle::IBeam));
+                },
+            )
+            .size_full(),
+        )
+        .into_any_element()
+}
+
+fn pick_menu(pick: &TextPick, cb: &ViewerCallbacks, t: &FluentTheme, window: &Window) -> Option<AnyElement> {
+    let (at, block) = pick.menu()?;
+    let item = |id, label: String, accelerator, action: ViewerAction| {
+        let pick = pick.clone();
+        MenuFlyoutEntry::Item {
+            id,
+            label: label.into(),
+            glyph: "",
+            accelerator,
+            on_click: Rc::new(move |window, cx| {
+                pick.close_menu();
+                action(window, cx);
+            }),
+        }
+    };
+    let mut entries = Vec::new();
+    if pick.range().is_some() {
+        entries.push(item("viewer-menu-copy", tr("Copy").to_string(), Some("Ctrl+C"), cb.on_copy_picked.clone()));
+    }
+    if let Some(b) = block {
+        let (marked, copy) = (pick.clone(), cb.on_copy_picked.clone());
+        let action: ViewerAction = Rc::new(move |window, cx| {
+            marked.select_block(b);
+            copy(window, cx);
+        });
+        entries.push(item("viewer-menu-block", tr("Copy this block").to_string(), None, action));
+    }
+    if pick.page().is_none() {
+        entries.push(item("viewer-menu-read", tr("Select text").to_string(), None, cb.on_read_again.clone()));
+    }
+    entries.push(item("viewer-menu-all-text", tr("Copy all text").to_string(), Some("Ctrl+Shift+C"), cb.on_copy_text.clone()));
+    if pick.page().is_some() {
+        entries.push(item("viewer-menu-select", tr("Select all").to_string(), Some("Ctrl+A"), cb.on_select_all.clone()));
+    }
+    entries.push(MenuFlyoutEntry::Separator);
+    entries.push(item("viewer-menu-image", tr("Copy image").to_string(), None, cb.on_copy_image.clone()));
+    let flyout = render_menu_flyout(entries, None, false, false, t);
+    let vp = window.viewport_size();
+    let closing = |button| {
+        let (pick, changed) = (pick.clone(), cb.on_changed.clone());
+        move |d: gpui::Stateful<gpui::Div>| {
+            d.on_mouse_down(button, move |_, window, cx| {
+                pick.close_menu();
+                cx.stop_propagation();
+                changed(window, cx);
+            })
+        }
+    };
+    let scrim = div().id("viewer-menu-scrim").occlude().w(vp.width).h(vp.height);
+    let scrim = closing(MouseButton::Right)(closing(MouseButton::Left)(scrim));
+    let menu = anchored().position(at).snap_to_window_with_margin(px(8.0)).child(div().occlude().child(flyout));
+    Some(
+        div()
+            .absolute()
+            .child(deferred(anchored().position(point(px(0.0), px(0.0))).child(scrim)).priority(4))
+            .child(deferred(menu).priority(5))
+            .into_any_element(),
+    )
+}
+
+pub fn render_capture_viewer(v: ViewerInput, t: &FluentTheme, cb: ViewerCallbacks, window: &Window) -> AnyElement {
     let Some(item) = v.detail.item.as_ref() else {
         return div().into_any_element();
     };
@@ -371,6 +488,7 @@ pub fn render_capture_viewer(v: ViewerInput, t: &FluentTheme, cb: ViewerCallback
         .child(top_left)
         .child(top_right);
 
+    st.pick.show(v.detail.page());
     let image_failed = !is_audio && v.image.is_none() && v.image_failed;
     let busy = v.detail.is_busy || (!is_audio && v.image.is_none() && !image_failed);
     let mut image_area = div()
@@ -402,13 +520,22 @@ pub fn render_capture_viewer(v: ViewerInput, t: &FluentTheme, cb: ViewerCallback
             .as_ref()
             .filter(|i| i.width > 0 && i.height > 0)
             .map(|i| (i.width as f32 / v.scale.max(0.5), i.height as f32 / v.scale.max(0.5)));
+        let text_layer = (!v.detail.is_busy).then(|| pick_layer(&st.pick, t, &cb.on_changed));
         image_area = match (st.actual_size, natural) {
             (true, Some((w, h))) => image_area.child(
                 div()
                     .id("viewer-actual-scroll")
                     .size_full()
                     .scroll_xy().page_line()
-                    .child(src.into_img_element(ObjectFit::Fill).w(px(w)).h(px(h)).flex_none()),
+                    .child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .w(px(w))
+                            .h(px(h))
+                            .child(src.into_img_element(ObjectFit::Fill).size_full())
+                            .children(text_layer),
+                    ),
             ),
             _ => image_area.child(
                 div()
@@ -416,10 +543,12 @@ pub fn render_capture_viewer(v: ViewerInput, t: &FluentTheme, cb: ViewerCallback
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(src.into_img_element(ObjectFit::Contain).size_full()),
+                    .child(src.into_img_element(ObjectFit::Contain).size_full())
+                    .children(text_layer),
             ),
         };
     }
+    image_area = image_area.children(pick_menu(&st.pick, &cb, t, window));
     if image_failed {
         image_area = image_area.child(
             div()

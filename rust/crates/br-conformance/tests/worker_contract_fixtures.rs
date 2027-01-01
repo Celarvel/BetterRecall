@@ -95,6 +95,7 @@ fn entity() -> OcrEntity {
 
 fn jane_line() -> OcrLine {
     OcrLine {
+        icon_chars: 0,
         text: "Jane Doe".into(),
         x: 8,
         y: 12,
@@ -195,6 +196,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 lines: vec![
                     jane_line(),
                     OcrLine {
+                        icon_chars: 0,
                         text: "ok".into(),
                         x: 8,
                         y: 36,

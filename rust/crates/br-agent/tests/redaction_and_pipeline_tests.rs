@@ -122,6 +122,7 @@ fn card_ocr_result(x: i32, y: i32, entities_missing: bool) -> OcrResult {
     let cuts: Vec<i32> = (0..=text.len()).map(|i| x + (i as i32) * 6).collect();
     OcrResult {
         lines: vec![OcrLine {
+            icon_chars: 0,
             text: text.to_string(),
             x,
             y,
@@ -253,7 +254,7 @@ fn label_value_in_the_next_field_to_the_right_or_below() {
         d,
         "",
     );
-    assert_eq!("Password\nDate of birth\nSign in", r.text);
+    assert_eq!("Date of birth\n\nPassword\n\nSign in", r.text);
     assert_eq!(2, r.spans);
     assert!(
         r.boxes
@@ -290,6 +291,7 @@ fn boxes_cover_the_first_and_last_character_when_cuts_are_late() {
     for h in [12, 20, 40, 90] {
         let at = |share: i32| h * share / 100;
         let line = |text: &str, cuts: Vec<i32>| OcrLine {
+            icon_chars: 0,
             text: text.to_string(),
             x: 0,
             y: 0,
@@ -320,6 +322,7 @@ fn boxes_cover_the_first_and_last_character_when_cuts_are_late() {
 
 fn late_line(text: &str, w: i32, h: i32, cuts: Vec<i32>) -> OcrLine {
     OcrLine {
+        icon_chars: 0,
         text: text.to_string(),
         x: 0,
         y: 0,
@@ -957,7 +960,7 @@ fn reading_order_groups_rows_then_left_to_right() {
         .collect();
     assert_eq!(vec!["left", "right", "second row"], texts);
     assert_eq!(
-        "left\nright\nsecond row",
+        "left\nsecond row\n\nright",
         Redactor::apply(&lines, &[], RedactionOptions::NONE, "").text
     );
 }
@@ -1087,7 +1090,7 @@ fn stored_keyframe_has_black_boxes_and_redacted_text() {
     );
     pipe.stop();
     let cap = store.inner.lock().unwrap().screens.values().next().unwrap().clone();
-    assert_eq!(Some("Card:\nPassword:\nMeeting notes"), cap.text.as_deref());
+    assert_eq!(Some("Card:\n\nPassword:\n\nMeeting notes"), cap.text.as_deref());
     assert_eq!(Some(true), *reader.last_entities.lock().unwrap());
     assert!(decode_pixel_r(&cap.image, 100, 20) < 40);
     assert!(decode_pixel_r(&cap.image, 170, 60) < 40);
@@ -1364,6 +1367,7 @@ fn clean_text_goes_out_unchanged_but_checked() {
         let cuts: Vec<i32> = (0..=text.len()).map(|i| 10 + (i as i32) * 6).collect();
         Ok(OcrResult {
             lines: vec![OcrLine {
+                icon_chars: 0,
                 text: text.to_string(),
                 x: 10,
                 y: 10,
@@ -1469,6 +1473,7 @@ fn purged_capture_is_not_served_from_the_thumbnail_cache() {
         change: None,
         switch: false,
         text: None,
+        places: None,
         ocr_rev: None,
     });
     let st = store.clone();
@@ -1502,6 +1507,7 @@ fn thumbnail_read_while_a_purge_runs_is_not_cached() {
         change: None,
         switch: false,
         text: None,
+        places: None,
         ocr_rev: None,
     });
     let slot: Arc<Mutex<Option<Arc<AgentThumbnailer>>>> = Arc::new(Mutex::new(None));
@@ -2089,12 +2095,12 @@ fn napas_troy_and_split_card_numbers_are_removed() {
         .enumerate()
         .map(|(i, t)| ocr_line(t, (i as i32 % 4) * 80, (i as i32 / 4) * 30, 20, None))
         .collect();
-    assert_eq!(8, Redactor::apply(&table, &[], o, "").text.lines().count(), "plain numbers stay");
+    assert_eq!(8, Redactor::apply(&table, &[], o, "").text.lines().filter(|l| !l.is_empty()).count(), "plain numbers stay");
     let mut far = fields;
     far[1].x = 2_000;
     far[2].x = 2_080;
     far[3].x = 2_160;
-    assert_eq!(4, Redactor::apply(&far, &[], o, "").text.lines().count(), "not neighbours");
+    assert_eq!(4, Redactor::apply(&far, &[], o, "").text.lines().filter(|l| !l.is_empty()).count(), "not neighbours");
 }
 
 fn make_guard() -> Arc<GuardrailService> {
@@ -3452,6 +3458,7 @@ fn cas1_downscaled_image_is_checked_against_the_full_size_keyframe() {
             change: None,
             switch: false,
             text: None,
+            places: None,
             ocr_rev: None,
         });
         let reader = SwitchReader::with_answer(|| {
@@ -3505,6 +3512,7 @@ fn cas1_unreadable_keyframe_leaves_the_image_not_checked() {
         change: None,
         switch: false,
         text: None,
+        places: None,
         ocr_rev: None,
     });
     let reader = SwitchReader::new();
@@ -3892,7 +3900,7 @@ fn s2_denied_foreground_still_refreshes_the_masks_of_other_monitors() {
 
 fn many_lines_with_one_card() -> OcrResult {
     let mut res = card_ocr_result(10, 10, false);
-    let filler = OcrLine { text: "nothing to hide in this line of text".to_string(), y: 100, ..res.lines[0].clone() };
+    let filler = OcrLine { icon_chars: 0, text: "nothing to hide in this line of text".to_string(), y: 100, ..res.lines[0].clone() };
     res.lines.extend(std::iter::repeat_n(filler, 3000));
     res
 }
@@ -4351,6 +4359,7 @@ fn a2_describe_redactor_preserves_bytes_when_thumbnail_cache_clears() {
         change: None,
         switch: false,
         text: None,
+        places: None,
         ocr_rev: None,
     });
     let st_t = store.clone();
@@ -4548,6 +4557,7 @@ fn a2_seam_unrelated_purge_through_agent_keeps_describe_redactor_bytes_intact() 
             change: None,
             switch: false,
             text: None,
+            places: None,
             ocr_rev: None,
         })
         .unwrap();
@@ -4568,6 +4578,7 @@ fn a2_seam_unrelated_purge_through_agent_keeps_describe_redactor_bytes_intact() 
             change: None,
             switch: false,
             text: None,
+            places: None,
             ocr_rev: None,
         })
         .unwrap();
@@ -4798,6 +4809,7 @@ fn span_box_maps_utf16_cuts_and_falling_cuts() {
     let text = "\u{1F600} ab";
     let cuts: Vec<i32> = (0..=5).map(|i| i * 10).collect();
     let line = OcrLine {
+        icon_chars: 0,
         text: text.to_string(),
         x: 0,
         y: 0,
@@ -4811,6 +4823,7 @@ fn span_box_maps_utf16_cuts_and_falling_cuts() {
     let b = Redactor::span_box(&line, 2, 4);
     let want = Redactor::span_box(
         &OcrLine {
+            icon_chars: 0,
             cuts: vec![0, 20, 30, 40, 50],
             ..line.clone()
         },
@@ -4819,6 +4832,7 @@ fn span_box_maps_utf16_cuts_and_falling_cuts() {
     );
     assert_eq!(want, b);
     let rtl = OcrLine {
+        icon_chars: 0,
         cuts: vec![50, 40, 30, 20, 10],
         text: "abcd".to_string(),
         ..line
@@ -4826,6 +4840,7 @@ fn span_box_maps_utf16_cuts_and_falling_cuts() {
     let r = Redactor::span_box(&rtl, 1, 3);
     let ltr = Redactor::span_box(
         &OcrLine {
+            icon_chars: 0,
             cuts: vec![10, 20, 30, 40, 50],
             ..rtl.clone()
         },
@@ -6178,7 +6193,7 @@ fn a_number_in_an_arabic_line_is_covered_where_it_stands() {
     let _why = br_testwhy::why!("0.8.0 OCR 2.0: characters of a right-to-left line do not follow each other from left to right, so a box made from neighbouring cuts would cover the wrong place; it is made from the edges of each character, and from the whole line when they do not fit the text");
     let text = "\u{627}\u{628} 1234 \u{62c}";
     let edges = vec![[90, 100], [80, 90], [70, 80], [30, 40], [40, 50], [50, 60], [60, 70], [20, 30], [10, 20]];
-    let mut l = OcrLine { text: text.into(), x: 10, y: 5, w: 90, h: 10, confidence: 0.9, cuts: Vec::new(), edges, entities: None };
+    let mut l = OcrLine { icon_chars: 0, text: text.into(), x: 10, y: 5, w: 90, h: 10, confidence: 0.9, cuts: Vec::new(), edges, entities: None };
     let b = Redactor::span_box(&l, 3, 7);
     assert!(b.x <= 30 && b.x + b.w >= 70, "{b:?}");
     assert!(b.x > 10 && b.x + b.w < 100, "only the number and its margin: {b:?}");

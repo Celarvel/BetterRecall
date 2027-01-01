@@ -4,7 +4,10 @@
 //! Sensitive text and pixel-box redaction over OCR lines (`Privacy\Redactor.cs`).
 
 use br_contracts::OcrLine;
+use br_contracts::text_places::{LinePlace, TextPlaces};
 use br_core::text_redaction::{self, char_byte_map, count_digits};
+
+use crate::privacy::text_blocks::TextBlocks;
 
 pub use br_core::text_redaction::RedactionOptions;
 
@@ -52,6 +55,13 @@ pub struct RedactionResult {
     pub text: String,
     pub title: String,
     pub spans: usize,
+    pub places: Vec<LinePlace>,
+}
+
+impl RedactionResult {
+    pub fn places_on(&self, width: i32, height: i32) -> Vec<u8> {
+        TextPlaces { width, height, lines: self.places.clone() }.encode()
+    }
 }
 
 pub struct Redactor;
@@ -156,7 +166,8 @@ impl Redactor {
         if o.passwords {
             boxes.extend(secret_fields.iter().copied().filter(|f| f.w > 0 && f.h > 0));
         }
-        let mut text = String::new();
+        let mut kept: Vec<String> = Vec::with_capacity(ordered.len());
+        let mut shown = Vec::with_capacity(ordered.len());
         let mut hidden: Vec<String> = Vec::new();
         let mut count = 0usize;
         for (i, l) in ordered.iter().enumerate() {
@@ -170,15 +181,28 @@ impl Redactor {
             if !after_label[i] {
                 hidden.extend(merged.iter().map(|&(s, e)| l.text[c2b[s]..c2b[e]].to_string()));
             }
-            let kept = Self::remove(&l.text, &merged);
-            if kept.is_empty() {
-                continue;
-            }
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            text.push_str(&kept);
+            let icon = (0, usize::try_from(l.icon_chars).unwrap_or(0).min(char_len));
+            let left_out = if icon.1 == 0 { merged } else { Self::merge(&[&merged[..], &[icon]].concat(), char_len) };
+            kept.push(Self::remove(&l.text, &left_out));
+            shown.push(left_out);
         }
+        let mut places = Vec::new();
+        let text = TextBlocks::order(&ordered)
+            .into_iter()
+            .map(|b| {
+                let mut block = String::new();
+                for i in b.into_iter().filter(|i| !kept[*i].is_empty()) {
+                    if !block.is_empty() {
+                        block.push('\n');
+                    }
+                    block.push_str(&kept[i]);
+                    places.push(place_of(&ordered[i], &kept[i], &shown[i]));
+                }
+                block
+            })
+            .filter(|b| !b.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
 
         // PRIVACY: Redact window titles too so secrets in browser tabs or document titles do not leak into capture metadata; a value removed from the text is also removed from the title.
         let title_char_len = title.chars().count();
@@ -192,6 +216,7 @@ impl Redactor {
             text,
             title: redacted_title,
             spans: count + title_spans.len(),
+            places,
         }
     }
 
@@ -489,6 +514,37 @@ fn entity_spans(
         }
         _ => Vec::new(),
     }
+}
+
+// PRIVACY: only the places of characters that stay in the saved text; a hidden part leaves a gap, not its characters.
+fn place_of(l: &OcrLine, kept: &str, hidden: &[(usize, usize)]) -> LinePlace {
+    let all: Vec<char> = l.text.chars().collect();
+    let mut left = (0..all.len()).filter(|i| !hidden.iter().any(|&(s, e)| (s..e).contains(i))).peekable();
+    let mut chars = Vec::new();
+    let mut end = l.x;
+    for k in kept.chars() {
+        let mut at = None;
+        while let Some(&i) = left.peek() {
+            let space = all[i].is_whitespace();
+            if k == ' ' && !space {
+                break;
+            }
+            left.next();
+            if all[i] == k || space && k == ' ' {
+                at = Some(i);
+                break;
+            }
+        }
+        match at.map(|i| char_box(l, i, all.len())) {
+            Some(Some(b)) => {
+                chars.push([b.x, b.x + b.w]);
+                end = b.x + b.w;
+            }
+            Some(None) => return LinePlace { x: l.x, y: l.y, w: l.w, h: l.h, chars: Vec::new() },
+            None => chars.push([end, end]),
+        }
+    }
+    LinePlace { x: l.x, y: l.y, w: l.w, h: l.h, chars }
 }
 
 fn char_box(l: &OcrLine, c: usize, char_len: usize) -> Option<PixelBox> {

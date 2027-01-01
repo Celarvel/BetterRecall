@@ -58,6 +58,9 @@ pub trait ReindexStore: Send + Sync {
         ocr_rev: &str,
         requeue_embedding: bool,
     ) -> Result<(), String>;
+    fn set_text_places(&self, _rid: i64, _id: &str, _text: &str, _places: &[u8]) -> Result<(), String> {
+        Ok(())
+    }
     fn mark_ocr_rev(&self, rid: i64, id: &str, ocr_rev: &str) -> Result<(), String>;
     fn count_stale_vectors(&self) -> Result<i64, String>;
     fn queue_stale_vectors(&self) -> Result<usize, String>;
@@ -142,6 +145,10 @@ impl ReindexStore for EncryptedStore {
     ) -> Result<(), String> {
         self.replace_capture_text(rid, id, text, ocr_rev, requeue_embedding)
             .map_err(|e| e.to_string())
+    }
+
+    fn set_text_places(&self, rid: i64, id: &str, text: &str, places: &[u8]) -> Result<(), String> {
+        self.set_text_places(rid, id, text, places).map_err(|e| e.to_string())
     }
 
     fn mark_ocr_rev(&self, rid: i64, id: &str, ocr_rev: &str) -> Result<(), String> {
@@ -1208,7 +1215,9 @@ impl ReindexRunner {
                         &redacted.text,
                         cur,
                         requeue_embedding,
-                    ) {
+                    ).and_then(|()| {
+                        store.set_text_places(row.rid, &row.id, &redacted.text, &redacted.places_on(w, h))
+                    }) {
                         AgentLog::warn_err("reindex replace_capture_text", &e);
                         let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
                         st.state = Some("waiting");

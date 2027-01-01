@@ -17,6 +17,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
+use std::io::{Read as _, Write as _};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, AtomicUsize, Ordering};
@@ -666,6 +667,37 @@ impl EncryptedStore {
         Ok(true)
     }
 
+    pub fn set_text_places(&self, rid: i64, id: &str, text: &str, places: &[u8]) -> Result<(), StoreError> {
+        let packed = Self::pack_places(places);
+        let st = self.wl.lock();
+        st.check_open()?;
+        // PRIVACY: the id check as in replace_capture_text; the text check keeps places off a text they were not made for.
+        st.w()?.execute(
+            "UPDATE captures SET places=$places WHERE rid=$rid AND id=$id AND text=$text",
+            &[
+                ("$places", packed.as_deref().map_or(Value::Null, Value::Blob)),
+                ("$rid", Value::Int64(rid)),
+                ("$id", Value::Text(id)),
+                ("$text", Value::Text(text)),
+            ],
+        )?;
+        Ok(())
+    }
+
+    const MAX_PLACES: u64 = 4 << 20;
+
+    fn pack_places(places: &[u8]) -> Option<Vec<u8>> {
+        let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        z.write_all(places).ok()?;
+        z.finish().ok()
+    }
+
+    pub(super) fn unpack_places(packed: &[u8]) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        flate2::read::DeflateDecoder::new(packed).take(Self::MAX_PLACES).read_to_end(&mut out).ok()?;
+        Some(out)
+    }
+
     pub fn replace_capture_text(
         &self,
         rid: i64,
@@ -693,7 +725,7 @@ impl EncryptedStore {
         };
         if let Some((state, title, app)) = row {
             w.execute(
-                "UPDATE captures SET text=$text, ocr_rev=$rev WHERE rid=$rid",
+                "UPDATE captures SET text=$text, ocr_rev=$rev, places=NULL WHERE rid=$rid",
                 &[
                     ("$text", text_opt.into()),
                     ("$rev", Value::Text(ocr_rev)),
@@ -808,6 +840,7 @@ impl EncryptedStore {
         let ts = c.ts.timestamp_millis();
         let month = Self::month_str(ts);
         let site = Self::normalize_site(Some(&c.site));
+        let places = c.places.as_deref().and_then(Self::pack_places);
         let text_opt = c.text.as_deref().filter(|t| !t.trim().is_empty());
         let chg = c.change.map(|v| v.clamp(0.0, 100.0));
         let sw = if c.change.is_none() && !c.switch {
@@ -823,14 +856,15 @@ impl EncryptedStore {
             let tx = Self::begin_write(w)?;
             let rid = w
                 .query_scalar_i64(
-                    "INSERT INTO captures(id, ts, kind, app, app_lc, exe, title, text, monitor, width, height, dhash, duration_ms, state, has_keyframe, keep_keyframe, kf_month, site, change_pct, is_switch, ocr_rev)
-                     VALUES($id, $ts, 0, $app, $applc, $exe, $title, $text, $mon, $w, $h, $dh, 0, 0, 1, $keep, $month, $site, $chg, $sw, $ocr_rev) RETURNING rid",
+                    "INSERT INTO captures(id, ts, kind, app, app_lc, exe, title, text, monitor, width, height, dhash, duration_ms, state, has_keyframe, keep_keyframe, kf_month, site, change_pct, is_switch, ocr_rev, places)
+                     VALUES($id, $ts, 0, $app, $applc, $exe, $title, $text, $mon, $w, $h, $dh, 0, 0, 1, $keep, $month, $site, $chg, $sw, $ocr_rev, $places) RETURNING rid",
                     &[
                         ("$site", Value::Text(&site)),
                         ("$text", text_opt.into()),
                         ("$chg", chg.into()),
                         ("$sw", sw.into()),
                         ("$ocr_rev", c.ocr_rev.as_deref().into()),
+                        ("$places", places.as_deref().map_or(Value::Null, Value::Blob)),
                         ("$id", Value::Text(&id)),
                         ("$ts", Value::Int64(ts)),
                         ("$app", Value::Text(&c.app)),

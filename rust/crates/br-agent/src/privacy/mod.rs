@@ -3,6 +3,7 @@
 
 //! Privacy redaction for OCR text, keyframes, replay masks, and cloud describe (`Privacy\`).
 
+pub mod text_blocks;
 pub mod describe_redactor;
 pub mod redaction_masks;
 pub mod redactor;

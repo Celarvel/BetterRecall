@@ -377,6 +377,7 @@ fn embedder_text_mode_skips_embedder_and_degraded_flags() {
 fn fit_detail_cuts_multibyte_utf8_to_budget() {
     let _why = br_testwhy::why!("documented: get detail trimming enforces ipc.maxResponseBytes on valid UTF-8 boundaries and outputs valid JSON (agents.md 2.2, 3.10)");
     let d = CaptureDetail {
+        places: Vec::new(),
         id: "s_1".to_string(),
         ts: Utc::now(),
         kind: CaptureKind::Screen,

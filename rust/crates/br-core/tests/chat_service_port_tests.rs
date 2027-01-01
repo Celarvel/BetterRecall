@@ -208,6 +208,7 @@ fn chat_share_gate_metadata_text_redactor_mix_and_stored_text() {
         max_images: 3,
         detail: &|id| {
             Some(CaptureDetail {
+                places: Vec::new(),
                 id: id.to_string(),
                 ts: Utc::now(),
                 kind: CaptureKind::Screen,
@@ -251,6 +252,7 @@ fn chat_share_gate_metadata_text_redactor_mix_and_stored_text() {
         max_images: 3,
         detail: &|id| {
             Some(CaptureDetail {
+                places: Vec::new(),
                 id: id.to_string(),
                 ts: Utc::now(),
                 kind: CaptureKind::Screen,

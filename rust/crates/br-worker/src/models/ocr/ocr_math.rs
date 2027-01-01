@@ -19,6 +19,7 @@ pub struct CtcResult {
     pub confidence: f32,
     pub step_start: Vec<i32>,
     pub step_end: Vec<i32>,
+    pub sure: Vec<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -420,12 +421,14 @@ impl OcrMath {
                 confidence: 0.0,
                 step_start: Vec::new(),
                 step_end: Vec::new(),
+                sure: Vec::new(),
             };
         }
         let safe_steps = steps.min(probs.len() / classes);
         let mut text = String::new();
         let mut starts = Vec::new();
         let mut ends = Vec::new();
+        let mut sure = Vec::new();
         let mut sum = 0.0f64;
         let mut kept = 0usize;
         let mut prev = 0usize;
@@ -449,6 +452,7 @@ impl OcrMath {
                 }
                 last_units = units;
                 text.push_str(s);
+                sure.extend(s.chars().map(|_| bp));
                 sum += bp as f64;
                 kept += 1;
             }
@@ -465,6 +469,37 @@ impl OcrMath {
             },
             step_start: starts,
             step_end: ends,
+            sure,
+        }
+    }
+
+    pub fn add_lost_spaces(r: &mut CtcResult, step_in_heights: f32) {
+        let units: Vec<u16> = r.text.encode_utf16().collect();
+        let chars: Vec<char> = r.text.chars().collect();
+        if units.len() != chars.len() || r.step_start.len() != chars.len() || r.sure.len() != chars.len() {
+            return;
+        }
+        let gaps: Vec<f32> =
+            (1..chars.len()).map(|i| (r.step_start[i] - r.step_end[i - 1]) as f32 * step_in_heights).collect();
+        let mut usual: Vec<f32> = (1..chars.len())
+            .filter(|&i| chars[i - 1].is_alphanumeric() && chars[i].is_alphanumeric())
+            .map(|i| gaps[i - 1])
+            .collect();
+        if usual.len() < 4 {
+            return;
+        }
+        usual.sort_by(f32::total_cmp);
+        let usual = usual[usual.len() / 2];
+        for i in (1..chars.len()).rev() {
+            let wide = gaps[i - 1] >= 0.5 && gaps[i - 1] >= usual * 2.0;
+            if wide && chars[i - 1].is_lowercase() && chars[i].is_uppercase() {
+                let mid = (r.step_end[i - 1] + r.step_start[i]) / 2;
+                let at = r.text.char_indices().nth(i).map_or(r.text.len(), |(b, _)| b);
+                r.text.insert(at, ' ');
+                r.step_start.insert(i, mid);
+                r.step_end.insert(i, mid);
+                r.sure.insert(i, 1.0);
+            }
         }
     }
 

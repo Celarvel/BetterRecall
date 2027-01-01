@@ -1885,6 +1885,10 @@ impl AgentApi for PipeAgent {
         res
     }
 
+    fn read_again(&self, id: &str) -> Result<(), AgentError> {
+        self.send_media_raw(&format!("reindex one {id}")).into_typed(|_| Ok(()))
+    }
+
     fn reindex_start(&self) -> Result<br_contracts::ReindexStatus, AgentError> {
         let ct = self.ct();
         let res = WireAgentApi::new(&*self.main_client).reindex_start(&ct);

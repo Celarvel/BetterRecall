@@ -82,6 +82,8 @@ pub struct NewScreenCapture {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub places: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ocr_rev: Option<String>,
 }
 
@@ -315,6 +317,8 @@ pub struct CaptureDetail {
     pub replay_offset_ms: Option<i32>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub fg_app: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "dotnet_base64")]
+    pub places: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1266,6 +1270,8 @@ pub struct OcrLine {
     pub edges: Vec<[i32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entities: Option<Vec<OcrEntity>>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub icon_chars: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1617,4 +1623,8 @@ pub struct UpdateProgress {
     pub total_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+fn is_zero(v: &i32) -> bool {
+    *v == 0
 }

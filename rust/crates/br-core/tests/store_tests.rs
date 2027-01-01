@@ -2695,3 +2695,23 @@ fn day_counts_match_what_the_timeline_lists() {
     assert_eq!(counts, listed);
     assert_eq!(counts, [2, 2, 0]);
 }
+
+#[test]
+fn text_places_come_back_and_go_with_their_text() {
+    let _why = br_testwhy::why!("D-113: saved places were never read back (a match arm took every value as empty); they come back unchanged, and a new text never keeps the places of the old one");
+    let t = TempStore::new();
+    let mut cap = screen(Utc::now() - ChronoDuration::minutes(5), "notes.exe", "Draft", true);
+    cap.text = Some("first words".to_string());
+    cap.places = Some(vec![1, 2, 3, 4, 5, 6, 7, 8]);
+    t.store().ensure_embedding_space(&vec_info()).expect("space");
+    let id = t.store().add_screen_capture(&cap).expect("add");
+    t.store().set_embedding(&id, &vec_seeded(1), &vec_info()).expect("embed");
+    let places = || t.store().get(&id).expect("get").expect("row").places;
+    assert_eq!(places(), [1, 2, 3, 4, 5, 6, 7, 8]);
+    t.store().replace_capture_text(1, &id, "second words", "rev", false).expect("text");
+    assert!(places().is_empty());
+    t.store().set_text_places(1, &id, "first words", &[9]).expect("other text");
+    assert!(places().is_empty());
+    t.store().set_text_places(1, &id, "second words", &[9]).expect("places");
+    assert_eq!(places(), [9]);
+}

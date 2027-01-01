@@ -1331,6 +1331,7 @@ impl LauncherView {
                 match res {
                     Ok(d) => {
                         this.detail.set_text(d.text);
+                        this.detail.set_places(&d.places);
                         this.detail.fg_app = d.fg_app;
                         this.detail.error_message = None;
                     }

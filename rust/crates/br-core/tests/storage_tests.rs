@@ -43,6 +43,7 @@ fn add_scored(
         change,
         switch: sw,
         text: None,
+        places: None,
         ocr_rev: None,
     };
     let id = s.add_screen_capture(&cap).expect("add");

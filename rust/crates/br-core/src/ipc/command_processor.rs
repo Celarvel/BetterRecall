@@ -619,7 +619,7 @@ impl CommandProcessor {
     pub const USAGE_NOTICE: &'static str = "Usage: notice dismiss <code> | notice retry amd";
     pub const USAGE_CAPTURE: &'static str = "Usage: capture recheck";
     pub const USAGE_OCR: &'static str = "Usage: ocr retry";
-    pub const USAGE_REINDEX: &'static str = "Usage: reindex start|stop";
+    pub const USAGE_REINDEX: &'static str = "Usage: reindex start|stop|one <id>";
     pub const USAGE_OS_INTEGRITY: &'static str = "Usage: os-integrity | os-integrity run | os-integrity ignore <check> <fingerprint> | os-integrity unignore <check> <fingerprint> | os-integrity ignore-all";
     pub const ERR_WRONG_RECOVERY_CODE: &'static str = "Wrong recovery code.";
     pub const ERR_NO_RECOVERY_CODE: &'static str = "No recovery code is set.";
@@ -1768,7 +1768,7 @@ impl CommandProcessor {
             "notice" => self.notice_verb(&args),
             "capture" => self.capture_verb(&args),
             "ocr" => self.ocr_verb(&args),
-            "reindex" => self.reindex_verb(&args),
+            "reindex" => self.reindex_verb(s, &args),
             "embedding-switch-estimate" => {
                 self.embedding_switch_estimate_verb(&args)
             }
@@ -2426,7 +2426,20 @@ impl CommandProcessor {
         }
     }
 
-    fn reindex_verb(&self, args: &[&str]) -> Reply {
+    fn reindex_verb(&self, s: &ClientSession, args: &[&str]) -> Reply {
+        if let &[what, id] = args
+            && what.eq_ignore_ascii_case("one")
+        {
+            if let Some(locked) = self.lock_error_for(s) {
+                return Reply::err(locked);
+            }
+            return match self.d.agent.read_again(id) {
+                Ok(true) => Reply::ok("{}".to_string()),
+                Ok(false) => Reply::err(Self::ERR_NOT_FOUND),
+                Err(AgentError::InvalidOperation(msg)) => Reply::err(&msg),
+                Err(_) => Reply::err(Self::ERR_INTERNAL),
+            };
+        }
         if args.len() != 1 {
             return Reply::err(Self::USAGE_REINDEX);
         }

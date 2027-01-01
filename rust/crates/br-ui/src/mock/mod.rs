@@ -679,6 +679,9 @@ pub trait AgentApi: Send + Sync {
     fn ocr_retry(&self) -> Result<br_contracts::OcrRetry, AgentError> {
         Err(AgentError::server("Not supported."))
     }
+    fn read_again(&self, _id: &str) -> Result<(), AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
     fn reindex_start(&self) -> Result<ReindexStatus, AgentError> {
         Err(AgentError::server("Not supported."))
     }

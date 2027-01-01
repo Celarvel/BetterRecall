@@ -434,6 +434,12 @@ impl CommandProcessor {
         if s.kind != PipeKind::Ui && store.is_withheld(args[0]) {
             d = None;
         }
+        // PRIVACY: only BetterRecall's own window gets the places of the text, no AI app and no command line.
+        if s.kind != PipeKind::Ui
+            && let Some(d) = d.as_mut()
+        {
+            d.places.clear();
+        }
         if s.kind == PipeKind::Mcp
             && let Some(d) = d.as_mut()
         {
@@ -456,6 +462,10 @@ impl CommandProcessor {
             return json;
         }
         let mut cur = d.clone();
+        if !cur.places.is_empty() {
+            cur.places.clear();
+            json = CoreJson::to_string(&cur).unwrap();
+        }
         for _ in 0..24 {
             if cur.text.is_empty() || json.len() <= budget {
                 break;
