@@ -186,6 +186,12 @@ pub fn string_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
             if pat.date_regexes().iter().any(|r| r.is_match(v).unwrap_or(false)) {
                 continue;
             }
+            // Text recognition can drop the space between a date and a time (01.04.202219:29). The minutes after the value tell it from a phone number.
+            if pat.date_and_hour.is_match(v).unwrap_or(false)
+                && pat.minutes_next.is_match(&t[m.start() + v.len()..]).unwrap_or(false)
+            {
+                continue;
+            }
             let shaped = v.starts_with('+')
                 || v.starts_with('(')
                 || v.starts_with('0')
@@ -1024,6 +1030,8 @@ struct Patterns {
     phone_label: Regex,
     date_numeric: Regex,
     date_iso: Regex,
+    date_and_hour: Regex,
+    minutes_next: Regex,
     date_day_month: Regex,
     date_month_day: Regex,
     date_cjk: Regex,
@@ -1087,6 +1095,8 @@ fn patterns() -> &'static Patterns {
             phone_label: r(r"(?i)(?<![\p{L}\p{N}])(?:phone|tel|telephone|mobile|cell|fax|đi[ệe]n tho[ạa]i|s[đd]t|đt|telefon|t[ée]l[ée]phone|tel[ée]fono|telefone|телефон|電話|电话|手机|전화|휴대폰)(?![\p{L}\p{N}])"),
             date_numeric: r(r"(?<!\d)\d{1,2}[./\-]\d{1,2}[./\-](?:\d{4}|\d{2})(?!\d)"),
             date_iso: r(r"(?<!\d)\d{4}[./\-]\d{1,2}[./\-]\d{1,2}(?!\d)"),
+            date_and_hour: r(r"^(?:(?:(?:0?[1-9]|[12]\d|3[01])([.\-])(?:0?[1-9]|1[0-2])|(?:0?[1-9]|1[0-2])([.\-])(?:0?[1-9]|[12]\d|3[01]))(?:\1|\2)(?:19|20)\d{2}|(?:19|20)\d{2}([.\-])(?:0?[1-9]|1[0-2])\3(?:0[1-9]|[12]\d|3[01]))(?:[01]?\d|2[0-3])$"),
+            minutes_next: r(r"^:[0-5]\d(?!\d)"),
             date_day_month: r(r"(?<!\d)\d{1,2}\.?\s+\p{L}{3,12}\.?,?\s+\d{4}(?!\d)"),
             date_month_day: r(r"(?<![\p{L}])\p{L}{3,12}\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}(?!\d)"),
             date_cjk: r(r"\d{4}\s*[年년]\s*\d{1,2}\s*[月월]\s*\d{1,2}\s*[日일]"),
