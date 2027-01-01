@@ -77,7 +77,7 @@ See `replay.*` and `audio.*` in [settings](settings.md).
 
 ## Known limits
 
-- New private text can be visible in the replay until the next text check has read it. This takes a few seconds, on a slow PC up to a minute. After several slow reads in a row it can take up to 2 minutes. While a read needs longer than that, the replay is black.
+- New private text can be visible in the replay until the next text check has read it. This takes a few seconds, on a slow PC up to a minute. After several slow reads in a row it can take up to 2 minutes. While a read needs longer than that, or waits for an older one that is late, the replay is black.
 - The whole picture is black while Alt+Tab, Task View, Snap Assist or a taskbar preview is open and an excluded window exists.
 - Some older programs have a main window that belongs to a hidden window. When such an excluded window is hidden, the picture does not go fully black for half a second. The window itself stays masked.
 - While an excluded app is visible, that screen is not read, so its replay stays black until the app is closed or minimised.

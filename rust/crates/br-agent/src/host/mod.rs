@@ -29,6 +29,7 @@ pub mod retention_clock;
 mod setup_fence;
 pub mod shell;
 pub mod storage_guard;
+pub mod tray_toast;
 mod ui_prompt;
 pub mod ui_tether;
 pub mod update;

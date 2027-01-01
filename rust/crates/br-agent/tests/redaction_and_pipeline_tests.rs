@@ -2557,6 +2557,75 @@ fn a_very_slow_read_is_kept_and_the_replay_is_black_while_it_runs() {
     pipe.stop();
 }
 
+struct OneAtATimeReader {
+    read_time: Duration,
+    free_at: Mutex<std::time::Instant>,
+}
+
+impl KeyframeReader for OneAtATimeReader {
+    fn read(
+        &self,
+        _bgra: &[u8],
+        _width: i32,
+        _height: i32,
+        _stride: i32,
+        _entities: bool,
+        ct: &CancelToken,
+    ) -> Result<OcrResult, WorkerError> {
+        let done_at = {
+            let mut free = self.free_at.lock().unwrap();
+            *free = (*free).max(std::time::Instant::now()) + self.read_time;
+            *free
+        };
+        if ct.wait_timeout(done_at.saturating_duration_since(std::time::Instant::now())) {
+            return Err(WorkerError::Cancelled);
+        }
+        Ok(OcrResult {
+            lines: Vec::new(),
+            engine: "fake".to_string(),
+            ms: 1.0,
+            entities_missing: false,
+            model: None,
+        })
+    }
+
+    fn late_read(&self) -> bool {
+        std::time::Instant::now() < *self.free_at.lock().unwrap()
+    }
+}
+
+#[test]
+fn a_read_that_was_given_up_does_not_use_up_the_time_of_the_next_one() {
+    let _why = br_testwhy::why!("check 114, 2027-01-02: on a page of long lines each read took about 150 s. Reads that were given up kept running in the worker, so every new read waited behind them, ran out of time too, and no screen was saved for 12 minutes; the next read now waits until the worker is free, and its time starts then");
+    let reader = Arc::new(OneAtATimeReader {
+        read_time: Duration::from_millis(2600),
+        free_at: Mutex::new(std::time::Instant::now()),
+    });
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(Settings::default),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        Some(Duration::from_millis(400)),
+    );
+    let mut n = 0;
+    let kept = until(
+        || {
+            n += 1;
+            pipe.post(white_grab(0, 64, 32, None, n, None));
+            std::thread::sleep(Duration::from_millis(100));
+            pipe.ocr_read() >= 1
+        },
+        Duration::from_secs(20),
+    );
+    assert!(kept, "no screen was read in 20 s, {} reads ran out of time", pipe.ocr_timeouts());
+    assert!(pipe.ocr_timeouts() <= 2, "{} reads ran out of time", pipe.ocr_timeouts());
+    pipe.stop();
+}
+
 #[test]
 fn ocr_wait_follows_the_read_time() {
     let _why = br_testwhy::why!("documented: adaptive OCR timeout doubles on timeout up to 240 s (check 114, 2026-12-30: a screen full of long lines took 111 to 158 s on a slow PC and was never saved with 120 s) and shrinks to 2x actual read time floored at base 30 s (agents.md 3.2)");

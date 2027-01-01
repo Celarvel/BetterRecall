@@ -747,6 +747,15 @@ impl WorkerConnection {
         self.inner.write_gate.state()
     }
 
+    pub fn late_ocr(&self) -> bool {
+        self.inner
+            .abandoned
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .any(|o| o.op == "ocr")
+    }
+
     pub fn oldest(&self) -> Option<(String, i64)> {
         let now = (self.inner.now)();
         let mut best: Option<(String, i64)> = None;

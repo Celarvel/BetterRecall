@@ -730,3 +730,9 @@ Faults F2 to F16 of the visual check. The larger redesign is separate.
 - (U-C) The request for support comes at the earliest 7 days after the oldest capture, no longer right after the first guide.
 - (U-C) Navigation: Search opens the search window, the button in the status bar is gone, Delete and export stands below a line.
 - (Fixed, tests only) The test that presses every control on every page used the real settings of AI programs on the PC. It could add or remove the BetterRecall entry there. The page now gets the mock flag.
+
+## Long pages and the panic message (2027-01-02)
+
+- (Fixed, check 114) On a slow PC a page with very long lines was still not saved: no screen in 12 minutes. A text read that ran out of time kept running in the worker, and each new read waited behind it until its own time was up. The next read now waits until the worker is free, and its time starts then. After the first late read the limit follows the time that read really took.
+- The replay is black while a read waits for a late one.
+- (Fixed, check 131) The panic message no longer waits behind the notification on the screen. BetterRecall takes its own notifications off the screen and out of the notification centre first (`tray_toast.rs`). When Windows refuses, it removes the tray icon for a moment as before. Not yet checked on a real screen.

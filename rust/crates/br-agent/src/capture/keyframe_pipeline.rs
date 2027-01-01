@@ -95,6 +95,10 @@ pub trait KeyframeReader: Send + Sync {
         true
     }
 
+    fn late_read(&self) -> bool {
+        false
+    }
+
     fn waiting_lanes_summary(&self) -> Option<String> {
         None
     }
@@ -183,6 +187,10 @@ impl KeyframeReader for WorkerKeyframeReader {
             return false;
         };
         conn.pending() == 0 && !conn.write_gate_state().held && conn.oldest().is_none()
+    }
+
+    fn late_read(&self) -> bool {
+        self.worker.supervisor().connection().is_some_and(|c| c.late_ocr())
     }
 
     fn waiting_lanes_summary(&self) -> Option<String> {
@@ -486,6 +494,7 @@ struct PipelineInner {
     ocr_health: Arc<OcrHealth>,
     ocr_timeout: Duration,
     ocr_wait_ms: AtomicU64,
+    late_since: Mutex<Option<(u64, Instant)>>,
     encoder_name: Mutex<String>,
     flush_flag: AtomicBool,
     flush_gen: AtomicU64,
@@ -1018,6 +1027,7 @@ impl KeyframePipeline {
     pub const READS_WORKING_MS: i64 = 60_000;
     pub const LOADING_FAILS_AFTER_MS: i64 = 300_000;
     pub const MAX_OCR_TIMEOUT_FACTOR: u32 = 8;
+    pub const LATE_READ_POLL: Duration = Duration::from_millis(50);
     pub const REPLAY_OCR_TIMEOUT_FACTOR: u32 = 4;
     pub const CHANNEL_CAPACITY: usize = 6;
     pub const HOLD_PER_MONITOR: usize = 3;
@@ -1123,6 +1133,7 @@ impl KeyframePipeline {
             ocr_health: Arc::new(OcrHealth::default()),
             ocr_timeout: timeout,
             ocr_wait_ms: AtomicU64::new(timeout.as_millis() as u64),
+            late_since: Mutex::new(None),
             encoder_name: Mutex::new(String::new()),
             flush_flag: AtomicBool::new(false),
             flush_gen: AtomicU64::new(0),
@@ -2758,6 +2769,47 @@ struct OcrReadOutcome {
     why: String,
 }
 
+fn wait_for_late_read(
+    inner: &PipelineInner,
+    reader: &dyn KeyframeReader,
+    g: &KeyframeGrab,
+    run: u64,
+    ct: &CancelToken,
+) {
+    let since = inner.late_since.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if !reader.late_read() {
+        return;
+    }
+    // PRIVACY: the worker still reads an older screen, so nothing new is checked until it is done. The replay stays black for that time.
+    {
+        let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
+        ms.slow_read = true;
+        inner.mark_starting_locked(&mut ms, g.monitor, g.grab_ticks);
+    }
+    let longest = inner.ocr_timeout * KeyframePipeline::MAX_OCR_TIMEOUT_FACTOR;
+    let waiting = Instant::now();
+    let mut done = true;
+    while reader.late_read() {
+        if waiting.elapsed() >= longest || ct.wait_timeout(KeyframePipeline::LATE_READ_POLL) {
+            done = false;
+            break;
+        }
+    }
+    inner.mask_state.lock().unwrap_or_else(|e| e.into_inner()).slow_read = false;
+    let Some((_, began)) = since.filter(|&(r, _)| done && r == run && reader.worker_run() == run) else {
+        return;
+    };
+    let took = began.elapsed();
+    let current = Duration::from_millis(inner.ocr_wait_ms.load(Ordering::Acquire));
+    let next = KeyframePipeline::next_ocr_wait(inner.ocr_timeout, current, took, false).max(current);
+    inner.ocr_wait_ms.store(next.as_millis() as u64, Ordering::Release);
+    AgentLog::info(&format!(
+        "late ocr read ended after {:.0} s: next keyframes wait up to {:.0} s",
+        took.as_secs_f64(),
+        next.as_secs_f64()
+    ));
+}
+
 fn read_ocr(
     inner: &PipelineInner,
     reader: &dyn KeyframeReader,
@@ -2800,6 +2852,7 @@ fn read_ocr(
             first
         };
         first_read = first;
+        wait_for_late_read(inner, reader, g, run, ct);
         let wait = Duration::from_millis(inner.ocr_wait_ms.load(Ordering::Acquire));
         // PRIVACY: a read this slow lasts longer than the replay does, so new private text would stay readable in all of it. The replay stays black until the read is done.
         if wait > inner.ocr_timeout * KeyframePipeline::REPLAY_OCR_TIMEOUT_FACTOR {
@@ -2887,6 +2940,7 @@ fn read_ocr(
             }
             Err(WorkerError::Cancelled) if !ct.is_cancelled() => {
                 inner.ocr_timeouts.fetch_add(1, Ordering::AcqRel);
+                *inner.late_since.lock().unwrap_or_else(|e| e.into_inner()) = Some((run, sw));
                 let next = KeyframePipeline::next_ocr_wait(inner.ocr_timeout, wait, wait, true);
                 inner
                     .ocr_wait_ms

@@ -47,6 +47,7 @@ features = [
   "Security",
   "Security_Authorization",
   "Security_Authorization_AppCapabilityAccess",
+  "UI_Notifications",
   "Win32_Devices_DeviceAndDriverInstallation",
   "Win32_Devices_Display",
   "Win32_Foundation",

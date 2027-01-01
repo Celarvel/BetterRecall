@@ -277,6 +277,10 @@ impl KeyframeReader for MeasuredReader {
         self.inner.worker_free()
     }
 
+    fn late_read(&self) -> bool {
+        self.inner.late_read()
+    }
+
     fn waiting_lanes_summary(&self) -> Option<String> {
         self.inner.waiting_lanes_summary()
     }

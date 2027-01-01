@@ -711,7 +711,7 @@ impl MessageWindow {
             let mut q = self.inner.balloons.lock().unwrap_or_else(|e| e.into_inner());
             (q.put_first((title.to_string(), text.to_string(), page.to_string())), q.is_out())
         };
-        if is_out {
+        if is_out && !super::tray_toast::clear_own() {
             self.take_back_notification();
         }
         *self.inner.balloons.lock().unwrap_or_else(|e| e.into_inner()) = queue;
