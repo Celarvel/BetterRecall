@@ -4,7 +4,7 @@ Search finds captures by words and by meaning, and the timeline shows them by ti
 
 ## What it does
 
-A shortcut (Ctrl+Shift+S by default) opens the search window. The user types words or describes what was on the screen. Results can be limited by time, app, site and kind: screen, sound or replay. The timeline shows a day as a grid with hours, filters and gaps where capture was paused. A capture can be opened in full size, copied, saved, described by AI or deleted.
+A shortcut (Win+Shift+F by default) opens the search window. The user types words or describes what was on the screen. Results can be limited by time, app, site and kind: screen, sound or replay. The timeline shows a day as a grid with hours, filters and gaps where capture was paused. A capture can be opened in full size, copied, saved, described by AI or deleted.
 
 ## How it works
 

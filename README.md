@@ -35,13 +35,13 @@ Screenshots show the real app running on demo data (`--mock`).
 
 1. Download `BetterRecall-Setup-<version>.exe` from [Releases](https://github.com/Celarvel/BetterRecall/releases).
 2. Run it. It installs for your user only (no admin rights) and asks how to get the models: all of them now (about 3.1 GB, Lite about 1.0 GB), the minimum set (about 1.9 GB, Full only), or later from the Models page. Downloads resume where they stopped.
-3. BetterRecall starts after install and on every sign-in (turn that off in Task Manager > Startup apps). Open search with `Ctrl+Shift+S`.
+3. BetterRecall starts after install and on every sign-in (turn that off in Task Manager > Startup apps). Open search with `Win+Shift+F`.
 
 Updates are checked against GitHub Releases and verified with the release signature before they install. Uninstall from Windows Settings > Apps; you choose whether your history is kept.
 
 ## First steps
 
-- `Ctrl+Shift+S` opens search, `Ctrl+Alt+P` pauses capture, `Ctrl+Alt+R` saves the replay, `Ctrl+Alt+Shift+X` is the panic key: it stops capture, clears what is held in memory, and locks the history at once. If you set panic purge minutes, pressing it a second time within 10 seconds also deletes that many recent minutes. In the tray menu, click Panic a second time within 30 seconds. All can be changed on the Shortcuts page.
+- `Win+Shift+F` opens search, `Ctrl+Alt+P` pauses capture, `Ctrl+Alt+R` saves the replay, `Ctrl+Alt+Shift+X` is the panic key: it stops capture, clears what is held in memory, and locks the history at once. If you set panic purge minutes, pressing it a second time within 10 seconds also deletes that many recent minutes. In the tray menu, click Panic a second time within 30 seconds. All can be changed on the Shortcuts page.
 - The Home page shows what is running and turns features on and off.
 - Timeline browses your day; Replays holds saved clips.
 - The [user guide](docs/user-guide.md) walks through the rest.

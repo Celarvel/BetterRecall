@@ -70,7 +70,7 @@ Paths are below `rust/crates/`. The picture names refer to a local set of pictur
 Left menu: Home, **Search**, Timeline, AI Ask, Replays, Recall Gate, MCP; below a line, Danger zone; Settings at the bottom.
 1. Title "Home"; "Learn more" at the right, as today.
 2. Problem card, only if there is a problem: one sentence and one button.
-3. Search box over the full width, 48 high, magnifier at the left, hint "Search everything you have seen or heard", the shortcut Ctrl+Shift+S as keys at the right. Click or typing opens the search window with the text.
+3. Search box over the full width, 48 high, magnifier at the left, hint "Search everything you have seen or heard", the shortcut Win+Shift+F as keys at the right. Click or typing opens the search window with the text.
 4. Under it up to four recent searches as small buttons. With no history yet: one line "BetterRecall has started. Work for a few minutes, then search for a word you saw."
 5. "Continue where you were": one row of the last 4 to 6 captures with app and time, and "Open Timeline". When locked: a lock and "Unlock".
 6. Status card, one line: green dot, "Capturing", "Unlocked until 21:45", at the right "Pause" and "Lock" as normal buttons. Second line in small text: captures, size, oldest day.
@@ -81,7 +81,7 @@ Narrow: one column in the same order, recent captures 2 wide.
 ### 2. Onboarding: the end
 Page 8 (test): title "Test this PC?", text as today, then two choices as cards: "Test now (5 to 30 minutes, you can keep working)" and "Later". The Next button follows the choice.
 New last page, title "Ready":
-1. Large in the middle, the keys Ctrl + Shift + S, below it "Press this anywhere to search what you have seen."
+1. Large in the middle, the keys Win + Shift + F, below it "Press this anywhere to search what you have seen."
 2. A button "Try it now" that opens the search window.
 3. Three rows with an icon: "Pause: Ctrl+Alt+P or the tray icon", "Save the last 2 minutes: Ctrl+Alt+R", "Panic: Ctrl+Alt+Shift+X".
 4. "What protects your history", closed. Opens to the list of today.
