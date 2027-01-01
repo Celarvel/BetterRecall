@@ -175,7 +175,7 @@ The settings are in `settings.json` in the data folder. Most users change them o
 
 | Key | Default | What it does | Marks | Page |
 |---|---|---|---|---|
-| `hotkeys.search` | `Ctrl+Shift+Space` | Open or hide the search window |  | [User interface](user-interface.md) |
+| `hotkeys.search` | `Ctrl+Shift+S` | Open or hide the search window |  | [User interface](user-interface.md) |
 | `hotkeys.pause` | `Ctrl+Alt+P` | Pause or resume |  | [User interface](user-interface.md) |
 | `hotkeys.replay` | `Ctrl+Alt+R` | Save a replay |  | [User interface](user-interface.md) |
 | `hotkeys.panic` | `Ctrl+Alt+Shift+X` | Panic |  | [Lock and keys](lock-and-keys.md) |

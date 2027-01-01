@@ -693,3 +693,7 @@ Faults F2 to F16 of the visual check. The larger redesign is separate.
 - Rules edited in another editor: Apply no longer asks for the password within a minute after an unlock. The list of changes is still shown.
 - Models no longer move to a device when the AI process would go over its memory limit. If it is over the limit anyway, a model moves back, also when that is slower.
 - The check of a model on the processor is no longer stopped too early and repeated, which slowed down text recognition in the first hour.
+
+## Search shortcut (2027-01-01)
+
+- (D-117) The default of `hotkeys.search` is Ctrl+Shift+S, was Ctrl+Shift+Space, which gets in the way of game controls. It applies to new installs and after a reset. A saved shortcut stays.

@@ -1,8 +1,8 @@
 ---
 about: search window, filters, result actions
-full: 9934eaa2bb97
+full: e3f279d4c957
 ---
-Ctrl+Shift+Space opens it. Arrow keys move, Esc hides.
+Ctrl+Shift+S opens it. Arrow keys move, Esc hides.
 
 ## What it finds
 - Screen text, window titles
