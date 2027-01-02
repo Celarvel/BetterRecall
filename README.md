@@ -31,6 +31,8 @@ Screenshots show the real app running on demo data (`--mock`).
 - It skips private windows of the browsers it knows (Chrome, Edge, Brave, Firefox and others, see the [user guide](docs/user-guide.md#privacy-controls)), apps you exclude and explicit images, and removes card numbers and similar details from stored text.
 - With its default settings, BetterRecall connects only to GitHub Releases, to check for signed updates, and to Hugging Face, to download models. Both wait until you have given consent and finished the first-run pages. Automatic updates are on by default: BetterRecall checks every 4 hours and installs a new version while you are away, or at once if it repairs a critical problem. You can turn that off in the first-run pages or in Settings, and then it checks only when you ask. Models are downloaded when you choose them; if some are already installed, missing files of the set are fetched too. Models you left for later or removed are not. Two groups of features can send more, and both are off by default. **AI features** talk to the AI provider you set up, in the cloud or on this PC: Describe sends one image that you have previewed, only when you click Send. AI Ask searches your history and answers with sources; each chat shows which captures it would send, with sensitive details redacted, and sends them only after you allow it. **Recall Gate** runs rules that you write; they can call web addresses, webhooks and Home Assistant and send screenshots, each after you have turned it on. Turn a feature off to stop its connections.
 
+The full text is in the [privacy policy](PRIVACY.md).
+
 ## Install
 
 1. Download `BetterRecall-Setup-<version>.exe` from [Releases](https://github.com/Celarvel/BetterRecall/releases).
@@ -108,6 +110,10 @@ Requirements on Windows x64:
 - Rust toolchain via [`rustup`](https://rustup.rs): the toolchain pinned in `rust\rust-toolchain.toml` (1.100.1, `x86_64-pc-windows-msvc`); rustup installs it on the first build, or run `rustup toolchain install 1.100.1` beforehand on a machine that builds offline. The agent (`BetterRecall.Agent.exe`, `rust\crates\br-agent` with `br-core`) and the inference worker (`BetterRecall.Worker.exe`, `rust\crates\br-worker`) are written in Rust, like the CLI, the MCP server and the interface. Since 0.4.3 the build needs no .NET SDK.
 
 Build a full layout into `artifacts\dev\` with `python Scripts/dev_build.py` (add `--test` to run `cargo test` first), or the crates alone with `cargo build` in `rust\`. The native DLLs the agent and worker load come from pinned NuGet packages (downloaded and SHA-512 checked by `Scripts/native_deps.py`) and the repo's `native\` folder. See `Scripts/models/prepare_all.py` or download the exported models from [Hugging Face](https://huggingface.co/Celarvel/BetterRecall-models).
+
+## Code signing policy
+
+Releases have no Windows signature yet. [CODE_SIGNING.md](CODE_SIGNING.md) says what will be signed, who approves it and how releases are built.
 
 ## Feedback and support
 
