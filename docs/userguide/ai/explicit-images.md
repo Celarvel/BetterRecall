@@ -1,6 +1,6 @@
 ---
 about: nudity filter, explicit text, strength, device
-full: e3100d648cc9
+full: 5730cfedcb8a
 ---
 `privacy.nsfwFilter` "Filter explicit images": default on. Explicit screen deleted before it appears in history or search. Check on this PC. Never deletes a screen already visible in history, also after change of level, model, edition. Settings > Privacy & Security > Explicit images.
 
@@ -16,7 +16,7 @@ Lite, and PC indexing by text or with SigLIP 2: always the image filter model, o
 
 Model needed but missing (offline): new screens it has to check stored, not shown in Timeline and Search until checked.
 
-`privacy.nsfwText` "Hide windows with explicit text": default on, only while `privacy.nsfwFilter` is on. Each window judged on its own text. Explicit: window black in saved screen and replays, text and title not saved, other windows stay. Almost whole screen black: not saved. Swearing does not count, title alone never hides. New screens only. Needs text recognition and the explicit text model. Check fails: saved as is, message after repeated failures. Model 4.4 MB, downloaded with the other models. Model not installed: note below the switch, nothing covered. Instant replay can show the window for some seconds before it turns black.
+`privacy.nsfwText` "Hide windows with explicit text": default on, only while `privacy.nsfwFilter` is on. Each window judged on its own text. Explicit: window black in saved screen and replays, text and title not saved, other windows stay. Almost whole screen black: not saved. Swearing does not count, title alone never hides. Live pictures for AI apps (`capture_app_now`) and Recall Gate `screenshot` with source `now`: same check; explicit app window or failed check = not sent, whole monitor = explicit windows black. New screens only. Needs text recognition and the explicit text model. Check fails: saved as is, message after repeated failures. Model 4.4 MB, downloaded with the other models. Model not installed: note below the switch, nothing covered. Instant replay can show the window for some seconds before it turns black.
 
 Shown only where they have an effect:
 - `privacy.nsfwThreshold` "Limit for explicit images": default 0.8, 0.3 to 0.95. Search-model check, every level. Lower drops more.

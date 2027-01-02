@@ -15,7 +15,7 @@ Somebody who did not write the fixes reviewed them and found 6 faults in them (4
 - Stops by a game or by battery power counted as failed device checks (G4).
 - The question before a change of the recovery code talked about lower privacy protection (B2).
 
-Not proven on a real PC: D6 needs Windows in another language. Open: H3, whether live pictures for AI apps and Recall Gate rules should get the check for explicit text too. They get the image filter.
+Not proven on a real PC: D6 needs Windows in another language. H3 was a question, not a fault: live pictures for AI apps and Recall Gate rules got only the image filter. Since the sweep they get the check for explicit text too.
 
 ## Findings
 
