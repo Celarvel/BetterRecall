@@ -356,8 +356,7 @@ def cmd_sign(a: argparse.Namespace) -> None:
                  "build-stamp.json"):
         shutil.copy2(r.out / name, release / name)
     problems = em.file_problems(release, mark)
-    exes = json.loads((release / "build-info.json").read_text(encoding="utf-8")).get("exes") or {}
-    problems += ci_sign.symbol_problems(release / setup.name, r.out / "symbols", exes)
+    problems += ci_sign.symbol_problems(release / setup.name, r.out / "symbols")
     if problems:
         raise SystemExit("ci_local: " + "\n  ".join(problems))
     update = [str(release / "update.json"), "--kind", "update", "--trust", str(pq), "--classic-trust", str(classic),
