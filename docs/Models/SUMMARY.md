@@ -9,8 +9,8 @@ Every AI model that BetterRecall uses, its versions, and where each one is descr
 | BetterRecall Embedding | 1.0 | Published 2026-12-05 | 0.4.5-beta.part3 | Page not public | Apache-2.0 | [1.0](Embedding/1.0.md) |
 | | 1.1 | Published 2026-12-08 | 0.5.0-beta to 0.7.1 | [Hugging Face](https://huggingface.co/Celarvel/BetterRecall-Embedding-1.1) | Apache-2.0 | [1.1](Embedding/1.1.md) |
 | | 1.2 | Published 2026-12-25 | 0.8.0 (not released) | [Hugging Face](https://huggingface.co/Celarvel/BetterRecall-Embedding-1.2) | Apache-2.0 | [1.2](Embedding/1.2.md) |
-| Celarvel NSFW Filter | 1.0 | Published 2026-12-07 | 0.5.0-beta to 0.7.1 | [Hugging Face](https://huggingface.co/Celarvel/Celarvel-NSFW-Filter-1.0) | Apache-2.0 | [1.0](NSFW/Filter-1.0.md) |
-| | 1.1 | Published 2026-12-25 | 0.8.0 (not released) | [Hugging Face](https://huggingface.co/Celarvel/Celarvel-NSFW-Filter-1.1) | Apache-2.0 | [1.1](NSFW/Filter-1.1.md) |
+| Celarvel NSFW Filter | 1.0 | Published 2026-12-07 | 0.5.0-beta to 0.7.1 | [Hugging Face](https://huggingface.co/Celarvel/Celarvel-Image-NSFW-Filter-1.0) | Apache-2.0 | [1.0](NSFW/Filter-1.0.md) |
+| | 1.1 | Published 2026-12-25 | 0.8.0 (not released) | [Hugging Face](https://huggingface.co/Celarvel/Celarvel-Image-NSFW-Filter-1.1) | Apache-2.0 | [1.1](NSFW/Filter-1.1.md) |
 | NSFW head | 1.1, 1.2 | Part of Embedding 1.1 and 1.2 | as above | with the embedding | Apache-2.0 | [head](NSFW/head.md) |
 | BetterRecall OCR (Medium) | 1.0 | Published 2026-12-04 | 0.4.5-beta.part2 | [Hugging Face](https://huggingface.co/Celarvel/BetterRecall-OCR-1.0) | Apache-2.0 | [1.0](OCR/1.0.md) |
 | | 2.0 | Published 2026-12-27 | 0.8.0 (not released) | [Hugging Face](https://huggingface.co/Celarvel/BetterRecall-OCR-2.0) | Apache-2.0 | [2.0](OCR/ocr-2.0.md) |

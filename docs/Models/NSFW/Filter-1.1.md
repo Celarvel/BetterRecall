@@ -1,6 +1,6 @@
 # Celarvel NSFW Filter 1.1
 
-[Filter 1.0](Filter-1.0.md) with far fewer false alarms. Published on 2026-12-25 as [Celarvel/Celarvel-NSFW-Filter-1.1](https://huggingface.co/Celarvel/Celarvel-NSFW-Filter-1.1) (Apache-2.0). Built into 0.8.0, which is not released (`b6522b22`, `917618a3`).
+[Filter 1.0](Filter-1.0.md) with far fewer false alarms. Published on 2026-12-25 as [Celarvel/Celarvel-Image-NSFW-Filter-1.1](https://huggingface.co/Celarvel/Celarvel-Image-NSFW-Filter-1.1) (called Celarvel-NSFW-Filter-1.1 until 2027-01-02, Apache-2.0). Built into 0.8.0, which is not released (`b6522b22`, `917618a3`).
 
 ## Goal
 

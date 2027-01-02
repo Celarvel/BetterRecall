@@ -1,6 +1,6 @@
 # Celarvel NSFW Filter 1.0
 
-The first own classifier for explicit images on screens. Published on 2026-12-07 (UTC) as [Celarvel/Celarvel-NSFW-Filter-1.0](https://huggingface.co/Celarvel/Celarvel-NSFW-Filter-1.0) (Apache-2.0), used by 0.5.0-beta to 0.7.1.
+The first own classifier for explicit images on screens. Published on 2026-12-07 (UTC) as [Celarvel/Celarvel-Image-NSFW-Filter-1.0](https://huggingface.co/Celarvel/Celarvel-Image-NSFW-Filter-1.0) (called Celarvel-NSFW-Filter-1.0 until 2027-01-02, Apache-2.0), used by 0.5.0-beta to 0.7.1.
 
 It must not be confused with `BetterRecall-NSFW-Filter-1.0`. That was the planned name of a detector made from NudeNet, which was trained, did not find more than the original, and was given up.
 
