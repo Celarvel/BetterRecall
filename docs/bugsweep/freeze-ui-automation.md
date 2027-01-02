@@ -7,7 +7,9 @@ Report of 2027-01-03. This is a single bug, not a sweep. Severity: high, because
 | Found | 2027-01-02 and 2027-01-03, on a PC with Windows 11 build 29728 (Experimental channel) and BetterRecall 0.7.1 |
 | Affected | Every release from 0.4.2-Prerelease to 0.7.1-beta has the same search. Only 0.7.1 was measured. The C# versions before it were not checked |
 | Fixed | In 0.8.0: `0400e151` (time limits), `a82a49b5` (long lists) |
-| Planned | 0.7.2, as an update that installs at once |
+| Process Lasso | Confirmed as caused by BetterRecall (2027-01-03) |
+| Task Manager | Ruled out as of 2027-01-03 |
+| Planned | 0.7.2, as an update that installs at once. The fix is ported, not released |
 
 ## What happens
 
@@ -72,7 +74,7 @@ Tests are in `rust/crates/br-agent/tests/hung_window_tests.rs`. One builds a win
 
 ## Linked freezes
 
-These were reported together with this one. BetterRecall is not shown to be the cause of either.
+These were reported together with this one. Task Manager is ruled out for now. The cause of the Brave freeze is open.
 
 ### Brave, 2027-01-02
 
@@ -88,15 +90,15 @@ Open question: a browser builds extra data for screen readers once a program ask
 
 ### Task Manager
 
+**Ruled out as of 2027-01-03:** the user who reported the freezes found that BetterRecall is not the cause here. This is looked at again if new evidence turns up.
+
 Task Manager stops responding when its search box is emptied or shortened. The longest freeze measured was 11.6 seconds, with about 710 processes running (2026-12-23).
 
 - In the profile, Task Manager spends 67% of the samples on adding its rows again. That is its own code. 54% are in the call that tells other programs about changed elements. The two overlap.
 - BetterRecall's only event hook takes changes of the window in front, which is a different event.
-- The password search may run on Task Manager while it is in front. Task Manager runs with administrator rights, which may block the search. This was not checked.
 
 ## To do
 
 - [ ] Time the menus of Process Lasso again with 0.8.0.
-- [ ] Task Manager: shorten a search from "eff" to "e" 5 times with BetterRecall running and 5 times with it closed, and compare.
 - [ ] Brave: open the same kind of video page with BetterRecall running and closed. In a freeze, take a dump before closing the browser. Since 0.8.0 the log has a line "slow window check" for every check over 1 second.
 - [ ] Measure the search on long lists in WPF, WinUI and web pages.
