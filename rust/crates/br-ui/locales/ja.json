@@ -2178,7 +2178,7 @@
  "Such as [\"a\", \"b\"]": "例: [\"a\", \"b\"]",
  "Such as [\"duplicate\", \"behind_queue\", \"encode_budget\"]": "例: [\"duplicate\", \"behind_queue\", \"encode_budget\"]",
  "Such as [\"email\", \"phone\"]; email, phone and card always work, other kinds need the name and address detector": "例: [\"email\", \"phone\"]。email、phone、card は常に使用でき、その他の種類には名前と住所の検出機能が必要です",
- "Such as [\"no_ocr\", \"nsfw\", \"deny_list\", \"private_browser\"]": "例: [\"no_ocr\", \"nsfw\", \"deny_list\", \"private_browser\"]",
+ "Such as [\"no_ocr\", \"nsfw\", \"explicit_text\", \"deny_list\", \"private_browser\"]": "例: [\"no_ocr\", \"nsfw\", \"explicit_text\", \"deny_list\", \"private_browser\"]",
  "Such as \\\\.\\pipe\\name": "例: \\\\.\\pipe\\name",
  "Such as chrome.exe": "例: chrome.exe",
  "Such as code.exe": "例: code.exe",

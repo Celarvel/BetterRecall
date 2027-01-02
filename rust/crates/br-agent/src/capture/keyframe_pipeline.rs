@@ -2491,6 +2491,12 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
         (Some(o), Some(reader)) => cover_explicit(&**reader, o, &grab, &s.privacy),
         _ => Cover::default(),
     };
+    if !cover.is_empty() && crate::host::gate_signals::wants(crate::host::gate_signals::WANT_BLOCKED) {
+        for pid in cover.pids(&req.titled) {
+            let app = crate::guardrails::service::app_name(&crate::guardrails::WindowInspector::process_path(pid));
+            crate::host::gate_signals::blocked(&app, "explicit_text");
+        }
+    }
     let nothing_left = cover.leaves_nothing(req.bounds);
     let hides_title = cover.has_title(&req.title, &req.titled);
     let req = if hides_title {
@@ -2686,7 +2692,6 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
         if let Some(ref mut sb) = sample_bytes {
             sb.zeroize();
         }
-        crate::host::gate_signals::blocked(&req.app, "nsfw");
         return;
     }
 

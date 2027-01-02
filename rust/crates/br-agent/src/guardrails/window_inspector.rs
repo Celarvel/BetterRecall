@@ -288,7 +288,7 @@ impl WindowInspector {
         Self::shown_over_desktop()
             .0
             .into_iter()
-            .map(|(hwnd, area)| TitledWindow { area, title: get_window_text(hwnd) })
+            .map(|(hwnd, area)| TitledWindow { area, title: get_window_text(hwnd), pid: Self::app_pid(hwnd, &get_class_name(hwnd)) })
             .collect()
     }
 

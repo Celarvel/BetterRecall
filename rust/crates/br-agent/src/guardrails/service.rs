@@ -778,7 +778,7 @@ impl Drop for GuardrailService {
     }
 }
 
-fn app_name(exe: &str) -> String {
+pub(crate) fn app_name(exe: &str) -> String {
     if exe.is_empty() {
         return String::new();
     }

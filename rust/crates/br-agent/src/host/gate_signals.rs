@@ -20,7 +20,7 @@ pub const MAX_ENTITY_FRAMES: usize = 64;
 pub const REPEAT_QUIET_MS: i64 = 5_000;
 
 pub const BLOCKED_REASONS: &[&str] =
-    &["no_ocr", "nsfw", "deny_list", "capture_excluded", "private_browser", "unscanned_hold"];
+    &["no_ocr", "nsfw", "explicit_text", "deny_list", "capture_excluded", "private_browser", "unscanned_hold"];
 pub const DROPPED_REASONS: &[&str] = &["duplicate", "behind_queue", "encode_budget"];
 pub const TRANSCRIPT_SOURCES: &[&str] = &["mic", "system", "any"];
 

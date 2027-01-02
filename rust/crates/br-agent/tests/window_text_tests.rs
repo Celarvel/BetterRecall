@@ -13,7 +13,7 @@ fn line(text: &str, x: i32, y: i32) -> OcrLine {
 }
 
 fn window(title: &str, left: i32, top: i32, right: i32, bottom: i32) -> TitledWindow {
-    TitledWindow { area: Rect::new(left, top, right, bottom), title: title.to_string() }
+    TitledWindow { area: Rect::new(left, top, right, bottom), title: title.to_string(), pid: 0 }
 }
 
 #[test]

@@ -2178,7 +2178,7 @@
 "Such as [\"a\", \"b\"]",
 "Such as [\"duplicate\", \"behind_queue\", \"encode_budget\"]",
 "Such as [\"email\", \"phone\"]; email, phone and card always work, other kinds need the name and address detector",
-"Such as [\"no_ocr\", \"nsfw\", \"deny_list\", \"private_browser\"]",
+"Such as [\"no_ocr\", \"nsfw\", \"explicit_text\", \"deny_list\", \"private_browser\"]",
 "Such as \\\\.\\pipe\\name",
 "Such as chrome.exe",
 "Such as code.exe",

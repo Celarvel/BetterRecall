@@ -170,7 +170,7 @@ fn trigger_fields(source: Option<&str>) -> Vec<FieldSpec> {
             (FieldKey::TriggerSub("transcript", "source"), "Source", "mic, system or any", Text),
         ],
         Some("blocked") => vec![
-            (FieldKey::TriggerSub("blocked", "reason"), "Reasons", "Such as [\"no_ocr\", \"nsfw\", \"deny_list\", \"private_browser\"]", Raw),
+            (FieldKey::TriggerSub("blocked", "reason"), "Reasons", "Such as [\"no_ocr\", \"nsfw\", \"explicit_text\", \"deny_list\", \"private_browser\"]", Raw),
             (FieldKey::TriggerSub("blocked", "app"), "App", "Such as chrome.exe", Text),
         ],
         Some("dropped") => vec![

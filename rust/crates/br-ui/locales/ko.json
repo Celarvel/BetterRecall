@@ -2178,7 +2178,7 @@
  "Such as [\"a\", \"b\"]": "예: [\"a\", \"b\"]",
  "Such as [\"duplicate\", \"behind_queue\", \"encode_budget\"]": "예: [\"duplicate\", \"behind_queue\", \"encode_budget\"]",
  "Such as [\"email\", \"phone\"]; email, phone and card always work, other kinds need the name and address detector": "예: [\"email\", \"phone\"]. email, phone, card는 항상 작동하며, 다른 종류는 이름 및 주소 감지기가 필요합니다",
- "Such as [\"no_ocr\", \"nsfw\", \"deny_list\", \"private_browser\"]": "예: [\"no_ocr\", \"nsfw\", \"deny_list\", \"private_browser\"]",
+ "Such as [\"no_ocr\", \"nsfw\", \"explicit_text\", \"deny_list\", \"private_browser\"]": "예: [\"no_ocr\", \"nsfw\", \"explicit_text\", \"deny_list\", \"private_browser\"]",
  "Such as \\\\.\\pipe\\name": "예: \\\\.\\pipe\\name",
  "Such as chrome.exe": "예: chrome.exe",
  "Such as code.exe": "예: code.exe",

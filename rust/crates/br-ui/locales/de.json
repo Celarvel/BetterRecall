@@ -2178,7 +2178,7 @@
  "Such as [\"a\", \"b\"]": "Z. B. [\"a\", \"b\"]",
  "Such as [\"duplicate\", \"behind_queue\", \"encode_budget\"]": "Etwa [\"duplicate\", \"behind_queue\", \"encode_budget\"]",
  "Such as [\"email\", \"phone\"]; email, phone and card always work, other kinds need the name and address detector": "Zum Beispiel [\"email\", \"phone\"]; email, phone und card funktionieren immer, andere Arten benötigen den Namens- und Adressdetektor",
- "Such as [\"no_ocr\", \"nsfw\", \"deny_list\", \"private_browser\"]": "Etwa [\"no_ocr\", \"nsfw\", \"deny_list\", \"private_browser\"]",
+ "Such as [\"no_ocr\", \"nsfw\", \"explicit_text\", \"deny_list\", \"private_browser\"]": "Etwa [\"no_ocr\", \"nsfw\", \"explicit_text\", \"deny_list\", \"private_browser\"]",
  "Such as \\\\.\\pipe\\name": "Z. B. \\\\.\\pipe\\name",
  "Such as chrome.exe": "Etwa chrome.exe",
  "Such as code.exe": "Z. B. code.exe",

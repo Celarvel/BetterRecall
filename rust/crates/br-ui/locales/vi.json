@@ -2178,7 +2178,7 @@
  "Such as [\"a\", \"b\"]": "Ví dụ [\"a\", \"b\"]",
  "Such as [\"duplicate\", \"behind_queue\", \"encode_budget\"]": "Ví dụ [\"duplicate\", \"behind_queue\", \"encode_budget\"]",
  "Such as [\"email\", \"phone\"]; email, phone and card always work, other kinds need the name and address detector": "Ví dụ [\"email\", \"phone\"]; email, phone và card luôn hoạt động, các loại khác cần trình phát hiện tên và địa chỉ",
- "Such as [\"no_ocr\", \"nsfw\", \"deny_list\", \"private_browser\"]": "Ví dụ [\"no_ocr\", \"nsfw\", \"deny_list\", \"private_browser\"]",
+ "Such as [\"no_ocr\", \"nsfw\", \"explicit_text\", \"deny_list\", \"private_browser\"]": "Ví dụ [\"no_ocr\", \"nsfw\", \"explicit_text\", \"deny_list\", \"private_browser\"]",
  "Such as \\\\.\\pipe\\name": "Ví dụ \\\\.\\pipe\\name",
  "Such as chrome.exe": "Ví dụ chrome.exe",
  "Such as code.exe": "Ví dụ code.exe",

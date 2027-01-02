@@ -2178,7 +2178,7 @@
  "Such as [\"a\", \"b\"]": "例如 [\"a\", \"b\"]",
  "Such as [\"duplicate\", \"behind_queue\", \"encode_budget\"]": "例如 [\"duplicate\", \"behind_queue\", \"encode_budget\"]",
  "Such as [\"email\", \"phone\"]; email, phone and card always work, other kinds need the name and address detector": "例如 [\"email\", \"phone\"]；email、phone 和 card 始终可用，其他类型需要姓名和地址检测器",
- "Such as [\"no_ocr\", \"nsfw\", \"deny_list\", \"private_browser\"]": "例如 [\"no_ocr\", \"nsfw\", \"deny_list\", \"private_browser\"]",
+ "Such as [\"no_ocr\", \"nsfw\", \"explicit_text\", \"deny_list\", \"private_browser\"]": "例如 [\"no_ocr\", \"nsfw\", \"explicit_text\", \"deny_list\", \"private_browser\"]",
  "Such as \\\\.\\pipe\\name": "例如 \\\\.\\pipe\\name",
  "Such as chrome.exe": "例如 chrome.exe",
  "Such as code.exe": "例如 code.exe",

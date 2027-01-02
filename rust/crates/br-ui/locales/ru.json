@@ -2180,7 +2180,7 @@
  "Such as [\"a\", \"b\"]": "Напр. [\"a\", \"b\"]",
  "Such as [\"duplicate\", \"behind_queue\", \"encode_budget\"]": "Например, [\"duplicate\", \"behind_queue\", \"encode_budget\"]",
  "Such as [\"email\", \"phone\"]; email, phone and card always work, other kinds need the name and address detector": "Например, [\"email\", \"phone\"]; email, phone и card работают всегда, для других типов нужен детектор имён и адресов",
- "Such as [\"no_ocr\", \"nsfw\", \"deny_list\", \"private_browser\"]": "Например, [\"no_ocr\", \"nsfw\", \"deny_list\", \"private_browser\"]",
+ "Such as [\"no_ocr\", \"nsfw\", \"explicit_text\", \"deny_list\", \"private_browser\"]": "Например, [\"no_ocr\", \"nsfw\", \"explicit_text\", \"deny_list\", \"private_browser\"]",
  "Such as \\\\.\\pipe\\name": "Напр. \\\\.\\pipe\\name",
  "Such as chrome.exe": "Например, chrome.exe",
  "Such as code.exe": "Напр. code.exe",
