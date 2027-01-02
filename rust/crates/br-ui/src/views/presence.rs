@@ -571,6 +571,7 @@ impl PresencePrompt {
         self.render_asking(PRESENCE_QUESTION_TEXT, id, input_id, get, agent, done, t, window, cx)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn render_asking<V: 'static>(
         &self,
         question: &'static str,
