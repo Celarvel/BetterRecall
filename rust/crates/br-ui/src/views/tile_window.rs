@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
 //! 0.4.5 part 2: windowed tile grid for the Timeline.
 
 use std::ops::Range;

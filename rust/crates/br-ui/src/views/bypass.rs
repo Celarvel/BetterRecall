@@ -24,7 +24,7 @@ use crate::fluent::tokens::{FillStyle, FluentTheme};
 use crate::fluent::typography::{body, body_strong, caption};
 use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, AgentErrorKind, AgentErrors, AgentStatus, Settings, friendly_error_text};
-use crate::prompt_guard::AllowDelay;
+use crate::prompt_guard::{ALLOW_DELAY, AllowDelay};
 use crate::views::detail_pane::breakable;
 use crate::views::presence::{PresenceCall, PresencePrompt};
 
@@ -288,6 +288,11 @@ impl BypassView {
             Next::AskAgain => {
                 dialog.confirm_long = true;
                 self.long_wait = AllowDelay::started();
+                cx.spawn(async move |weak, cx| {
+                    cx.background_executor().timer(ALLOW_DELAY + std::time::Duration::from_millis(20)).await;
+                    let _ = weak.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
                 cx.notify();
                 return;
             }
@@ -503,7 +508,7 @@ impl BypassView {
             tr("Turn on"),
             tr("Cancel"),
             true,
-            false,
+            !self.long_wait.over(),
             t,
             cx.listener(|this, _, window, cx| this.submit(window, cx)),
             cx.listener(|this, _, _, cx| {

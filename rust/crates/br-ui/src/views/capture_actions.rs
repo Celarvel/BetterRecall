@@ -455,10 +455,15 @@ pub fn read_for_picking<H: CaptureHost>(host: &mut H, cx: &mut Context<H>) {
             }
             let (severity, message) = match (found, started) {
                 (Some(d), _) => {
+                    let empty = d.text.trim().is_empty();
                     let detail = this.parts().detail;
                     detail.set_text(d.text);
                     detail.set_places(&d.places);
-                    (InfoBarSeverity::Success, tr("You can select the text on the picture now.").to_string())
+                    if empty {
+                        (InfoBarSeverity::Informational, tr("No text was found on this screen.").to_string())
+                    } else {
+                        (InfoBarSeverity::Success, tr("You can select the text on the picture now.").to_string())
+                    }
                 }
                 (None, Err(e)) => (InfoBarSeverity::Error, friendly_error_text(e.kind, Some(&e.message))),
                 (None, Ok(())) => (

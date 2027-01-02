@@ -148,13 +148,25 @@ impl HomeRecent {
                 if this.thumbs.release_thumbs_outside(&keep) {
                     flush_retired_images_later(cx);
                 }
-                for id in this.captures.iter().map(|c| c.id.clone()).collect::<Vec<_>>() {
-                    spawn_live_image_fetch(&this.agent, &mut this.thumbs, LiveImage::Thumb, id, cx, |v| &mut v.thumbs);
-                }
+                this.fetch_thumbs(cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn fetch_thumbs(&mut self, cx: &mut Context<Self>) {
+        for id in self.captures.iter().map(|c| c.id.clone()).collect::<Vec<_>>() {
+            spawn_live_image_fetch(&self.agent, &mut self.thumbs, LiveImage::Thumb, id, cx, |v| &mut v.thumbs);
+        }
+    }
+
+    // PRIVACY: a reindex can cover private text in images that are already shown.
+    pub fn on_pictures_changed(&mut self, cx: &mut Context<Self>) {
+        self.thumbs.clear_live();
+        flush_retired_images_later(cx);
+        self.fetch_thumbs(cx);
+        cx.notify();
     }
 
     fn render_search_box(&self, keys: &str, t: &FluentTheme) -> impl IntoElement {

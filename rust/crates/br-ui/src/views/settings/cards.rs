@@ -4,9 +4,26 @@
 
 use super::*;
 use crate::fluent::controls::FluentCheckBox;
-use crate::views::settings_schema::{get_int_list, choice_label, is_own_choice, joined_row_shown, joined_rows, joined_switches};
+use crate::views::settings_schema::{get_int_list, choice_label, is_own_choice, joined_row_shown, joined_rows, joined_switches, monitors_on, pc_monitors, toggle_monitor};
 
 impl SettingsShellView {
+    // PRIVACY: a monitor connected or removed since the page was drawn renumbers the others; the click then only draws the boxes again.
+    fn pick_monitor(&mut self, index: i32, on: bool) {
+        if self.agent.is_live() {
+            let monitors = pc_monitors();
+            if monitors != self.monitors {
+                self.monitors = monitors;
+                return;
+            }
+        }
+        let attached: Vec<i32> = self.monitors.iter().map(|m| m.index).collect();
+        let setting = get_int_list(&self.editor.working, "capture.monitors");
+        let choice = self.agent.status().monitor_choice;
+        let on_now = monitors_on(&attached, &setting, choice.as_ref());
+        let away = choice.as_ref().map_or(self.agent.is_live() && !setting.is_empty(), |c| c.excluded_away);
+        self.editor.set_monitors(toggle_monitor(&attached, &on_now, &setting, choice.as_ref(), away, index, on));
+    }
+
     pub(super) fn render_setting_card(
         &self,
         d: &'static SettingDescriptor,
@@ -314,10 +331,11 @@ impl SettingsShellView {
             SettingKind::Choice | SettingKind::IntChoice => {
                 let (cur_label, fit_choices): (String, Vec<SharedString>) = if d.key == "ocr.engine"
                 {
-                    let cur_label = ocr_engine_shown_label(&self.editor.working).to_string();
+                    let shown = self.ocr_label_settings();
+                    let cur_label = ocr_engine_shown_label(&shown).to_string();
                     let choices = OcrEngineChoice::ALL
                         .iter()
-                        .map(|c| SharedString::new_static(c.label(&self.editor.working)))
+                        .map(|c| SharedString::new_static(c.label(&shown)))
                         .collect();
                     (cur_label, choices)
                 } else {
@@ -431,21 +449,19 @@ impl SettingsShellView {
                 }
             }
             SettingKind::IntList if d.key == "capture.monitors" && !self.monitors.is_empty() => {
-                let chosen = get_int_list(&self.editor.working, d.key);
                 let attached: Vec<i32> = self.monitors.iter().map(|m| m.index).collect();
-                let on = |i: i32| chosen.is_empty() || chosen.contains(&i);
+                let on_now = monitors_on(&attached, &get_int_list(&self.editor.working, d.key), self.agent.status().monitor_choice.as_ref());
+                let on = |i: i32| on_now.contains(&i);
                 let last = attached.iter().filter(|i| on(**i)).count() == 1;
                 let boxes = self.monitors.iter().map(|m| {
                     let index = m.index;
                     let weak = cx.entity().downgrade();
-                    let attached = attached.clone();
                     FluentCheckBox::new(("set-monitor", index as usize), on(index))
                         .label(m.label(&self.monitors))
                         .disabled(!enabled || (last && on(index)))
                         .on_toggle(move |next, _, cx| {
                             let _ = weak.update(cx, |this, cx| {
-                                let chosen = get_int_list(&this.editor.working, "capture.monitors");
-                                this.editor.set_monitors(crate::views::settings_schema::toggle_monitor(&attached, &chosen, index, next));
+                                this.pick_monitor(index, next);
                                 cx.notify();
                             });
                         })

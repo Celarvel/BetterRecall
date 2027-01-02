@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
 //! Embeds the UI's Win32 resources into the exe: the application icon (`assets\icons\app.ico`) as
 //! resource 1 and version information. Leaves the mock agent out of signed release builds (BR_TRUST_ROOT set).
 

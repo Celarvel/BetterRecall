@@ -31,10 +31,11 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::icons::{APPS, GLOBE, glyph_icon};
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::i18n::{tr, trf, trn};
+use br_contracts::app_names;
 use crate::mock::{
     AgentApi, AgentError, AgentErrors, EffectiveUnlockMode, ExportResult, FreshPurge,
     PURGE_CONFIRM_ROUNDS, PurgeScope, effective_unlock_mode, format_date_time_g,
-    app_name, format_int_commas, friendly_error_text, friendly_server_error, purge_confirm_fresh,
+    format_int_commas, friendly_error_text, friendly_server_error, purge_confirm_fresh,
 };
 
 pub type DangerStatusCb = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -151,6 +152,12 @@ struct Source {
     name: String,
     is_site: bool,
     count: usize,
+}
+
+impl Source {
+    fn shown(&self) -> &str {
+        if self.is_site { &self.name } else { app_names::label(&self.name) }
+    }
 }
 
 const SOURCES_SHORT: usize = 5;
@@ -1007,7 +1014,7 @@ impl DangerZoneView {
                 let apps = self.export_apps();
                 let at = self.export_app.as_ref().and_then(|a| apps.iter().position(|x| x == a)).map_or(0, |i| i + 1);
                 let items: Vec<gpui::SharedString> = std::iter::once(gpui::SharedString::from(tr("All apps")))
-                    .chain(apps.iter().map(|a| app_name(a).to_string().into()))
+                    .chain(apps.iter().map(|a| app_names::label(a).to_string().into()))
                     .collect();
                 let weak = cx.entity().downgrade();
                 render_dropdown_popup("danger-export-app-list", &items, at, self.export_app_hi, 180.0, t, move |i, _, cx| {
@@ -1184,7 +1191,7 @@ impl DangerZoneView {
         let apps = self.export_apps();
         let at = self.export_app.as_ref().and_then(|a| apps.iter().position(|x| x == a)).map_or(0, |i| i + 1);
         let open = self.open_picker == Some(key);
-        let label = self.export_app.as_deref().map_or_else(|| tr("All apps").to_string(), |a| app_name(a).to_string());
+        let label = self.export_app.as_deref().map_or_else(|| tr("All apps").to_string(), |a| app_names::label(a).to_string());
         v_flex()
             .gap(px(8.0))
             .child(body(tr("App")).text_color(t.text_primary))
@@ -1249,7 +1256,11 @@ impl DangerZoneView {
     fn render_sources(&self, stacked: bool, t: &FluentTheme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let typed = self.source_filter.read(cx).value().trim().to_string();
         let wanted = typed.to_lowercase();
-        let found: Vec<&Source> = self.sources.iter().filter(|s| s.name.to_lowercase().contains(&wanted)).collect();
+        let found: Vec<&Source> = self
+            .sources
+            .iter()
+            .filter(|s| s.name.to_lowercase().contains(&wanted) || s.shown().to_lowercase().contains(&wanted))
+            .collect();
         let total = found.len();
         let shown = if self.sources_all { total } else { total.min(SOURCES_SHORT) };
         let mut rows: Vec<AnyElement> = Vec::with_capacity(shown + 1);
@@ -1257,8 +1268,10 @@ impl DangerZoneView {
             rows.push(self.render_source_row(i, source.clone(), true, t, cx));
         }
         if total == 0 && !typed.is_empty() {
-            let is_site = typed.contains('.') && !wanted.ends_with(".exe");
-            rows.push(self.render_source_row(0, Source { name: typed, is_site, count: 0 }, false, t, cx));
+            let program = app_names::program_named(&typed);
+            let is_site = program.is_none() && typed.contains('.') && !wanted.ends_with(".exe");
+            let name = program.map_or(typed, str::to_string);
+            rows.push(self.render_source_row(0, Source { name, is_site, count: 0 }, false, t, cx));
         }
         let heading = body_strong(tr("Delete an app or website")).text_color(t.text_primary);
         let filter = render_fluent_text_box("danger-source-filter", &self.source_filter, false, false, Some(260.0), window, cx)
@@ -1300,14 +1313,14 @@ impl DangerZoneView {
     }
 
     fn render_source_row(&self, idx: usize, source: Source, counted: bool, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
-        let shown = if source.is_site { source.name.clone() } else { app_name(&source.name).to_string() };
+        let shown = source.shown().to_string();
         let button = FluentButton::new(("danger-source", idx))
             .accessible_name(trf("Delete captures of {0}", &[&shown]))
             .label(tr("Delete\u{2026}"))
             .on_click({
                 let source = source.clone();
                 cx.listener(move |this, _, _, cx| {
-                    let what = trf("Delete everything captured from {0}?", &[&source.name]);
+                    let what = trf("Delete everything captured from {0}?", &[&source.shown()]);
                     let scope = if source.is_site {
                         PurgeScope::Site(source.name.clone())
                     } else {
@@ -1953,6 +1966,14 @@ impl Render for DangerZoneView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_source_list_shows_known_app_names_sweep26_h9() {
+        let _why = br_testwhy::why!("sweep 26 H9: the delete list showed program names such as 'code' while the rest of the app says Visual Studio Code; it shows the known name, a website keeps its own");
+        let source = |name: &str, is_site: bool| Source { name: name.to_string(), is_site, count: 1 };
+        assert_eq!("Visual Studio Code", source("code", false).shown());
+        assert_eq!("code", source("code", true).shown());
+    }
 
     #[test]
     fn untouched_ranges_follow_the_day_d16() {

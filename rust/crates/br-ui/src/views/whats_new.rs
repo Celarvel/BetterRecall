@@ -89,7 +89,8 @@ pub fn open_since(agent: Arc<dyn AgentApi>, last_seen: Option<(String, String)>,
     let capturable = !agent.settings().security.exclude_own_windows;
     let (w, h) = platform::clamp_initial_size_on_cursor_monitor(960.0, 680.0, 420.0, 360.0);
     let mut opts = TitleBar::window_options();
-    opts.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(None, size(px(w), px(h)), cx)));
+    opts.display_id = platform::display_for_cursor(cx);
+    opts.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(opts.display_id, size(px(w), px(h)), cx)));
     opts.window_min_size = Some(size(px(420.0), px(360.0)));
     opts.windows_window_background = WindowsWindowBackground::MicaBackdrop;
     if let Some(ref mut tb) = opts.titlebar {

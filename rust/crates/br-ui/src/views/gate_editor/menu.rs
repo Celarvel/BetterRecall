@@ -309,6 +309,7 @@ impl GateEditor {
         self.push_undo();
         self.text = new_text;
         self.code_stale = true;
+        self.text_changed(window, cx);
         self.select_rule(Some(new_idx), window, cx);
     }
 

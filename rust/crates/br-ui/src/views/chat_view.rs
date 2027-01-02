@@ -258,6 +258,10 @@ impl ChatView {
         self.m.begin_open()
     }
 
+    pub fn is_current_open(&self, ticket: u64) -> bool {
+        self.m.is_current_open(ticket)
+    }
+
     pub fn load_detail_if_current(&mut self, ticket: u64, detail: ChatDetail, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.m.is_current_open(ticket) {
             return false;

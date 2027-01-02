@@ -43,7 +43,7 @@ impl SettingsShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.outside_pending.is_some() || self.outside_answering.is_some() {
+        if self.outside_pending.is_some() || self.outside_answering.is_some() || self.recovery_op.is_some() {
             return;
         }
         self.outside_pending = Some((key.clone(), blocked, add));
@@ -82,7 +82,7 @@ impl SettingsShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.outside_pending.is_some() || self.outside_answering.is_some() {
+        if self.outside_pending.is_some() || self.outside_answering.is_some() || self.recovery_op.is_some() {
             return;
         }
         self.outside_answering = Some(id.clone());
@@ -105,6 +105,11 @@ impl SettingsShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(op) = self.recovery_op.take() {
+            self.recovery_done(op, res);
+            cx.notify();
+            return;
+        }
         let op = self.outside_pending.take();
         self.outside_answering = None;
         match res {

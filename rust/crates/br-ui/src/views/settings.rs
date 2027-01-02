@@ -19,7 +19,7 @@ pub use warnings::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use gpui::{
     AnimationExt as _, AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, ElementId, Entity,
@@ -260,6 +260,8 @@ enum SettingsDialog {
 
 const DONE_BEFORE_CLOSE_TEXT: &str = "The change had already been made when the dialog closed.";
 
+const RECOVERY_QUESTION_TEXT: &str = "Changing the recovery code needs your unlock password.";
+const RECOVERY_CANCEL_TEXT: &str = "Recovery code not changed: you need to confirm it is you.";
 const RECOVERY_LOST_TEXT: &str = "BetterRecall locked before you saved the recovery code. Create a new one.";
 
 pub const LOCAL_AI_ENABLE_TEXT: &str = "Local AI sends your questions and, if you allow it, capture images to an AI server on this PC. BetterRecall itself sends nothing off this PC, but its no-network guarantee stays on only for a model that it has checked and that runs on this PC. Use Check connection in Settings.\n\n\
@@ -331,6 +333,11 @@ fn local_model_ends_guarantee(
 
 fn password_after_hello(passphrase_for_save: Option<bool>, password_set: bool) -> bool {
     password_set && passphrase_for_save == Some(false)
+}
+
+enum RecoveryOp {
+    Create(Arc<Mutex<Option<String>>>),
+    Remove,
 }
 
 fn recovery_remove_text(passphrase: bool) -> &'static str {
@@ -478,6 +485,7 @@ pub struct SettingsShellView {
     outside_undo: Option<(String, bool)>,
     outside_error: Option<String>,
     outside_presence: PresencePrompt,
+    recovery_op: Option<RecoveryOp>,
     new_passphrase: Option<(Zeroizing<String>, bool)>,
     visit: DialogEpoch,
     outside_editing: bool,
@@ -673,6 +681,7 @@ impl SettingsShellView {
             outside_undo: None,
             outside_error: None,
             outside_presence: PresencePrompt::new(window, cx),
+            recovery_op: None,
             new_passphrase: None,
             visit: DialogEpoch::default(),
             outside_editing: false,
@@ -1571,6 +1580,17 @@ impl SettingsShellView {
         self.mode_settings(key).filter(|_| !self.editor.is_key_changed(key)).unwrap_or(&self.editor.working)
     }
 
+    fn ocr_label_settings(&self) -> std::borrow::Cow<'_, crate::mock::Settings> {
+        let mut shown = std::borrow::Cow::Borrowed(&self.editor.working);
+        if matches!(shown.ocr.model.trim(), "" | "auto")
+            && let Some(e) = &self.effective
+            && e.sources.get("ocr.model").is_some_and(|s| s.starts_with("mode:"))
+        {
+            shown.to_mut().ocr.model.clone_from(&e.settings.ocr.model);
+        }
+        shown
+    }
+
     fn mode_source_caption(&self, key: &str) -> Option<String> {
         if !br_contracts::performance::MODE_KEYS.contains(&key) {
             return None;
@@ -2170,7 +2190,8 @@ impl Render for SettingsShellView {
         let dialog_overlay = self
             .render_dialog(&t, window, cx)
             .or_else(|| {
-                self.outside_presence.render(
+                self.outside_presence.render_asking(
+                    if self.recovery_op.is_some() { RECOVERY_QUESTION_TEXT } else { PRESENCE_QUESTION_TEXT },
                     "settings-outside-presence-dlg",
                     "settings-outside-presence-box",
                     |v: &mut Self| &mut v.outside_presence,
@@ -2425,7 +2446,7 @@ impl OcrEngineChoice {
 }
 
 fn betterrecall_ocr_label(s: &crate::mock::Settings) -> &'static str {
-    let lite = crate::views::edition::edition(s) == br_contracts::edition::Edition::Lite;
+    let [lite, _] = crate::views::models_page::auto_ocr_is_lite(s);
     crate::views::models_page::ocr_model_name(br_contracts::ocr_models::OcrModel::resolve(
         &s.ocr.model,
         lite,
@@ -2671,6 +2692,49 @@ fn password_dialog_text(hello_available: bool) -> &'static str {
 #[cfg(test)]
 mod password_text_tests {
     use super::password_dialog_text;
+
+    #[test]
+    fn reset_of_amd_graphics_also_drops_the_unsaved_packages_switch_s26_e7() {
+        let _why = br_testwhy::why!("sweep 26 E7: Reset on AMD graphics left an unsaved change of its packages switch, and the next Save turned the packages on again; the reset forgets both");
+        use super::*;
+        use crate::views::settings_schema::{AMD_MODE_KEY, AMD_PACKAGES_KEY};
+        crate::perf_page_tests::on_stage(|| {
+            let agent: Arc<dyn AgentApi> = Arc::new(crate::mock::MockAgent::new(crate::mock::MockOptions::default()));
+            let mut s = crate::prompt_sheet_tests::Stage::on(agent.clone(), 900.0, 700.0);
+            let view = s
+                .cx
+                .update_window(s.win, |_, w, cx| {
+                    cx.new(|cx| SettingsShellView::new(agent, None, Rc::new(|_, _, _, _| {}), Rc::new(|_, _| {}), w, cx))
+                })
+                .expect("settings");
+            s.settle(5);
+            s.cx
+                .update_window(s.win, |_, w, cx| {
+                    view.update(cx, |v, cx| {
+                        assert!(!v.agent_busy);
+                        v.editor.working.inference.amd_packages = true;
+                        assert!(v.editor.changed_keys().contains(&AMD_PACKAGES_KEY));
+                        v.reset_to_default(find_descriptor(AMD_MODE_KEY).unwrap(), w, cx);
+                        assert!(!v.editor.changed_keys().contains(&AMD_PACKAGES_KEY));
+                    });
+                })
+                .expect("reset");
+            s.settle(5);
+            drop(view);
+            s.settle(1);
+        });
+    }
+
+    #[test]
+    fn automatic_text_recognition_is_named_lite_when_throttled_s26_e10() {
+        let _why = br_testwhy::why!("sweep 26 E10: with automatic text recognition and the level Throttled the settings named the full model while the Lite one was used; the label follows the level");
+        let mut s = crate::mock::Settings::default();
+        s.ocr.model = "auto".to_string();
+        s.performance.mode = "normal".to_string();
+        assert_eq!("BetterRecall OCR 2.0", super::betterrecall_ocr_label(&s));
+        s.performance.mode = "throttled".to_string();
+        assert_eq!("BetterRecall OCR 2.0 Lite", super::betterrecall_ocr_label(&s));
+    }
 
     #[test]
     fn developer_mode_locks_only_the_unlock_settings() {

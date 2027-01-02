@@ -53,7 +53,7 @@ fn press(s: &mut Stage, at: (f32, f32)) {
     s.settle(10);
 }
 
-fn on_stage(run: fn()) {
+pub(crate) fn on_stage(run: fn()) {
     if gpui_ce_windows::headless::renderer().is_err() {
         println!("skipped, no graphics device");
         return;

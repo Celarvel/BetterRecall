@@ -457,7 +457,7 @@ impl GateEditor {
         let base = node.pos;
         clear_pos(&mut node);
         node.pos = base.map(|b| NodePos { x: b.x + 30.0, y: b.y + 30.0 });
-        node.set_common("id", None);
+        node.set_id(None);
         let (parent, index) = target;
         if g.insert_at(&parent, index, node) {
             g.fill_positions();
@@ -1081,7 +1081,7 @@ impl GateEditor {
             let Some(pos) = s.pos else { continue };
             let powerful = POWERFUL_KINDS.contains(&s.kind.as_str());
             let mut title = tr(step_label(&s.kind)).to_string();
-            if let Some(id) = s.get_common("id").and_then(|v| v.as_str()) {
+            if let Some(id) = s.id().and_then(|v| v.as_str()) {
                 title = format!("{title} · {id}");
             }
             let ports = out_ports(&path, s);

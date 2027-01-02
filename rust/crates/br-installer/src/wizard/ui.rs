@@ -309,6 +309,7 @@ struct FluentApp {
     scene: Scene,
     wrapped: Option<WrappedCache>,
     scroll_y: i32,
+    wheel_rest: i32,
     drag_thumb: Option<(i32, i32)>,
 
     hover: Option<ControlId>,
@@ -955,6 +956,13 @@ impl FluentApp {
         let w = (self.px(380.0)).round().max(1.0) as u32;
         let h = ((w as u64 * 9) / 16).max(1) as u32;
         (w, h)
+    }
+
+    fn scroll_by_wheel(&mut self, delta: i32) {
+        let step = (self.px(20.0)).round().max(12.0) as i32;
+        let moved = self.wheel_rest - delta * 3 * step;
+        self.wheel_rest = moved % WHEEL_DELTA as i32;
+        self.scroll_by(moved / WHEEL_DELTA as i32);
     }
 
     fn scroll_by(&mut self, delta_px: i32) {
@@ -2429,6 +2437,7 @@ impl FluentApp {
                 let img_rect = RectF::new(tx, img_y, img_w, img_h);
                 painter.fill(img_rect.inflate(1.0), self.px(4.0), p.card_stroke);
                 scene.tour_image = Some(img_rect);
+                scene.say_text(TextKey::SlideImage, img_rect, &slide.alt, Speech::Quiet);
                 tx += pad_in + img_w;
             }
             let tw = (x + w - pad_in - tx).max(1.0);
@@ -3265,6 +3274,7 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         scene: Scene::default(),
         wrapped: None,
         scroll_y: 0,
+        wheel_rest: 0,
         drag_thumb: None,
         hover: None,
         pressed: None,
@@ -3690,9 +3700,7 @@ fn handle_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESU
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) as u16) as i16 as i32;
-            let lines = -delta * 3 / WHEEL_DELTA as i32;
-            let step = (app.px(20.0)).round().max(12.0) as i32;
-            app.scroll_by(lines * step);
+            app.scroll_by_wheel(delta);
             LRESULT(0)
         }
         WM_KILLFOCUS => {
@@ -3849,6 +3857,7 @@ mod tests {
             scene: Scene::default(),
             wrapped: None,
             scroll_y: 0,
+            wheel_rest: 0,
             drag_thumb: None,
             hover: None,
             pressed: None,
@@ -3914,5 +3923,24 @@ mod tests {
             assert!(check.y >= text.bottom as f32, "confirm box below the warning");
             assert_eq!(radios[0].x, check.x, "left edge");
         }
+    }
+
+    #[test]
+    fn small_turns_of_a_fine_wheel_add_up_s26_d8() {
+        let _why = br_testwhy::why!("sweep 26 D8: a touchpad or fine wheel sends turns smaller than a whole step, and each one was rounded away, so the licence did not move; what is left of a turn counts for the next one");
+        let turned = |turns: &[i32]| {
+            let mut a = app(Action::Install, PageId::Licence);
+            let r = || RectF::new(0.0, 0.0, 10.0, 10.0);
+            a.scene.scroll = Some(ScrollLayout { id: ControlId::Next, viewport: r(), track: r(), thumb: r(), max_scroll: 10_000 });
+            for t in turns {
+                a.scroll_by_wheel(*t);
+            }
+            a.scroll_y
+        };
+        let whole = turned(&[-120]);
+        assert!(whole > 0);
+        assert_eq!(whole, turned(&[-1; 120]));
+        assert_eq!(whole, turned(&[-7, -50, -63]));
+        assert_eq!(whole, turned(&[-121, 1]));
     }
 }

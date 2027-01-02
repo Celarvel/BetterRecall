@@ -250,8 +250,9 @@ pub fn open(agent: Arc<dyn AgentApi>, rule: Option<String>, cx: &mut App) {
     }
     let capturable = !agent.settings().security.exclude_own_windows;
     let (init_w, init_h) = platform::clamp_initial_size_on_cursor_monitor(1280.0, 820.0, 560.0, 400.0);
-    let bounds = Bounds::centered(None, size(px(init_w), px(init_h)), cx);
     let mut opts = TitleBar::window_options();
+    opts.display_id = platform::display_for_cursor(cx);
+    let bounds = Bounds::centered(opts.display_id, size(px(init_w), px(init_h)), cx);
     opts.window_bounds = Some(if platform::editor_maximized_saved() {
         WindowBounds::Maximized(bounds)
     } else {
@@ -1216,6 +1217,7 @@ impl GateEditor {
         self.push_undo();
         self.text = new_text;
         self.code_stale = true;
+        self.text_changed(window, cx);
         self.select_rule(Some(idx), window, cx);
         self.selection = Some(Selection::Trigger);
         self.props.invalidate();
@@ -1231,6 +1233,7 @@ impl GateEditor {
         self.push_undo();
         self.text = new_text;
         self.code_stale = true;
+        self.text_changed(window, cx);
         self.graph = None;
         let n = self.rule_count();
         let next = if n == 0 { None } else { Some(idx.min(n - 1)) };
@@ -2864,6 +2867,34 @@ pub fn docs_text_style(t: &FluentTheme) -> TextViewStyle {
 mod tests {
     use super::*;
     use gpui::{Pixels, point};
+
+    #[test]
+    fn a_rule_added_or_deleted_in_code_view_is_in_the_code_s26_e2() {
+        let _why = br_testwhy::why!("sweep 26 E2: a rule added or deleted in Code view did not reach the code box, and the next key press there put the old rules text back; the code box gets the new text at once");
+        crate::perf_page_tests::on_stage(|| {
+            let agent: Arc<dyn AgentApi> = Arc::new(crate::mock::MockAgent::new(crate::mock::MockOptions::default()));
+            let mut s = crate::prompt_sheet_tests::Stage::on(agent.clone(), 900.0, 700.0);
+            let editor = s.cx.update_window(s.win, |_, w, cx| cx.new(|cx| GateEditor::new(agent, None, w, cx))).expect("editor");
+            s.settle(5);
+            s.cx
+                .update_window(s.win, |_, w, cx| {
+                    editor.update(cx, |v, cx| {
+                        assert!(v.loaded);
+                        v.view = EditorView::Code;
+                        let before = v.rule_count();
+                        v.add_rule(w, cx);
+                        assert_eq!(before + 1, v.rule_count());
+                        assert_eq!(v.text, v.code.read(cx).value().to_string(), "after Add");
+                        v.delete_rule(w, cx);
+                        assert_eq!(before, v.rule_count());
+                        assert_eq!(v.text, v.code.read(cx).value().to_string(), "after Delete");
+                    });
+                })
+                .expect("edit");
+            drop(editor);
+            s.settle(1);
+        });
+    }
 
     #[test]
     fn a_table_bar_stays_in_the_panel_r2_4() {

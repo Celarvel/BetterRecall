@@ -330,6 +330,7 @@ pub fn render_detail_pane(
             d.child(
                 div().mt(px(4.0)).child(
                     FluentInfoBar::new("detail-error-bar", InfoBarSeverity::Warning, "", err)
+                        .available_width(inner_w)
                         .closable(false),
                 ),
             )

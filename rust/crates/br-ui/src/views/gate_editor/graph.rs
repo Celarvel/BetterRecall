@@ -21,6 +21,7 @@ pub const TRIGGER_SOURCES: &[&str] = &[
 pub const RULE_KEYS: &[&str] = &[
     "name", "enabled", "while_locked", "outside", "mcp", "public_name", "max_running", "on_busy", "debounce", "throttle", "cooldown", "between",
 ];
+const TRIGGER_LIMITS: &[&str] = &["debounce", "throttle", "cooldown", "between"];
 const STEP_COMMON: &[&str] = &["id", "if", "between", "timeout", "retry", "payload", "as", "max", "join", "public"];
 
 #[derive(Clone, Debug)]
@@ -533,13 +534,38 @@ impl RuleGraph {
 
     pub fn trigger_text(&self) -> String {
         let source = self.trigger_source().unwrap_or_default();
-        let entity = self.trigger.iter().find(|(k, _)| k == source).and_then(|(_, v)| v.as_inline_table()?.get("entity"));
-        let kinds: Vec<String> = match entity {
+        let filters = self.trigger.iter().find(|(k, _)| k == source).and_then(|(_, v)| v.as_inline_table());
+        let kinds: Vec<String> = match filters.and_then(|t| t.get("entity")) {
             Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_str()).map(str::to_ascii_lowercase).collect(),
             Some(Value::String(s)) => vec![s.value().to_ascii_lowercase()],
             _ => Vec::new(),
         };
-        if kinds.is_empty() { source.to_string() } else { [source, " ", "entity", "=", &kinds.join(",")].concat() }
+        let mut out = source.to_string();
+        if !kinds.is_empty() {
+            out.push_str(&format!(" entity={}", kinds.join(",")));
+        }
+        if let Some(kind) = filters.and_then(|t| t.get("kind")).and_then(Value::as_str) {
+            out.push_str(&format!(" kind={kind}"));
+        }
+        out
+    }
+
+    pub fn rule_value(&self, key: &str) -> Option<&Value> {
+        self.trigger
+            .iter()
+            .find(|(k, _)| k == key && TRIGGER_LIMITS.contains(&key))
+            .map(|(_, v)| v)
+            .or_else(|| self.get(key))
+    }
+
+    pub fn set_rule_value(&mut self, key: &str, v: Option<Value>) {
+        let in_trigger = TRIGGER_LIMITS.contains(&key) && self.trigger.iter().any(|(k, _)| k == key);
+        if in_trigger {
+            self.set_trigger(key, v.clone());
+        }
+        if !in_trigger || v.is_none() {
+            self.set(key, v);
+        }
     }
 
     pub fn set_trigger(&mut self, key: &str, v: Option<Value>) {
@@ -801,15 +827,52 @@ impl StepNode {
         set_entry(&mut self.common, key, v);
     }
 
+    pub fn id(&self) -> Option<&Value> {
+        self.get_common("id").or_else(|| if self.kind == "ipc" { self.action_field("id") } else { None })
+    }
+
+    pub fn set_id(&mut self, v: Option<Value>) {
+        self.set_common("id", v);
+        if self.kind == "ipc" && self.action_field("id").is_some() {
+            self.set_action_field("id", None);
+        }
+    }
+
+    pub fn set_public(&mut self, on: bool) {
+        let in_action = self.action_field("public").is_some();
+        if on && in_action {
+            self.set_action_field("public", Some(true.into()));
+            return;
+        }
+        self.set_common("public", on.then(|| true.into()));
+        if in_action {
+            self.set_action_field("public", None);
+        }
+    }
+
+    fn main_key(&self) -> Option<&'static str> {
+        let Some(Value::InlineTable(t)) = &self.action else {
+            return None;
+        };
+        match self.kind.as_str() {
+            "ipc" => Some("line"),
+            "emit" if t.get("message").is_none() && t.get("name").is_some() => Some("name"),
+            "emit" => Some("message"),
+            _ => None,
+        }
+    }
+
     pub fn action_field(&self, key: &str) -> Option<&Value> {
+        let key = if key.is_empty() { self.main_key().unwrap_or(key) } else { key };
         match &self.action {
-            Some(Value::InlineTable(t)) => t.get(key),
+            Some(Value::InlineTable(t)) if !key.is_empty() => t.get(key),
             Some(v) if key.is_empty() => Some(v),
             _ => None,
         }
     }
 
     pub fn set_action_field(&mut self, key: &str, v: Option<Value>) {
+        let key = if key.is_empty() { self.main_key().unwrap_or(key) } else { key };
         if key.is_empty() {
             self.action = v.map(clean);
             return;
@@ -840,14 +903,7 @@ impl StepNode {
         let s = |v: Option<&Value>| v.and_then(Value::as_str).unwrap_or_default().to_string();
         match self.kind.as_str() {
             "notify" => s(self.action_field("text")),
-            "ipc" => match &self.action {
-                Some(Value::String(v)) => v.value().clone(),
-                _ => s(self.action_field("line")),
-            },
-            "emit" => match &self.action {
-                Some(Value::String(v)) => v.value().clone(),
-                _ => s(self.action_field("message")),
-            },
+            "ipc" | "emit" => s(self.action_field("")),
             "sleep" | "call" | "stop" | "reset" | "for_each" => s(self.action.as_ref()),
             "wait_for" => s(self.action_field("message")),
             "powershell" => {
@@ -948,6 +1004,42 @@ pub fn auto_layout(g: &RuleGraph) -> Vec<(String, NodePos)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_table_form_of_a_message_keeps_its_other_keys_s26_e1() {
+        let _why = br_testwhy::why!("sweep 26 E1: editing the message or line of a step written as a table threw away its payload, public and id; the field edits the key inside the table and the rest stays");
+        let node = |kind: &str, table: &str| StepNode::new(kind, Some(table.parse::<Value>().unwrap()));
+        let text = |n: &StepNode, key: &str| n.action_field(key).and_then(Value::as_str).map(str::to_string);
+        for (kind, table, main, kept) in [
+            ("emit", "{ message = \"old\", payload = \"p\", public = true }", "message", vec!["payload", "public"]),
+            ("emit", "{ name = \"old\", payload = \"p\" }", "name", vec!["payload"]),
+            ("ipc", "{ line = \"old\", id = \"i\" }", "line", vec!["id"]),
+        ] {
+            let mut n = node(kind, table);
+            assert_eq!(Some("old".to_string()), text(&n, ""), "{table}");
+            n.set_action_field("", Some("new".into()));
+            assert_eq!(Some("new".to_string()), text(&n, main), "{table}");
+            assert!(kept.iter().all(|k| n.action_field(k).is_some()), "{table}: a key is gone");
+        }
+        assert!(node("let", "{ a = 1, b = 2 }").action_field("").is_some_and(|v| v.as_inline_table().is_some_and(|t| t.len() == 2)));
+        let mut n = node("emit", "{ message = \"m\", public = false }");
+        n.set_public(true);
+        assert_eq!(Some(true), n.action_field("public").and_then(Value::as_bool), "the table counts first");
+    }
+
+    #[test]
+    fn a_limit_inside_the_trigger_is_shown_and_edited_there_s26_e5() {
+        let _why = br_testwhy::why!("sweep 26 E5: a debounce written in [rule.trigger] was not shown, and the value set in the editor had no effect beside it; the editor reads and edits the trigger copy, and an empty box removes both");
+        let doc = parse_doc("[[rule]]\nname = \"a\"\ndebounce = \"5s\"\n[rule.trigger]\nidle = true\ndebounce = \"10s\"\n").unwrap();
+        let mut g = read_rule(&doc, 0).unwrap();
+        let shown = |g: &RuleGraph| g.rule_value("debounce").and_then(Value::as_str).map(str::to_string);
+        assert_eq!(Some("10s".to_string()), shown(&g));
+        g.set_rule_value("debounce", Some("1m".into()));
+        assert_eq!(Some("1m".to_string()), shown(&g));
+        assert!(g.trigger.iter().any(|(k, v)| k == "debounce" && v.as_str() == Some("1m")));
+        g.set_rule_value("debounce", None);
+        assert_eq!(None, shown(&g), "no limit is left");
+    }
+
     #[test]
     fn a_trigger_that_never_runs_in_lite_is_known_in_the_editor_l80_26() {
         let _why = br_testwhy::why!("L80-26: the Gate Editor offered the Transcript trigger in Lite without a note; the note uses the check of the rules page on the trigger text");

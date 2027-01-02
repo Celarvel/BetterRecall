@@ -41,7 +41,7 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::i18n::{tr, trf, trn};
 use crate::mock::{
-    AgentApi, AgentError, AgentErrorKind, CaptureItem, DescribePreview, PurgeScope, app_name,
+    AgentApi, AgentError, AgentErrorKind, CaptureItem, DescribePreview, PurgeScope,
     format_hour_label, format_int_commas, format_short_naive_date,
 };
 use crate::views::capture_actions::{
@@ -509,6 +509,7 @@ impl TimelineView {
         self.load_more_failed = false;
         self.truncated = false;
         self.clear_items();
+        self.pauses.clear();
         self.selected_id = None;
         self.detail.clear();
         self.error_message = None;
@@ -1529,7 +1530,7 @@ impl TimelineView {
             let item_app = item.clone();
             entries.push(MenuFlyoutEntry::DangerItem {
                 id: "tl-menu-del-app",
-                label: trf("Delete all from {0}", &[&app_name(&item.app)]).into(),
+                label: trf("Delete all from {0}", &[&br_contracts::app_names::label(&item.app)]).into(),
                 glyph: DELETE,
                 accelerator: None,
                 on_click: menu_action(cx, move |this, cx| {
@@ -3005,6 +3006,22 @@ pub(crate) fn pause_marker_text(
 #[cfg(test)]
 mod pause_marker_tests {
     use super::*;
+
+    #[test]
+    fn locking_drops_the_pauses_sweep26_f13() {
+        let _why = br_testwhy::why!("sweep 26 F13: the pauses of the day stayed in the Timeline after the lock; they are dropped with the rest of the data");
+        let cx = gpui::TestAppContext::single();
+        let agent: Arc<dyn AgentApi> = Arc::new(crate::mock::MockAgent::new(crate::mock::MockOptions::default()));
+        cx.update(|cx| {
+            let view = cx.new(|cx| TimelineView::new(agent, None, Rc::new(|_, _, _, _| {}), cx));
+            view.update(cx, |v, cx| {
+                let now = Utc::now();
+                v.pauses = vec![br_contracts::PauseSpan { from: now, to: now, by: "user".to_string() }];
+                v.drop_data(cx);
+                assert!(v.pauses.is_empty());
+            });
+        });
+    }
 
     fn span(day: NaiveDate, h: u32, m: u32, mins: i64, by: &str) -> br_contracts::PauseSpan {
         let from = Local

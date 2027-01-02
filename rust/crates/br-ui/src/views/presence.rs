@@ -613,11 +613,27 @@ impl PresencePrompt {
         window: &Window,
         cx: &mut Context<V>,
     ) -> Option<AnyElement> {
+        self.render_asking(PRESENCE_QUESTION_TEXT, id, input_id, get, agent, done, t, window, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_asking<V: 'static>(
+        &self,
+        question: &'static str,
+        id: &'static str,
+        input_id: &'static str,
+        get: fn(&mut V) -> &mut PresencePrompt,
+        agent: Arc<dyn AgentApi>,
+        done: PresenceDone<V>,
+        t: &FluentTheme,
+        window: &Window,
+        cx: &mut Context<V>,
+    ) -> Option<AnyElement> {
         let error = self.dialog.clone()?;
         Some(render_presence_password_dialog(
             id,
             input_id,
-            PRESENCE_QUESTION_TEXT,
+            question,
             &self.input,
             error,
             t,

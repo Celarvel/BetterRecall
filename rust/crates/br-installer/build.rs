@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
 //! Embeds the installer's Win32 resources into the exe: the application icon
 //! (`assets\icons\app.ico`), version information, and `app.manifest` (with `asInvoker` so Windows'
 //! installer detection does not elevate `BetterRecall-Setup.exe`).

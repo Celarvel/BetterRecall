@@ -39,7 +39,7 @@ use crate::fluent::typography::{FONT_TEXT, body, body_strong, caption};
 use crate::i18n::{tr, trf, trn};
 use crate::mock::{
     AgentApi, AgentError, AgentErrorKind, CaptureItem, DescribePreview, FacetsReply, KindFilter, PurgeScope,
-    ResultGroup, ResultGroupKind, SearchQuery, TimeRange, friendly_error_text, provider_display_name,
+    ResultGroup, ResultGroupKind, SearchQuery, TimeRange, friendly_error_text,
     status_full_parts,
 };
 use crate::platform;
@@ -1777,6 +1777,10 @@ impl LauncherView {
             return;
         }
 
+        if self.ask_mode {
+            return;
+        }
+
         if self.results_focus.is_focused(window) || self.focus_region == FocusRegion::Results {
             let count = self.flat_results.len();
             if count == 0 {
@@ -2806,10 +2810,7 @@ impl LauncherView {
                         &preview.capture_title,
                     )
                 };
-                let intro = trf(
-                    "This image will be sent to {0} (model {1}, {2}). The text that comes back is shown here and not saved.",
-                    &[&provider_display_name(&preview.provider), &preview.model, &preview.endpoint],
-                );
+                let (title, question) = crate::views::detail_pane::describe_question(&preview.provider, &preview.model, &self.agent.settings().ai);
                 let redact_note = crate::views::detail_pane::redaction_note(preview.redacted, preview.redaction);
 
                 let mut preview_box = div()
@@ -2829,15 +2830,16 @@ impl LauncherView {
                 let body_el = v_flex()
                     .w_full()
                     .gap(px(10.0))
-                    .child(body(intro).text_color(t.text_primary))
+                    .child(body(question).text_color(t.text_primary))
                     .child(caption(redact_note).text_color(t.text_secondary))
+                    .child(caption(trf("Endpoint: {0}", &[&preview.endpoint])).text_color(t.text_secondary))
                     .child(preview_box)
                     .into_any_element();
 
                 Some(
                     render_content_dialog(
                         "launcher-describe-dialog",
-                        tr("Send this image?"),
+                        title,
                         body_el,
                         tr("Send"),
                         tr("Cancel"),

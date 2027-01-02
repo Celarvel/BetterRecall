@@ -348,7 +348,7 @@ impl GateEditor {
     fn field_value(&self, key: &FieldKey) -> Option<Value> {
         let g = self.graph.as_ref()?;
         match key {
-            FieldKey::Rule(k) => g.get(k).cloned(),
+            FieldKey::Rule(k) => g.rule_value(k).cloned(),
             FieldKey::Trigger(k) => g.trigger.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()),
             FieldKey::TriggerSub(src, k) => match g.trigger.iter().find(|(n, _)| n == src).map(|(_, v)| v) {
                 Some(Value::InlineTable(t)) => t.get(k).cloned(),
@@ -360,6 +360,7 @@ impl GateEditor {
                 let n = g.node(p)?;
                 match key {
                     FieldKey::Action(_) => n.action_field(k).cloned(),
+                    _ if *k == "id" => n.id().cloned(),
                     _ => n.get_common(k).cloned(),
                 }
             }
@@ -370,7 +371,7 @@ impl GateEditor {
         let sel = self.selection.clone();
         let Some(g) = self.graph.as_mut() else { return };
         match key {
-            FieldKey::Rule(k) => g.set(k, v),
+            FieldKey::Rule(k) => g.set_rule_value(k, v),
             FieldKey::Trigger(k) => g.set_trigger(k, v),
             FieldKey::TriggerSub(src, k) => {
                 let mut t = match g.trigger.iter().find(|(n, _)| n == src).map(|(_, v)| v.clone()) {
@@ -414,7 +415,11 @@ impl GateEditor {
                 if let Some(Selection::Step(p)) = sel
                     && let Some(n) = g.node_mut(&p)
                 {
-                    n.set_common(k, v);
+                    if *k == "id" {
+                        n.set_id(v);
+                    } else {
+                        n.set_common(k, v);
+                    }
                 }
             }
         }
@@ -708,19 +713,12 @@ impl GateEditor {
         self.commit_graph(window, cx);
     }
 
-    fn set_step_flag(&mut self, key: &'static str, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_step_public(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(Selection::Step(p)) = self.selection.clone()
             && let Some(g) = self.graph.as_mut()
             && let Some(n) = g.node_mut(&p)
         {
-            if on {
-                n.set_common(key, Some(true.into()));
-            } else {
-                n.set_common(key, None);
-                if n.action_field(key).is_some() {
-                    n.set_action_field(key, None);
-                }
-            }
+            n.set_public(on);
         }
         self.commit_graph(window, cx);
     }
@@ -877,8 +875,8 @@ impl GateEditor {
                     }
                     if n.kind == "emit" {
                         let public = n
-                            .get_common("public")
-                            .or_else(|| n.action_field("public"))
+                            .action_field("public")
+                            .or_else(|| n.get_common("public"))
                             .and_then(|v| v.as_bool())
                             .unwrap_or(false);
                         let e_pub = entity.clone();
@@ -886,7 +884,7 @@ impl GateEditor {
                             FluentToggleSwitch::new("gate-prop-emit-public", public)
                                 .header(tr("Send to gate subscribe (public)"))
                                 .on_toggle(move |on, window, cx| {
-                                    e_pub.update(cx, |this, cx| this.set_step_flag("public", on, window, cx));
+                                    e_pub.update(cx, |this, cx| this.set_step_public(on, window, cx));
                                 }),
                         );
                     }

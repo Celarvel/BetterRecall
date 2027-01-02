@@ -125,6 +125,29 @@ fn read_only_lines_match_winui() {
 }
 
 #[test]
+fn times_keep_their_milliseconds_sweep26_f1_f2() {
+    let _why = br_testwhy::why!("sweep 26 F1, F2: times were sent without milliseconds, so deleting the last minutes left out the captures of the current second and took earlier ones, and the next page of the Timeline lost captures; the milliseconds are sent");
+    let at = |ms: i64| chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms).unwrap();
+    let back = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().timestamp_millis();
+    assert!(!super::convert::iso_utc(at(1_798_000_000_000)).contains('.'));
+
+    let server = FakeLineServer::new(|_| ok("[]"));
+    let client = server.client();
+    let api = WireAgentApi::new(&client);
+    let (from, to) = (1_798_000_000_456, 1_798_000_060_789);
+    let _ = api.timeline(at(from), at(to), None, &none());
+    let _ = api.purge_range(at(from), at(to), &none());
+    let _ = api.purge_last(300, &none());
+    let lines = server.received();
+    for start in ["timeline ", "purge range "] {
+        let line = lines.iter().find(|l| l.starts_with(start)).expect("the request");
+        let times: Vec<i64> = line[start.len()..].split(' ').take(2).map(back).collect();
+        assert_eq!(vec![from, to], times, "{line}");
+    }
+    assert!(lines.iter().any(|l| l == "purge last 300"), "the agent takes its own current time");
+}
+
+#[test]
 fn no_server_is_not_running() {
     let _why = br_testwhy::why!("documented: AgentClient maps an unreachable UI pipe to AgentErrorKind::NotRunning (agents.md 3.6)");
     let c = AgentClient::with_timeout(

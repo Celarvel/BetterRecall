@@ -659,6 +659,9 @@ fn main() {
                                 }
                                 launcher.with(cx, |v, window, cx| v.on_locked_changed(locked, first, window, cx));
                                 main_win.with(cx, |s, window, cx| s.on_locked_changed(locked, window, cx));
+                                if locked {
+                                    platform::clipboard::clear_secret();
+                                }
                                 if !locked {
                                     cx.update(crate::views::gate_editor::on_unlocked);
                                 }
@@ -698,7 +701,7 @@ fn main() {
                             }
                             PipeUiEvent::Removed(rem) => {
                                 launcher.with(cx, |v, _, cx| v.on_removed(&rem, cx));
-                                main_win.with(cx, |s, _, cx| s.on_removed(&rem, cx));
+                                main_win.with(cx, |s, window, cx| s.on_removed(&rem, window, cx));
                             }
                             PipeUiEvent::AgentExited => {
                                 if !is_mock {

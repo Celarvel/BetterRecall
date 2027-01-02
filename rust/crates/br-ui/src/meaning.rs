@@ -144,7 +144,7 @@ fn index() -> Option<&'static Index> {
         .get_or_init(|| {
             let index = load(&rows());
             if index.is_none() {
-                log::warn!("search by meaning is off: its vectors don't fit the texts of this program");
+                br_core::Log::warn("search by meaning is off: its vectors don't fit the texts of this program");
             }
             index
         })

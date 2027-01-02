@@ -2193,7 +2193,10 @@ impl Render for OnboardingView {
                             .label(tr("Skip"))
                             .accessible_name(tr("Skip the rest and keep the defaults"))
                             .disabled(self.finish_busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.done(Page::Home, None, cx)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.leave(cx);
+                                cx.notify();
+                            }))
                             .into_any_element()
                     })
 
@@ -2233,6 +2236,23 @@ impl Render for OnboardingView {
 mod tests {
     use super::*;
     use crate::mock::{MockAgent, MockOptions};
+
+    #[test]
+    fn skip_asks_before_it_drops_choices_s26_e11() {
+        let _why = br_testwhy::why!("sweep 26 E11: Skip in the first-run guide threw away the choices made so far without a word, while Escape asked; both go through leave, which asks when something is not saved yet");
+        let cx = gpui::TestAppContext::single();
+        cx.update(|cx| {
+            let view = cx.new(|cx| OnboardingView::new(Arc::new(MockAgent::new(MockOptions::default())), cx));
+            view.update(cx, |v, cx| {
+                v.touched.push(Write::Bool("mcp.enabled", true));
+                v.leave(cx);
+                assert!(v.leave_prompt && v.touched.len() == 1);
+            });
+        });
+        let skip = include_str!("onboarding.rs").split("\"onb-skip\"").nth(1).unwrap();
+        let click = skip.split(".into_any_element()").next().unwrap();
+        assert!(click.contains("this.leave(cx)") && !click.contains("this.done("), "the Skip button: {click}");
+    }
 
     #[test]
     fn speech_step_sees_real_whisper_component_ids() {

@@ -2724,15 +2724,42 @@ impl PcMonitor {
     }
 }
 
-pub fn toggle_monitor(attached: &[i32], chosen: &[i32], index: i32, on: bool) -> Vec<i32> {
-    let mut next: Vec<i32> = if chosen.is_empty() { attached.to_vec() } else { chosen.to_vec() };
-    next.retain(|i| *i != index);
+// PRIVACY: the agent keeps a choice by the identity of the screen and the numbers can change, so the boxes show what it captures; the numbers of the setting only count until the agent has taken over a new choice.
+pub fn monitors_on(attached: &[i32], setting: &[i32], agent: Option<&br_contracts::MonitorChoice>) -> Vec<i32> {
+    let on = match agent.filter(|a| a.setting == setting) {
+        Some(a) => a.captured.as_slice(),
+        None if setting.is_empty() => attached,
+        None => setting,
+    };
+    attached.iter().copied().filter(|i| on.contains(i)).collect()
+}
+
+// PRIVACY: an empty list means all monitors, also those of later. It is not written while an excluded monitor is away. A choice with the same numbers as the old one gets its last number twice, because the agent takes equal lists for the same choice.
+pub fn toggle_monitor(
+    attached: &[i32],
+    on_now: &[i32],
+    setting: &[i32],
+    agent: Option<&br_contracts::MonitorChoice>,
+    excluded_away: bool,
+    index: i32,
+    on: bool,
+) -> Vec<i32> {
+    let mut next: Vec<i32> = on_now.iter().copied().filter(|i| *i != index).collect();
     if on {
         next.push(index);
     }
     next.sort_unstable();
     next.dedup();
-    if attached.iter().all(|i| next.contains(i)) { Vec::new() } else { next }
+    if next.is_empty() {
+        return setting.to_vec();
+    }
+    if !excluded_away && attached.iter().all(|i| next.contains(i)) {
+        return Vec::new();
+    }
+    if next == setting || agent.is_some_and(|a| a.setting == next && a.captured != next) {
+        next.extend(next.last().copied());
+    }
+    next
 }
 
 #[cfg(windows)]
@@ -3859,6 +3886,24 @@ pub fn download_size_for(list: &ModelsList, target: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitor_boxes_follow_the_screen_and_not_the_number_sweep26_h8() {
+        let _why = br_testwhy::why!("sweep 26 H8: after monitors got new numbers the boxes showed the wrong ones as captured; they show what the agent captures");
+        let agent = br_contracts::MonitorChoice { setting: vec![0, 2], captured: vec![0, 1], excluded_away: true };
+        assert_eq!(vec![0, 1], monitors_on(&[0, 1], &[0, 2], Some(&agent)));
+        assert_eq!(vec![1], monitors_on(&[0, 1], &[1], Some(&agent)), "the agent has not taken over the new choice yet");
+        assert_eq!(vec![0, 1], monitors_on(&[0, 1], &[], None));
+    }
+
+    #[test]
+    fn an_unchecked_monitor_that_is_away_is_not_turned_on_again_sweep26_h8() {
+        let _why = br_testwhy::why!("sweep 26 H8: with an unchecked monitor unplugged, checking all boxes left wrote an empty list, which means all monitors, so the unchecked one was captured when it came back; the list stays explicit while one is away");
+        assert_eq!(vec![0, 1], toggle_monitor(&[0, 1], &[0], &[0], None, true, 1, true));
+        assert_eq!(Vec::<i32>::new(), toggle_monitor(&[0, 1], &[0], &[0], None, false, 1, true), "nobody is away: all, also later ones");
+        assert_eq!(vec![0, 1, 1], toggle_monitor(&[0, 1], &[0], &[0, 1], None, true, 1, true), "same numbers, other monitors: the agent has to see a new choice");
+        assert_eq!(vec![0], toggle_monitor(&[0, 1], &[0], &[0], None, false, 0, false), "the last box stays, an empty list would mean all");
+    }
 
     #[test]
     fn a_small_day_estimate_is_not_zero_u4() {

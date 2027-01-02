@@ -6,30 +6,56 @@ use super::*;
 
 impl SettingsShellView {
     pub(super) fn create_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_agent_call(
-            |agent| agent.recovery_create(),
-            |this, res, _window, _cx| match res {
-                Ok(_) if this.agent.status().locked => {
-                    this.recovery_set = Some(true);
-                    this.save_bar = Some((
-                        InfoBarSeverity::Warning,
-                        tr(RECOVERY_LOST_TEXT).to_string(),
-                    ));
-                }
-                Ok(code) => {
-                    this.recovery_set = Some(true);
-                    this.dialog = Some(SettingsDialog::RecoveryShow { code });
-                }
-                Err(err) => {
-                    this.save_bar = Some((
-                        InfoBarSeverity::Error,
-                        friendly_error_text(err.kind, Some(&err.message)),
-                    ));
-                }
-            },
+        let made: Arc<Mutex<Option<String>>> = Arc::default();
+        let call: PresenceCall = {
+            let made = made.clone();
+            Arc::new(move |agent| {
+                *made.lock().unwrap_or_else(|e| e.into_inner()) = Some(agent.recovery_create()?);
+                Ok(())
+            })
+        };
+        self.run_recovery(RecoveryOp::Create(made), call, window, cx);
+    }
+
+    pub(super) fn remove_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_recovery(RecoveryOp::Remove, Arc::new(|agent| agent.recovery_remove()), window, cx);
+    }
+
+    // PRIVACY: the recovery code opens the history without the password, so a new one and its removal need Windows Hello or the password.
+    fn run_recovery(&mut self, op: RecoveryOp, call: PresenceCall, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent_busy || self.outside_pending.is_some() || self.outside_answering.is_some() {
+            return;
+        }
+        self.agent_busy = true;
+        self.recovery_op = Some(op);
+        PresencePrompt::call_with_presence(
+            |v: &mut Self| &mut v.outside_presence,
+            self.agent.clone(),
+            call,
+            Self::outside_presence_done,
             window,
             cx,
         );
+        cx.notify();
+    }
+
+    pub(super) fn recovery_done(&mut self, op: RecoveryOp, res: Result<(), String>) {
+        self.agent_busy = false;
+        match (res, op) {
+            (Err(e), _) if e == tr(PRESENCE_CANCEL_TEXT) => {
+                self.save_bar = Some((InfoBarSeverity::Error, tr(RECOVERY_CANCEL_TEXT).to_string()));
+            }
+            (Err(e), _) => self.save_bar = Some((InfoBarSeverity::Error, e)),
+            (Ok(()), RecoveryOp::Remove) => self.recovery_set = Some(false),
+            (Ok(()), RecoveryOp::Create(made)) => {
+                self.recovery_set = Some(true);
+                let code = made.lock().unwrap_or_else(|e| e.into_inner()).take();
+                match code {
+                    Some(code) if !self.agent.status().locked => self.dialog = Some(SettingsDialog::RecoveryShow { code }),
+                    _ => self.save_bar = Some((InfoBarSeverity::Warning, tr(RECOVERY_LOST_TEXT).to_string())),
+                }
+            }
+        }
     }
 
     pub(super) fn render_recovery_card(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {

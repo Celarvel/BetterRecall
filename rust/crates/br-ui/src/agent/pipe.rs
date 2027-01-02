@@ -409,6 +409,7 @@ impl Default for CachedState {
                 fallbacks: Vec::new(),
                 excluded_visible: false,
                 explicit_text_missing: false,
+                monitor_choice: None,
                 bypass: Vec::new(),
                 bypass_programs: Vec::new(),
                 update_offer: None,
@@ -1275,11 +1276,7 @@ impl AgentApi for PipeAgent {
             ui::PurgeScope::App(app) => api.purge_app(&app, &ct),
             ui::PurgeScope::Site(site) => api.purge_site(&site, &ct),
             ui::PurgeScope::Range { from, to } => api.purge_range(from, to, &ct),
-            ui::PurgeScope::Last(secs) => {
-                let to = Utc::now();
-                let from = to - chrono::Duration::seconds(i64::from(secs));
-                api.purge_range(from, to, &ct)
-            }
+            ui::PurgeScope::Last(secs) => api.purge_last(secs, &ct),
             ui::PurgeScope::All => api.purge_all(&ct),
         }
     }

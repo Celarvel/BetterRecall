@@ -84,6 +84,7 @@ pub(super) enum TextKey {
     SlideTitle,
     SlideText,
     SlideCounter,
+    SlideImage,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,11 +306,15 @@ impl FluentApp {
                 Item::Radio { .. } | Item::Language { .. } => {}
                 Item::Text { key, rect, text, speech } => {
                     let nid = node_id(page, LOCAL_TEXT + *key as u32);
-                    let title = *key == TextKey::Title;
-                    let mut n = Node::new(if title { Role::Heading } else { Role::Label });
+                    let role = match key {
+                        TextKey::Title => Role::Heading,
+                        TextKey::SlideImage => Role::Image,
+                        _ => Role::Label,
+                    };
+                    let mut n = Node::new(role);
                     n.set_bounds(bounds(*rect));
                     n.set_author_id(format!("{key:?}"));
-                    if title {
+                    if role != Role::Label {
                         n.set_label(text.as_str());
                     } else {
                         n.set_value(text.as_str());
@@ -1256,5 +1261,20 @@ mod tests {
             // SAFETY: a call on an owned interface pointer whose window is gone.
             assert!(unsafe { old.CurrentName() }.is_err());
         }
+    }
+
+    #[test]
+    fn the_picture_of_the_tour_has_its_description_s26_d9() {
+        let _why = br_testwhy::why!("sweep 26 D9: the tour shown during an installation has a description for each picture, but a screen reader never got it; the picture is an image with that text");
+        let mut a = app(Setup::Install, PageId::Progress);
+        let tour = crate::wizard::tour_player::TourPlayer::for_test();
+        let alt = t(&tour.slide().alt).to_string();
+        assert!(!alt.trim().is_empty());
+        a.tour = Some(tour);
+        a.access.active = true;
+        a.refresh_scene();
+        let (nodes, _) = a.access_tree();
+        let image = nodes.iter().find(|n| n.1.role() == Role::Image).expect("an image");
+        assert_eq!(Some(alt.as_str()), image.1.label());
     }
 }

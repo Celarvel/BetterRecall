@@ -39,6 +39,7 @@ use crate::views::update_page::busy_poll_delay;
 use br_contracts::edition::{Edition, InstallChoice, install_choice, unavailable};
 use br_contracts::embedding_models::{COMPONENT_FULL, COMPONENT_LITE};
 use br_contracts::ocr_models::{OCR_MODELS, OcrModel};
+use br_contracts::performance::PerfMode;
 
 const COMBO_POPUP_GAP: f32 = 4.0;
 
@@ -52,6 +53,14 @@ pub(crate) fn ocr_model_name(model: OcrModel) -> &'static str {
 /// Said before the full recogniser is replaced by Lite.
 fn moves_to_ocr_lite(current: &str, value: &str, lite: bool) -> bool {
     OcrModel::resolve(current, lite) == OcrModel::Medium && OcrModel::resolve(value, lite) == OcrModel::Lite
+}
+
+pub(crate) fn auto_ocr_is_lite(s: &crate::mock::Settings) -> [bool; 2] {
+    let lite = crate::views::edition::edition(s) == Edition::Lite;
+    let throttled = |mode: &str| lite || PerfMode::parse(mode) == PerfMode::Throttled;
+    let mains = throttled(&s.performance.mode);
+    let battery = if crate::views::settings_schema::has_battery() { throttled(&s.performance.battery_mode) } else { mains };
+    [mains, battery]
 }
 
 pub(crate) fn ocr_lite_limits() -> &'static str {
@@ -479,7 +488,7 @@ impl ModelsView {
             return;
         }
         if key == "ocr.model"
-            && moves_to_ocr_lite(current, value, s.inference.edition == "lite")
+            && auto_ocr_is_lite(&s).into_iter().any(|lite| moves_to_ocr_lite(current, value, lite))
             && self.ocr_lite_dialog.is_none()
         {
             self.ocr_lite_dialog = Some(value);
@@ -1076,7 +1085,8 @@ impl ModelsView {
             let agent = this.agent.clone();
             cx.background_spawn(async move { agent.notice_dismiss("shortage") }).detach();
         }));
-        let lite = OcrModel::resolve(&self.agent.settings().ocr.model, self.edition() == Edition::Lite) == OcrModel::Lite;
+        let s = self.agent.settings();
+        let lite = auto_ocr_is_lite(&s).into_iter().all(|auto| OcrModel::resolve(&s.ocr.model, auto) == OcrModel::Lite);
         Some(if what == "speech" || lite {
             bar
         } else {
@@ -1973,6 +1983,19 @@ mod set_button_tests {
 #[cfg(test)]
 mod edition_tests {
     use super::{moves_to_ocr_lite, switch_lines};
+
+    #[test]
+    fn automatic_asks_first_when_it_means_lite_at_this_level_s26_e10() {
+        let _why = br_testwhy::why!("sweep 26 E10: a change from the full text recognition to Automatic asked only in the Lite edition, although the level Throttled also uses the Lite model; either power side at Throttled counts");
+        let sides = |mains: &str, battery: &str| {
+            let mut s = crate::mock::Settings::default();
+            (s.performance.mode, s.performance.battery_mode) = (mains.to_string(), battery.to_string());
+            super::auto_ocr_is_lite(&s)
+        };
+        let asks = |lite: [bool; 2]| lite.into_iter().any(|l| super::moves_to_ocr_lite("medium", "auto", l));
+        assert!(asks(sides("throttled", "normal")) && asks(sides("normal", "throttled")));
+        assert!(!asks(sides("normal", "normal")));
+    }
 
     #[test]
     fn every_way_to_ocr_lite_asks_first_s25_a4() {

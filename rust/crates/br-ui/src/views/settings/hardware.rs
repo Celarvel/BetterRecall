@@ -7,7 +7,7 @@ use br_contracts::hw_balance::{DeviceClass as LoadClass, load_cap, plan_memory_l
 use br_contracts::performance::{LIMIT_KEYS, LIMIT_MEMORY_MIN_MB, LIMIT_PERCENT_MAX, LIMIT_PERCENT_MIN, PerfMode, own_limit};
 use br_contracts::placement::{DeviceClass, DeviceId, models_set_by_hand};
 use br_contracts::placement_plan::PlanState;
-use br_contracts::{HardwareRow, HardwareState, ModelMeasurements};
+use br_contracts::{HardwareRow, HardwareState, LaptopMode, ModelMeasurements};
 
 use crate::fluent::controls::FluentSlider;
 use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, SETTINGS as SETTINGS_GLYPH, SPEED_HIGH};
@@ -18,6 +18,18 @@ const SAVE_AFTER_KEY: std::time::Duration = std::time::Duration::from_millis(500
 const MEMORY_STEP_MB: i32 = 512;
 pub(super) const ORDER_KEY: &str = "performance.deviceOrder";
 pub(super) const SLIDERS_KEY: &str = "performance.limitCpu";
+
+fn state_text(state: HardwareState, laptop: LaptopMode) -> Option<&'static str> {
+    match state {
+        HardwareState::Used => None,
+        HardwareState::Off => Some(tr("Switched off by you")),
+        HardwareState::SavesPower if laptop == LaptopMode::IgpuOnAcOnly => Some(tr("Not used on battery, to save power")),
+        HardwareState::SavesPower => Some(tr("Not used, to save power")),
+        HardwareState::Taken => Some(tr("Another program needs it now")),
+        HardwareState::AmdOff => Some(tr("Not used: AMD graphics are off")),
+        HardwareState::AmdFault => Some(tr("Not used: it gave a wrong result or stopped working")),
+    }
+}
 
 #[derive(Default)]
 pub(super) struct HardwarePage {
@@ -256,14 +268,7 @@ impl SettingsShellView {
     }
 
     fn state_note(&self, row: &HardwareRow) -> Option<&'static str> {
-        match row.state {
-            HardwareState::Used => None,
-            HardwareState::Off => Some(tr("Switched off by you")),
-            HardwareState::SavesPower => Some(tr("Not used on battery, to save power")),
-            HardwareState::Taken => Some(tr("Another program needs it now")),
-            HardwareState::AmdOff => Some(tr("Not used: AMD graphics are off")),
-            HardwareState::AmdFault => Some(tr("Not used: it gave a wrong result or stopped working")),
-        }
+        state_text(row.state, LaptopMode::parse(&self.editor.original.inference.laptop_mode))
     }
 
     fn render_balance_card(&self, seen: &ModelMeasurements, t: &FluentTheme) -> AnyElement {
@@ -616,8 +621,11 @@ impl SettingsShellView {
             copy_setting(&crate::mock::Settings::default(), &mut next, other);
             self.editor.forget_edit(other);
         }
-        if d.key == AMD_MODE_KEY {
-            copy_setting(&crate::mock::Settings::default(), &mut next, find_descriptor(AMD_PACKAGES_KEY).unwrap_or(d));
+        if d.key == AMD_MODE_KEY
+            && let Some(packages) = find_descriptor(AMD_PACKAGES_KEY)
+        {
+            copy_setting(&crate::mock::Settings::default(), &mut next, packages);
+            self.editor.forget_edit(packages);
         }
         self.editor.forget_edit(d);
         self.apply_perf_settings(next, Some(d.key), window, cx);
@@ -926,5 +934,20 @@ impl Render for ModelsTop {
             })
             .unwrap_or_default();
         v_flex().w_full().gap(px(4.0)).children(cards)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saving_power_names_the_battery_only_where_it_counts_s26_g5() {
+        let _why = br_testwhy::why!("sweep 26 G5: the hardware list said 'Not used on battery' for a laptop that also leaves the integrated graphics out on mains power; the battery is named only for the mode that looks at it");
+        let text = |mode: &str| state_text(HardwareState::SavesPower, LaptopMode::parse(mode));
+        assert_eq!(Some(tr("Not used on battery, to save power")), text("igpuOnAcOnly"));
+        for mode in ["npuElseCpu", "npuElseWindowsOcr"] {
+            assert_eq!(Some(tr("Not used, to save power")), text(mode), "{mode}");
+        }
     }
 }

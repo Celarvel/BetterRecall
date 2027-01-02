@@ -25,7 +25,7 @@ use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption};
 use crate::i18n::{tr, trf};
-use crate::mock::{AgentApi, Settings, friendly_error_text};
+use crate::mock::{AgentApi, AgentError, Settings, friendly_error_text};
 use crate::platform::hotkey_probe;
 use crate::views::settings_schema::{
     SHORTCUT_SPECS, ShortcutSpec, hotkey_from_keystroke, shortcut_used_by,
@@ -133,11 +133,12 @@ impl ShortcutsView {
         cx: &mut Context<Self>,
     ) {
         self.recorder = None;
+        let frees_replay = hidden_replay_has(&self.settings, spec.action, &combo);
         if self.agent.is_live() {
-            self.save_shortcut_live(spec, combo, window, cx);
+            self.save_shortcut_live(spec, combo, frees_replay, window, cx);
             return;
         }
-        match self.agent.set_string_setting(spec.key, combo) {
+        match store_shortcut(self.agent.as_ref(), spec, combo, frees_replay) {
             Ok(updated) => {
                 self.settings = updated;
                 self.hotkeys_failed = self.agent.status().hotkeys_failed;
@@ -155,6 +156,7 @@ impl ShortcutsView {
         &mut self,
         spec: ShortcutSpec,
         combo: String,
+        frees_replay: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -164,7 +166,7 @@ impl ShortcutsView {
             let res = cx
                 .background_spawn({
                     let agent = agent.clone();
-                    async move { agent.set_string_setting(spec.key, combo) }
+                    async move { store_shortcut(agent.as_ref(), spec, combo, frees_replay) }
                 })
                 .await;
             let saved = weak
@@ -327,6 +329,31 @@ impl ShortcutsView {
     }
 }
 
+fn hidden_replay_has(s: &Settings, action: &str, combo: &str) -> bool {
+    !crate::views::edition::is_on(br_contracts::Feature::InstantReplay, s)
+        && shortcut_used_by(s, action, combo, |a| a == "replay").is_some()
+}
+
+fn store_shortcut(agent: &dyn AgentApi, spec: ShortcutSpec, combo: String, frees_replay: bool) -> Result<Settings, AgentError> {
+    if !frees_replay {
+        return agent.set_string_setting(spec.key, combo);
+    }
+    let mut next = agent.settings();
+    let h = &mut next.hotkeys;
+    let own = match spec.action {
+        "search" => &mut h.search,
+        "pause" => &mut h.pause,
+        "panic" => &mut h.panic,
+        "timeline" => &mut h.timeline,
+        "home" => &mut h.home,
+        "lock" => &mut h.lock,
+        _ => return agent.set_string_setting(spec.key, combo),
+    };
+    *own = combo;
+    h.replay.clear();
+    agent.apply_settings(next)
+}
+
 fn no_combo_hint(m: &gpui::Modifiers) -> &'static str {
     if m.control || m.alt || m.platform {
         tr("This key can't be used. Press another one.")
@@ -473,6 +500,22 @@ pub fn shortcut_shown(action: &str, replays_on: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::shortcut_shown;
+
+    #[test]
+    fn the_hidden_replay_shortcut_gives_its_keys_away_in_lite_s26_e6() {
+        let _why = br_testwhy::why!("sweep 26 E6: in Lite a combination held by the hidden replay shortcut could not be used, and nothing showed who had it; it moves to the new action and the replay shortcut is emptied in the same save");
+        use crate::mock::{AgentApi as _, MockAgent, MockOptions};
+        let agent = MockAgent::new(MockOptions { edition: Some("lite".to_string()), ..MockOptions::default() });
+        let combo = agent.settings().hotkeys.replay;
+        assert!(!combo.is_empty());
+        let spec = *super::SHORTCUT_SPECS.iter().find(|s| s.action == "search").unwrap();
+        let frees = super::hidden_replay_has(&agent.settings(), "search", &combo);
+        assert!(frees);
+        super::store_shortcut(&agent, spec, combo.clone(), frees).unwrap();
+        let keys = agent.settings().hotkeys;
+        assert_eq!((combo.as_str(), ""), (keys.search.as_str(), keys.replay.as_str()));
+        assert!(!super::hidden_replay_has(&MockAgent::new(MockOptions::default()).settings(), "search", &combo), "in Full the replay shortcut is in use");
+    }
 
     #[test]
     fn lite_hides_the_replay_shortcut_v25() {

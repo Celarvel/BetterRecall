@@ -171,6 +171,7 @@ impl ChatPageView {
         self.list_error = None;
         self.context_menu = None;
         self.close_dialog();
+        self.rename_input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
         self.describe_seq = self.describe_seq.wrapping_add(1);
         flush_retired_images_later(cx);
     }
@@ -207,6 +208,9 @@ impl ChatPageView {
         cx.spawn(async move |weak, cx| {
             let res = cx.background_spawn(async move { work() }).await;
             let _ = weak.update(cx, |this, cx| {
+                if this.agent.status().locked {
+                    return;
+                }
                 this.list_error = res.err().map(|e| (ListError::Delete, e.message));
                 this.reload_list(cx);
                 cx.notify();
@@ -299,6 +303,7 @@ impl ChatPageView {
                         }
                         this.reload_list(cx);
                     }
+                    Err(_) if this.agent.status().locked || !this.chat_view.read(cx).is_current_open(ticket) => {}
                     Err(err) => this.list_error = Some((ListError::Load, err.message)),
                 }
                 cx.notify();
@@ -1077,5 +1082,38 @@ impl Render for ChatPageView {
             ))
             .when_some(ctx_overlay, |d, el| d.child(el))
             .when_some(dialog_overlay, |d, el| d.child(el))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mock::{MockAgent, MockOptions};
+
+    #[test]
+    fn leaving_or_locking_keeps_no_chat_title_or_late_error_sweep26_f14() {
+        let _why = br_testwhy::why!("sweep 26 F14: the title typed in Rename stayed after the page was left, and an error that came after the lock or for a chat no longer being opened was shown; the field is cleared and such errors are ignored");
+        let mut cx = gpui::TestAppContext::single();
+        cx.update(gpui_component::init);
+        let agent: Arc<dyn AgentApi> = Arc::new(MockAgent::new(MockOptions::default()));
+        let for_view = agent.clone();
+        let cx = cx.add_empty_window();
+        let view = cx.update(|window, cx| cx.new(|cx| ChatPageView::new(for_view, None, Rc::new(|_, _, _, _| {}), window, cx)));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.rename_input.update(cx, |i, cx| i.set_value("private title", window, cx));
+                v.on_leave(window, cx);
+                assert_eq!("", v.rename_input.read(cx).value().to_string());
+
+                let (old, new) = v.chat_view.update(cx, |c, _| (c.begin_open(), c.begin_open()));
+                assert!(!v.chat_view.read(cx).is_current_open(old) && v.chat_view.read(cx).is_current_open(new));
+
+                v.run_then_reload_list(|| Err(AgentError::from_wire(AgentErrorKind::Server, Some("late"))), cx);
+            });
+        });
+        assert!(agent.lock().is_ok());
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(view.read(cx).list_error.is_none(), "an error after the lock"));
     }
 }

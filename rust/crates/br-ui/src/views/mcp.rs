@@ -1362,11 +1362,7 @@ impl McpView {
                     "mcp-may-change",
                     EDIT,
                     tr("Change things"),
-                    if s.mcp.tool_on("lock") {
-                        tr("Save a replay, pause, settings, Recall Gate rules. Lock history is already on.").to_string()
-                    } else {
-                        tr("Save a replay, pause, settings, Recall Gate rules.").to_string()
-                    },
+                    change_text(s).to_string(),
                     tr("Asks before most changes"),
                     BypassFeature::Mcp,
                 ),
@@ -1465,7 +1461,7 @@ impl McpView {
                 .w_full()
                 .child(list_row(t, false, false, None, tr("Background program"), None, value(running.to_string())))
                 .child(list_row(t, false, false, None, tr("Relay"), Some(self.server.relay.clone()), div()));
-            let full = tr(if s.mcp.full_images { "On" } else { "Off" }).to_string();
+            let full = full_images_text(s).to_string();
             let links = [
                 "ipc.maxSearchPerMinute",
                 "ipc.defaultResults",
@@ -1720,6 +1716,19 @@ impl McpView {
     }
 }
 
+fn change_text(s: &crate::mock::Settings) -> &'static str {
+    match (crate::views::edition::is_on(br_contracts::Feature::InstantReplay, s), s.mcp.tool_on("lock")) {
+        (true, true) => tr("Save a replay, pause, settings, Recall Gate rules. Lock history is already on."),
+        (true, false) => tr("Save a replay, pause, settings, Recall Gate rules."),
+        (false, true) => tr("Pause, settings, Recall Gate rules. Lock history is already on."),
+        (false, false) => tr("Pause, settings, Recall Gate rules."),
+    }
+}
+
+fn full_images_text(s: &crate::mock::Settings) -> &'static str {
+    tr(if crate::views::edition::shown_on("mcp.fullImages", s.mcp.full_images, s) { "On" } else { "Off" })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1735,6 +1744,18 @@ mod tests {
         let dir = base.join(format!("br-ui-mcp-{label}-{}-{seq}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn lite_shows_no_replays_or_full_pictures_as_on_s26_e9() {
+        let _why = br_testwhy::why!("sweep 26 E9: in Lite the MCP page offered to save replays and showed full pictures as On, although both are not in Lite; the texts follow the edition");
+        let mut s = crate::mock::Settings::default();
+        s.mcp.full_images = true;
+        assert!(change_text(&s).contains("replay"));
+        assert_eq!("On", full_images_text(&s));
+        s.inference.edition = "lite".to_string();
+        assert!(!change_text(&s).contains("replay"));
+        assert_eq!("Off", full_images_text(&s));
     }
 
     #[test]

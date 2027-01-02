@@ -625,6 +625,21 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         })
     }
 
+    pub fn purge_last(
+        &self,
+        secs: u32,
+        ct: &CancelToken,
+    ) -> Result<ui::PurgeConfirmReply, AgentError> {
+        let line = format!("purge last {secs}");
+        self.client.send(&line, ct).into_typed(|d| {
+            let r: c::PurgeConfirmReply = serde_json::from_value(d.clone()).map_err(|_| ())?;
+            if r.confirm.is_empty() {
+                return Err(());
+            }
+            Ok(convert::to_ui_purge_confirm(r))
+        })
+    }
+
     pub fn purge_app(
         &self,
         app: &str,

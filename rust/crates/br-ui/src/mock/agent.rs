@@ -7,10 +7,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::Instant;
 
+use br_core::CommandProcessor;
 use chrono::{DateTime, Duration, Local, TimeZone as _, Timelike, Utc};
 
 use super::types::*;
 use super::{AgentApi, AgentError, AgentErrors};
+use crate::views::gate_editor::graph;
 use crate::views::templates::stable_hash;
 
 pub const WRONG_PASSPHRASE: &str = "wrong";
@@ -141,6 +143,7 @@ notify = { title = "Backup", text = "Backup finished" }
 [[rule]]
 name = "notify-on-chat"
 enabled = false
+while_locked = false
 [rule.trigger]
 message = "chat.seen"
 [[rule.step]]
@@ -276,6 +279,7 @@ struct MockState {
     local_api_token_set: bool,
     last_unlock: Option<DateTime<Utc>>,
     last_presence: Option<DateTime<Utc>>,
+    last_identity: Option<DateTime<Utc>>,
     #[cfg(test)]
     presence_calls: usize,
     #[cfg(test)]
@@ -836,6 +840,7 @@ impl MockAgent {
                 local_api_token_set: false,
                 last_unlock: None,
             last_presence: None,
+            last_identity: None,
             #[cfg(test)]
             presence_calls: 0,
             #[cfg(test)]
@@ -988,9 +993,36 @@ fn expire_unlock(st: &mut MockState, now: DateTime<Utc>) {
         && let Some(u) = st.unlocked_until
         && u <= now
     {
-        st.locked = true;
-        st.unlocked_until = None;
+        lock_state(st);
     }
+}
+
+fn lock_state(st: &mut MockState) {
+    st.locked = true;
+    st.unlocked_until = None;
+    (st.last_unlock, st.last_presence, st.last_identity) = (None, None, None);
+}
+
+fn check_password(st: &mut MockState, now: DateTime<Utc>, secret: &str) -> Result<(), AgentError> {
+    if !st.password_set {
+        return Err(AgentError::server(AgentErrors::NO_PASSWORD));
+    }
+    if let Some(until) = st.password_blocked_until
+        && until > now
+    {
+        let wait = (until - now).num_seconds().max(1) as i32;
+        return Err(AgentError::server(CommandProcessor::err_too_many(wait)));
+    }
+    if secret.is_empty() || secret == WRONG_PASSPHRASE {
+        st.password_failures += 1;
+        if st.password_failures >= 5 {
+            st.password_blocked_until = Some(now + Duration::seconds(30));
+            return Err(AgentError::server(CommandProcessor::err_too_many(30)));
+        }
+        return Err(AgentError::server(AgentErrors::WRONG_PASSWORD));
+    }
+    st.password_failures = 0;
+    Ok(())
 }
 
 fn mock_nsfw_engine(s: &Settings) -> br_contracts::NsfwEngineStatus {
@@ -1102,12 +1134,23 @@ fn check_data_unlocked(st: &mut MockState, now: DateTime<Utc>) -> Result<(), Age
 }
 
 fn matches_purge_scope(scope: &PurgeScope, m: &CaptureMeta, now: DateTime<Utc>) -> bool {
+    let sound = m.kind == CaptureKind::Audio;
+    let since = |from: DateTime<Utc>| {
+        m.ts >= from || (sound && m.ts + Duration::milliseconds(i64::from(m.duration_ms)) > from)
+    };
+    let program = |name: &str| {
+        let name = name.trim().to_lowercase();
+        name.strip_suffix(".exe").unwrap_or(&name).to_string()
+    };
     match scope {
         PurgeScope::Id(id) => m.id == *id,
-        PurgeScope::App(app) => m.app.eq_ignore_ascii_case(app),
+        PurgeScope::App(app) => {
+            let app = program(app);
+            !app.is_empty() && program(&m.app) == app
+        }
         PurgeScope::Site(site) => !m.site.is_empty() && m.site.eq_ignore_ascii_case(site),
-        PurgeScope::Range { from, to } => m.ts >= *from && m.ts < *to,
-        PurgeScope::Last(secs) => m.ts >= now - Duration::seconds(i64::from(*secs)),
+        PurgeScope::Range { from, to } => since(*from) && m.ts <= *to,
+        PurgeScope::Last(secs) => since(now - Duration::seconds(i64::from(*secs))),
         PurgeScope::All => true,
     }
 }
@@ -1217,11 +1260,12 @@ impl AgentApi for MockAgent {
             amd_ep: st
                 .settings
                 .inference
-                .amd_experimental
+                .amd_packages_allowed()
                 .then(|| br_contracts::AmdEpStatus::new(br_contracts::AMD_EP_DOWNLOADING, None)),
             fallbacks: Vec::new(),
             excluded_visible: false,
             explicit_text_missing: false,
+            monitor_choice: None,
             bypass: st.access.active(now),
             bypass_programs: st.access.programs(now),
             update_offer: st.offered.clone().map(|version| br_contracts::UpdateOffer { version, urgent: None, put_back: false }),
@@ -1291,51 +1335,7 @@ impl AgentApi for MockAgent {
         {
             st.apply_calls += 1;
         }
-        if next.security.unlock_method == "password" && !st.password_set {
-            return Err(AgentError::server(
-                "No unlock password is set. Set one in Settings > Security first.",
-            ));
-        }
-        if !matches!(next.inference.image_tokens, 0 | 70 | 140 | 280) {
-            return Err(AgentError::server("Invalid inference.imageTokens."));
-        }
-        if !br_contracts::settings::UI_THEMES.contains(&next.ui.theme.as_str()) {
-            return Err(AgentError::server("Invalid ui.theme."));
-        }
-        if !br_contracts::settings::CATPPUCCIN_ACCENTS.contains(&next.ui.catppuccin_accent.as_str()) {
-            return Err(AgentError::server("Invalid ui.catppuccinAccent."));
-        }
-        if !br_contracts::settings::UI_MOTIONS.contains(&next.ui.motion.as_str()) {
-            return Err(AgentError::server("Invalid ui.motion."));
-        }
-        if !br_contracts::settings::UI_LANGUAGES.contains(&next.ui.language.as_str()) {
-            return Err(AgentError::server("Invalid ui.language."));
-        }
-        if next.ipc.default_results > next.ipc.max_results {
-            return Err(AgentError::server("Invalid ipc.defaultResults."));
-        }
-        let pipe_lower = next.ipc.pipe_name.to_ascii_lowercase();
-        if pipe_lower.starts_with("betterrecall.ui")
-            || pipe_lower.starts_with("betterrecall.mcp")
-            || pipe_lower.starts_with("betterrecall.worker")
-        {
-            return Err(AgentError::server("Invalid ipc.pipeName."));
-        }
-        if !br_contracts::performance::PERF_MODES.contains(&next.performance.mode.as_str()) {
-            return Err(AgentError::server("Invalid performance.mode."));
-        }
-        if !br_contracts::performance::PERF_MODES.contains(&next.performance.battery_mode.as_str()) {
-            return Err(AgentError::server("Invalid performance.batteryMode."));
-        }
         next.capture.consented = st.settings.capture.consented;
-        refuse_weakened(&st, &st.settings, &next)?;
-        if !next.privacy.search_history {
-            st.history.clear();
-        }
-        if next.developer.mode {
-            st.developer_mode_used = true;
-            st.locked = false;
-        }
         if next.performance.custom == st.settings.performance.custom
             && let (Ok(ov), Ok(nv)) = (
                 serde_json::to_value(&st.settings),
@@ -1351,8 +1351,12 @@ impl AgentApi for MockAgent {
                 }
             }
         }
-        st.settings = next.clone();
-        Ok(next)
+        let saved = save_settings(&mut st, next)?;
+        if saved.developer.mode {
+            st.developer_mode_used = true;
+            st.locked = false;
+        }
+        Ok(saved)
     }
 
     fn set_bool_setting(&self, key: &str, value: bool) -> Result<Settings, AgentError> {
@@ -1425,6 +1429,7 @@ impl AgentApi for MockAgent {
             "privacy.redactAddresses" => s.privacy.redact_addresses = value,
             "privacy.requireTextRecognition" => s.privacy.require_text_recognition = value,
             "inference.fake" => s.inference.fake = value,
+            "inference.amdPackages" => s.inference.amd_packages = value,
             "governance.ecoQos" => s.governance.eco_qos = value,
             "governance.pauseOnBattery" => s.governance.pause_on_battery = value,
             "security.excludeOwnWindows" => s.security.exclude_own_windows = value,
@@ -1474,18 +1479,13 @@ impl AgentApi for MockAgent {
             "update.auto" => s.update.auto = value,
             _ => return Err(AgentError::server(format!("Invalid {key}."))),
         }
-        refuse_weakened(&st, &before, &candidate)?;
-        if !candidate.privacy.search_history {
-            st.history.clear();
-        }
-        st.settings = candidate;
-        Ok(st.settings.clone())
+        save_settings(&mut st, candidate)
     }
 
     fn set_string_setting(&self, key: &str, value: String) -> Result<Settings, AgentError> {
         let mut st = self.state.lock().unwrap();
-        let password_set = st.password_set;
-        let s = &mut st.settings;
+        let mut next = st.settings.clone();
+        let s = &mut next;
         match key {
             "ui.theme" => s.ui.theme = value,
             "ui.catppuccinAccent" => s.ui.catppuccin_accent = value,
@@ -1531,21 +1531,17 @@ impl AgentApi for MockAgent {
             "ai.endpoint" => s.ai.endpoint = value,
             "ai.localApi" if matches!(value.as_str(), "openai" | "ollama") => s.ai.local_api = value,
             "integrations.homeAssistantUrl" => s.integrations.home_assistant_url = value,
-            "security.unlockMethod" => {
-                if value == "password" && !password_set {
-                    return Err(AgentError::server("No password is set."));
-                }
-                s.security.unlock_method = value;
-            }
+            "security.unlockMethod" => s.security.unlock_method = value,
             "security.keyProtection" => s.security.key_protection = value,
             _ => return Err(AgentError::server(format!("Invalid {key}."))),
         }
-        Ok(st.settings.clone())
+        save_settings(&mut st, next)
     }
 
     fn set_int_setting(&self, key: &str, value: i64) -> Result<Settings, AgentError> {
         let mut st = self.state.lock().unwrap();
-        let s = &mut st.settings;
+        let mut next = st.settings.clone();
+        let s = &mut next;
         match key {
             "retention.days" => s.retention.days = value as i32,
             "security.unlockTimeoutMin" => s.security.unlock_timeout_min = value as i32,
@@ -1558,7 +1554,7 @@ impl AgentApi for MockAgent {
             "integrations.localApiPort" => s.integrations.local_api_port = value as i32,
             _ => return Err(AgentError::server(format!("Invalid {key}."))),
         }
-        Ok(st.settings.clone())
+        save_settings(&mut st, next)
     }
 
     fn pauses(
@@ -1584,11 +1580,16 @@ impl AgentApi for MockAgent {
     }
 
     fn mcp_approvals(&self) -> Result<Vec<McpStandingApproval>, AgentError> {
-        Ok(self.state.lock().unwrap().mcp_approvals.clone())
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        Ok(st.mcp_approvals.clone())
     }
 
     fn mcp_approval_remove(&self, client: &str) -> Result<Vec<McpStandingApproval>, AgentError> {
         let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
         let before = st.mcp_approvals.len();
         st.mcp_approvals.retain(|a| a.client != client);
         if st.mcp_approvals.len() == before {
@@ -1598,11 +1599,17 @@ impl AgentApi for MockAgent {
     }
 
     fn mcp_temporary(&self) -> Result<Vec<McpTemporaryApproval>, AgentError> {
-        Ok(self.state.lock().unwrap().access.mcp_temporary.clone())
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        Ok(st.access.mcp_temporary.clone())
     }
 
     fn mcp_approval_end(&self, id: &str) -> Result<(), AgentError> {
-        self.state.lock().unwrap().access.mcp_temporary.retain(|a| a.id != id);
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        st.access.mcp_temporary.retain(|a| a.id != id);
         Ok(())
     }
 
@@ -1625,11 +1632,12 @@ impl AgentApi for MockAgent {
         long_confirmed: bool,
     ) -> Result<(), AgentError> {
         let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
         if br_contracts::bypass::bypass_is_long(minutes) && !long_confirmed {
             return Err(AgentError::server("Confirm the long time first."));
         }
-        need_presence(&st, br_contracts::bypass::BYPASS_KEY)?;
-        let now = st.now();
+        need_identity(&st, br_contracts::bypass::BYPASS_KEY)?;
         st.access.turn_on(features, minutes, now);
         Ok(())
     }
@@ -1645,37 +1653,58 @@ impl AgentApi for MockAgent {
     }
 
     fn program_ask(&self, id: &str) -> Result<br_contracts::bypass::ProgramAsk, AgentError> {
-        self.state.lock().unwrap().access.ask(id)
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        st.access.ask(id)
     }
 
     fn program_ask_answer(&self, id: &str, allow: bool) -> Result<(), AgentError> {
         let mut st = self.state.lock().unwrap();
-        st.access.ask(id)?;
-        if allow {
-            need_presence(&st, br_contracts::bypass::BYPASS_KEY)?;
-        }
         let now = st.now();
-        st.access.answer(id, allow, now)
+        check_data_unlocked(&mut st, now)?;
+        let ask = st.access.ask(id)?;
+        if allow {
+            need_identity(&st, br_contracts::bypass::BYPASS_KEY)?;
+        }
+        st.access.answer(id, allow, now)?;
+        if !allow && !ask.rule {
+            end_grants_of_blocked(&mut st);
+        }
+        Ok(())
     }
 
     fn read_access(&self) -> Result<ReadAccessState, AgentError> {
-        Ok(self.state.lock().unwrap().access.reads.clone())
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        Ok(st.access.reads.clone())
     }
 
     fn read_access_resume(&self) -> Result<ReadAccessState, AgentError> {
         let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
         st.access.resume();
         Ok(st.access.reads.clone())
     }
 
     fn read_access_change(&self, change: ReadAccessChange, id: &str) -> Result<ReadAccessState, AgentError> {
         let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
         match change {
-            ReadAccessChange::Allow => need_presence(&st, "ipc.readClients")?,
-            ReadAccessChange::Unblock => need_presence(&st, "ipc.readBlocked")?,
+            ReadAccessChange::Allow => need_identity(&st, "ipc.readClients")?,
+            ReadAccessChange::Unblock if !has_fresh_presence(&st) => {
+                return Err(AgentError::server(AgentErrors::PRESENCE_REQUIRED));
+            }
             _ => {}
         }
-        st.access.change(change, id)
+        let reads = st.access.change(change, id)?;
+        if change == ReadAccessChange::Block {
+            end_grants_of_blocked(&mut st);
+        }
+        Ok(reads)
     }
 
     fn pause(&self, seconds: Option<u32>) -> Result<(), AgentError> {
@@ -1697,8 +1726,7 @@ impl AgentApi for MockAgent {
 
     fn lock(&self) -> Result<(), AgentError> {
         let mut st = self.state.lock().unwrap();
-        st.locked = true;
-        st.unlocked_until = None;
+        lock_state(&mut st);
         Ok(())
     }
 
@@ -1715,27 +1743,7 @@ impl AgentApi for MockAgent {
         }
 
         if password_mode {
-            if !st.password_set {
-                return Err(AgentError::server("No password is set."));
-            }
-            if let Some(until) = st.password_blocked_until
-                && until > now
-            {
-                let wait = (until - now).num_seconds().max(1);
-                return Err(AgentError::server(format!(
-                    "Too many attempts. Try again in {wait} s."
-                )));
-            }
-            let pw = secret.unwrap_or("");
-            if pw.is_empty() || pw == WRONG_PASSPHRASE {
-                st.password_failures += 1;
-                if st.password_failures >= 5 {
-                    st.password_blocked_until = Some(now + Duration::seconds(30));
-                    return Err(AgentError::server("Too many attempts. Try again in 30 s."));
-                }
-                return Err(AgentError::server("Wrong password."));
-            }
-            st.password_failures = 0;
+            check_password(&mut st, now, secret.unwrap_or(""))?;
         } else if pass_mode {
             let pp = secret.unwrap_or("");
             if pp.is_empty() || pp == WRONG_PASSPHRASE {
@@ -1747,18 +1755,33 @@ impl AgentApi for MockAgent {
         let until = now + Duration::minutes(mins);
         st.locked = false;
         st.last_unlock = Some(now);
+        if password_mode || !pass_mode {
+            st.last_identity = Some(now);
+        }
         st.unlocked_until = Some(until);
         Ok(until)
     }
 
-    fn confirm_presence(&self, _secret: Option<&str>) -> Result<(), AgentError> {
+    fn confirm_presence(&self, secret: Option<&str>) -> Result<(), AgentError> {
         let mut st = self.state.lock().unwrap();
         let now = st.now();
-        st.last_presence = Some(now);
         #[cfg(test)]
         {
             st.presence_calls += 1;
         }
+        let secret = secret.unwrap_or("");
+        if !secret.is_empty() {
+            check_password(&mut st, now, secret)?;
+        } else if !st.hello_available {
+            if st.password_set {
+                return Err(AgentError::server(AgentErrors::HELLO_MISSING));
+            }
+            check_data_unlocked(&mut st, now)?;
+            st.last_presence = Some(now);
+            return Ok(());
+        }
+        st.last_presence = Some(now);
+        st.last_identity = Some(now);
         Ok(())
     }
 
@@ -2192,18 +2215,18 @@ impl AgentApi for MockAgent {
             let pass_mode = st.pass_mode();
             let password_mode = st.password_mode();
 
-            if pass_mode {
-                let pp = secret.unwrap_or("");
-                if pp.is_empty() || pp == WRONG_PASSPHRASE {
-                    return Err(AgentError::server("That passphrase is not correct."));
-                }
-            } else if password_mode {
+            if password_mode {
                 if !st.password_set {
                     return Err(AgentError::server("No password is set."));
                 }
                 let pw = secret.unwrap_or("");
                 if pw.is_empty() || pw == WRONG_PASSPHRASE {
                     return Err(AgentError::server("That password is not correct."));
+                }
+            } else if pass_mode {
+                let pp = secret.unwrap_or("");
+                if pp.is_empty() || pp == WRONG_PASSPHRASE {
+                    return Err(AgentError::server("That passphrase is not correct."));
                 }
             } else if !st.hello_available {
                 return Err(AgentError::server(
@@ -2340,6 +2363,8 @@ impl AgentApi for MockAgent {
 
     fn delete_replay(&self, id: &str) -> Result<(), AgentError> {
         let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
         let before = st.replays.len();
         st.replays.retain(|r| r.id != id);
         if st.replays.len() == before {
@@ -2503,7 +2528,7 @@ impl AgentApi for MockAgent {
     fn chat_bypass(&self, id: Option<&str>, on: bool) -> Result<String, AgentError> {
         let mut st = self.state.lock().unwrap();
         if on {
-            need_presence(&st, br_contracts::bypass::BYPASS_KEY)?;
+            need_identity(&st, br_contracts::bypass::BYPASS_KEY)?;
         }
         let id = id.unwrap_or("mock-new-chat").to_string();
         if let Some(d) = st.chats.get_mut(&id) {
@@ -2629,12 +2654,24 @@ impl AgentApi for MockAgent {
     }
 
     fn recovery_create(&self) -> Result<String, AgentError> {
-        self.state.lock().unwrap().recovery_set = true;
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        if !has_fresh_presence(&st) {
+            return Err(AgentError::server(AgentErrors::PRESENCE_REQUIRED));
+        }
+        st.recovery_set = true;
         Ok(MOCK_RECOVERY_CODE.to_string())
     }
 
     fn recovery_remove(&self) -> Result<(), AgentError> {
-        self.state.lock().unwrap().recovery_set = false;
+        let mut st = self.state.lock().unwrap();
+        let now = st.now();
+        check_data_unlocked(&mut st, now)?;
+        if !has_fresh_presence(&st) {
+            return Err(AgentError::server(AgentErrors::PRESENCE_REQUIRED));
+        }
+        st.recovery_set = false;
         Ok(())
     }
 
@@ -2662,6 +2699,13 @@ impl AgentApi for MockAgent {
             return Err(AgentError::server("A new passphrase must be 8 to 1024 characters."));
         }
         let mut st = self.state.lock().unwrap();
+        if st.key_state.is_none() {
+            let now = st.now();
+            check_data_unlocked(&mut st, now)?;
+        }
+        if (st.password_set || st.key_state.is_none()) && !has_fresh_presence(&st) {
+            return Err(AgentError::server(AgentErrors::PRESENCE_REQUIRED));
+        }
         st.key_state = None;
         st.settings.security.key_protection = "passphrase".to_string();
         Ok(())
@@ -2671,14 +2715,16 @@ impl AgentApi for MockAgent {
         use crate::mock::BackupCall as C;
         use br_contracts::backup::{BackupMade, BackupPhase, BackupRunning};
         let mut st = self.state.lock().unwrap();
-        let now = Utc::now().timestamp_millis();
-        let guarded = match call {
-            C::SetPassword(_) | C::Folder(_) | C::Now(_) | C::Restore { .. } | C::Undo(_) | C::Forget => true,
-            C::Every(d) => *d > 0,
-            _ => false,
-        };
-        if guarded {
-            need_presence(&st, "backup")?;
+        let clock = st.now();
+        let now = clock.timestamp_millis();
+        if !matches!(call, C::Status | C::Restart | C::Cancel | C::Restore { .. } | C::Undo(_)) {
+            check_data_unlocked(&mut st, clock)?;
+        }
+        match call {
+            C::SetPassword(_) | C::Folder(_) | C::Now(_) => need_identity(&st, "backup")?,
+            C::Every(d) if *d > 0 => need_identity(&st, "backup")?,
+            C::Restore { .. } | C::Undo(_) | C::Forget => check_restore(&mut st, clock)?,
+            _ => {}
         }
         match call {
             C::Status | C::Restart => {}
@@ -2730,15 +2776,27 @@ impl AgentApi for MockAgent {
             }
             C::Undo(_) | C::Forget => st.backup.restore = None,
         }
-        Ok(st.backup.clone())
+        expire_unlock(&mut st, clock);
+        let mut shown = st.backup.clone();
+        shown.can_check_identity = st.hello_available || st.password_set;
+        if st.locked && st.settings.security.require_unlock {
+            shown.folder.clear();
+            shown.failed = None;
+            if let Some(last) = &mut shown.last {
+                last.path.clear();
+            }
+        }
+        Ok(shown)
     }
 
     fn backup_read(&self, _: &str, password: &str) -> Result<br_contracts::backup::BackupInfo, AgentError> {
-        need_presence(&self.state.lock().unwrap(), "backup")?;
+        let mut st = self.state.lock().unwrap();
+        let clock = st.now();
+        check_restore(&mut st, clock)?;
         if password != "password" {
             return Err(AgentError::server("The password is wrong."));
         }
-        let now = Utc::now().timestamp_millis();
+        let now = clock.timestamp_millis();
         Ok(br_contracts::backup::BackupInfo {
             created_ms: now - 5 * MOCK_DAY_MS,
             app_version: "0.8.0".to_string(),
@@ -2832,8 +2890,7 @@ impl AgentApi for MockAgent {
         if base.is_some_and(|b| b != br_core::rules_hash(&st.gate_toml)) {
             return Err(AgentError::server(br_core::ERR_RULES_CHANGED));
         }
-        st.gate_toml = toml.to_string();
-        Ok(())
+        save_gate_rules(&mut st, toml)
     }
 
     fn gate_run(&self, rule: &str, dry: bool) -> Result<u64, AgentError> {
@@ -2870,21 +2927,17 @@ impl AgentApi for MockAgent {
 
     fn gate_enable(&self, rule: &str, on: bool) -> Result<(), AgentError> {
         let mut st = self.state.lock().unwrap();
-        let Some(r) = st.gate_rules.iter_mut().find(|r| r.name == rule) else {
-            return Err(AgentError::server(AgentErrors::NOT_FOUND));
-        };
-        r.enabled = on;
-        Ok(())
+        let toml = with_rule_flag(&st.gate_toml, rule, "enabled", on)?;
+        save_gate_rules(&mut st, &toml)
     }
 
     fn gate_while_locked(&self, rule: &str, on: bool) -> Result<(), AgentError> {
         let mut st = self.state.lock().unwrap();
-        let Some(r) = st.gate_rules.iter_mut().find(|r| r.name == rule) else {
-            return Err(AgentError::server(AgentErrors::NOT_FOUND));
-        };
-        r.while_locked = on;
-        r.while_locked_default = false;
-        Ok(())
+        if on && !st.settings.ipc.work_while_locked && !has_fresh_presence(&st) {
+            return Err(AgentError::server(AgentErrors::PRESENCE_REQUIRED));
+        }
+        let toml = with_rule_flag(&st.gate_toml, rule, "while_locked", on)?;
+        save_gate_rules(&mut st, &toml)
     }
 
     fn gate_history(&self, rule: &str) -> Result<Vec<GateRunRecord>, AgentError> {
@@ -2923,8 +2976,9 @@ impl AgentApi for MockAgent {
 
     fn gate_accept_rejected(&self, name: &str) -> Result<(), AgentError> {
         let mut st = self.state.lock().unwrap();
+        let toml = st.gate_rejected_toml.clone();
+        save_gate_rules(&mut st, &toml)?;
         st.gate_rejected.retain(|f| f.name != name);
-        st.gate_toml = st.gate_rejected_toml.clone();
         Ok(())
     }
 
@@ -2974,6 +3028,9 @@ impl AgentApi for MockAgent {
 
     fn gate_caller_answer(&self, id: &str, answer: GateCallerAnswer) -> Result<(), AgentError> {
         let mut st = self.state.lock().unwrap();
+        if matches!(answer, GateCallerAnswer::Allow) {
+            need_identity(&st, "gate.outsideClients")?;
+        }
         let Some(idx) = st.gate_callers.pending.iter().position(|p| p.id == id) else {
             return Err(AgentError::server("That request is gone or cannot be pinned."));
         };
@@ -3291,7 +3348,7 @@ impl AgentApi for MockAgent {
                 st.models_downloaded.insert("ocr".to_string());
                 st.models_downloaded.remove("whisper-large-v3-turbo");
                 st.models_downloaded.remove("silero-vad");
-                st.models_downloaded.remove("embedder");
+                st.models_downloaded.insert("embedder".to_string());
             }
             "needed" => {
                 let lite = st.settings.inference.edition.trim() == "lite";
@@ -3703,6 +3760,138 @@ fn mock_os_integrity(st: &MockState) -> br_contracts::OsIntegrityState {
     out
 }
 
+fn changed_settings(old: &Settings, new: &Settings) -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    if let (Ok(old), Ok(serde_json::Value::Object(new))) = (serde_json::to_value(old), serde_json::to_value(new)) {
+        for (group, value) in new {
+            let value = match value {
+                serde_json::Value::Object(mut keys) => {
+                    keys.retain(|k, v| old[&group].get(k.as_str()) != Some(&*v));
+                    if keys.is_empty() {
+                        continue;
+                    }
+                    serde_json::Value::Object(keys)
+                }
+                v if old[&group] == v => continue,
+                v => v,
+            };
+            out.insert(group, value);
+        }
+    }
+    serde_json::Value::Object(out)
+}
+
+fn save_settings(st: &mut MockState, next: Settings) -> Result<Settings, AgentError> {
+    if CommandProcessor::touches_guarded_settings(&changed_settings(&st.settings, &next)) {
+        let now = st.now();
+        check_data_unlocked(st, now)?;
+    }
+    if next.security.unlock_method == "password" && !st.password_set {
+        return Err(AgentError::server(AgentErrors::NO_PASSWORD));
+    }
+    if let Some(key) = br_contracts::validate_settings(&next) {
+        return Err(AgentError::server(format!("Invalid {key}.")));
+    }
+    refuse_weakened(st, &st.settings, &next)?;
+    if !next.privacy.search_history {
+        st.history.clear();
+    }
+    if !next.ai.chat_history && !st.locked {
+        st.chats.clear();
+    }
+    st.settings = next.clone();
+    Ok(next)
+}
+
+fn end_grants_of_blocked(st: &mut MockState) {
+    let Some(who) = st.access.reads.blocked.last().cloned() else {
+        return;
+    };
+    st.access.programs.retain(|p| p.name != who.name);
+    st.access.mcp_temporary.retain(|a| a.client != who.key);
+    st.mcp_approvals.retain(|a| a.client != who.key);
+    st.settings.gate.outside_clients.retain(|k| *k != who.key);
+}
+
+fn check_restore(st: &mut MockState, now: DateTime<Utc>) -> Result<(), AgentError> {
+    if st.rows.is_empty() {
+        return Ok(());
+    }
+    if st.hello_available || st.password_set {
+        return need_identity(st, "backup");
+    }
+    check_data_unlocked(st, now)
+}
+
+fn gate_doc(text: &str) -> Result<toml_edit::DocumentMut, AgentError> {
+    text.parse::<toml_edit::DocumentMut>().map_err(|e| AgentError::server(e.message()))
+}
+
+fn gate_graphs(text: &str) -> Result<Vec<graph::RuleGraph>, AgentError> {
+    let doc = gate_doc(text)?;
+    (0..graph::rule_names(&doc).len())
+        .map(|i| graph::read_rule(&doc, i).map_err(AgentError::server))
+        .collect()
+}
+
+fn with_rule_flag(text: &str, rule: &str, key: &str, on: bool) -> Result<String, AgentError> {
+    let mut doc = gate_doc(text)?;
+    let found = graph::rule_index(&doc, rule);
+    let rules = doc.get_mut("rule").and_then(toml_edit::Item::as_array_of_tables_mut);
+    let Some(table) = rules.zip(found).and_then(|(rules, i)| rules.get_mut(i)) else {
+        return Err(AgentError::server(AgentErrors::NOT_FOUND));
+    };
+    table[key] = toml_edit::value(on);
+    Ok(doc.to_string())
+}
+
+fn save_gate_rules(st: &mut MockState, toml: &str) -> Result<(), AgentError> {
+    let old = gate_graphs(&st.gate_toml)?;
+    let new = gate_graphs(toml)?;
+    let on = |g: &graph::RuleGraph| g.get("enabled").and_then(toml_edit::Value::as_bool).unwrap_or(true);
+    let work = |g: &graph::RuleGraph| {
+        let text = |list: &[(String, toml_edit::Value)]| -> Vec<(String, String)> {
+            list.iter().map(|(k, v)| (k.clone(), graph::value_text(v))).collect()
+        };
+        let steps: Vec<_> = g
+            .walk()
+            .into_iter()
+            .map(|(path, s)| (path, s.kind.clone(), s.action.as_ref().map(graph::value_text), text(&s.common)))
+            .collect();
+        (text(&g.trigger), steps)
+    };
+    let before = |g: &graph::RuleGraph| old.iter().find(|o| o.name() == g.name());
+    let asks = new
+        .iter()
+        .any(|g| on(g) && g.is_powerful() && !before(g).is_some_and(|o| on(o) && work(o) == work(g)));
+    if asks && !has_fresh_presence(st) {
+        return Err(AgentError::server(AgentErrors::GATE_PRESENCE_REQUIRED));
+    }
+    let default = st.settings.ipc.work_while_locked;
+    let rules = new
+        .iter()
+        .map(|g| {
+            let known = st.gate_rules.iter().find(|r| r.name == g.name()).cloned();
+            let own = g.get("while_locked");
+            let was = known.as_ref().filter(|r| r.while_locked_default).map_or(default, |r| r.while_locked);
+            let same_trigger = before(g).is_some_and(|o| o.trigger_text() == g.trigger_text());
+            let trigger = known.as_ref().filter(|_| same_trigger).map_or_else(|| g.trigger_text(), |r| r.trigger.clone());
+            GateRuleInfo {
+                name: g.name(),
+                enabled: on(g),
+                trigger,
+                while_locked: graph::runs_while_locked(own, was),
+                while_locked_default: own.is_none(),
+                ..known.unwrap_or_default()
+            }
+        })
+        .collect();
+    st.gate_powerful = new.iter().filter(|g| g.is_powerful()).map(graph::RuleGraph::name).collect();
+    st.gate_rules = rules;
+    st.gate_toml = toml.to_string();
+    Ok(())
+}
+
 fn refuse_weakened(st: &MockState, old: &Settings, new: &Settings) -> Result<(), AgentError> {
     let weakened = br_contracts::weakened_keys(old, new);
     if weakened.is_empty() || has_fresh_presence(st) {
@@ -3711,8 +3900,12 @@ fn refuse_weakened(st: &MockState, old: &Settings, new: &Settings) -> Result<(),
     Err(AgentError::server(format!("{} ({})", AgentErrors::PRESENCE_REQUIRED, weakened.join(", "))))
 }
 
-fn need_presence(st: &MockState, key: &str) -> Result<(), AgentError> {
-    if has_fresh_presence(st) {
+fn need_identity(st: &MockState, key: &str) -> Result<(), AgentError> {
+    if !st.hello_available && !st.password_set {
+        return Err(AgentError::server(CommandProcessor::ERR_NO_METHOD));
+    }
+    let now = st.now();
+    if st.last_identity.is_some_and(|t| now - t <= Duration::seconds(60)) {
         return Ok(());
     }
     Err(AgentError::server(format!("{} ({key})", AgentErrors::PRESENCE_REQUIRED)))
@@ -3787,6 +3980,46 @@ mod tests {
     use crate::mock::effective_unlock_mode;
 
     #[test]
+    fn a_wrong_secret_or_a_lock_leaves_no_presence_s26_e8() {
+        let _why = br_testwhy::why!("sweep 26 E8: the mock took any secret as presence and kept it over a lock, so a view that skipped the check passed its tests; a wrong secret counts as an attempt and a lock ends every check");
+        let agent = MockAgent::new(MockOptions { password_unlock: true, ..Default::default() });
+        let fresh = || has_fresh_presence(&agent.state.lock().unwrap());
+        assert_eq!(AgentErrors::HELLO_MISSING, agent.confirm_presence(None).unwrap_err().message);
+        assert_eq!(AgentErrors::WRONG_PASSWORD, agent.confirm_presence(Some(WRONG_PASSPHRASE)).unwrap_err().message);
+        assert!(!fresh());
+        assert!(AgentErrors::is_presence_required(&agent.recovery_create().unwrap_err().message));
+        agent.confirm_presence(Some("valid-pass")).unwrap();
+        assert!(fresh());
+        agent.recovery_create().unwrap();
+        agent.lock().unwrap();
+        assert!(!fresh());
+        for _ in 0..5 {
+            assert!(agent.confirm_presence(Some(WRONG_PASSPHRASE)).is_err());
+        }
+        let blocked = agent.confirm_presence(Some("valid-pass")).unwrap_err().message;
+        assert!(blocked.starts_with(CommandProcessor::ERR_TOO_MANY_PREFIX), "{blocked}");
+    }
+
+    #[test]
+    fn text_and_number_settings_have_the_guards_of_switches_s26_e8() {
+        let _why = br_testwhy::why!("sweep 26 E8: set_string_setting and set_int_setting of the mock saved weaker protection and invalid values without a question; all ways to save go through one check");
+        let agent = MockAgent::new(MockOptions::default());
+        let longer = i64::from(agent.settings().security.unlock_timeout_min) + 1;
+        let weaker = || {
+            [
+                agent.set_int_setting("security.unlockTimeoutMin", longer).map(drop),
+                agent.set_string_setting("security.unlockMethod", "password".to_string()).map(drop),
+            ]
+        };
+        assert!(weaker().iter().all(|r| r.as_ref().is_err_and(|e| AgentErrors::is_presence_required(&e.message))));
+        assert!(agent.set_int_setting("security.unlockTimeoutMin", 0).is_err());
+        assert_eq!("Invalid ui.theme.", agent.set_string_setting("ui.theme", "nope".to_string()).unwrap_err().message);
+        agent.confirm_presence(None).unwrap();
+        assert!(weaker().iter().all(Result::is_ok));
+        assert_eq!(longer, i64::from(agent.settings().security.unlock_timeout_min));
+    }
+
+    #[test]
     fn purge_confirm_fresh_asks_again_when_more_rows_match_and_purges_with_a_fresh_token() {
         let _why = br_testwhy::why!("50d74c6: purge and delete confirmation must fetch a fresh token post-dialog and re-confirm if more rows match (agents.md 3.6)");
         use crate::mock::{FreshPurge, purge_confirm_fresh};
@@ -3819,6 +4052,7 @@ mod tests {
         assert!(pw.set);
         assert_eq!(effective_unlock_mode(&agent), EffectiveUnlockMode::Password);
 
+        agent.confirm_presence(Some("valid-pass")).unwrap();
         agent
             .set_string_setting("security.unlockMethod", "hello".to_string())
             .unwrap();

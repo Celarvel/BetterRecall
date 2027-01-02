@@ -147,9 +147,13 @@ fn check_toml_size(toml: &str) -> Result<(), String> {
 
 fn needs_full(trigger: &str) -> bool {
     let mut words = trigger.split(' ');
-    match (words.next(), words.next().and_then(|w| w.split_once('='))) {
-        (Some("transcript"), _) => true,
-        (Some("capture"), Some(("entity", kinds))) => !kinds.split(',').any(|k| ["email", "phone", "card"].contains(&k)),
+    match words.next() {
+        Some("transcript") => true,
+        Some("capture") => {
+            let entity = words.clone().next().and_then(|w| w.strip_prefix("entity="));
+            entity.is_some_and(|kinds| !kinds.split(',').any(|k| ["email", "phone", "card"].contains(&k)))
+                || words.any(|w| w.eq_ignore_ascii_case("kind=audio"))
+        }
         _ => false,
     }
 }
@@ -2149,6 +2153,17 @@ fn review_lines(message: &str) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_rule_for_sound_only_never_runs_in_lite_s26_e12() {
+        let _why = br_testwhy::why!("sweep 26 E12: a rule on captures of the kind audio had no note in Lite, where no sound is recorded; the kind is part of the trigger text and counts like a transcript");
+        assert!(super::needs_full("capture kind=audio") && super::needs_full("capture app=x kind=Audio text"));
+        assert!(!super::needs_full("capture kind=screen") && !super::needs_full("capture app=x"));
+        let mut g = crate::views::gate_editor::graph::RuleGraph::new_named("r");
+        g.trigger.clear();
+        g.set_trigger("capture", Some("{ kind = \"audio\" }".parse().unwrap()));
+        assert!(super::needs_full(&g.trigger_text()), "the editor shows the same note");
+    }
+
     #[test]
     fn an_import_names_the_rules_it_replaces() {
         let _why = br_testwhy::why!("B5: Import on the Recall Gate page replaced every saved rule without a word, 7 rules became 3; the page lists the rules that go or change and asks first");

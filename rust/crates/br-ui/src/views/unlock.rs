@@ -407,6 +407,17 @@ impl UnlockPanelView {
         cx.notify();
     }
 
+    fn close_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_open = false;
+        self.error = None;
+        // PRIVACY: a half-typed code or new password does not stay behind the closed form.
+        for inp in [&self.new_input, &self.confirm_input, &self.code_input] {
+            inp.update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
+        }
+        self.pass_input.update(cx, |inp, cx| inp.focus(window, cx));
+        cx.notify();
+    }
+
     fn submit_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -765,12 +776,7 @@ impl Render for UnlockPanelView {
                     .when(reset_mode, |col| {
                         col.child(
                             FluentHyperlinkButton::new("unlock-reset-back", tr("Back to unlock"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.reset_open = false;
-                                    this.error = None;
-                                    this.pass_input.update(cx, |inp, cx| inp.focus(window, cx));
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(|this, _, window, cx| this.close_reset(window, cx))),
                         )
                     })
                     .when(code_mode, |col| {
@@ -964,6 +970,32 @@ mod code_offer_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn going_back_from_the_reset_form_clears_it_sweep26_f9() {
+        let _why = br_testwhy::why!("sweep 26 F9: 'Back to unlock' kept the half-typed new password and recovery code behind the closed form; it clears them");
+        let mut cx = gpui::TestAppContext::single();
+        cx.update(gpui_component::init);
+        let agent: Arc<dyn AgentApi> = Arc::new(crate::mock::MockAgent::new(crate::mock::MockOptions::default()));
+        cx.add_empty_window().update(|window, cx| {
+            let view = cx.new(|cx| UnlockPanelView::new(agent, Rc::new(|_, _| {}), None, window, cx));
+            view.update(cx, |v, cx| {
+                v.open_reset(window, cx);
+                let inputs = [v.new_input.clone(), v.confirm_input.clone(), v.code_input.clone()];
+                for i in &inputs {
+                    i.update(cx, |i, cx| i.set_value("half-typed", window, cx));
+                    assert_eq!("half-typed", i.read(cx).value().to_string());
+                }
+                v.close_reset(window, cx);
+                assert!(!v.reset_open);
+                for i in &inputs {
+                    assert_eq!("", i.read(cx).value().to_string());
+                }
+            });
+        });
+        let source = include_str!("unlock.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(source.contains("this.close_reset(window, cx)"), "the link must use it");
+    }
 
     #[test]
     fn a_passphrase_that_is_back_is_asked_for_once() {

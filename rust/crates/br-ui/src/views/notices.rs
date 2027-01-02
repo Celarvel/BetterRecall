@@ -134,7 +134,7 @@ pub fn guarantee_status(s: &Settings, agent: AgentExits) -> GuaranteeStatus {
     if !off.is_empty() {
         return GuaranteeStatus { on: false, lines: off };
     }
-    let line = match (s.update.auto, s.inference.amd_experimental) {
+    let line = match (s.update.auto, s.inference.amd_packages_allowed()) {
         (true, true) => tr("On, except updates, model downloads and AMD packages"),
         (true, false) => tr("On, except updates and model downloads"),
         (false, true) => tr("On, except model downloads and AMD packages"),
@@ -196,6 +196,21 @@ pub fn snooze(snoozed: &str, id: &str, now: DateTime<Utc>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn amd_packages_are_named_only_when_they_can_load_s26_e3() {
+        let _why = br_testwhy::why!("sweep 26 E3: the no-network line left out AMD packages when they were allowed by the newer setting; it asks the same question as the agent");
+        let named = |mode: &str, packages: bool| {
+            let mut s = Settings::default();
+            s.inference.amd_mode = mode.to_string();
+            s.inference.amd_packages = packages;
+            let st = guarantee_status(&s, AgentExits::default());
+            assert!(st.on);
+            st.lines[0].0.contains("AMD packages")
+        };
+        assert!(named("on", true));
+        assert!(!named("on", false) && !named("auto", true) && !named("off", true));
+    }
 
     #[test]
     fn a_local_ai_cloud_model_ends_the_guarantee_s20_r12() {

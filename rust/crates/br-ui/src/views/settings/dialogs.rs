@@ -85,9 +85,10 @@ impl SettingsShellView {
                 (labels, vals, idx, 260.0)
             } else if key == "ocr.engine" {
                 let cur = OcrEngineChoice::from_settings(&self.editor.working);
+                let shown = self.ocr_label_settings();
                 let labels: Vec<SharedString> = OcrEngineChoice::ALL
                     .iter()
-                    .map(|c| SharedString::new_static(c.label(&self.editor.working)))
+                    .map(|c| SharedString::new_static(c.label(&shown)))
                     .collect();
                 let vals: Vec<String> = OcrEngineChoice::ALL
                     .iter()
@@ -658,27 +659,8 @@ impl SettingsShellView {
                     self.agent_busy,
                     t,
                     cx.listener(|this, _, window, cx| {
-                        let ticket = this.dialog_epoch.ticket();
-                        this.run_agent_call(
-                            |agent| agent.recovery_remove(),
-                            move |this, res, _window, _cx| match res {
-                                Ok(()) => {
-                                    this.recovery_set = Some(false);
-                                    this.dialog_done(&ticket);
-                                }
-                                Err(err) => this.dialog_failed(
-                                    &ticket,
-                                    SettingsDialog::RecoveryRemove {
-                                        error: Some(friendly_error_text(
-                                            err.kind,
-                                            Some(&err.message),
-                                        )),
-                                    },
-                                ),
-                            },
-                            window,
-                            cx,
-                        );
+                        this.dialog = None;
+                        this.remove_recovery(window, cx);
                     }),
                     cx.listener(|this, _, window, cx| this.cancel_dialog(window, cx)),
                 ))

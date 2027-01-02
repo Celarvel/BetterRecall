@@ -131,12 +131,14 @@ pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionL
     .map(|(_, label)| tr(label))
     .collect();
     if ctx.ocr_ready && !redact.is_empty() {
+        let list = redact.join(", ");
         push(
             "redaction",
-            trf(
-                "Blacked out before anything is saved: {0}. Screens that cannot be checked are not saved.",
-                &[&redact.join(", ")],
-            ),
+            if s.privacy.require_text_recognition {
+                trf("Blacked out before anything is saved: {0}. Screens that cannot be checked are not saved.", &[&list])
+            } else {
+                trf("Blacked out before anything is saved: {0}. While text recognition is not available, screens are saved without text redaction.", &[&list])
+            },
             "privacy.redactPasswords",
         );
     }
@@ -264,6 +266,18 @@ mod tests {
 
     fn ready() -> ProtectionContext {
         ProtectionContext { dev_active: false, ocr_ready: true, hello_available: true, password_set: true, ..Default::default() }
+    }
+
+    #[test]
+    fn the_redaction_line_promises_only_what_is_set_s26_e4() {
+        let _why = br_testwhy::why!("sweep 26 E4: the redaction line said that screens that cannot be checked are not saved, also with that protection off; with it off the line says that such screens are saved without text redaction");
+        let line = |required: bool| {
+            let mut s = Settings::default();
+            s.privacy.require_text_recognition = required;
+            protection_lines(&s, ready()).into_iter().find(|l| l.id == "redaction").expect("redaction line").text
+        };
+        assert!(line(true).contains("cannot be checked, it is not saved"), "{}", line(true));
+        assert!(!line(false).contains("not saved") && line(false).contains("saved without text redaction"), "{}", line(false));
     }
 
     #[test]

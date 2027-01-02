@@ -52,6 +52,22 @@ impl TourPlayer {
         })
     }
 
+    #[cfg(test)]
+    pub fn for_test() -> Self {
+        let mut deck = parse_tour(include_str!("../../../../../assets/tour/tour.json")).expect("tour");
+        deck.slides.retain(|s| s.image.is_some());
+        let state = TourState::new(deck.slides.len(), deck.slide_ms, true);
+        Self {
+            deck,
+            state,
+            exe: std::path::PathBuf::new(),
+            frames: Vec::new(),
+            frame_size: (0, 0),
+            box_size: (1, 1),
+            visible: true,
+        }
+    }
+
     pub fn start(&mut self, box_size: (u32, u32)) {
         self.visible = true;
         self.box_size = (box_size.0.max(1), box_size.1.max(1));

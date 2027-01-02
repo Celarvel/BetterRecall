@@ -75,6 +75,8 @@ enum ReplayDialog {
     },
 }
 
+pub type ReplaysUnlockCb = Rc<dyn Fn(&mut Window, &mut gpui::App)>;
+
 pub struct ReplaysView {
     agent: Arc<dyn AgentApi>,
     assets_dir: Option<PathBuf>,
@@ -90,6 +92,8 @@ pub struct ReplaysView {
     load_seq: u64,
     export_cancel: Option<(u64, br_core::CancelSource)>,
     export_seq: u64,
+    save_picker_open: bool,
+    on_unlock: Option<ReplaysUnlockCb>,
     away: bool,
     focus_handle: FocusHandle,
 }
@@ -136,6 +140,8 @@ impl ReplaysView {
             load_seq: 0,
             export_cancel: None,
             export_seq: 0,
+            save_picker_open: false,
+            on_unlock: None,
             away: false,
             focus_handle,
         };
@@ -145,6 +151,10 @@ impl ReplaysView {
 
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus_handle.clone()
+    }
+
+    pub fn set_on_unlock(&mut self, cb: ReplaysUnlockCb) {
+        self.on_unlock = Some(cb);
     }
 
     pub fn player_fills_window(&self, cx: &gpui::App) -> bool {
@@ -188,6 +198,28 @@ impl ReplaysView {
         self.banner = None;
         self.busy = false;
         self.locked = true;
+        self.load_seq = self.load_seq.wrapping_add(1);
+        self.replays = Vec::new();
+        cx.notify();
+    }
+
+    // PRIVACY: delete everything takes the saved replays too, so none stays listed or keeps playing from memory. The notice comes before the files are deleted, so the list is emptied here and not read again.
+    pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if ev.reason != "all" {
+            return;
+        }
+        self.cancel_export();
+        if matches!(self.dialog, Some(ReplayDialog::InAppPlayer { .. })) && !self.away {
+            self.close_in_app_player(window, cx);
+        } else {
+            self.in_app_player
+                .update(cx, |p, cx| p.stop_and_clear(window, cx));
+        }
+        self.dialog = None;
+        self.row_menu = None;
+        self.banner = None;
+        self.pending_link = None;
+        self.busy = false;
         self.load_seq = self.load_seq.wrapping_add(1);
         self.replays = Vec::new();
         cx.notify();
@@ -283,6 +315,10 @@ impl ReplaysView {
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 this.busy = false;
+                if this.agent.status().locked {
+                    cx.notify();
+                    return;
+                }
                 match res {
                     Ok(clip) => {
                         this.banner = Some(ReplayBanner {
@@ -354,13 +390,16 @@ impl ReplaysView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.agent.status().locked || self.export_already_running(cx) {
+        if self.save_picker_open || self.agent.status().locked || self.export_already_running(cx) {
             return;
         }
+        self.save_picker_open = true;
         let start_dir = crate::platform::save_dialog_dir(crate::platform::videos_dir());
         let picked = cx.prompt_for_new_path(&start_dir, Some(&suggested_name));
         cx.spawn_in(window, async move |weak, cx| {
-            let mut path = match picked.await {
+            let picked = picked.await;
+            let _ = weak.update(cx, |this, _| this.save_picker_open = false);
+            let mut path = match picked {
                 Ok(Ok(Some(p))) => p,
                 Ok(Err(err)) => {
                     let _ = weak.update(cx, |this, cx| {
@@ -451,6 +490,11 @@ impl ReplaysView {
         if self.export_cancel.as_ref().is_some_and(|(s, _)| *s == seq) {
             self.export_cancel = None;
         }
+        if self.agent.status().locked {
+            self.banner = None;
+            cx.notify();
+            return;
+        }
         if cancelled {
             self.banner = Some(ReplayBanner {
                 severity: InfoBarSeverity::Informational,
@@ -468,11 +512,6 @@ impl ReplaysView {
                 message: friendly_error_text(err.kind, Some(&err.message)),
                 action: None,
             });
-            cx.notify();
-            return;
-        }
-        if self.agent.status().locked {
-            self.banner = None;
             cx.notify();
             return;
         }
@@ -561,7 +600,9 @@ impl ReplaysView {
                 .background_spawn(async move { agent.delete_replay(&id) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                if let Err(err) = res {
+                if let Err(err) = res
+                    && !this.agent.status().locked
+                {
                     this.banner = Some(ReplayBanner {
                         severity: InfoBarSeverity::Error,
                         title: String::new(),
@@ -827,21 +868,10 @@ impl Render for ReplaysView {
                             FluentButton::new("replays-unlock-btn")
                                 .accent()
                                 .label(tr("Unlock"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let agent = this.agent.clone();
-                                    let secret = (!agent.is_live()).then_some("mock");
-                                    cx.spawn(async move |weak, cx| {
-                                        let res = cx
-                                            .background_spawn(async move { agent.unlock(secret) })
-                                            .await;
-                                        let _ = weak.update(cx, |this, cx| {
-                                            if res.is_ok() {
-                                                this.load(cx);
-                                            }
-                                            cx.notify();
-                                        });
-                                    })
-                                    .detach();
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if let Some(cb) = this.on_unlock.clone() {
+                                        cb(window, cx);
+                                    }
                                 })),
                         ),
                 )
@@ -1126,6 +1156,83 @@ impl Render for ReplaysView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn a_clip() -> ReplayClip {
+        ReplayClip {
+            id: "r1".to_string(),
+            ts: chrono::Utc::now(),
+            duration_ms: 1000,
+            bytes: 1,
+            encrypted: true,
+            path: String::new(),
+        }
+    }
+
+    #[test]
+    fn delete_everything_empties_the_replays_page_sweep26_f4() {
+        let _why = br_testwhy::why!("sweep 26 F4: after Delete everything the Replays page still listed the deleted replays and kept playing the open one; the notice empties the page, closes the player and stops a running export");
+        let mut cx = gpui::TestAppContext::single();
+        cx.update(gpui_component::init);
+        let agent: Arc<dyn AgentApi> = Arc::new(crate::mock::MockAgent::new(crate::mock::MockOptions::default()));
+        let cx = cx.add_empty_window();
+        let view = cx.update(|window, cx| cx.new(|cx| ReplaysView::new(agent, None, None, None, window, cx)));
+        cx.run_until_parked();
+        let export = br_core::CancelSource::new();
+        let removed = |reason: &str| br_contracts::RemovedEvent {
+            event: "removed".to_string(),
+            reason: reason.to_string(),
+            ids: Vec::new(),
+            from: None,
+            to: None,
+            truncated: false,
+        };
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.replays = vec![a_clip()];
+                v.dialog = Some(ReplayDialog::InAppPlayer { title: String::new(), clip: a_clip() });
+                v.export_cancel = Some((1, export));
+                v.on_removed(&removed("retention"), window, cx);
+                assert_eq!(1, v.replays.len(), "only Delete everything takes the replays");
+                v.on_removed(&removed("all"), window, cx);
+                assert!(v.replays.is_empty() && v.dialog.is_none());
+                assert!(v.export_cancel.as_ref().is_none_or(|(_, c)| c.is_cancelled()));
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(view.read(cx).replays.is_empty(), "the notice comes before the files are deleted, so the list must not be read again"));
+    }
+
+    #[test]
+    fn nothing_is_said_about_replays_while_locked_sweep26_f7() {
+        let _why = br_testwhy::why!("sweep 26 F7: an export, save or delete that ended after the lock put its message with the file name on the locked Replays page; while locked no message is set");
+        let mut cx = gpui::TestAppContext::single();
+        cx.update(gpui_component::init);
+        let agent: Arc<dyn AgentApi> = Arc::new(crate::mock::MockAgent::new(crate::mock::MockOptions::default()));
+        let for_view = agent.clone();
+        let cx = cx.add_empty_window();
+        let view = cx.update(|window, cx| cx.new(|cx| ReplaysView::new(for_view, None, None, None, window, cx)));
+        cx.run_until_parked();
+        assert!(agent.lock().is_ok());
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.banner = None;
+                v.finish_live_export(1, Ok(()), false, a_clip(), "replay.mp4".to_string(), cx);
+                assert!(v.banner.is_none(), "export done");
+                v.finish_live_export(1, Ok(()), true, a_clip(), "replay.mp4".to_string(), cx);
+                assert!(v.banner.is_none(), "export cancelled by the lock");
+                v.save_now(cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                assert!(v.banner.is_none(), "save");
+                v.confirm_delete("no such replay", cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(view.read(cx).banner.is_none(), "delete"));
+    }
 
     #[test]
     fn inapp_player_fits_the_window_height() {

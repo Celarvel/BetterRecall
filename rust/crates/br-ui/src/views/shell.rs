@@ -14,7 +14,7 @@ use gpui::{
     ParentElement as _, Render, Styled as _, Subscription, Window,
     div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::input::InputState;
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::scroll_line::ScrollLines as _;
@@ -349,6 +349,14 @@ impl MainShell {
             }));
         });
 
+        let weak_replays_unlock = cx.entity().downgrade();
+        replays_view.update(cx, |v, _| {
+            v.set_on_unlock(Rc::new(move |window, cx| {
+                let _ = weak_replays_unlock
+                    .update(cx, |this, cx| this.show_unlock_overlay(window, cx));
+            }));
+        });
+
         let weak_settings_unlock = cx.entity().downgrade();
         settings_view.update(cx, |v, _| {
             v.set_on_unlock(Rc::new(move |window, cx| {
@@ -482,7 +490,20 @@ impl MainShell {
         let _ = assets_dir;
         let onboarding_view = cx.new(|cx| OnboardingView::new(agent.clone(), cx));
 
+        let recovery_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX")
+        });
+
         let mut subscriptions = Vec::new();
+        subscriptions.push(cx.subscribe_in(
+            &recovery_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) && this.recovery_open {
+                    this.submit_recovery(window, cx);
+                }
+            },
+        ));
         subscriptions.push(cx.subscribe_in(
             &onboarding_view,
             window,
@@ -659,9 +680,7 @@ impl MainShell {
             border_recheck_busy: false,
             modal_exit: Rc::new(std::cell::Cell::new((false, None))),
             recovery_open: false,
-            recovery_input: cx.new(|cx| {
-                InputState::new(window, cx).placeholder("XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX")
-            }),
+            recovery_input,
             recovery_error: None,
             recovery_set: None,
             recovery_asking: false,
@@ -855,6 +874,7 @@ impl MainShell {
         }
         let now = self.agent.status().reindex;
         if crate::views::reindex::pictures_may_have_changed(self.last_reindex.as_ref(), now.as_ref()) {
+            self.home_recent.update(cx, |v, cx| v.on_pictures_changed(cx));
             self.timeline_view.update(cx, |v, cx| v.on_pictures_changed(cx));
             self.chat_view.update(cx, |v, cx| v.on_pictures_changed(cx));
         }
@@ -1573,13 +1593,14 @@ impl MainShell {
         cx.notify();
     }
 
-    pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
+    pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.active_page == Page::Timeline && self.shown {
             self.timeline_view.update(cx, |v, cx| v.on_removed(ev, cx));
         }
         if self.active_page == Page::Home && self.shown {
             self.home_recent.update(cx, |v, cx| v.reload(cx));
         }
+        self.replays_view.update(cx, |v, cx| v.on_removed(ev, window, cx));
         self.chat_view.update(cx, |v, cx| v.on_removed(ev, cx));
         cx.notify();
     }
@@ -3139,6 +3160,48 @@ impl MainShell {
         ))
     }
 
+    fn cancel_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_recovery(window, cx);
+        self.maybe_show_deferred_donate(window, cx);
+        cx.notify();
+    }
+
+    fn submit_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let code = self.recovery_input.read(cx).value().to_string();
+        if code.trim().is_empty() || self.agent_call_busy {
+            return;
+        }
+        self.agent_call_busy = true;
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.recovery_unlock(&code) })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.agent_call_busy = false;
+                match res {
+                    Ok(()) => {
+                        this.recovery_input
+                            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                        this.recovery_open = false;
+                        this.recovery_set = None;
+                        this.action_bar = Some((
+                            InfoBarSeverity::Success,
+                            tr("Your history is open again.").to_string(),
+                        ));
+                        this.maybe_show_deferred_donate(window, cx);
+                    }
+                    Err(e) => {
+                        this.recovery_error = Some(e.message);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn render_recovery_dialog(
         &self,
         t: &FluentTheme,
@@ -3147,6 +3210,12 @@ impl MainShell {
     ) -> gpui::AnyElement {
         let backdrop = div()
             .id("shell-recovery-backdrop")
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" {
+                    this.cancel_recovery(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .absolute()
             .inset_0()
             .child(crate::fluent::controls::window_smoke(t))
@@ -3183,57 +3252,14 @@ impl MainShell {
                                 .child(
                                     FluentButton::new("recovery-cancel-btn")
                                         .label(tr("Cancel"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.recovery_input.update(cx, |i, cx| {
-                                                i.set_value(String::new(), window, cx)
-                                            });
-                                            this.recovery_open = false;
-                                            this.maybe_show_deferred_donate(window, cx);
-                                            cx.notify();
-                                        })),
+                                        .on_click(cx.listener(|this, _, window, cx| this.cancel_recovery(window, cx))),
                                 )
                                 .child(
                                     FluentButton::new("recovery-unlock-btn")
                                         .accent()
                                         .label(tr("Open history"))
                                         .disabled(self.agent_call_busy)
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            let code = this.recovery_input.read(cx).value().to_string();
-                                            if code.trim().is_empty() || this.agent_call_busy {
-                                                return;
-                                            }
-                                            this.agent_call_busy = true;
-                                            let agent = this.agent.clone();
-                                            cx.spawn_in(window, async move |weak, cx| {
-                                                let res = cx
-                                                    .background_spawn(async move {
-                                                        agent.recovery_unlock(&code)
-                                                    })
-                                                    .await;
-                                                let _ = weak.update_in(cx, |this, window, cx| {
-                                                    this.agent_call_busy = false;
-                                                    match res {
-                                                        Ok(()) => {
-                                                            this.recovery_input.update(cx, |i, cx| {
-                                                                i.set_value(String::new(), window, cx)
-                                                            });
-                                                            this.recovery_open = false;
-                                                            this.recovery_set = None;
-                                                            this.action_bar = Some((
-                                                                InfoBarSeverity::Success,
-                                                                tr("Your history is open again.").to_string(),
-                                                            ));
-                                                            this.maybe_show_deferred_donate(window, cx);
-                                                        }
-                                                        Err(e) => {
-                                                            this.recovery_error = Some(e.message);
-                                                        }
-                                                    }
-                                                    cx.notify();
-                                                });
-                                            })
-                                            .detach();
-                                        })),
+                                        .on_click(cx.listener(|this, _, window, cx| this.submit_recovery(window, cx))),
                                 ),
                         ),
                 ),
@@ -4526,6 +4552,24 @@ mod warning_banner_tests {
         assert!(fake_inference_banner_visible(true, true, true));
         let active = br_contracts::developer::active_with(true, false);
         assert!(!fake_inference_banner_visible(active, true, true));
+    }
+
+    #[test]
+    fn a_lock_takes_copied_secrets_off_the_clipboard_sweep26_f3() {
+        let _why = br_testwhy::why!("sweep 26 F3: a copied recovery code stayed on the clipboard after the history was locked; the lock clears it, as quitting does");
+        let source = include_str!("../main.rs");
+        let on_lock = source.split("s.on_locked_changed(locked, window, cx)").nth(1).expect("the lock handler").split("if !locked {").next().unwrap();
+        assert!(on_lock.contains("if locked {") && on_lock.contains("platform::clipboard::clear_secret();"));
+    }
+
+    #[test]
+    fn the_recovery_dialog_takes_enter_and_escape_sweep26_f12() {
+        let _why = br_testwhy::why!("sweep 26 F12: Enter and Escape did nothing in the recovery code dialog; Enter unlocks and Escape closes, through the same functions as the buttons");
+        let source = include_str!("shell.rs").split("#[cfg(test)]").next().unwrap();
+        let typed = source.split("&recovery_input,").nth(1).expect("the subscription").split("&onboarding_view,").next().unwrap();
+        assert!(typed.contains("InputEvent::PressEnter") && typed.contains("this.submit_recovery(window, cx)"));
+        let keys = source.split(".id(\"shell-recovery-backdrop\")").nth(1).expect("the dialog").split(".child(").next().unwrap();
+        assert!(keys.contains("\"escape\"") && keys.contains("this.cancel_recovery(window, cx)"));
     }
 
     #[test]

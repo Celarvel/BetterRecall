@@ -231,6 +231,8 @@ def setup_keys():
     for s in tour["slides"]:
         out.setdefault(s["title"], "tour.json slide title")
         out.setdefault(s["text"], "tour.json slide text")
+        if s.get("image"):
+            out.setdefault(s["alt"], "tour.json picture description")
     return out
 
 

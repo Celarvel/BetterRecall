@@ -15,7 +15,7 @@ use gpui_component::Root;
 
 use crate::{motion, platform, theme};
 
-const ALLOW_DELAY: Duration = Duration::from_millis(500);
+pub const ALLOW_DELAY: Duration = Duration::from_millis(500);
 
 // PRIVACY: a screen reader says the question and its details when the focus comes to an answer.
 pub fn spoken(el: Stateful<Div>, question: impl Into<SharedString>, details: &[String]) -> Stateful<Div> {

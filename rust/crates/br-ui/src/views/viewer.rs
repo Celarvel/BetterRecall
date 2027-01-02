@@ -604,7 +604,11 @@ pub fn render_capture_viewer(v: ViewerInput, t: &FluentTheme, cb: ViewerCallback
         );
     }
 
-    let details = render_details(item, st, v.detail, v.ai_enabled, t, &cb);
+    let details_w = match layout.details {
+        DetailsPlace::Side => VIEWER_DETAILS_W,
+        DetailsPlace::Below(_) | DetailsPlace::Hidden => layout.card_w,
+    };
+    let details = render_details(item, st, v.detail, v.ai_enabled, details_w, t, &cb);
     let body_row = match layout.details {
         DetailsPlace::Side => h_flex()
             .flex_1()
@@ -713,9 +717,11 @@ fn render_details(
     st: &ViewerState,
     detail: &DetailState,
     ai_enabled: bool,
+    width: f32,
     t: &FluentTheme,
     cb: &ViewerCallbacks,
 ) -> AnyElement {
+    let bar_w = (width - 33.0).max(120.0);
     let rows = viewer_rows(item, st.info.as_ref());
     let facts = v_flex().w_full().gap(px(6.0)).children(rows.into_iter().map(|(label, value)| {
         h_flex()
@@ -763,6 +769,7 @@ fn render_details(
                 .when_some(st.result.clone(), |d, (sev, msg)| {
                     d.child(
                         FluentInfoBar::new("viewer-result-bar", sev, "", msg)
+                            .available_width(bar_w)
                             .closable(true)
                             .on_close(move |_, window, cx| close_result(window, cx)),
                     )
@@ -770,6 +777,7 @@ fn render_details(
                 .when_some(detail.error_message.clone(), |d, err| {
                     d.child(
                         FluentInfoBar::new("viewer-error-bar", InfoBarSeverity::Warning, "", err)
+                            .available_width(bar_w)
                             .closable(false),
                     )
                 })
@@ -805,10 +813,22 @@ fn render_details(
                     )
                 })
                 .when_some(banner, |d, b| {
+                    let formatted = b.severity == InfoBarSeverity::Informational;
+                    let message = if formatted { String::new() } else { b.message.clone() };
                     d.child(
-                        FluentInfoBar::new("viewer-describe-bar", b.severity, b.title, b.message)
-                            .closable(true)
-                            .on_close(move |ev, window, cx| on_close_describe(ev, window, cx)),
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(8.0))
+                            .child(
+                                FluentInfoBar::new("viewer-describe-bar", b.severity, b.title, message)
+                                    .available_width(bar_w)
+                                    .closable(true)
+                                    .on_close(move |ev, window, cx| on_close_describe(ev, window, cx)),
+                            )
+                            .when(formatted, |d| {
+                                d.child(crate::views::ai_text::ai_text("viewer-describe-text", &b.message, t).px(px(4.0)))
+                            }),
                     )
                 })
                 .when(!paragraphs.is_empty(), |d| {

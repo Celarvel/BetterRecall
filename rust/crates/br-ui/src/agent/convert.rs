@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 use crate::mock::types as ui;
 
 pub fn iso_utc(dt: DateTime<Utc>) -> String {
-    dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+    c::json::utc_timestamp::format_utc(&dt)
 }
 
 pub fn one_line(s: &str) -> String {
@@ -294,6 +294,7 @@ pub fn to_ui_status(s: c::AgentStatus) -> ui::AgentStatus {
         fallbacks: s.fallbacks.unwrap_or_default(),
         excluded_visible: s.excluded_visible,
         explicit_text_missing: s.explicit_text_missing,
+        monitor_choice: s.monitor_choice,
         bypass: s.bypass.unwrap_or_default(),
         bypass_programs: s.bypass_programs.unwrap_or_default(),
         update_offer: s.update_offer,
