@@ -170,7 +170,13 @@ impl ExplicitText {
         let mut out = Vec::with_capacity(items.len() * 2);
         for i in items {
             out.push(self.title(&i.title)?.unwrap_or(f32::NAN));
-            out.push(self.text(&i.text)?.unwrap_or(f32::NAN));
+            let mut highest = f32::NAN;
+            for b in &i.blocks {
+                if let Some(s) = self.text(b)? {
+                    highest = highest.max(s);
+                }
+            }
+            out.push(highest);
         }
         Ok(out)
     }

@@ -22,8 +22,8 @@ fn a_line_belongs_to_the_topmost_window_at_its_place() {
     let windows = [window("front", 2000, 100, 2800, 700), window("back", 1920, 0, 3840, 1000)];
     let lines = [line("in front", 100, 100), line("behind", 600, 100), line("taskbar", 100, 520)];
     let parts = split(&lines, (960, 540), Rect::new(1920, 0, 3840, 1080), &windows);
-    let got: Vec<_> = parts.iter().map(|p| (p.window, p.text.as_str())).collect();
-    assert_eq!(got, [(Some(0), "in front"), (Some(1), "behind"), (None, "taskbar")]);
+    let got: Vec<_> = parts.iter().map(|p| (p.window, p.blocks.join("|"))).collect();
+    assert_eq!(got, [(Some(0), "in front".to_string()), (Some(1), "behind".to_string()), (None, "taskbar".to_string())]);
     let titles: Vec<_> = items(&parts, &windows).into_iter().map(|i| i.title).collect();
     assert_eq!(titles, ["front", "back", ""]);
 }
@@ -33,10 +33,10 @@ fn a_title_alone_covers_nothing_and_the_log_has_no_text() {
     let _why = br_testwhy::why!("D-118: a title alone must not cover a window, and the log must not hold titles or text of a screen");
     let s = |title, text| ExplicitScore { title, text };
     assert!(!s(Some(9.0), None).is_explicit());
-    assert!(!s(Some(9.0), Some(1.7)).is_explicit());
-    assert!(s(Some(1.6), Some(1.9)).is_explicit());
-    assert!(!s(Some(1.4), Some(3.1)).is_explicit());
-    assert!(s(None, Some(3.3)).is_explicit());
+    assert!(!s(Some(9.0), Some(2.1)).is_explicit());
+    assert!(s(Some(1.3), Some(2.2)).is_explicit());
+    assert!(!s(Some(1.2), Some(2.5)).is_explicit());
+    assert!(s(None, Some(2.6)).is_explicit());
 
     let windows = [window("secret title", 0, 0, 100, 100)];
     let parts = split(&[line("secret words", 0, 0)], (100, 100), Rect::new(0, 0, 100, 100), &windows);

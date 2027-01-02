@@ -30,7 +30,7 @@ pub struct TitledWindow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowText {
     pub window: Option<usize>,
-    pub text: String,
+    pub blocks: Vec<String>,
 }
 
 pub fn look_for_model(model_dir: &Path) {
@@ -68,12 +68,11 @@ pub fn split(lines: &[OcrLine], (w, h): (i32, i32), bounds: Rect, windows: &[Tit
     parts
         .into_iter()
         .map(|(window, lines)| {
-            let text = TextBlocks::order(&lines)
+            let blocks = TextBlocks::order(&lines)
                 .iter()
                 .map(|b| b.iter().map(|&i| lines[i].text.as_str()).collect::<Vec<_>>().join("\n"))
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            WindowText { window, text }
+                .collect();
+            WindowText { window, blocks }
         })
         .collect()
 }
@@ -81,7 +80,7 @@ pub fn split(lines: &[OcrLine], (w, h): (i32, i32), bounds: Rect, windows: &[Tit
 pub fn items(parts: &[WindowText], windows: &[TitledWindow]) -> Vec<ExplicitItem> {
     parts
         .iter()
-        .map(|p| ExplicitItem { title: p.window.map(|i| windows[i].title.clone()).unwrap_or_default(), text: p.text.clone() })
+        .map(|p| ExplicitItem { title: p.window.map(|i| windows[i].title.clone()).unwrap_or_default(), blocks: p.blocks.clone() })
         .collect()
 }
 
@@ -98,12 +97,13 @@ pub fn note(monitor: i32, parts: &[WindowText], scores: &[ExplicitScore], micros
         }
         if s.worth_a_look() {
             out.push(format!(
-                "explicit text (log only): monitor {monitor}, {} of {}: title {}, text {}, {} characters, {}",
+                "explicit text (log only): monitor {monitor}, {} of {}: title {}, text {}, {} characters in {} blocks, {}",
                 p.window.map_or_else(|| "no window".to_string(), |i| format!("window {}", i + 1)),
                 parts.len(),
                 show(s.title),
                 show(s.text),
-                p.text.chars().count(),
+                p.blocks.iter().map(|b| b.chars().count()).sum::<usize>(),
+                p.blocks.len(),
                 if s.is_explicit() { "would be covered" } else { "stays" },
             ));
         }

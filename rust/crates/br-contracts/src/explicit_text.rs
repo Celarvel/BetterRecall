@@ -2,25 +2,26 @@
 // Copyright (c) Celarvel
 
 //! Explicit text check: what the agent sends for each window, the scores that come back and the limits. At the lower
-//! limit 3 of 1,000 harmless texts are wrongly found, at the higher one 1 of 1,000.
+//! limit 3 of 1,000 harmless screens are wrongly found, at the higher one 1 of 1,000. The text score of a window is the
+//! one of its highest text block. Model: Celarvel-Text-NSFW-Filter 1.0 Lite, int8.
 
 use serde::{Deserialize, Serialize};
 
 pub const MODEL_DIR: &str = "adult-text";
 pub const MODEL_FILE: &str = "model.onnx";
 pub const MODEL_SIZE: u64 = 4_356_475;
-pub const MODEL_SHA256: &str = "afbc481c94ab78177f9c661839226ed10ef61d3f87d792f7c5e04d4a0ecfa54a";
+pub const MODEL_SHA256: &str = "ce3f09c75a778096c3267427a074de19f8975f5638d994393ea2637cc00e9528";
 pub const OP: &str = "explicit_text";
 
-pub const TEXT_ALONE: f32 = 3.2;
-pub const TEXT_WITH_TITLE: f32 = 1.8;
-pub const TITLE: f32 = 1.51;
-pub const TEXT_WORTH_A_LOOK: f32 = 0.49;
+pub const TEXT_ALONE: f32 = 2.56;
+pub const TEXT_WITH_TITLE: f32 = 2.18;
+pub const TITLE: f32 = 1.26;
+pub const TEXT_WORTH_A_LOOK: f32 = 1.07;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExplicitItem {
     pub title: String,
-    pub text: String,
+    pub blocks: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
