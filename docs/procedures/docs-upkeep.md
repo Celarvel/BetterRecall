@@ -15,7 +15,7 @@ Which document changes with which kind of change, and where a plan goes when its
 | [docs/Models](../Models/SUMMARY.md) | The AI models: versions, training, test results, limits |
 | [docs/versions/plan](../versions/plan/) | Plans and designs; `research/` has measurements and studies |
 | [docs/versions/archive](../versions/archive/) | Features and changes of each version |
-| [docs/bugsweep](../bugsweep/) | One report per bug sweep |
+| [docs/bugsweep](../bugsweep/) | One report per bug sweep, and one per single bug that needs its own |
 | [docs/releases](../releases/) | Release notes and changelogs. Release scripts read this folder |
 | [docs/system/recall-gate](../system/recall-gate/) | Help that is built into the program |
 

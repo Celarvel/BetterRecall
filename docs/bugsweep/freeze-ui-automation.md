@@ -1,0 +1,102 @@
+# Other programs freeze while BetterRecall looks for password fields
+
+Report of 2027-01-03. This is a single bug, not a sweep. Severity: high, because BetterRecall makes another program stop responding.
+
+| | |
+|---|---|
+| Found | 2027-01-02 and 2027-01-03, on a PC with Windows 11 build 29728 (Experimental channel) and BetterRecall 0.7.1 |
+| Affected | Every release from 0.4.2-Prerelease to 0.7.1-beta has the same search. Only 0.7.1 was measured. The C# versions before it were not checked |
+| Fixed | In 0.8.0: `0400e151` (time limits), `a82a49b5` (long lists) |
+| Planned | 0.7.2, as an update that installs at once |
+
+## What happens
+
+A program with long lists stops responding for seconds while its window is in front. It repeats about every 5 seconds. Process Lasso is the confirmed case. Its menus stalled for 1 to 8 seconds.
+
+Capture stops as well, because the thread that waits for the answer also decides whether a screen may be saved.
+
+## Cause
+
+BetterRecall blacks out password fields. To find them it asks the window in front for every element inside it, through UI Automation, the Windows interface for screen readers. It did this once for a new window and then every 5 seconds.
+
+UI Automation answers a classic Windows list one cell at a time, and the program's own window thread does that work. Process Lasso has two lists, one with 604 rows and one with 512. While it reads them out it cannot draw or react to a click.
+
+Cost of each part of the Process Lasso window:
+
+| Part | Time |
+|---|---|
+| List with 604 rows | 5,216 ms |
+| List with 512 rows | 1,332 ms |
+| Tab control | 261 ms |
+| Every other part | 16 ms or less |
+
+## Evidence
+
+- The old search, repeated from outside BetterRecall on the same window, took 7.3 s in the median of 4 runs and 17.6 s at most.
+- Stack samples of the stalled window thread were inside UI Automation's provider code.
+- An event trace of UI Automation showed two short bursts of requests from BetterRecall about 5 seconds apart, as in `REPROBE_MS`. Between them Process Lasso handled about 200,000 events a second while BetterRecall was almost silent. The work therefore runs inside the other program.
+- An earlier timing of the same search gave 14 and 23 ms. Process Lasso was not in front then. Why it was fast is not known.
+
+The trace does not name the function that asked. The password search fits the timing and the kind of request, and the same search reproduces the stall on its own.
+
+## Why a time limit was not enough
+
+The first fix of the same day, `0400e151`, gave each request a limit of 3 seconds. That ends BetterRecall's wait. In the trace the other program went on working. The change also stops saving screens when a window does not answer, so 0.8.0 would have saved nothing while Process Lasso was in front. No release has that state.
+
+## Fix
+
+1. Classic password boxes are windows of their own with a password style. BetterRecall now finds them by that style, without a message to the program. This covers boxes inside lists and takes 0.2 ms for the 54 child windows of Process Lasso.
+2. The UI Automation search leaves out classic lists, trees and list boxes. The rest of the window is searched as before, so password fields in web pages and newer programs are still found.
+3. After a search that ran into its limit, the next one waits 5, 10, 20 and then 30 seconds. Nothing is saved from that window in the meantime.
+4. A window that Windows reports as hung is not asked at all.
+
+## Result
+
+Median of 8 searches with the new code, each with a new connection:
+
+| Window | Before | After |
+|---|---|---|
+| Process Lasso | 7,339 ms | 40 ms |
+| File Explorer | 42 to 56 ms | 33 ms |
+| Brave | 20 to 23 ms | 23 ms |
+
+The values before come from 4 searches. For Process Lasso they were taken with a script a few minutes earlier, not in the same run.
+
+Tests are in `rust/crates/br-agent/tests/hung_window_tests.rs`. One builds a window with a list of 600 rows and two password boxes, one of them inside the list. Both are found and nothing else is.
+
+## Limits
+
+- A list control that draws its own password field, without a window for it, is no longer seen. No program that does this is known.
+- Long lists in newer interfaces such as WPF, WinUI and web pages are still read in full. None was slow in these measurements, and only the three programs above were tried.
+- The menus of Process Lasso were not timed again with 0.8.0, because the installed version was still 0.7.1.
+
+## Linked freezes
+
+These were reported together with this one. BetterRecall is not shown to be the cause of either.
+
+### Brave, 2027-01-02
+
+Brave stopped responding for about 90 seconds on a video page that showed a player error. Mouse and keyboard were slow in the whole system, and all was well after Brave closed.
+
+- BetterRecall's log has no capture lines from 23:51:13. At 23:52:45 a password search failed with error 0x80040201, and capture was back 2 seconds later.
+- A normal search on Brave takes about 23 ms, so long lists do not explain it. With Windows' default limits a search on a test window that never answers gave up after 2 seconds.
+- In the event trace of Process Lasso, Brave was active in one second only. That trace does not cover the freeze.
+- There is no stack or dump from the freeze. Brave Nightly, the page and the Windows build are all possible causes.
+- BetterRecall has no mouse or keyboard hooks.
+
+Open question: a browser builds extra data for screen readers once a program asks it through UI Automation. What that costs on a heavy page was not measured.
+
+### Task Manager
+
+Task Manager stops responding when its search box is emptied or shortened. The longest freeze measured was 11.6 seconds, with about 710 processes running (2026-12-23).
+
+- In the profile, Task Manager spends 67% of the samples on adding its rows again. That is its own code. 54% are in the call that tells other programs about changed elements. The two overlap.
+- BetterRecall's only event hook takes changes of the window in front, which is a different event.
+- The password search may run on Task Manager while it is in front. Task Manager runs with administrator rights, which may block the search. This was not checked.
+
+## To do
+
+- [ ] Time the menus of Process Lasso again with 0.8.0.
+- [ ] Task Manager: shorten a search from "eff" to "e" 5 times with BetterRecall running and 5 times with it closed, and compare.
+- [ ] Brave: open the same kind of video page with BetterRecall running and closed. In a freeze, take a dump before closing the browser. Since 0.8.0 the log has a line "slow window check" for every check over 1 second.
+- [ ] Measure the search on long lists in WPF, WinUI and web pages.
