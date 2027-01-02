@@ -2505,7 +2505,6 @@ fn setting_risky(key: &str, s: &crate::mock::Settings, changed: bool, hello_avai
         "security.requireUnlock" | "replay.encryptExports" => !get_bool(s, key),
         "index.dim" => changed,
         "ai.enabled" => crate::mock::ai_ends_guarantee(&s.ai) || crate::mock::local_ai_in_cloud(&s.ai),
-        "privacy.nsfwLevel" => true,
         _ => get_bool(s, key),
     }
 }
@@ -2513,12 +2512,11 @@ fn setting_risky(key: &str, s: &crate::mock::Settings, changed: bool, hello_avai
 impl SettingsShellView {
     fn setting_note(&self, d: &'static SettingDescriptor) -> Option<(String, bool)> {
         let s = &self.editor.working;
-        let warning = if d.key == "privacy.nsfwLevel"
-            && s.privacy.nsfw_filter
-            && self.agent.status().nsfw_engine.and_then(|e| e.head) == Some(false)
-        {
-            Some(crate::views::engine_choice::NSFW_LEVEL_NO_HEAD)
-        } else if d.key == "privacy.nsfwText" {
+        if d.key == "privacy.nsfwLevel" {
+            let head = self.agent.status().nsfw_engine.and_then(|e| e.head);
+            return filter_level_note(s, head).map(|text| (text, d.is_enabled(s)));
+        }
+        let warning = if d.key == "privacy.nsfwText" {
             explicit_text_warning(s, self.agent.status().explicit_text_missing)
         } else {
             d.warning
@@ -2540,6 +2538,17 @@ impl SettingsShellView {
             risky,
         ))
     }
+}
+
+fn filter_level_note(s: &br_contracts::Settings, head: Option<bool>) -> Option<String> {
+    use crate::views::engine_choice::{NSFW_LEVEL_HARMLESS, NSFW_LEVEL_NO_HEAD};
+    if !s.privacy.nsfw_filter {
+        return None;
+    }
+    let no_head = (head == Some(false)).then_some(NSFW_LEVEL_NO_HEAD);
+    let harmless = (s.privacy.nsfw_level != "balanced").then_some(NSFW_LEVEL_HARMLESS);
+    let parts: Vec<_> = no_head.into_iter().chain(harmless).map(tr).collect();
+    (!parts.is_empty()).then(|| parts.join(" "))
 }
 
 fn explicit_text_warning(s: &br_contracts::Settings, missing: bool) -> Option<&'static str> {

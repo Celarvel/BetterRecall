@@ -752,3 +752,4 @@ Faults F2 to F16 of the visual check. The larger redesign is separate.
 - (Fixed) Without the model for explicit text, Settings showed "Hide windows with explicit text" as On although no window was covered. A note below the switch now says that the model is not installed.
 - (New, D-118) Celarvel Text NSFW Filter 1.0 Lite (4.4 MB) is part of the model download in Full, Minimal and Lite. Existing installs fetch it in the background while the switch is on, unless it was removed on the Models page.
 - (New, D-118) Recall Gate: the trigger `blocked` has the reason `explicit_text`. It fires when a window is covered for explicit text, with the app of that window, also when the rest of the screen is saved. `nsfw` stays the reason of the image filter.
+- (Changed) Settings shows a note below "Filter explicit images" when Fast or Strict is chosen: "Could filter out harmless pages."

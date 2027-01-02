@@ -15,7 +15,7 @@ The list has four levels:
 - **Off**: no check.
 - **Fast**: the search model checks each screen while it indexes it. It needs no extra model, unless the search model on your PC cannot check images. Then BetterRecall downloads the image filter model by itself. This level can also drop harmless pages that are mostly text.
 - **Normal**: like Fast, but before a screen is dropped, the image filter model takes a second look. If it sees nothing, the screen stays. This is the level of a new installation.
-- **Strict**: the image filter model checks every screen too, and drops what it finds.
+- **Strict**: the image filter model checks every screen too, and drops what it finds. This level can also drop harmless pages.
 
 Normal and Strict need the image filter model. If it is not installed, BetterRecall asks before the download and shows the size. The old level stays until the model is downloaded and checked. If you change the setting again before the download ends, your last choice counts. A lower level does not delete the model.
 

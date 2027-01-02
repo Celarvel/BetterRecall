@@ -1,6 +1,6 @@
 ---
 about: nudity filter, explicit text, strength, device
-full: 57d4916d9551
+full: e3100d648cc9
 ---
 `privacy.nsfwFilter` "Filter explicit images": default on. Explicit screen deleted before it appears in history or search. Check on this PC. Never deletes a screen already visible in history, also after change of level, model, edition. Settings > Privacy & Security > Explicit images.
 
@@ -8,7 +8,7 @@ full: 57d4916d9551
 - Off: `privacy.nsfwFilter` off, no check.
 - Fast, `fast`: search model checks while indexing. No extra model, unless the search model on this PC cannot check images: then the image filter model downloads by itself. Can drop harmless text pages.
 - Normal, `balanced`: like Fast, image filter model takes a second look before a drop; sees nothing: screen stays.
-- Strict, `strongest`: image filter model checks every screen too, drops what it finds.
+- Strict, `strongest`: image filter model checks every screen too, drops what it finds. Can drop harmless pages. Settings shows a note at Fast and Strict: "Could filter out harmless pages."
 
 Normal, Strict need the image filter model: asks before download, shows size; old level stays until downloaded and checked. Changed again before the download ends: last choice counts. Lower level does not delete the model.
 

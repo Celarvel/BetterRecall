@@ -2358,6 +2358,7 @@
  "The lock stops someone who steals your disk, and other accounts on this PC. It does not stop malware running as you while you are signed in.": "Khóa ngăn người trộm ổ đĩa và các tài khoản khác trên PC này. Nó không ngăn được phần mềm độc hại chạy bằng tài khoản của bạn khi bạn đang đăng nhập.",
  "The measured figures are gone. BetterRecall measures this PC again.": "Đã xóa số liệu đo. BetterRecall đang đo lại PC này.",
  "The model for explicit text is not installed on this PC, so these windows are saved as they are.": "Mô hình nhận biết văn bản khiêu dâm chưa được cài trên PC này, nên các cửa sổ này được lưu nguyên trạng.",
+ "Could filter out harmless pages.": "Có thể lọc nhầm cả những trang vô hại.",
  "The new passwords do not match.": "Mật khẩu mới không khớp.",
  "The new place is higher in the order and has room.": "Vị trí mới cao hơn trong thứ tự và còn chỗ.",
  "The newest 3 automatic backups stay, older ones are deleted. Backups made by hand are never deleted.": "3 bản sao lưu tự động mới nhất được giữ lại, các bản cũ hơn sẽ bị xóa. Bản sao lưu bạn tạo thủ công không bao giờ bị xóa.",

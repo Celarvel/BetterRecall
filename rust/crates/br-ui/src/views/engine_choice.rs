@@ -16,6 +16,7 @@ pub const CHOICES_NSFW_LEVEL: &[SettingChoice] = &[
 pub const NSFW_FILTER_LABEL: &str = "Filter explicit images";
 pub const NSFW_LEVEL_DESC: &str = "Explicit frames are deleted and never indexed. Normal and Strict need the image filter model.";
 pub const NSFW_LEVEL_NO_HEAD: &str = "The search model cannot check images on this PC right now, so the image filter model checks them at every level.";
+pub const NSFW_LEVEL_HARMLESS: &str = "Could filter out harmless pages.";
 pub const NSFW_DOWNLOAD_TITLE: &str = "Download the image filter model?";
 pub const NSFW_DOWNLOAD_TEXT: &str = "This setting needs the image filter model ({0}). The setting changes when the model is downloaded and checked. Until then, the current setting stays.";
 pub const NSFW_DOWNLOAD_FAILED: &str = "The filter setting stays as it was.";

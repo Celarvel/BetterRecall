@@ -2358,6 +2358,7 @@
  "The lock stops someone who steals your disk, and other accounts on this PC. It does not stop malware running as you while you are signed in.": "Die Sperre schützt vor Festplattendiebstahl und anderen Konten auf diesem PC. Sie stoppt keine Schadsoftware, die während Ihrer Anmeldung unter Ihrem Konto läuft.",
  "The measured figures are gone. BetterRecall measures this PC again.": "Die gemessenen Werte sind verworfen. BetterRecall misst diesen PC neu.",
  "The model for explicit text is not installed on this PC, so these windows are saved as they are.": "Das Modell für expliziten Text ist auf diesem PC nicht installiert. Solche Fenster werden daher unverändert gespeichert.",
+ "Could filter out harmless pages.": "Kann auch harmlose Seiten herausfiltern.",
  "The new passwords do not match.": "Die neuen Passwörter stimmen nicht überein.",
  "The new place is higher in the order and has room.": "Der neue Platz steht weiter oben in der Reihenfolge und hat Platz.",
  "The newest 3 automatic backups stay, older ones are deleted. Backups made by hand are never deleted.": "Die 3 neuesten automatischen Sicherungen bleiben, ältere werden gelöscht. Von Hand erstellte Sicherungen werden nie gelöscht.",

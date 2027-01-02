@@ -583,6 +583,7 @@
 "Copy the address",
 "Copy the token now and keep it somewhere safe. BetterRecall keeps only a hash and cannot show it again.",
 "Copy this block",
+"Could filter out harmless pages.",
 "Could not create update folder: {0}",
 "Could not decode image.",
 "Could not delete",
