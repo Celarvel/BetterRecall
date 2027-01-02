@@ -249,11 +249,13 @@ type Balloon = (String, String, String);
 pub struct BalloonQueue {
     waiting: VecDeque<Balloon>,
     current: Option<(Instant, bool)>,
+    not_before: Option<Instant>,
 }
 
 impl BalloonQueue {
     pub const UNSEEN_FOR: Duration = Duration::from_secs(5);
     pub const SEEN_FOR: Duration = Duration::from_secs(300);
+    pub const AFTER_CLEARING: Duration = Duration::from_millis(500);
 
     pub fn push(&mut self, b: Balloon) {
         self.waiting.push_back(b);
@@ -272,7 +274,16 @@ impl BalloonQueue {
     pub fn put_first(&mut self, b: Balloon) -> Self {
         let mut waiting = std::mem::take(&mut self.waiting);
         waiting.push_front(b);
-        Self { waiting, current: None }
+        Self { waiting, current: None, not_before: None }
+    }
+
+    pub fn hold(&mut self, now: Instant) {
+        self.not_before = Some(now + Self::AFTER_CLEARING);
+    }
+
+    pub fn look_again_in(&self, now: Instant) -> Duration {
+        let left = self.not_before.map_or(Duration::ZERO, |t| t.saturating_duration_since(now));
+        if left.is_zero() { Duration::from_secs(1) } else { left + Duration::from_millis(20) }
     }
 
     pub fn is_out(&self) -> bool {
@@ -283,7 +294,7 @@ impl BalloonQueue {
         let busy = self.current.is_some_and(|(at, seen)| {
             now.saturating_duration_since(at) < if seen { Self::SEEN_FOR } else { Self::UNSEEN_FOR }
         });
-        if busy {
+        if busy || self.not_before.is_some_and(|t| now < t) {
             return None;
         }
         let b = self.waiting.pop_front()?;
@@ -702,17 +713,20 @@ impl MessageWindow {
         send_next_balloon(&self.inner);
     }
 
-    // PRIVACY: the panic message does not wait behind another notification, and an older one that says "your history is kept" does not stay on the screen after the delete.
+    // PRIVACY: Windows loses a message sent right after the old one was cleared, in 6 of 44 tries, and reports it as shown; after half a second none of 68 was lost. The panic message does not wait behind another notification, and an older one that says "your history is kept" does not stay on the screen after the delete.
     pub fn notify_first(&self, title: &str, text: &str, page: &str) {
         if !self.inner.icon_added.load(Ordering::Acquire) {
             return;
         }
-        let (queue, is_out) = {
+        let (mut queue, is_out) = {
             let mut q = self.inner.balloons.lock().unwrap_or_else(|e| e.into_inner());
             (q.put_first((title.to_string(), text.to_string(), page.to_string())), q.is_out())
         };
         if is_out && !super::tray_toast::clear_own() {
             self.take_back_notification();
+        }
+        if is_out {
+            queue.hold(Instant::now());
         }
         *self.inner.balloons.lock().unwrap_or_else(|e| e.into_inner()) = queue;
         send_next_balloon(&self.inner);
@@ -1133,14 +1147,14 @@ fn send_next_balloon(w: &Arc<WindowInner>) {
     if hwnd.0.is_null() || !w.icon_added.load(Ordering::Acquire) {
         return;
     }
-    let (next, more) = {
+    let (next, more, wait) = {
         let mut q = w.balloons.lock().unwrap_or_else(|e| e.into_inner());
-        (q.next(Instant::now()), q.is_waiting())
+        (q.next(Instant::now()), q.is_waiting(), q.look_again_in(Instant::now()))
     };
     // SAFETY: hwnd is the live window of this thread and the timer posts WM_TIMER to it without a callback.
     unsafe {
         if more {
-            let _ = SetTimer(Some(hwnd), BALLOON_TIMER, 1000, None);
+            let _ = SetTimer(Some(hwnd), BALLOON_TIMER, wait.as_millis() as u32, None);
         } else {
             let _ = KillTimer(Some(hwnd), BALLOON_TIMER);
         }
@@ -1436,6 +1450,19 @@ mod balloon_queue_tests {
         after.shown(t0);
         after.gone();
         assert_eq!(Some("second"), title(after.next(t0)).as_deref());
+    }
+
+    #[test]
+    fn the_panic_message_waits_until_the_cleared_one_is_gone() {
+        let _why = br_testwhy::why!("round 2, check 131 and the measurement of 2027-01-02: Windows lost the panic message in 6 of 44 tries when it was sent right after the old one was cleared, and in 0 of 68 after half a second");
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut q = BalloonQueue::default().put_first(("panic".to_string(), String::new(), String::new()));
+        q.hold(t0);
+        assert_eq!(None, q.next(at(499)));
+        assert!(q.is_waiting() && q.look_again_in(t0) < Duration::from_millis(600));
+        assert!(q.next(at(500)).is_some());
+        assert_eq!(Duration::from_secs(1), q.look_again_in(at(500)));
     }
 }
 

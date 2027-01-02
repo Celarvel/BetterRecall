@@ -587,7 +587,8 @@ fn nothing_waits_for_a_backup_folder_that_does_not_answer() {
 #[test]
 fn the_log_of_a_slow_backup_has_a_limit_and_is_emptied_afterwards() {
     let _why = br_testwhy::why!("F4 the write-ahead log grows with every capture while a backup holds the files and kept its size afterwards; past a limit the backup ends, and the log is emptied in every case");
-    let start = (Utc::now() - Duration::days(40)).with_day(3).unwrap();
+    let day = Utc::now() - Duration::days(40);
+    let start = day.with_day(day.day().min(15)).unwrap();
     let a = history(1, "alpha.exe", 0);
     a.add_from(start, "alpha.exe", 0, 30, 20_000);
     let folder = Folder::new("slow");
@@ -1194,7 +1195,7 @@ fn protections() -> Vec<(&'static str, serde_json::Value, serde_json::Value)> {
     let off = |k| (k, json!(false), json!(true));
     let mut all: Vec<_> = [
         "security.excludeOwnWindows", "security.requireUnlock", "security.memoryIsolation", "security.lockOnSessionLock", "security.osIntegrity",
-        "privacy.honorDisplayAffinity", "privacy.pauseOnLock", "privacy.browserBadgeDetection", "privacy.nsfwFilter", "privacy.redactPasswords",
+        "privacy.honorDisplayAffinity", "privacy.pauseOnLock", "privacy.browserBadgeDetection", "privacy.nsfwFilter", "privacy.nsfwText", "privacy.redactPasswords",
         "privacy.redactCards", "privacy.redactIds", "privacy.redactBirthDates", "privacy.redactEmails", "privacy.redactPhones", "privacy.redactNames",
         "privacy.redactAddresses", "privacy.requireTextRecognition", "ocr.enabled", "replay.encryptExports", "ai.rulePlaceholders",
         "gate.protectSystem", "gate.screenshotsOutConfirm", "update.auto",
