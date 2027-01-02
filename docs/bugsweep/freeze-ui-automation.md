@@ -105,7 +105,8 @@ A hardware display in the picture shows 12 to 15% processor load, so the PC was 
 
 1. Brave was frozen at least 25 seconds before capture stopped. That fits a fault in Brave. It is not proof, because a search runs on the window thread of the browser and may have started before the video.
 2. BetterRecall's search got stuck on the frozen window and held capture up. It ended about 50 seconds after Brave was closed.
-3. The slow mouse does not fit this wait. The user reported that all was well once Brave had closed, but BetterRecall was still waiting for about 50 seconds after that. The freeze of Brave itself is the more likely reason.
+3. The mouse did not move slowly. It stood still and then jumped, every few hundred milliseconds, and it did not catch up. The user saw this; the video cannot show it.
+4. That pattern is typical of a program that listens to every mouse move (a low-level mouse hook) and answers too late. Windows then holds each move back for a short time. BetterRecall has no such hook, and its search was still waiting for about 50 seconds after Brave had closed, when the user reported that all was well. So the mouse points to Brave or to a third program that got stuck on it. Which one is not known.
 
 Since 0.8.0 (`0400e151`) BetterRecall does not search a window that Windows reports as not responding, and it gives up on a silent one after about 1 second. So step 2 can no longer last. It was tested with a made-up window that never answers, not with a frozen browser.
 
@@ -123,5 +124,5 @@ Task Manager stops responding when its search box is emptied or shortened. The l
 ## To do
 
 - [ ] Time the menus of Process Lasso again with 0.8.0.
-- [ ] Brave: open the same kind of video page with BetterRecall running and closed. In a freeze, take a dump before closing the browser. Since 0.8.0 the log has a line "slow window check" for every check over 1 second.
+- [ ] Brave: open the same kind of video page with BetterRecall running and closed. In a freeze, take a dump before closing the browser. If the mouse jumps, move it for 10 seconds while an event trace runs, and close programs with mouse features one by one. Since 0.8.0 the log has a line "slow window check" for every check over 1 second.
 - [ ] Measure the search on long lists in WPF, WinUI and web pages.
