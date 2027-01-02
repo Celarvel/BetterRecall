@@ -423,15 +423,22 @@ fn word_starts<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> 
 }
 
 pub fn find(query: &str) -> WikiSearch {
+    find_in(query, None)
+}
+
+pub(crate) fn find_in(query: &str, only: Option<&str>) -> WikiSearch {
     let query = query.trim().to_lowercase();
     let words = query_words(&query);
     if words.is_empty() {
         return WikiSearch::default();
     }
     let several = words.len() > 1;
-    let feedback = feedback_section(&query).and_then(target).map(|(page, section)| (page.id, section));
+    let feedback = feedback_section(&query)
+        .and_then(target)
+        .map(|(page, section)| (page.id, section))
+        .filter(|(id, _)| only.is_none_or(|o| o == *id));
     let mut found: Vec<(Vec<u32>, WikiHit)> = Vec::new();
-    for page in pages() {
+    for page in pages().iter().filter(|p| only.is_none_or(|o| o == p.id)) {
         let title = page.title.to_lowercase();
         let summary = page.summary.to_lowercase();
         let key = page.keys.iter().any(|k| k.to_lowercase() == query);

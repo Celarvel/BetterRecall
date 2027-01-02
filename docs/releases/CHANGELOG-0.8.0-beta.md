@@ -753,3 +753,19 @@ Faults F2 to F16 of the visual check. The larger redesign is separate.
 - (New, D-118) Celarvel Text NSFW Filter 1.0 Lite (4.4 MB) is part of the model download in Full, Minimal and Lite. Existing installs fetch it in the background while the switch is on, unless it was removed on the Models page.
 - (New, D-118) Recall Gate: the trigger `blocked` has the reason `explicit_text`. It fires when a window is covered for explicit text, with the app of that window, also when the rest of the screen is saved. `nsfw` stays the reason of the image filter.
 - (Changed) Settings shows a note below "Filter explicit images" when Fast or Strict is chosen: "Could filter out harmless pages."
+
+## Sweep 26 (2027-01-02)
+
+Full code sweep at `a12a6a43`: 66 findings, all fixed. Full report: [sweep-26.md](../bugsweep/sweep-26.md). New behavior:
+
+- (Fixed, A1, H2, H6) A searchable replay keeps the title and website of a window covered for explicit text out of its samples, also when a sample reuses the masks of the last read or the title changes meanwhile.
+- (Fixed, A2, A3, A4) Excluded titles are checked when the title changes, a picture taken during an automatic pause is not saved, and program names are compared without upper and lower case.
+- (Fixed, H5) One failed load of the explicit text model no longer turns the check off.
+- (Fixed, H8) Unchecked monitors are kept by identity. New status field `monitorChoice`.
+- (Changed, B2) The commands for the recovery code need a fresh identity check.
+- (Changed, B5, B6) Unknown keys in a rule step and an empty `days` are errors when saving. Saved rules with them still load.
+- (Fixed, C1) Deletes after a restore also apply to the history kept aside.
+- (Fixed, C2, G7) Passwords, IDs, phone and account numbers in other digits are covered.
+- (Fixed, D1) The image filter is compared with fp32 on every device before its result counts.
+- (Fixed, G1, G2, G3, G4) A model set by hand to the built-in graphics stays there. Models that are not loaded yet stay off the graphics card during a game. A model returns after the game also when its move away was still running. A device check is tried three times.
+- (Fixed, H4) "Select text" on a screen without text says so at once.

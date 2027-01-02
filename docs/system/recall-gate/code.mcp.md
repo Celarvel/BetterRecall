@@ -1,6 +1,7 @@
 # Recall Gate rules: agent ref (compressed from code.md)
 
 One TOML file. Rule = trigger + steps (in order). gate_set takes ONE `[[rule]]` (replaces same name, else adds). Save checks parse, protection, presence; errors give line/col.
+Unknown key, also inside a step = error when saving. Rules saved by an earlier version with one still run, key ignored.
 
 ## File layout
 - `version = 1` required.

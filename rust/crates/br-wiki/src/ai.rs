@@ -5,7 +5,7 @@
 
 use std::fmt::Write;
 
-use crate::{WikiPage, WikiSearch, WikiSection, find, find_page, groups, page, pages, sections, short_text, suggest, typed};
+use crate::{WikiPage, WikiSearch, WikiSection, find_in, find_page, groups, page, pages, sections, short_text, suggest, typed};
 
 const MAX_HITS: usize = 8;
 const MAX_QUERY: usize = 200;
@@ -107,12 +107,18 @@ fn hits(query: &str, only: Option<&WikiPage>) -> Result<String, String> {
     if let Some(line) = setting(&query) {
         return Ok(line);
     }
-    let WikiSearch { hits: mut found, all_words, .. } = find(&query);
-    found.retain(|h| only.is_none_or(|p| p.id == h.page));
+    let WikiSearch { hits: found, all_words, .. } = find_in(&query, only.map(|p| p.id));
     if found.is_empty() {
+        if let Some(page) = only {
+            return Err(format!("Page {} has nothing about \"{}\". Without page the whole guide is searched.", page.id, typed(&query)));
+        }
         return Err(format!("The guide has nothing about \"{}\". Without arguments you get the list of pages.", typed(&query)));
     }
-    let mut out = String::from(if all_words { "" } else { "No section has all words. Closest:\n" });
+    let mut out = String::from(match only {
+        _ if all_words => "",
+        Some(_) => "No section of this page has all words. Closest:\n",
+        None => "No section has all words. Closest:\n",
+    });
     for hit in found.iter().take(MAX_HITS) {
         let Some(page) = page(hit.page) else {
             continue;
@@ -197,5 +203,26 @@ mod tests {
         assert!(answer(None, None, Some("why is my replay black?")).unwrap().contains("page=replays"));
         assert!(answer(None, None, Some("zzzqq")).is_err());
         assert!(answer(Some(" "), None, None).unwrap().starts_with("# BetterRecall user guide"));
+    }
+
+    #[test]
+    fn a_page_is_searched_by_itself_s26_d7() {
+        let _why = br_testwhy::why!("sweep 26 D7: with a page and a query, the whole guide was searched and then cut to the page, so a page with some of the words said it had nothing when another page had all of them; only the asked page is searched");
+        let mut cases = 0;
+        for heading in pages().iter().flat_map(|p| &p.sections).map(|s| &s.heading) {
+            let whole = crate::find(heading);
+            if !whole.all_words || setting(heading).is_some() {
+                continue;
+            }
+            for p in pages().iter().filter(|p| whole.hits.iter().all(|h| h.page != p.id)) {
+                if find_in(heading, Some(p.id)).hits.is_empty() {
+                    continue;
+                }
+                cases += 1;
+                let said = answer(Some(p.id), None, Some(heading)).unwrap_or_else(|e| panic!("{heading}: {e}"));
+                assert!(said.starts_with("No section of this page has all words.") && said.contains(&format!("- page={}", p.id)), "{}: {heading}: {said}", p.id);
+            }
+        }
+        assert!(cases > 0, "no heading has some of its words on another page");
     }
 }

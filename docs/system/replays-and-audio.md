@@ -23,7 +23,7 @@ BetterRecall keeps the last 2 minutes of the screens and the PC sound in memory.
 3. Whisper turns speech into text. Repeated phrases without sense are removed.
 4. Private values are removed and the text is stored with the app that made the sound. The sound itself is not stored.
 
-A pause or a lock clears sound that was not transcribed yet.
+Speech that was heard before a pause or a lock is still transcribed and saved. Only a panic and a deletion clear it.
 
 ## Features
 

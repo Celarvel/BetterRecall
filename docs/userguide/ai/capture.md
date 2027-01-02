@@ -1,6 +1,6 @@
 ---
 about: when pictures are taken, size, format
-full: 8c4be276f6e0
+full: 687003d6b220
 ---
 Pictures (keyframes) only when screen changes. Settings > Capture & Search > Screen capture.
 
@@ -10,7 +10,7 @@ Pictures (keyframes) only when screen changes. Settings > Capture & Search > Scr
 - `capture.eventTriggers` "Capture on events": default on. App switch, end of scrolling, typing pause.
 - `capture.dirtyMinPercent` "Minimum change (%)": default 15, 0 to 100. Changed text counts more.
 - `capture.dhashThreshold` "Change of the whole layout (0 to 32)": default 6, 0 to 32, 0 = off. Keeps layout changes below minimum change.
-- `capture.monitors` "Monitors": check box per monitor. Stored as numbers; empty (default) = all.
+- `capture.monitors` "Monitors": check box per monitor. Stored as numbers; empty (default) = all. Unchecked monitor stays out after unplug and return. While one is away, all boxes checked = later monitors not added; reset the setting for that.
 - `capture.pauseOnFullscreen` "Pause in full-screen apps": default on.
 - `capture.ignoreWallpaper` "Ignore moving wallpapers": default on. Movement on bare desktop (Wallpaper Engine, Lively) saves no picture; window changes do. New desktop icon alone not noticed; off = desktop counts.
 

@@ -23,7 +23,7 @@ These shortcuts work in any app while BetterRecall runs.
 
 ## Change a shortcut
 
-Select the shortcut on the page and press the new keys. A shortcut needs Ctrl, Alt or Win. If Windows or another app already uses the keys, the page says so. BetterRecall tries a taken shortcut again every minute.
+Select the shortcut on the page and press the new keys. A shortcut needs Ctrl, Alt or Win. If Windows or another app already uses the keys, the page says so. BetterRecall tries a taken shortcut again every minute. In the Lite edition you can use the keys of **Save instant replay** for another shortcut. That one is then empty.
 
 ## Keys on the settings pages
 

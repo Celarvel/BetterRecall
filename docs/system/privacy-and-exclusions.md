@@ -8,7 +8,7 @@ Programs, folders and window titles can be excluded. Password managers, remote d
 
 ## How it works
 
-**Window check.** The agent checks all visible windows after every change and twice a second. If an excluded window is visible, no image of that screen is saved, and the window is black in the replay. The check is repeated right before the copy and must not be older than 1 second. A window that was just closed or moved stays masked for half a second. If a check fails, the screen counts as excluded.
+**Window check.** The agent checks all visible windows after every change, also when only a title changes to an excluded one, and twice a second. If an excluded window is visible, no image of that screen is saved, and the window is black in the replay. The check is repeated right before the copy and must not be older than 1 second. A window that was just closed or moved stays masked for half a second. If a check fails, the screen counts as excluded.
 
 **Redaction.** It happens before anything is written:
 

@@ -1,6 +1,6 @@
 ---
 about: visual rule editor, keys
-full: 5e9b7d5ed6ec
+full: bf56e5405102
 ---
 Flow: trigger left, steps in order. Same rules file as code view; switch Visual / Code on top.
 
@@ -17,7 +17,7 @@ Flow: trigger left, steps in order. Same rules file as code view; switch Visual 
 - Node positions last while window is open; no effect on the rule.
 
 ## Nodes
-Trigger node holds trigger fields, `when`, cancel-on, rule settings (name, enabled, while locked, max running, when busy, debounce, throttle, cooldown, clock window). "Delayed" badge: transcript, model health, frame blocked, capture with text or entity filters.
+Trigger node holds trigger fields, `when`, cancel-on, rule settings (name, enabled, while locked, max running, when busy, debounce, throttle, cooldown, clock window). "Delayed" badge: transcript, model health, frame blocked, capture with text or entity filters. Limits inside `[rule.trigger]` and table form of `emit`/`ipc`: shown, edited in place.
 
 Step nodes: Notify, Command (ipc), Sleep, Wait for message, Emit message, Call / Stop / Reset rule, Set saved variable (`set`), Set run variable (`let`), For each, Parallel. Powerful: PowerShell, Program, Write file, HTTP, Pipe, Webhook, Home Assistant, Screenshot, Reply with screenshot.
 

@@ -1,6 +1,6 @@
 ---
 about: connecting AI apps, tools, approvals
-full: c6c24ee403a7
+full: 61921390c928
 ---
 AI apps read history through tools. Cloud assistant sends what it reads to its provider: no-network guarantee off while on.
 
@@ -10,7 +10,7 @@ AI apps read history through tools. Cloud assistant sends what it reads to its p
 3. Connect writes the entry into that app's settings; some apps: copy and paste. Remove takes it out. "Needs an update": old path, select Update. "Others": config to copy.
 
 ## Tools
-Group switches on the page: "Read text", "See screenshots", "Change things". Switch per tool: "All tools" (`mcp.tools`, default as here).
+Group switches on the page: "Read text", "See screenshots", "Change things". Switch per tool: "All tools" (`mcp.tools`, default as here). Lite: no replays in "Change things".
 - On: reading text (search, one capture, apps and times, transcripts, replay list; private details hidden), status, `lock`, `wiki`.
 - Off: screenshots, actions (save replay, pause), `change_settings`, Recall Gate rules.
 - `wiki`: this guide. Never asks, nothing of the user in it, works while locked.

@@ -21,7 +21,7 @@ Nothing is changed in another app until you select Connect. Remove takes the ent
 
 ## Tools
 
-"What they may do" has one switch for each group: "Read text", "See screenshots" and "Change things". "All tools" opens the list where each tool has its own switch.
+"What they may do" has one switch for each group: "Read text", "See screenshots" and "Change things". "All tools" opens the list where each tool has its own switch. In the Lite edition there are no replays, so "Change things" does not include them.
 
 - Tools that read text are on: search, one capture, apps and times, transcripts, the list of replays. E-mail addresses, phone numbers, passwords and similar are hidden in the text they get.
 - The tool `wiki` is on. It gives the AI app the pages of this user guide, so it can answer questions about BetterRecall. It never asks, because it reads nothing of yours, and it works while your history is locked.

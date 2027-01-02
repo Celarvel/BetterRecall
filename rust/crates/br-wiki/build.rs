@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
 //! Lists the pages of `docs\userguide` and their short versions in `docs\userguide\ai` and translations in `docs\userguide\<language>` for `src\lib.rs`.
 
 use std::path::{Path, PathBuf};

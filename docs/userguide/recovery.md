@@ -8,7 +8,7 @@ related: security, delete, troubleshooting
 ---
 ## Create a recovery code
 
-Open Settings > Privacy & Security > Security and create a recovery code. It is shown only once. Write it down and keep it somewhere outside this PC. It opens your history when the TPM or Windows has lost the key, or when you forgot the passphrase.
+Open Settings > Privacy & Security > Security and create a recovery code. BetterRecall asks for Windows Hello or your password first, also when you replace or remove the code. It is shown only once. Write it down and keep it somewhere outside this PC. It opens your history when the TPM or Windows has lost the key, or when you forgot the passphrase.
 
 Without a recovery code, nobody can open your history when the key is lost. That includes the makers of BetterRecall.
 

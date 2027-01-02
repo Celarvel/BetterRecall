@@ -1,9 +1,9 @@
 ---
 about: recovery code, lost password, passphrase, TPM
-full: 5f77371ffc90
+full: 9b0a38144d76
 ---
 ## Create a recovery code
-Settings > Privacy & Security > Security. Shown once; keep outside this PC. Opens history when TPM or Windows lost the key, or passphrase forgotten. No code and key lost: nobody can open it, makers included. New code replaces old. After "Delete everything": create new one.
+Settings > Privacy & Security > Security. Create, replace, remove: asks for Windows Hello or password first. Shown once; keep outside this PC. Opens history when TPM or Windows lost the key, or passphrase forgotten. No code and key lost: nobody can open it, makers included. New code replaces old. After "Delete everything": create new one.
 
 ## Forgotten unlock password
 Locked page > "Forgot password?". Windows Hello or recovery code sets a new one. Neither: only delete everything.

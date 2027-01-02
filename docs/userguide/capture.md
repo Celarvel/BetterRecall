@@ -17,7 +17,7 @@ BetterRecall does not film all day. It takes single pictures when something on t
 - **Capture on events**: also takes a picture when you switch the app, stop scrolling or pause typing.
 - **Minimum change (%)** (under Advanced): at each interval, a picture is kept only when at least this much of the screen changed. Changed text counts five times. Pictures from **Capture on events** do not need it.
 - **Change of the whole layout (0 to 32)** (under Advanced): also keeps a picture when the layout changed this much, even below the minimum change. 0 turns this off.
-- **Monitors**: a check box for each monitor. Pictures are taken of the checked ones. With all of them checked, a monitor you connect later is captured too.
+- **Monitors**: a check box for each monitor. Pictures are taken of the checked ones. With all of them checked, a monitor you connect later is captured too. A monitor you uncheck stays out, also after it was unplugged and connected again. While an unchecked monitor is away, a new monitor is not captured until you check it.
 - **Pause in full-screen apps**: takes no pictures while a game or presentation fills the screen. A picture taken just before that is still read and saved.
 - **Ignore moving wallpapers** (under Advanced): with a moving wallpaper, movement on the desktop alone does not save a new picture. Changes in a window still do. The saved picture shows the wallpaper as it was. A new icon on the desktop alone is not noticed either; turn this off if that matters to you.
 

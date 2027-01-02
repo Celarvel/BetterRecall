@@ -28,7 +28,7 @@ A new key file is read back and compared before it replaces the old one. A new d
 
 **Identity check.** Dangerous changes need Windows Hello or the password again. The check holds for 60 seconds and ends with a lock.
 
-**Recovery code.** 30 characters, shown once. It opens a second copy of the data key.
+**Recovery code.** 30 characters, shown once. It opens a second copy of the data key. Creating, replacing and removing it needs Windows Hello or the unlock password in the last minute.
 
 **Panic.** The first press locks, pauses capture, clears the replay and ends temporary approvals and bypasses. A second press within 10 seconds deletes the minutes set in `privacy.panicPurgeMinutes`, with the AI Ask chats that have a message from them. With 0 nothing is deleted. Capture goes on only after an unlock. Since 0.8.0 the tray and the Danger zone also need two steps, and the key works from the start of the agent.
 

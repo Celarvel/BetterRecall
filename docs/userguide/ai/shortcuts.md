@@ -1,6 +1,6 @@
 ---
 about: global keys, changing them, panic key
-full: 48dfb1153b8c
+full: 23ce57784d2c
 ---
 Work in every app while BetterRecall runs.
 
@@ -13,7 +13,7 @@ Work in every app while BetterRecall runs.
 - `hotkeys.panic`: lock, pause. Saved history not deleted. Default Ctrl+Alt+Shift+X.
 
 ## Change a shortcut
-Settings > Appearance & Behavior > Keyboard shortcuts: select it, press new keys. Needs Ctrl, Alt or Win. Keys taken by Windows or another app: page says so, retried every minute.
+Settings > Appearance & Behavior > Keyboard shortcuts: select it, press new keys. Needs Ctrl, Alt or Win. Keys taken by Windows or another app: page says so, retried every minute. Lite: keys still held by `hotkeys.replay` can be given to another shortcut; `hotkeys.replay` becomes empty.
 
 ## Keys on the settings pages
 Page Up, Page Down, Home, End scroll. Tab: next control. Inside text box, dropdown, list these keys act there. Mouse: drag circle at end of accent line, or click line to jump.

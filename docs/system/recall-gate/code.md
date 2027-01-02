@@ -1,6 +1,6 @@
 # Recall Gate rules: code reference
 
-Recall Gate rules live in one TOML file. Each rule has a trigger (what starts it) and steps (what it does, in order). The editor checks the file when you save; errors show the line and column.
+Recall Gate rules live in one TOML file. Each rule has a trigger (what starts it) and steps (what it does, in order). The editor checks the file when you save; errors show the line and column. A key that BetterRecall does not know, also inside a step, is an error. Rules saved by an earlier version with such a key still run, and the key is ignored.
 
 ## File layout
 
