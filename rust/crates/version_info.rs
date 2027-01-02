@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
+//! Version information for the small console programs; their build scripts include this file.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub fn embed(exe: &str, description: &str) {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../version_info.rs");
+    println!("cargo:rerun-if-env-changed=RC");
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
+        return;
+    }
+    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    let version = std::env::var("CARGO_PKG_VERSION").unwrap();
+    let (rc_path, res_path) = (out.join("version.rc"), out.join("version.res"));
+    std::fs::write(&rc_path, script(&version, exe, description)).unwrap();
+    let rc = find_rc().unwrap_or_else(|| panic!("rc.exe not found: install the Windows 10/11 SDK or set RC to its path"));
+    let status = Command::new(&rc)
+        .args(["/nologo", "/fo"])
+        .arg(&res_path)
+        .arg(&rc_path)
+        .status()
+        .unwrap_or_else(|e| panic!("running {}: {e}", rc.display()));
+    assert!(status.success(), "rc.exe failed on {}", rc_path.display());
+    println!("cargo:rustc-link-arg-bins={}", res_path.display());
+}
+
+fn script(version: &str, exe: &str, description: &str) -> String {
+    let core = version.split(['-', '+']).next().unwrap_or("0.0.0");
+    let mut nums: Vec<u16> = core.split('.').map(|n| n.parse().unwrap_or(0)).collect();
+    nums.resize(4, 0);
+    let commas = format!("{},{},{},{}", nums[0], nums[1], nums[2], nums[3]);
+    let dotted = commas.replace(',', ".");
+    format!(
+        r#"#pragma code_page(65001)
+1 VERSIONINFO
+FILEVERSION {commas}
+PRODUCTVERSION {commas}
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "000004b0"
+    BEGIN
+      VALUE "CompanyName", "Celarvel"
+      VALUE "FileDescription", "{description}"
+      VALUE "FileVersion", "{dotted}"
+      VALUE "InternalName", "{exe}"
+      VALUE "LegalCopyright", "Celarvel, AGPL-3.0-only"
+      VALUE "OriginalFilename", "{exe}.exe"
+      VALUE "ProductName", "BetterRecall"
+      VALUE "ProductVersion", "{version}"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0, 1200
+  END
+END
+"#
+    )
+}
+
+fn find_rc() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("RC")
+        && Path::new(&p).is_file()
+    {
+        return Some(PathBuf::from(p));
+    }
+    let kits = std::env::var("ProgramFiles(x86)")
+        .unwrap_or_else(|_| r"C:\Program Files (x86)".to_string());
+    let bin = Path::new(&kits).join(r"Windows Kits\10\bin");
+    let mut versions: Vec<PathBuf> = std::fs::read_dir(&bin)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.join(r"x64\rc.exe").is_file())
+        .collect();
+    versions.sort();
+    versions.pop().map(|p| p.join(r"x64\rc.exe"))
+}

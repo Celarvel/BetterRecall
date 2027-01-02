@@ -31,6 +31,8 @@ Screenshots show the real app running on demo data (`--mock`).
 - It skips private windows of the browsers it knows (Chrome, Edge, Brave, Firefox and others, see the [user guide](docs/userguide/privacy.md)), apps you exclude and explicit images, and removes card numbers and similar details from stored text.
 - With its default settings, BetterRecall connects only to GitHub Releases, to check for signed updates, and to Hugging Face, to download models. Updates and automatic model downloads wait until you have given consent and finished the first-run pages, or until BetterRecall has been in use for a day after consent. Setup itself downloads the models you choose there. If you turn on the experimental AMD support, Windows may also download AMD packages from Microsoft. Automatic updates are on by default: BetterRecall checks every 4 hours and installs a new version while you are away. You can turn that off in the first-run pages or in Settings, and then it checks only when you ask. Models are downloaded when you choose them; if some are already installed, missing files of the set are fetched too. Models you left for later or removed are not. Two groups of features can send more, and both are off by default. **AI features** talk to the AI provider you set up, in the cloud or on this PC: Describe sends one image that you have previewed, only when you click Send. AI Ask searches your history and answers with sources; each chat shows which captures it would send, with sensitive details redacted, and sends them only after you allow it. **Recall Gate** runs rules that you write; they can call web addresses, webhooks and Home Assistant and send screenshots, each after you have turned it on. Turn a feature off to stop its connections.
 
+The full text is in the [privacy policy](PRIVACY.md).
+
 ## Install
 
 1. Download `BetterRecall-Setup-<version>.exe` from [Releases](https://github.com/Celarvel/BetterRecall/releases).
@@ -120,6 +122,10 @@ Build a full layout into `artifacts\dev\` with `python Scripts/dev_build.py` (ad
 - Source: [github.com/Celarvel/BetterRecall](https://github.com/Celarvel/BetterRecall)
 - Models: [huggingface.co/Celarvel/BetterRecall-models](https://huggingface.co/Celarvel/BetterRecall-models)
 - Docs: [`docs/`](docs/README.md)
+
+## Code signing policy
+
+Releases have no Windows signature yet. [CODE_SIGNING.md](CODE_SIGNING.md) says what will be signed, who approves it and how releases are built.
 
 ## Licence
 

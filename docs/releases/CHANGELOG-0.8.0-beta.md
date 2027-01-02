@@ -760,6 +760,7 @@ Full code sweep at `a12a6a43`: 66 findings, all fixed. Full report: [sweep-26.md
 
 - (Fixed, A1, H2, H6) A searchable replay keeps the title and website of a window covered for explicit text out of its samples, also when a sample reuses the masks of the last read or the title changes meanwhile.
 - (Fixed, A2, A3, A4) Excluded titles are checked when the title changes, a picture taken during an automatic pause is not saved, and program names are compared without upper and lower case.
+- (New, H3) Live pictures for AI apps (`capture_app_now`) and Recall Gate rules (`screenshot` with the source `now`) get the check for explicit text. An explicit app window is not sent, in a picture of a monitor the window is black, and a picture that could not be checked is not sent.
 - (Fixed, H5) One failed load of the explicit text model no longer turns the check off.
 - (Fixed, H8) Unchecked monitors are kept by identity. New status field `monitorChoice`.
 - (Changed, B2) The commands for the recovery code need a fresh identity check.
@@ -769,3 +770,9 @@ Full code sweep at `a12a6a43`: 66 findings, all fixed. Full report: [sweep-26.md
 - (Fixed, D1) The image filter is compared with fp32 on every device before its result counts.
 - (Fixed, G1, G2, G3, G4) A model set by hand to the built-in graphics stays there. Models that are not loaded yet stay off the graphics card during a game. A model returns after the game also when its move away was still running. A device check is tried three times.
 - (Fixed, H4) "Select text" on a screen without text says so at once.
+
+## Towards a Windows signature (2027-01-02)
+
+- (New) `betterrecall.exe` and `betterrecall-mcp.exe` have version information (product name, version, publisher).
+- (Changed, build) The signing list for SignPath holds only our five programs. The codec libraries come from other projects and stay unsigned.
+- (New, docs) Drafts of the [privacy policy](../../PRIVACY.md) and the [code signing policy](../../CODE_SIGNING.md).

@@ -121,7 +121,7 @@ def cmd_test_dlls(a: argparse.Namespace) -> None:
 
 
 OWN_BINARIES = ("BetterRecall.Agent.exe", "betterrecall.exe", "betterrecall-mcp.exe", "worker/BetterRecall.Worker.exe",
-                "ui/BetterRecall.UI.exe", "avif.dll", "jxl.dll", "jxl_cms.dll", "jxl_threads.dll")
+                "ui/BetterRecall.UI.exe")
 
 
 def authenticode_problems(files: list[Path]) -> list[str]:
