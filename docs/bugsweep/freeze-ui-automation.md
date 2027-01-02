@@ -1,6 +1,6 @@
 # Other programs freeze while BetterRecall looks for password fields
 
-Report of 2027-01-03. This is a single bug, not a sweep. Severity: high, because BetterRecall makes another program stop responding.
+Report of 2027-01-03. This is a single bug, not a sweep. Severity: **performance-critical**, because other programs stop responding for seconds.
 
 | | |
 |---|---|
@@ -8,6 +8,7 @@ Report of 2027-01-03. This is a single bug, not a sweep. Severity: high, because
 | Affected | Every release from 0.4.2-Prerelease to 0.7.1-beta has the same search. Only 0.7.1 was measured. The C# versions before it were not checked |
 | Fixed | In 0.8.0: `0400e151` (time limits), `a82a49b5` (long lists) |
 | Process Lasso | Confirmed as caused by BetterRecall (2027-01-03) |
+| Brave | Edge case: Brave froze by its own fault and the password search waited for it. Too hard to reproduce, but recorded live on video |
 | Task Manager | Ruled out as of 2027-01-03 |
 | Planned | 0.7.2, as an update that installs at once. The fix is ported, not released |
 
@@ -74,7 +75,7 @@ Tests are in `rust/crates/br-agent/tests/hung_window_tests.rs`. One builds a win
 
 ## Linked freezes
 
-These were reported together with this one. Task Manager is ruled out for now. The cause of the Brave freeze is open.
+These were reported together with this one. Brave is an edge case of this bug. Task Manager is ruled out for now.
 
 ### Brave, 2027-01-02
 
@@ -83,8 +84,16 @@ Brave stopped responding for about 90 seconds on a video page that showed a play
 - BetterRecall's log has no capture lines from 23:51:13. At 23:52:45 a password search failed with error 0x80040201, and capture was back 2 seconds later.
 - A normal search on Brave takes about 23 ms, so long lists do not explain it. With Windows' default limits a search on a test window that never answers gave up after 2 seconds.
 - In the event trace of Process Lasso, Brave was active in one second only. That trace does not cover the freeze.
-- There is no stack or dump from the freeze. Brave Nightly, the page and the Windows build are all possible causes.
+- There is no stack or dump from the freeze. It is too hard to reproduce on purpose. The user recorded it live on video; the video has not been compared with the log yet.
 - BetterRecall has no mouse or keyboard hooks.
+
+**Conclusion, by reasoning from the log (2027-01-03):**
+
+1. Brave froze because of a fault of its own, not because of BetterRecall.
+2. BetterRecall then looked for password fields in the frozen window and got no answer. Capture stopped until the search failed.
+3. The user puts the slow mouse and the slow system down to this wait. That link is likely to the user but not proven: a waiting search uses no processor time, and BetterRecall has no mouse hook. The freeze of Brave itself can also cause it.
+
+Since 0.8.0 (`0400e151`) BetterRecall does not search a window that Windows reports as not responding, and it gives up on a silent one after about 1 second. So step 2 can no longer last. It was tested with a made-up window that never answers, not with a frozen browser.
 
 Open question: a browser builds extra data for screen readers once a program asks it through UI Automation. What that costs on a heavy page was not measured.
 

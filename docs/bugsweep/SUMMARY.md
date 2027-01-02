@@ -47,4 +47,4 @@ On 2026-12-27 the sweeps after 18 were numbered again, because two sweeps had th
 
 | Report | What it was |
 |---|---|
-| [Other programs freeze](freeze-ui-automation.md) | The search for password fields read every row of long lists and froze the program in front (2027-01-03). With two linked freezes, Brave and Task Manager, whose cause is open |
+| [Other programs freeze](freeze-ui-automation.md) | The search for password fields read every row of long lists and froze the program in front (2027-01-03, performance-critical). Process Lasso confirmed, Brave as an edge case, Task Manager ruled out for now |
