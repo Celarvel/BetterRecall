@@ -116,7 +116,7 @@ python Scripts/ci_release.py test-dlls --out "$env:BR_NATIVE_DIR"   # once
 
 - No push, merge to `main`, tag, release, upload without maintainer's word for exactly that.
 - Never handle release keys or passphrases. Only maintainer signs.
-- Oldest unreleased version with fault gets fix, then merge forward `v070` -> `v071` -> `v080`. Frozen `v070`, `v071`: serious faults only, tell maintainer.
+- Oldest unreleased version with fault gets fix, then merge forward up to `v080`. Released versions: no branch, only tag; serious faults only, branch again from tag, tell maintainer.
 - Own branch or worktree per task. Other agent's worktree: hands off.
 - `fix(area): what (id)`, one topic per commit, stage by name, AI use named in last line. No secrets, no `artifacts/`.
 

@@ -109,7 +109,7 @@ Artifacts expire after 3 days (`layout-unsigned`, `tools`, `installer-unsigned`)
 
 ## 6. Tests on CI
 
-- `cargo test --workspace` with `BR_TEST_TMP` and `BR_NATIVE_DIR` set, then the 22 timing tests from `Scripts/timing_tests.txt` with `--test-threads=1`, like `run_tests.py`.
+- `cargo test --workspace` with `BR_TEST_TMP` and `BR_NATIVE_DIR` set, then the 24 timing tests from `Scripts/timing_tests.txt` with `--test-threads=1`, like `run_tests.py`.
 - The conformance tests (real agent and worker over their pipes) run in the `build` job with `BR_REQUIRE_LAYOUT=1`, which turns a missing layout into a failure. In `checks` there is no layout, so they only count as passed there; `run_tests.py` prints how many did (`NOT RUN`).
 - A hang adds at most 45 minutes, also when a failed test hangs on its retry: `run_tests.py` stops there, names the test that was still running and fails. The job limits (75 minutes for `checks`, 60 for `build`) are the backstop.
 - Expected gaps on a GitHub runner (no GPU, NPU, Windows Hello, OCR language packs): those tests already skip or are `#[ignore]`. Tests that still fail on the runner but pass on the PC are listed in the report of the dry run, not edited (test-edit rule 3 needs the maintainer).

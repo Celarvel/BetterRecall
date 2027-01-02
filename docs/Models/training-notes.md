@@ -13,7 +13,7 @@ The models themselves: [SUMMARY.md](SUMMARY.md).
 | Medium OCR has no approved int8 | Plain int8 was accepted later the same day and ships ([int8](OCR/int8.md)) |
 | Every int8 is made with quantization-aware training | That failed. Every shipped int8 is made after training |
 | `BetterRecall-NSFW-Filter-1.0`, a detector made from NudeNet | Dropped for one classifier, `Celarvel-NSFW-Filter-1.0` ([NSFW](NSFW/README.md)) |
-| A second fine-tune for photos in all languages | Not done. The next OCR version adds new scripts first ([OCR 2.0](OCR/2.0.md)) |
+| A second fine-tune for photos in all languages | Done in [OCR 2.0](OCR/ocr-2.0.md) and [OCR 2.0 Lite](OCR/ocr-2.0-lite.md), except for Chinese photos |
 | "No images of minors were used" (cards of Filter 1.0 and Embedding 1.1) | Stands for those versions. The larger 1.1 filter set has its own wording: files whose labels, tags, titles or categories point to children were filtered out. This relies on those records, so children may still appear in some ordinary safe photos |
 
 ## State on 2026-12-04

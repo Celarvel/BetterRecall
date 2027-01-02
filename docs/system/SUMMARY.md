@@ -1,6 +1,6 @@
 # How BetterRecall works
 
-Every part of the program as it works in 0.8.0, which is in development. Pages mark what is newer than the released version 0.6.1. Start with the [overview](overview.md); all setting keys are in [settings](settings.md).
+Every part of the program as it works in 0.8.0, which is in development. Pages mark what is newer than the released version 0.7.1. Start with the [overview](overview.md); all setting keys are in [settings](settings.md).
 
 | Page | What is in it |
 |---|---|

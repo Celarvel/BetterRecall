@@ -6,18 +6,18 @@ How the branches of BetterRecall are used, what may still change in a finished v
 
 | Branch | What is on it |
 |---|---|
-| `main` | The default branch: the docs, the release workflows and the code that new contributors start from. On 2026-12-27 its version is 0.7.0-beta, the released code. |
-| `v070`, `v071`, `v080` | One branch for each version that is not released yet. Each one contains the one before it. |
+| `main` | The default branch: the docs, the release workflows and the code that new contributors start from. Its version is the released code, 0.7.1-beta since 2026-12-28. |
+| `v080` | The version in development. It contains everything of the versions before it. There is one such branch for each version that is not released yet. |
 | topic branches | Short-lived, made from the version branch they belong to, and merged back into it. |
 
-A version is released by a tag on its release commit, such as `v0.7.0-beta`. The version branches of released versions were deleted after 0.6.0-beta; the tags stay.
+A version is released by a tag on its release commit, such as `v0.7.0-beta`. The branches of released versions are deleted, the tags stay: `v070`, `v071` and the signature branches of both releases went on 2027-01-01. If a released version needs a fix for a serious fault, make its branch again from the tag, for example `git switch -c v071 v0.7.1-beta`, and delete it after the release.
 
-State on 2026-12-26:
+State on 2027-01-01:
 
 | Version | State |
 |---|---|
-| 0.7.0-beta | Newest release (2026-12-27) |
-| 0.7.1 | Finished, frozen since 2026-12-25, in hand checks, not released |
+| 0.7.0-beta | Released 2026-12-27 |
+| 0.7.1-beta | Newest release (2026-12-28) |
 | 0.8.0 | In development on `v080`, unreleased until at least 2027-01-08 |
 
 Only the maintainer pushes to these branches, tags, and publishes.
@@ -56,8 +56,8 @@ A version is frozen when it is ready for the hand checks. From then on:
 A fix is made once, in the oldest unreleased version that has the fault, and then merged forward.
 
 1. Check which versions have the fault. The code may differ between them.
-2. Make the fix and its test on the oldest one, for example `v070`.
-3. Merge `v070` into `v071`, then `v071` into `v080`. Don't skip a branch and don't copy the change by hand.
+2. Make the fix and its test on the oldest one. For a released version, make its branch from the tag first.
+3. Merge it into the next version, up to `v080`. Don't skip a branch and don't copy the change by hand.
 4. After each merge, read the conflicts again. The newer version may have rebuilt that code, so the fix can be needed in another place, or not at all.
 5. Run the tests of the touched crates on every branch.
 
