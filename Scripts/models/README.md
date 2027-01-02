@@ -55,6 +55,7 @@ venv-whisper\Scripts\pip install "optimum-intel[openvino]==2.2.0" openvino==2026
 | `export_nsfw_detector.py [--from FILE]` | Verifies the pinned NudeNet `320n.onnx` (size, SHA-256), copies it to `models\nsfw-detector\model.onnx`, checks the output shape, writes the manifest | `venv` |
 | `export_ocr.py` | Verifies the pinned PaddleOCR files (size, SHA-256), copies them to `models\ocr\` as `det.onnx`, `rec-<name>.onnx`, writes each recogniser's dictionary from its `inference.yml` as `dict-<name>.txt` (LF only), and the manifest `ocr` section (DB detector settings, max side 1920, per-recogniser height, classes, languages). Smoke run needs onnxruntime >= 1.20 (the graphs are ONNX IR 10) and is skipped otherwise | `venv` |
 | `stage_genai_runtime.py` | Downloads and verifies the GenAI archive, copies `openvino_genai*.dll` and tokenizer DLLs for the worker build | `venv` |
+| `stage_text_filter.py` | Copies the int8 explicit text model into `OUT/adult-text/`, checks its pin and writes `manifest.json`; the upload stays manual | any |
 
 Order: `fetch_models.py`, then the seven exports and `export_onnx.py`, then `stage_genai_runtime.py`, then rebuild the worker.
 
