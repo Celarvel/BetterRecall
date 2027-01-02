@@ -2356,6 +2356,7 @@
  "The localhost API waits for Recall Gate to be turned on.": "A API localhost está aguardando você ativar o Recall Gate.",
  "The lock stops someone who steals your disk, and other accounts on this PC. It does not stop malware running as you while you are signed in.": "O bloqueio impede quem roubar seu disco e outras contas deste PC. Ele não impede malware rodando na sua conta enquanto você estiver conectado.",
  "The measured figures are gone. BetterRecall measures this PC again.": "As medições foram descartadas. O BetterRecall está medindo este PC novamente.",
+ "The model for explicit text is not installed on this PC, so these windows are saved as they are.": "O modelo de texto explícito não está instalado neste PC, então essas janelas são salvas como estão.",
  "The new passwords do not match.": "As novas senhas não coincidem.",
  "The new place is higher in the order and has room.": "O novo lugar está mais acima na ordem e tem espaço.",
  "The newest 3 automatic backups stay, older ones are deleted. Backups made by hand are never deleted.": "Mantemos os 3 backups automáticos mais recentes e excluímos os mais antigos. Backups feitos manualmente nunca são excluídos.",

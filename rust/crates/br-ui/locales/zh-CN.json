@@ -2356,6 +2356,7 @@
  "The localhost API waits for Recall Gate to be turned on.": "localhost API 正在等待你开启 Recall Gate。",
  "The lock stops someone who steals your disk, and other accounts on this PC. It does not stop malware running as you while you are signed in.": "锁定可防范硬盘被盗以及此电脑上的其他账户访问，但无法防范你登录期间以你身份运行的恶意软件。",
  "The measured figures are gone. BetterRecall measures this PC again.": "测量数据已清除。BetterRecall 会重新测量这台电脑。",
+ "The model for explicit text is not installed on this PC, so these windows are saved as they are.": "此电脑未安装露骨文字模型，因此这类窗口会原样保存。",
  "The new passwords do not match.": "两次输入的新密码不一致。",
  "The new place is higher in the order and has room.": "新位置在顺序中更靠前，并且有余量。",
  "The newest 3 automatic backups stay, older ones are deleted. Backups made by hand are never deleted.": "我们会保留最新的 3 个自动备份，并删除更早的备份。手动创建的备份绝不会被删除。",

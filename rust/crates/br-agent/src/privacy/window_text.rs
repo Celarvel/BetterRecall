@@ -43,8 +43,12 @@ pub fn look_for_model(model_dir: &Path) {
     fallbacks::clear(NOT_CHECKED);
 }
 
+pub fn installed() -> bool {
+    INSTALLED.load(Ordering::Acquire)
+}
+
 pub fn wanted(p: &PrivacySettings) -> bool {
-    p.nsfw_filter && p.nsfw_text && INSTALLED.load(Ordering::Acquire)
+    p.nsfw_filter && p.nsfw_text && installed()
 }
 
 pub fn stop() {

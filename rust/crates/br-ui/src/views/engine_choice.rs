@@ -29,6 +29,7 @@ pub const CHOICES_NSFW_PRECISION: &[SettingChoice] = &[
 ];
 
 pub const NSFW_TEXT_LABEL: &str = "Hide windows with explicit text";
+pub const NSFW_TEXT_MISSING: &str = "The model for explicit text is not installed on this PC, so these windows are saved as they are.";
 pub const NSFW_TEXT_DESC: &str = "A window with sexually explicit text is covered in black. Its text and title are not saved.";
 
 pub const NSFW_THRESHOLD_LABEL: &str = "Limit for explicit images";

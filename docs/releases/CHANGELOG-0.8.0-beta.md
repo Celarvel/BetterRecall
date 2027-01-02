@@ -749,3 +749,4 @@ Faults F2 to F16 of the visual check. The larger redesign is separate.
 - (D-118) The two other ways to combine the parts of a text block are gone, the current rule stays.
 - (Fixed, check 131) The panic message was sometimes still not shown when it replaced another notification. Windows loses a message that is sent right after the old one is cleared (11 of 68 tries) and reports it as shown. From 60 ms on none of 188 was lost. BetterRecall now waits half a second in between.
 - (Fixed, tests only) The test of the backup log failed on dates where its captures were 60 days old.
+- (Fixed) Without the model for explicit text, Settings showed "Hide windows with explicit text" as On although no window was covered. A note below the switch now says that the model is not installed.

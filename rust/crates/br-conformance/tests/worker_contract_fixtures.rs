@@ -256,7 +256,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 replay_text: None,
                 wgc_border: None,
                 index_queue: None,
-                nsfw_engine: None, amd_ep: None, fallbacks: None, excluded_visible: false, bypass: None, bypass_programs: None, update_offer: None, gate_programs: false, gate_program_ran: false, network_folder: None
+                nsfw_engine: None, amd_ep: None, fallbacks: None, excluded_visible: false, bypass: None, bypass_programs: None, update_offer: None, gate_programs: false, gate_program_ran: false, explicit_text_missing: false, network_folder: None
             }),
         ),
         (

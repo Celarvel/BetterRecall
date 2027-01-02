@@ -293,6 +293,7 @@ pub fn to_ui_status(s: c::AgentStatus) -> ui::AgentStatus {
         amd_ep: s.amd_ep,
         fallbacks: s.fallbacks.unwrap_or_default(),
         excluded_visible: s.excluded_visible,
+        explicit_text_missing: s.explicit_text_missing,
         bypass: s.bypass.unwrap_or_default(),
         bypass_programs: s.bypass_programs.unwrap_or_default(),
         update_offer: s.update_offer,

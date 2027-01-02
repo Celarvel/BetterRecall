@@ -2356,6 +2356,7 @@
  "The localhost API waits for Recall Gate to be turned on.": "localhost API는 Recall Gate를 켤 때까지 기다리고 있습니다.",
  "The lock stops someone who steals your disk, and other accounts on this PC. It does not stop malware running as you while you are signed in.": "잠금은 디스크 도난과 이 PC의 다른 계정을 막아 줍니다. 로그인 중에 사용자 계정으로 실행되는 악성 프로그램은 막지 못합니다.",
  "The measured figures are gone. BetterRecall measures this PC again.": "측정값을 지웠습니다. BetterRecall이 이 PC를 다시 측정합니다.",
+ "The model for explicit text is not installed on this PC, so these windows are saved as they are.": "노골적인 텍스트용 모델이 이 PC에 설치되어 있지 않아 이런 창이 그대로 저장됩니다.",
  "The new passwords do not match.": "새 비밀번호가 일치하지 않습니다.",
  "The new place is higher in the order and has room.": "새 위치가 순서에서 더 앞이고 여유가 있습니다.",
  "The newest 3 automatic backups stay, older ones are deleted. Backups made by hand are never deleted.": "최신 자동 백업 3개를 보관하고 더 오래된 백업은 삭제합니다. 직접 만든 백업은 절대 삭제되지 않습니다.",

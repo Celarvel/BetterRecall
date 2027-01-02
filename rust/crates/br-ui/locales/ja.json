@@ -2356,6 +2356,7 @@
  "The localhost API waits for Recall Gate to be turned on.": "localhost API は Recall Gate がオンになるまで待機します。",
  "The lock stops someone who steals your disk, and other accounts on this PC. It does not stop malware running as you while you are signed in.": "ロックはディスクの盗難やこの PC の別アカウントによるアクセスを防ぎます。サインイン中にあなたの権限で動作するマルウェアは防げません。",
  "The measured figures are gone. BetterRecall measures this PC again.": "測定値を消去しました。BetterRecall がこの PC をもう一度測定します。",
+ "The model for explicit text is not installed on this PC, so these windows are saved as they are.": "露骨なテキスト用のモデルがこの PC にインストールされていないため、該当するウィンドウはそのまま保存されます。",
  "The new passwords do not match.": "新しいパスワードが一致しません。",
  "The new place is higher in the order and has room.": "新しい場所は順序が上で、余裕があります。",
  "The newest 3 automatic backups stay, older ones are deleted. Backups made by hand are never deleted.": "最新の自動バックアップ 3 件が残り、それより古いものは削除されます。手動で作成したバックアップが削除されることはありません。",

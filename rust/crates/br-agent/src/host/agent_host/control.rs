@@ -101,6 +101,7 @@ impl AgentControl for AgentHost {
             update_offer: self.updater.offer(s.update.auto),
             gate_programs: self.gate_rt().is_some_and(|g| g.runs_programs()),
             gate_program_ran: self.gate_rt().is_some_and(|g| g.program_ran()),
+            explicit_text_missing: !crate::privacy::window_text::installed(),
             network_folder: network_folder_key(&s)
                 .or_else(|| self.core.backup().uses_network_folder().then_some("backup.folder"))
                 .map(str::to_string),

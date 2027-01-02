@@ -1221,6 +1221,7 @@ impl AgentApi for MockAgent {
                 .then(|| br_contracts::AmdEpStatus::new(br_contracts::AMD_EP_DOWNLOADING, None)),
             fallbacks: Vec::new(),
             excluded_visible: false,
+            explicit_text_missing: false,
             bypass: st.access.active(now),
             bypass_programs: st.access.programs(now),
             update_offer: st.offered.clone().map(|version| br_contracts::UpdateOffer { version, urgent: None, put_back: false }),

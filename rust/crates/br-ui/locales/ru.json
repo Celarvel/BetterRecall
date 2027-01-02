@@ -2358,6 +2358,7 @@
  "The localhost API waits for Recall Gate to be turned on.": "API localhost ждёт, пока вы включите Recall Gate.",
  "The lock stops someone who steals your disk, and other accounts on this PC. It does not stop malware running as you while you are signed in.": "Блокировка защищает от кражи диска и от других учётных записей на этом ПК. Она не остановит вредоносное ПО, запущенное от вашего имени, пока вы вошли в систему.",
  "The measured figures are gone. BetterRecall measures this PC again.": "Измерения удалены. BetterRecall измеряет этот ПК заново.",
+ "The model for explicit text is not installed on this PC, so these windows are saved as they are.": "Модель для откровенного текста не установлена на этом ПК, поэтому такие окна сохраняются как есть.",
  "The new passwords do not match.": "Новые пароли не совпадают.",
  "The new place is higher in the order and has room.": "Новое место выше в порядке и имеет запас.",
  "The newest 3 automatic backups stay, older ones are deleted. Backups made by hand are never deleted.": "Сохраняются 3 последние автоматические резервные копии, более старые удаляются. Копии, созданные вручную, никогда не удаляются.",

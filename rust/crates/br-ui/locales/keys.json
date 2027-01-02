@@ -2356,6 +2356,7 @@
 "The localhost API waits for Recall Gate to be turned on.",
 "The lock stops someone who steals your disk, and other accounts on this PC. It does not stop malware running as you while you are signed in.",
 "The measured figures are gone. BetterRecall measures this PC again.",
+"The model for explicit text is not installed on this PC, so these windows are saved as they are.",
 "The new passwords do not match.",
 "The new place is higher in the order and has room.",
 "The newest 3 automatic backups stay, older ones are deleted. Backups made by hand are never deleted.",

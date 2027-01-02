@@ -591,6 +591,7 @@ pub struct AgentStatus {
     pub amd_ep: Option<br_contracts::AmdEpStatus>,
     pub fallbacks: Vec<br_contracts::ActiveFallback>,
     pub excluded_visible: bool,
+    pub explicit_text_missing: bool,
     pub bypass: Vec<br_contracts::bypass::BypassActive>,
     pub bypass_programs: Vec<br_contracts::bypass::ProgramBypass>,
     pub update_offer: Option<br_contracts::UpdateOffer>,

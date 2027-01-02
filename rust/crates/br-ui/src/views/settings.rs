@@ -2518,6 +2518,8 @@ impl SettingsShellView {
             && self.agent.status().nsfw_engine.and_then(|e| e.head) == Some(false)
         {
             Some(crate::views::engine_choice::NSFW_LEVEL_NO_HEAD)
+        } else if d.key == "privacy.nsfwText" {
+            explicit_text_warning(s, self.agent.status().explicit_text_missing)
         } else {
             d.warning
         };
@@ -2538,6 +2540,10 @@ impl SettingsShellView {
             risky,
         ))
     }
+}
+
+fn explicit_text_warning(s: &br_contracts::Settings, missing: bool) -> Option<&'static str> {
+    (missing && s.privacy.nsfw_filter && s.privacy.nsfw_text).then_some(crate::views::engine_choice::NSFW_TEXT_MISSING)
 }
 
 fn setting_warning(
@@ -2719,6 +2725,19 @@ mod password_text_tests {
         let d = setting_description("security.unlockMethod", Some("x Windows Hello"), false);
         assert!(!d.unwrap().contains("Hello"));
         assert!(!remove_password_text(false).contains("Hello"));
+    }
+
+    #[test]
+    fn missing_text_model_is_told_in_settings() {
+        let _why = br_testwhy::why!("round 2d, part F: without the explicit text model the switch said On and nothing told the user that no window is covered; the row now has a note");
+        let mut s = br_contracts::Settings::default();
+        assert!(super::explicit_text_warning(&s, true).is_some());
+        assert!(super::explicit_text_warning(&s, false).is_none());
+        s.privacy.nsfw_text = false;
+        assert!(super::explicit_text_warning(&s, true).is_none(), "no note while the switch is off");
+        s.privacy.nsfw_text = true;
+        s.privacy.nsfw_filter = false;
+        assert!(super::explicit_text_warning(&s, true).is_none(), "no note while the image filter is off");
     }
 
     #[test]
