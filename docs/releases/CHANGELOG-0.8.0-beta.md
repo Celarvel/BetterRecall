@@ -776,3 +776,10 @@ Full code sweep at `a12a6a43`: 66 findings, all fixed. Full report: [sweep-26.md
 - (New) `betterrecall.exe` and `betterrecall-mcp.exe` have version information (product name, version, publisher).
 - (Changed, build) The signing list for SignPath holds only our five programs. The codec libraries come from other projects and stay unsigned.
 - (New, docs) Drafts of the [privacy policy](../../PRIVACY.md) and the [code signing policy](../../CODE_SIGNING.md).
+
+## Windows that do not respond (2027-01-03)
+
+- (Fixed) A program that stopped responding could hold up the check for private windows and password fields, and capture with it. Both checks now have time limits (1 second to connect, 3 seconds for an answer) and skip a window that Windows reports as hung. Measured with a silent test window: one search gives up after 1.0 s instead of 2.0 s, and after under 1 ms once Windows reports the window as hung.
+- (Privacy) Nothing is saved while the password fields of the window in front are unknown because it does not answer. Before, a failed search let the screen through without the black boxes.
+- (New) Window checks over 1 second are written to the log with the step and the time.
+- Not tried with a real browser that hangs. Whether these checks can make a browser hang is not known.

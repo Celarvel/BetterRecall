@@ -7,13 +7,13 @@ use std::ffi::c_void;
 use std::time::Instant;
 
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCondition, TreeScope_Descendants,
+    IUIAutomation, IUIAutomationCondition, TreeScope_Descendants,
     UIA_IsPasswordPropertyId,
 };
 
+use crate::guardrails::ui_automation::{client, is_hung, timed};
 use crate::guardrails::{WindowInspector, WindowState};
 use crate::native::{Rect, liveness_now_ms, tick_count64};
 use crate::util::AgentLog;
@@ -26,6 +26,12 @@ pub struct PasswordFieldProbe {
     last_ms: f64,
 }
 
+enum Answer {
+    Found(Vec<Rect>),
+    Failed,
+    Silent,
+}
+
 pub struct PasswordBoxes {
     last_hwnd: isize,
     last_at: i64,
@@ -33,6 +39,7 @@ pub struct PasswordBoxes {
     last_title: u64,
     pending_title: Option<(u64, i64)>,
     failures: u32,
+    unanswered: bool,
     found_at: i64,
     found_bounds: Option<Rect>,
 }
@@ -46,6 +53,7 @@ impl Default for PasswordBoxes {
             last_title: 0,
             pending_title: None,
             failures: 0,
+            unanswered: false,
             found_at: i64::MIN,
             found_bounds: None,
         }
@@ -144,10 +152,7 @@ impl PasswordFieldProbe {
     }
 
     pub fn new() -> Result<Self, String> {
-        // SAFETY: COM is initialized as MTA on the guardrail thread; CUIAutomation is a standard in-proc CLSID.
-        let uia: IUIAutomation =
-            unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
-                .map_err(|e| format!("CoCreateInstance CUIAutomation: {e}"))?;
+        let uia = client()?;
         // SAFETY: `uia` is a live IUIAutomation on this MTA thread and `VARIANT::from(true)` is a valid VT_BOOL.
         let cond = unsafe {
             uia.CreatePropertyCondition(UIA_IsPasswordPropertyId, &VARIANT::from(true))
@@ -170,18 +175,32 @@ impl PasswordFieldProbe {
         self.boxes.failed() || self.behind.failed()
     }
 
+    // PRIVACY: true while a window did not answer the last search; the caller saves nothing from it, because its password fields are unknown.
+    pub fn unanswered(&self) -> bool {
+        self.boxes.unanswered || self.behind.unanswered
+    }
+
     // PRIVACY: a bubble or dialog in front leaves the window that owns it visible, so that window is searched too. It is one more window at the same pace, only while such a popup is in front.
     pub fn find_for(&mut self, hwnd: isize, title: &str) -> Option<Vec<Rect>> {
         let Self { uia, cond, boxes, behind, last_ms } = self;
         let mut ms = None;
         let mut search = |boxes: &mut PasswordBoxes, hwnd: isize, title: &str| {
             let bounds = WindowInspector::try_get_bounds(hwnd);
-            boxes.find(&|| (tick_count64(), liveness_now_ms()), hwnd, title, bounds, || {
+            let mut silent = None;
+            let found = boxes.find(&|| (tick_count64(), liveness_now_ms()), hwnd, title, bounds, || {
                 let t0 = Instant::now();
-                let r = Self::probe(uia, cond, hwnd);
+                let r = if is_hung(hwnd) { Answer::Silent } else { Self::probe(uia, cond, hwnd) };
                 *ms.get_or_insert(0.0) += t0.elapsed().as_secs_f64() * 1000.0;
-                r
-            })
+                silent = Some(matches!(r, Answer::Silent));
+                match r {
+                    Answer::Found(list) => Some(list),
+                    Answer::Failed | Answer::Silent => None,
+                }
+            });
+            if let Some(silent) = silent {
+                boxes.unanswered = silent;
+            }
+            found
         };
         let front = search(boxes, hwnd, title);
         let owner = WindowInspector::titled_owner(hwnd).filter(|(h, _)| WindowInspector::state(*h) == WindowState::Shown);
@@ -208,27 +227,36 @@ impl PasswordFieldProbe {
         }
     }
 
-    fn probe(uia: &IUIAutomation, cond: &IUIAutomationCondition, hwnd: isize) -> Option<Vec<Rect>> {
+    fn probe(uia: &IUIAutomation, cond: &IUIAutomationCondition, hwnd: isize) -> Answer {
         // SAFETY: `uia` is a live IUIAutomation on this MTA thread and ElementFromHandle validates the HWND.
-        let root = match unsafe { uia.ElementFromHandle(HWND(hwnd as *mut c_void)) } {
+        let (root, silent) = timed("password fields", "opening the window", || unsafe {
+            uia.ElementFromHandle(HWND(hwnd as *mut c_void))
+        });
+        let root = match root {
             Ok(r) => r,
             Err(e) => {
                 AgentLog::debug(&format!("uia password search failed: {e}"));
-                return None;
+                return if silent { Answer::Silent } else { Answer::Failed };
             }
         };
         // SAFETY: `root` and `cond` are live UIA COM objects on this MTA thread.
-        let array = match unsafe { root.FindAll(TreeScope_Descendants, cond) } {
+        let (array, silent) = timed("password fields", "searching the window", || unsafe {
+            root.FindAll(TreeScope_Descendants, cond)
+        });
+        let array = match array {
+            Ok(_) if silent => return Answer::Silent,
             Ok(a) => a,
             Err(e) => {
                 AgentLog::debug(&format!("uia password FindAll failed: {e}"));
-                return None;
+                return if silent { Answer::Silent } else { Answer::Failed };
             }
         };
         // SAFETY: `array` is a valid IUIAutomationElementArray returned by FindAll.
-        let n = unsafe { array.Length() }.ok()?;
+        let Ok(n) = (unsafe { array.Length() }) else {
+            return Answer::Failed;
+        };
         if n <= 0 {
-            return Some(Vec::new());
+            return Answer::Found(Vec::new());
         }
         let mut list = Vec::new();
         for i in 0..n.min(Self::MAX_FIELDS) {
@@ -244,7 +272,7 @@ impl PasswordFieldProbe {
                 }
             }
         }
-        Some(list)
+        Answer::Found(list)
     }
 }
 

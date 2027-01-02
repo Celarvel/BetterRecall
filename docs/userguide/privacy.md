@@ -24,6 +24,8 @@ When you exclude an app, captures and replay video from before still show it. De
 
 **Detect private browser windows** looks for the sign of a private window in Chrome, Edge and Brave. When the check fails, the picture is dropped.
 
+While the window in front does not respond, BetterRecall cannot check it, so no screens are saved until it answers again.
+
 BetterRecall also knows the private windows of these browsers:
 
 - Vivaldi, Opera, Arc, Chromium, Thorium, Yandex Browser, Cốc Cốc, Whale, Comet, Iridium, Slimjet, Maxthon, 360, QQ, Sogou, Ulaa, and the browsers of Avast, AVG and CCleaner

@@ -8,11 +8,10 @@ use std::ffi::c_void;
 use std::time::Instant;
 
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::{VARIANT, VT_BSTR};
 use windows::Win32::UI::WindowsAndMessaging::{GW_OWNER, GetWindow};
 use windows::Win32::UI::Accessibility::{
-    AutomationElementMode_Full, CUIAutomation, IUIAutomation, IUIAutomationCacheRequest,
+    AutomationElementMode_Full, IUIAutomation, IUIAutomationCacheRequest,
     IUIAutomationCondition, IUIAutomationElement, TreeScope_Children, TreeScope_Descendants,
     TreeScope_Element, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
     UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_NamePropertyId, UIA_TabItemControlTypeId,
@@ -20,6 +19,7 @@ use windows::Win32::UI::Accessibility::{
 };
 
 use crate::guardrails::policy::{BadgeResult, GuardrailPolicy};
+use crate::guardrails::ui_automation::{SLOW_MS, client, is_hung, timed};
 use crate::guardrails::window_inspector::WindowInspector;
 use crate::native::{get_window_text, tick_count64};
 use crate::util::AgentLog;
@@ -126,10 +126,7 @@ impl BrowserBadgeDetector {
     ];
 
     pub fn new() -> Result<Self, String> {
-        // SAFETY: COM is initialized as MTA on the guardrail thread; CUIAutomation is a standard in-proc CLSID.
-        let uia: IUIAutomation =
-            unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
-                .map_err(|e| format!("CoCreateInstance CUIAutomation: {e}"))?;
+        let uia = client()?;
         // SAFETY: `uia` is a live IUIAutomation on this MTA thread and the VARIANT holds a plain VT_I4 value.
         let edit_condition = unsafe {
             uia.CreatePropertyCondition(
@@ -388,8 +385,15 @@ impl BrowserBadgeDetector {
     }
 
     fn probe(&mut self, hwnd: isize) -> BadgeResult {
+        // PRIVACY: fail closed as CheckFailed while the browser does not respond.
+        if is_hung(hwnd) {
+            return BadgeResult::CheckFailed;
+        }
         // SAFETY: `self.uia` is a live IUIAutomation on this MTA thread and ElementFromHandle validates the HWND.
-        let root = match unsafe { self.uia.ElementFromHandle(HWND(hwnd as *mut c_void)) } {
+        let (root, _) = timed("private browsing", "opening the window", || unsafe {
+            self.uia.ElementFromHandle(HWND(hwnd as *mut c_void))
+        });
+        let root = match root {
             Ok(el) => el,
             Err(e) => {
                 AgentLog::debug(&format!("uia badge check failed: {e}"));
@@ -402,7 +406,7 @@ impl BrowserBadgeDetector {
             return BadgeResult::Private;
         }
         // PRIVACY: fail closed as CheckFailed when the chrome walk fails or Brave's avatar button is missing.
-        match self.walk_chrome(hwnd, &root) {
+        match self.walk_timed(hwnd, &root) {
             Err(()) => BadgeResult::CheckFailed,
             Ok((_, true)) => BadgeResult::Private,
             Ok((false, false)) => {
@@ -489,7 +493,20 @@ impl BrowserBadgeDetector {
         site
     }
 
+    fn walk_timed(&mut self, hwnd: isize, root: &IUIAutomationElement) -> Result<(bool, bool), ()> {
+        let t0 = Instant::now();
+        let r = self.walk_chrome(hwnd, root);
+        let ms = t0.elapsed().as_millis();
+        if ms >= SLOW_MS {
+            AgentLog::info(&format!("slow window check: private browsing, reading the toolbar took {ms} ms"));
+        }
+        r
+    }
+
     fn probe_site(&mut self, hwnd: isize) -> String {
+        if is_hung(hwnd) {
+            return String::new();
+        }
         if let Some(site) = self
             .toolbars
             .get(&hwnd)

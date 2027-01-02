@@ -1,6 +1,6 @@
 ---
 about: exclusions, private windows, panic, site names
-full: 2db8556cb2c7
+full: e6bb79e7af83
 ---
 Settings > Privacy & Security > Privacy. Surest way: pause before sensitive work.
 
@@ -16,7 +16,7 @@ Effects:
 - Older captures and replays keep the app. Delete by hand.
 
 ## Private browser windows
-`privacy.browserBadgeDetection` "Detect private browser windows": default on. Chrome, Edge, Brave; failed check drops the picture.
+`privacy.browserBadgeDetection` "Detect private browser windows": default on. Chrome, Edge, Brave; failed check drops the picture. Window in front not responding: no screens saved until it answers.
 
 Also known: Vivaldi, Opera, Arc, Chromium, Thorium, Yandex Browser, Cốc Cốc, Whale, Comet, Iridium, Slimjet, Maxthon, 360, QQ, Sogou, Ulaa, Avast, AVG, CCleaner browsers; Firefox, LibreWolf, Waterfox, Floorp, Zen, Pale Moon, Basilisk, SeaMonkey, IceCat. Tor Browser, Mullvad Browser: never captured. Unknown browser: skipped only when title says private; exclude it.
 

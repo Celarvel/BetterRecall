@@ -3,6 +3,7 @@
 
 pub mod browser_badge;
 pub mod password_probe;
+pub mod ui_automation;
 pub mod policy;
 pub mod service;
 pub mod shell_surfaces;

@@ -59,10 +59,11 @@ pub enum GuardReason {
     PrivateBadge,
     BadgeCheckFailed,
     ForegroundChanged,
+    NotResponding,
 }
 
 impl GuardReason {
-    pub const COUNT: usize = 11;
+    pub const COUNT: usize = 12;
     pub const ALL: [Self; Self::COUNT] = [
         Self::None,
         Self::SessionLocked,
@@ -75,6 +76,7 @@ impl GuardReason {
         Self::PrivateBadge,
         Self::BadgeCheckFailed,
         Self::ForegroundChanged,
+        Self::NotResponding,
     ];
 
     pub const fn index(self) -> usize {
@@ -90,6 +92,7 @@ impl GuardReason {
             Self::PrivateBadge => 8,
             Self::BadgeCheckFailed => 9,
             Self::ForegroundChanged => 10,
+            Self::NotResponding => 11,
         }
     }
 
@@ -106,6 +109,7 @@ impl GuardReason {
             Self::PrivateBadge => "private-badge",
             Self::BadgeCheckFailed => "badge-check-failed",
             Self::ForegroundChanged => "foreground-changed",
+            Self::NotResponding => "not-responding",
         }
     }
 }
@@ -371,7 +375,16 @@ impl GuardrailPolicy {
         Self::badge_hides(res)
     }
 
+    // PRIVACY: Windows shows its own copy in place of a window that does not respond. That copy belongs to dwm.exe, so no exclusion or private-window check can judge it, and it is hidden.
+    pub fn is_frozen_copy(w: &WindowInfo) -> bool {
+        w.class_name == "Ghost"
+            && (w.exe_path.is_empty() || w.process_name().eq_ignore_ascii_case("dwm.exe"))
+    }
+
     pub fn match_deny_lists(w: &WindowInfo, p: &PrivacySettings) -> GuardReason {
+        if Self::is_frozen_copy(w) {
+            return GuardReason::NotResponding;
+        }
         if Self::is_denied_process(&w.exe_path, &p.deny_processes) {
             return GuardReason::DenyProcess;
         }
