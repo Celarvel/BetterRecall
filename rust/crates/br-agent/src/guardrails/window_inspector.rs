@@ -285,10 +285,18 @@ impl WindowInspector {
     }
 
     pub fn titled_over_desktop() -> Vec<TitledWindow> {
+        let rule_wants_app = crate::host::gate_signals::wants(crate::host::gate_signals::WANT_BLOCKED);
+        let app = |hwnd| {
+            if rule_wants_app {
+                super::service::app_name(&Self::process_path(Self::app_pid(hwnd, &get_class_name(hwnd))))
+            } else {
+                String::new()
+            }
+        };
         Self::shown_over_desktop()
             .0
             .into_iter()
-            .map(|(hwnd, area)| TitledWindow { area, title: get_window_text(hwnd), pid: Self::app_pid(hwnd, &get_class_name(hwnd)) })
+            .map(|(hwnd, area)| TitledWindow { area, title: get_window_text(hwnd), app: app(hwnd) })
             .collect()
     }
 

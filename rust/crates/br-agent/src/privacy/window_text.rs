@@ -29,7 +29,7 @@ static FAILURES: AtomicU32 = AtomicU32::new(0);
 pub struct TitledWindow {
     pub area: Rect,
     pub title: String,
-    pub pid: u32,
+    pub app: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,11 +112,8 @@ impl Cover {
         self.windows.iter().any(|&i| i == 0 || windows[i].title == title)
     }
 
-    pub fn pids(&self, windows: &[TitledWindow]) -> Vec<u32> {
-        let mut pids: Vec<u32> = self.windows.iter().map(|&i| windows[i].pid).collect();
-        pids.sort_unstable();
-        pids.dedup();
-        pids
+    pub fn apps<'a>(&self, windows: &'a [TitledWindow]) -> std::collections::BTreeSet<&'a str> {
+        self.windows.iter().map(|&i| windows[i].app.as_str()).collect()
     }
 
     pub fn leaves_nothing(&self, bounds: Rect) -> bool {

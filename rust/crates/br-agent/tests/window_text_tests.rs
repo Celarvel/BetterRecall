@@ -13,7 +13,7 @@ fn line(text: &str, x: i32, y: i32) -> OcrLine {
 }
 
 fn window(title: &str, left: i32, top: i32, right: i32, bottom: i32) -> TitledWindow {
-    TitledWindow { area: Rect::new(left, top, right, bottom), title: title.to_string(), pid: 0 }
+    TitledWindow { area: Rect::new(left, top, right, bottom), title: title.to_string(), app: format!("{title}-app") }
 }
 
 #[test]
@@ -69,4 +69,14 @@ fn an_explicit_window_over_the_whole_screen_leaves_nothing() {
     assert!(Cover::of(vec![0, 1], &windows, bounds).leaves_nothing(bounds));
     assert!(!Cover::of(vec![0], &windows, bounds).leaves_nothing(bounds));
     assert!(Cover::of(vec![], &windows, bounds).is_empty());
+}
+
+#[test]
+fn a_covered_window_names_its_own_program() {
+    let _why = br_testwhy::why!("round 2e: the program was looked up by process id after text recognition, so a rule got an empty name when the window had closed; the name is now taken with the picture");
+    let windows = [window("front", 0, 0, 100, 100), window("back", 0, 0, 800, 600), window("back", 800, 0, 1600, 600)];
+    let apps = |explicit| Cover::of(explicit, &windows, Rect::new(0, 0, 1600, 600)).apps(&windows).into_iter().collect::<Vec<_>>();
+    assert_eq!(apps(vec![1, 2]), ["back-app"]);
+    assert_eq!(apps(vec![0, 1]), ["back-app", "front-app"]);
+    assert!(apps(Vec::new()).is_empty());
 }

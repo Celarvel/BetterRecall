@@ -3280,12 +3280,15 @@ fn trigger_summary(kind: &TriggerKind) -> String {
             Some(src) => format!("transcript source={src}"),
             None => "transcript".to_string(),
         },
-        TriggerKind::Blocked { reasons, .. } => {
-            if reasons.is_empty() {
-                "blocked".to_string()
-            } else {
-                format!("blocked reason={}", reasons.join(","))
+        TriggerKind::Blocked { reasons, app } => {
+            let mut s = "blocked".to_string();
+            if !reasons.is_empty() {
+                s.push_str(&format!(" reason={}", reasons.join(",")));
             }
+            if let Some(a) = app {
+                s.push_str(&format!(" app={a}"));
+            }
+            s
         }
         TriggerKind::Dropped { reasons } => {
             if reasons.is_empty() {
