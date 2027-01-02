@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) Celarvel
-# Per-precision NSFW heads for BetterRecall-Embedding-1.1 (docs\model-finetune-version1.md, section 18). Same MLP,
+# Per-precision NSFW heads for BetterRecall-Embedding-1.1 (docs\Models\NSFW). Same MLP,
 # classes and group weighting as train_head3.py, but trained on vectors from all three token budgets (70, 140, 280) of
 # one Embedding build, each budget weighing the same, with thresholds and calibration per budget.
 #   Build fp32 (shared by fp16): <headvec> (fp32 140) + vec11/train_fp32_70 + vec11/train_fp32_280.

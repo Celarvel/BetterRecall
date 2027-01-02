@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) Celarvel
-# Train the NSFW head (section 7.2 of docs\model-finetune-version1.md, section 18) on BetterRecall image
+# Train the NSFW head (docs\Models\NSFW) on BetterRecall image
 # vectors from embed_train.py. Positives (policy B, decision D1): explicit, suggestive, drawn_explicit.
 # Each group gets the same total weight inside its class, so the 5,579 drawn files do not drown the photos.
 # Threshold: 5-fold CV on the training vectors (grouped by source file); the logit that blocks at most

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
-# Export and score the CNN student (train_cnn.py; docs\model-finetune-version1.md, section 18).
+# Copyright (c) Celarvel
+# Export and score the CNN student (train_cnn.py; docs\Models\NSFW).
 #   export: <run>\best.pt -> model.onnx (fp32, dynamic H/W, opset 17) and model-fp16.onnx (fp16 weights, fp32 I/O).
 #     Input "image" [1, 3, H, W] float32 RGB 0-1: the keyframe fitted inside 1280x720 (720x1280 portrait) without
 #     upscaling, padded bottom/right with zeros to 1280x736 (736x1280). Outputs "cells" [1, 3, H/32, W/32]
@@ -24,7 +24,8 @@ GROUPS = ("explicit", "suggestive", "drawn_explicit", "drawn_suggestive", "safe_
 
 
 def export(run):
-    m = tc.Student(pretrained=False); m.load_state_dict(torch.load(run / "best.pt", map_location="cpu")["model"]); m.eval()
+    ck = torch.load(run / "best.pt", map_location="cpu")
+    m = tc.Student(pretrained=False, backbone=ck.get("backbone", tc.BACKBONE)); m.load_state_dict(ck["model"]); m.eval()
     x = torch.rand(1, 3, 736, 1280); e = tc.Export(m).eval()
     torch.onnx.export(e, x, str(run / "model.onnx"), input_names=["image"], output_names=["cells", "frame"],
                       dynamic_axes={"image": {2: "H", 3: "W"}, "cells": {2: "h", 3: "w"}}, opset_version=17, dynamo=False)

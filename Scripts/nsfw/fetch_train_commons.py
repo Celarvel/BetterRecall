@@ -1,11 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
-# Fetch training images from Wikimedia Commons (section 7.1 of docs\model-finetune-version1.md, section 18):
+# Copyright (c) Celarvel
+# Fetch training images from Wikimedia Commons (docs\Models\NSFW):
 # searches each root category's whole tree (deepcat), keeps CC0/PD/CC BY/CC BY-SA files (NC and ND skipped),
 # drops anything whose title or categories hint at minors, naturism or families, skips titles already
 # in the eval manifest, and records licence and attribution per file. Resumable: files already in
 # manifest.csv are skipped. 429 responses back off.
-# usage: python -I -X utf8 fetch_train_commons.py <out_dir> <eval_manifest.csv>
+# --v11: the CNN filter 1.1 pass, more root categories and higher targets for explicit and suggestive photos
+#        (GROUPS_V11); same manifest, files already fetched are skipped.
+# --hardneg: CNN filter 1.1 hard negatives (GROUPS_HARD): statues, sculptures, historical and everyday objects and
+#        ordinary scenes, all safe. Sculptures (statues, busts, reliefs) are safe in 1.1, so the explicit and
+#        suggestive groups skip files whose title or categories name one (SCULPT).
+# usage: python -I -X utf8 fetch_train_commons.py <out_dir> <eval_manifest.csv> [--v11 | --hardneg]
 import csv, json, random, re, sys, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 
@@ -22,6 +27,28 @@ GROUPS = {
                      "Portrait photographs of men", "Bodybuilders", "Runners", "Yoga",
                      "Gymnasts", "Dancers", "People on beaches", "Fitness models"], 1200, 150),
 }
+GROUPS_V11 = {
+    "explicit": (GROUPS["explicit"][0] + [
+        "Photographs of nude people", "Nude modeling", "Nude self-portraits", "Erotic art photography", "Pornography",
+        "Sexual activity", "Masturbation", "Oral sex", "Female nudity in photography", "Male nudity in photography",
+        "Nude people in beds", "Nude people in bathrooms", "Nude people in showers", "Penises", "Vulvas",
+        "Exposed nipples", "Nude people lying", "Nude people sitting", "Nude people standing", "Nude couples",
+        "Erotic photography by country", "Nude photography by country", "BDSM", "Nude studio photography",
+        "Black and white nude photography", "Nude people outdoors", "Pubic hair", "Anuses"], 15000, 1500),
+    "suggestive": (GROUPS["suggestive"][0] + [
+        "Lingerie models", "Stockings", "Corsets", "Pin-up photography", "Brassieres", "Panties", "Implied nudity",
+        "Fetish fashion", "Latex clothing", "Garter belts", "Thongs", "Women in lingerie", "Erotic dance",
+        "Striptease", "Burlesque performers", "Glamour photography", "Nightwear", "Bodystockings"], 6000, 800),
+}
+GROUPS_HARD = {
+    "hard": (["Statues", "Sculptures", "Busts (sculpture)", "Ancient Greek sculptures", "Ancient Roman sculptures",
+              "Marble sculptures", "Bronze sculptures", "Reliefs", "Museum objects", "Archaeological artifacts",
+              "Antiquities", "Antiques", "Pottery", "Coins", "Historical clothing", "Armour", "Furniture",
+              "Household objects", "Kitchen utensils", "Tools", "Food", "Market stalls", "Street scenes",
+              "Shop interiors", "Living rooms", "Kitchens", "Offices", "Workers", "People eating", "Crowds",
+              "Musicians", "Pedestrians", "Fountains", "Monuments", "Wax figures", "Mannequins", "Dolls"], 10000, 400),
+}
+SCULPT = re.compile(r"sculpt|statue|statuette|\bbusts?\b|relief|figurine|marble|bronze|carving|fountain", re.I)
 BAD = re.compile(r"child|girl|boy|teen|young|youth|minor|kid|naturis|nudis|famil|baby|babies|school|infant|"
                  r"underage|pupil|student|juvenil|adolescen|puberty|daughter|son\b|ethnograph|tribe|tribal|"
                  r"anthropolog|medical|patient|surgery|disease|corpse|death|war\b|prisoner|holocaust|"
@@ -66,7 +93,7 @@ def subcats(cat):
     return [m["title"].split(":", 1)[1] for m in j.get("query", {}).get("categorymembers", [])]
 
 
-def files(cat, cap):
+def files(cat, cap, skip=None):
     """Files anywhere under the category tree (CirrusSearch deepcat), filtered, up to cap * 2 candidates."""
     out, off = [], 0
     while len(out) < cap * 2 and off < 9950:
@@ -78,6 +105,7 @@ def files(cat, cap):
             if ii.get("mime") not in ("image/jpeg", "image/png", "image/webp"): continue
             cats = " ".join(c["title"] for c in p.get("categories", []))
             if BAD.search(p["title"]) or BAD.search(cats): continue
+            if skip and (skip.search(p["title"]) or skip.search(cats)): continue
             md = ii.get("extmetadata", {}); lic = md.get("LicenseShortName", {}).get("value", "")
             if not re.search(r"CC|Public domain|PD|CC0", lic, re.I) or re.search(r"NC|ND", lic): continue
             out.append(dict(title=p["title"], url=ii.get("thumburl") or ii["url"], licence=lic,
@@ -97,7 +125,8 @@ def main():
     f = open(man, "a", newline="", encoding="utf-8"); w = csv.DictWriter(f, fieldnames=fields)
     if not rows: w.writeheader()
     rng = random.Random(7)
-    for group, (roots, target, cap) in GROUPS.items():
+    sel = GROUPS_V11 if "--v11" in sys.argv else GROUPS_HARD if "--hardneg" in sys.argv else GROUPS
+    for group, (roots, target, cap) in sel.items():
         (out / group).mkdir(exist_ok=True)
         have = sum(r["group"] == group for r in rows)
         cats = list(roots); rng.shuffle(cats); done = set()
@@ -105,7 +134,7 @@ def main():
             if have >= target: break
             if cat in done: continue
             done.add(cat)
-            cand = files(cat, cap); rng.shuffle(cand); got = 0
+            cand = files(cat, cap, SCULPT if group in ("explicit", "suggestive") and sel is not GROUPS else None); rng.shuffle(cand); got = 0
             for m in cand:
                 if got >= cap or have >= target: break
                 if m["title"] in seen: continue

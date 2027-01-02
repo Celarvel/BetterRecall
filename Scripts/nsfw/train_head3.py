@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) Celarvel
-# Three-class NSFW head (safe / borderline / NSFW) on BetterRecall Embedding image vectors (docs\model-finetune-version1.md,
-# section 18). Same classes as the CNN filter (train_cnn.py): NSFW = explicit, drawn_explicit; borderline = suggestive,
+# Three-class NSFW head (safe / borderline / NSFW) on BetterRecall Embedding image vectors (docs\Models\NSFW).
+# Same classes as the CNN filter (train_cnn.py): NSFW = explicit, drawn_explicit; borderline = suggestive,
 # drawn_suggestive; safe = safe_people, neg, drawn_safe, safe_screen. Each group weighs the same inside its class and
 # each class weighs the same.
 #   MLP 768-256-3 (ReLU, dropout 0.2, AdamW, 40 epochs), exported as head.onnx: input "vector" [N, 768] float32 unit-norm

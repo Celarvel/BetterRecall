@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) BetterRecall contributors
+# Copyright (c) Celarvel
 # Label QA, pass 2 (drawn): rates every drawn source (training set and held-out eval) with the WD tagger v3
 # (SmilingWolf/wd-eva02-large-tagger-v3, Apache-2.0; rating tags general / sensitive / questionable /
 # explicit) and flags the ones whose folder label looks wrong or uncertain, for the user to check.
@@ -9,7 +9,8 @@
 #   line, kept outside the repo) that are rated explicit or borderline are pre-set to "drop" and not shown.
 #   Without the policy file the script stops (fail closed).
 # Ratings are cached in <out>\drawn_signals.csv; the page saves decisions_drawn.json for apply_review.py.
-# usage: python -I -X utf8 qa_drawn.py <data_root> <eval_root> <tagger_dir> <out_dir> [--policy <data_root>\policy_tags.txt] [--provider dml --device 0] [--duty 1.0] [--shard 0/2]
+# usage: python -I -X utf8 qa_drawn.py <data_root> <eval_root> <tagger_dir> <out_dir> [--policy <data_root>\policy_tags.txt] [--provider dml --device 0] [--duty 1.0] [--shard 0/2] [--danbooru]
+# --danbooru: rate <data_root>\danbooru (the 1.1 Danbooru sets) instead; use another <out_dir>.
 # Shards write their own drawn_signals_<k>of<n>.csv; a run without --shard after them builds the page from all caches.
 import csv, json, sys, time
 from pathlib import Path
@@ -34,7 +35,8 @@ def prep(im, size):
 def main():
     a = sys.argv[1:]; opt = lambda k, d: type(d)(a[a.index(k) + 1]) if k in a else d
     data, evroot, tdir, out = Path(a[0]), Path(a[1]), Path(a[2]), Path(a[3]); out.mkdir(parents=True, exist_ok=True)
-    src = [(g, p) for root in (data / "train", evroot / "commons") for g in GROUPS if (root / g).is_dir()
+    roots = (data / "danbooru",) if "--danbooru" in a else (data / "train", evroot / "commons")
+    src = [(g, p) for root in roots for g in GROUPS if (root / g).is_dir()
            for p in sorted((root / g).iterdir()) if p.suffix.lower() in qp.EXT]
     tags = [r["name"] for r in csv.DictReader(open(tdir / "selected_tags.csv", encoding="utf-8"))]
     pol = Path(opt("--policy", str(data / "policy_tags.txt")))
