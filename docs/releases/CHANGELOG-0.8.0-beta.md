@@ -747,5 +747,5 @@ Faults F2 to F16 of the visual check. The larger redesign is separate.
 - (Fixed) Harmless pages with much text were dropped as explicit images. Of 324 test pages the search model dropped 10, 36 and 66 at 70, 140 and 280 image tokens; with the second look none.
 - (New, D-118) Windows with sexually explicit text are covered in saved screens and replays, without their text and title. Setting `privacy.nsfwText`, on by default, only while the image filter is on.
 - (D-118) The two other ways to combine the parts of a text block are gone, the current rule stays.
-- (Fixed, check 131) The panic message was sometimes still not shown when it replaced another notification. Windows loses a message that is sent right after the old one is cleared (6 of 44 tries) and reports it as shown. BetterRecall now waits half a second in between (0 of 68 lost).
+- (Fixed, check 131) The panic message was sometimes still not shown when it replaced another notification. Windows loses a message that is sent right after the old one is cleared (11 of 68 tries) and reports it as shown. From 60 ms on none of 188 was lost. BetterRecall now waits half a second in between.
 - (Fixed, tests only) The test of the backup log failed on dates where its captures were 60 days old.
