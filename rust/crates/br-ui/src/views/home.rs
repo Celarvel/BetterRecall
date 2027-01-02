@@ -656,16 +656,6 @@ fn gpu_yield_text(g: &br_contracts::GpuYieldStatus) -> String {
 }
 
 #[cfg(test)]
-fn stat_columns(n: usize, avail_w: f32, item_w: f32) -> usize {
-    let fit = ((avail_w / item_w).floor() as usize).max(1);
-    if n == 0 {
-        return 1;
-    }
-    let rows = n.div_ceil(fit);
-    n.div_ceil(rows)
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -687,17 +677,6 @@ mod tests {
         assert_eq!(some("2 parts run on a fallback"), text(&["device-ocr", "whisper-off"]));
         assert_eq!(None, text(&["shortage", "hardware-moved"]), "0.8.0 Auto hardware: two messages were counted as parts on a fallback");
         assert_eq!(some("1 protection could not be turned on  ·  1 part runs on a fallback"), text(&["device-ocr", "isolation-wer"]));
-    }
-
-    #[test]
-    fn stats_rows_are_balanced_v25() {
-        let _why = br_testwhy::why!("V25 (7048818): Home stats tiles left uneven orphan columns across widths; stat_columns must balance rows evenly (agents.md 5)");
-        assert_eq!(stat_columns(6, 760.0, 150.0), 3);
-        assert_eq!(stat_columns(6, 900.0, 150.0), 6);
-        assert_eq!(stat_columns(2, 760.0, 150.0), 2);
-        assert_eq!(stat_columns(6, 620.0, 150.0), 3);
-        assert_eq!(stat_columns(6, 310.0, 150.0), 2);
-        assert_eq!(stat_columns(6, 100.0, 150.0), 1);
     }
 
     #[test]

@@ -1,25 +1,27 @@
 ---
-about: nudity filter, strength, device
-full: 0ba00830ffda
+about: nudity filter, explicit text, strength, device
+full: 6e641fd6e724
 ---
 `privacy.nsfwFilter` "Filter explicit images": default on. Explicit screen deleted before it appears in history or search. Check on this PC. Never deletes a screen already visible in history, also after change of level, model, edition. Settings > Privacy & Security > Explicit images.
 
-`privacy.nsfwLevel`: default `fast`. Levels in the list:
+`privacy.nsfwLevel`: default `balanced`. Levels in the list:
 - Off: `privacy.nsfwFilter` off, no check.
-- Normal, `fast`: search model checks while indexing. No extra model, unless the search model on this PC cannot check images: then the image filter model downloads by itself.
-- High, `balanced`: separate image filter model.
-- Strictest, `strongest`: both, either drops.
+- Fast, `fast`: search model checks while indexing. No extra model, unless the search model on this PC cannot check images: then the image filter model downloads by itself. Can drop harmless text pages.
+- Normal, `balanced`: like Fast, image filter model takes a second look before a drop; sees nothing: screen stays.
+- Strict, `strongest`: image filter model checks every screen too, drops what it finds.
 
-High, Strictest need the image filter model: asks before download, shows size; old level stays until downloaded and checked. Changed again before the download ends: last choice counts. Lower level does not delete the model.
+Normal, Strict need the image filter model: asks before download, shows size; old level stays until downloaded and checked. Changed again before the download ends: last choice counts. Lower level does not delete the model.
 
-Lite, and PC indexing by text or with SigLIP 2: always the image filter model, only On and Off. Installation from before 0.8.0 keeps its level: Fast is Normal, Balanced is High, Strongest is Strictest.
+Lite, and PC indexing by text or with SigLIP 2: always the image filter model, only On and Off. Installation from before 0.8.0 keeps its level: Fast stays Fast, Balanced is Normal, Strongest is Strict.
 
-Model needed but missing (offline): new screens stored, not shown in Timeline and Search until checked.
+Model needed but missing (offline): new screens it has to check stored, not shown in Timeline and Search until checked.
+
+`privacy.nsfwText` "Hide windows with explicit text": default on, only while `privacy.nsfwFilter` is on. Each window judged on its own text. Explicit: window black in saved screen and replays, text and title not saved, other windows stay. Almost whole screen black: not saved. Swearing does not count, title alone never hides. New screens only. Needs text recognition and the explicit text model. Check fails: saved as is, message after repeated failures.
 
 Shown only where they have an effect:
-- `privacy.nsfwThreshold` "Limit for explicit images": default 0.8, 0.3 to 0.95. Search-model check, Normal, Strictest. Lower drops more.
+- `privacy.nsfwThreshold` "Limit for explicit images": default 0.8, 0.3 to 0.95. Search-model check, every level. Lower drops more.
 - `privacy.nsfwPrecision` "Image filter precision": default `auto` (fits the device), `fp32`, `fp16`, `int8` (smallest, catches a little less). On an NPU always `fp16`.
 - `privacy.nsfwDevice` "Device for the image filter": default `auto`, `npu`, `igpu`, `gpu`, `cpu`. Failure: processor.
 - `privacy.nsfwGpuAdapter` "Graphics card for the image filter": default `auto`. Only with `gpu`. These three: Settings > Inference & Performance > Performance and hardware > Advanced.
 
-Makes mistakes: misses images, drops harmless screens. Pages missing: lower level.
+Makes mistakes: misses images, drops harmless screens. Pages missing: lower level; text pages missing at Fast: Normal.

@@ -195,7 +195,7 @@ impl IWorkerEngine for RealEngine {
         let mut scores = NsfwScores::default();
         if nsfw {
             st.refuse_if_head_missing()?;
-            if br_contracts::nsfw::runs_filter(pre_level) {
+            if br_contracts::nsfw::filter_runs_first(pre_level) {
                 let (guard, hit) = self.run_cnn_gate(st, &rgb, &mut scores);
                 st = guard;
                 if hit? {
@@ -221,11 +221,13 @@ impl IWorkerEngine for RealEngine {
         if let Some(t) = nsfw_threshold {
             let head_avail = st.head_available();
             let level = br_contracts::nsfw::effective_level(&st.s.nsfw_level, head_avail);
-            if matches!(level, "fast" | "strongest")
-                && st.run_head_gate(&vector, tokens, t, &mut scores)?
-            {
-                log_nsfw_drop(&scores, level, tokens, st.nsfw_precision());
-                return Ok(blocked(scores));
+            if br_contracts::nsfw::head_decides(level) {
+                let (guard, hit) = self.head_gate(st, level, &rgb, (&vector, tokens, t), &mut scores);
+                st = guard;
+                if hit? {
+                    log_nsfw_drop(&scores, level, tokens, st.nsfw_precision());
+                    return Ok(blocked(scores));
+                }
             }
         }
         Ok(ImageEmbedding {
@@ -259,7 +261,7 @@ impl IWorkerEngine for RealEngine {
         }
         let pre_level = br_contracts::nsfw::effective_level(&st.s.nsfw_level, head_avail);
         let mut scores = NsfwScores::default();
-        if br_contracts::nsfw::runs_filter(pre_level) {
+        if br_contracts::nsfw::filter_runs_first(pre_level) {
             let (guard, hit) = self.run_cnn_gate(st, &rgb, &mut scores);
             st = guard;
             if hit? {
@@ -267,7 +269,7 @@ impl IWorkerEngine for RealEngine {
                 return Ok(blocked(scores));
             }
         }
-        if can_embed && matches!(st.s.nsfw_level.as_str(), "fast" | "strongest") {
+        if can_embed && (br_contracts::nsfw::head_decides(pre_level) || matches!(st.s.nsfw_level.as_str(), "fast" | "strongest")) {
             let (guard, ready) = self.embedder_ready(st, true);
             st = guard;
             ready?;
@@ -279,11 +281,13 @@ impl IWorkerEngine for RealEngine {
             }
             let head_avail = st.head_available();
             let level = br_contracts::nsfw::effective_level(&st.s.nsfw_level, head_avail);
-            if matches!(level, "fast" | "strongest") {
+            if br_contracts::nsfw::head_decides(level) {
                 let (guard, res) = self.run_image_embedder(st, &rgb);
                 st = guard;
                 let (vector, tokens) = res?;
-                if st.run_head_gate(&vector, tokens, threshold, &mut scores)? {
+                let (guard, hit) = self.head_gate(st, level, &rgb, (&vector, tokens, threshold), &mut scores);
+                st = guard;
+                if hit? {
                     log_nsfw_drop(&scores, level, tokens, st.nsfw_precision());
                     return Ok(blocked(scores));
                 }

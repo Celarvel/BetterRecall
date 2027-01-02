@@ -223,7 +223,7 @@ fn nsfw_gate_keys_accept_spec_values() {
     let _why = br_testwhy::why!("documented: privacy NSFW level, precision, device, threshold, and gpuAdapter defaults and valid values (agents.md 3.10, db46e7e)");
     let h = TempHome::new(None);
     let s = SettingsStore::load(h.path());
-    assert_eq!("fast", s.current().privacy.nsfw_level);
+    assert_eq!("balanced", s.current().privacy.nsfw_level);
     assert_eq!("auto", s.current().privacy.nsfw_precision);
     assert_eq!("auto", s.current().privacy.nsfw_device);
     assert_eq!("auto", s.current().privacy.nsfw_gpu_adapter);
@@ -929,7 +929,7 @@ fn image_tokens_defaults_to_auto_validates_and_preserves_stored_140() {
 
 #[test]
 fn only_a_new_install_starts_at_the_normal_filter_level() {
-    let _why = br_testwhy::why!("PRIVACY: D-58 (0.8.0): the default level went from strongest to fast; an install from before whose file has no readable level, or lost its settings.json, must not drop to the weaker one");
+    let _why = br_testwhy::why!("PRIVACY: D-58 (0.8.0): the default level went from strongest to balanced; an install from before whose file has no readable level, or lost its settings.json, must not drop to the weaker one");
     let level = |json: Option<&str>| {
         let h = TempHome::new(None);
         if let Some(j) = json {
@@ -939,7 +939,7 @@ fn only_a_new_install_starts_at_the_normal_filter_level() {
         (s.privacy.nsfw_filter, s.privacy.nsfw_level)
     };
     let old = (true, "strongest".to_string());
-    assert_eq!((true, "fast".to_string()), level(None));
+    assert_eq!((true, "balanced".to_string()), level(None));
     for json in [
         "{}",
         r#"{"ui":{"theme":"dark"}}"#,

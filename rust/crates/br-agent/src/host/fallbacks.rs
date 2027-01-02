@@ -226,6 +226,7 @@ pub fn balloon_text(f: &ActiveFallback) -> (&'static str, String) {
     let body = match f.component.as_str() {
         "ocr-windows" => "BetterRecall OCR keeps failing on the NPU, so Windows OCR reads the screen instead.".to_string(),
         "whisper-off" => "The speech model keeps failing to load, so audio is not turned into text.".to_string(),
+        "explicit-text-off" => "The check for explicit text does not work, so windows with explicit text are saved.".to_string(),
         "integration-webhook" => "A Recall Gate webhook keeps failing, so its events are not delivered.".to_string(),
         "integration-home-assistant" => "Calls to Home Assistant keep failing, so Recall Gate rules cannot control it.".to_string(),
         "backup-failed" => return ("The automatic backup was not made", "Settings > Backup shows why. BetterRecall tries again in an hour.".to_string()),

@@ -100,6 +100,7 @@ impl Settings {
             "privacy.pauseOnLock" => self.privacy.pause_on_lock,
             "privacy.browserBadgeDetection" => self.privacy.browser_badge_detection,
             "privacy.nsfwFilter" => self.privacy.nsfw_filter,
+            "privacy.nsfwText" => self.privacy.nsfw_text,
             "privacy.recordSite" => self.privacy.record_site,
             "privacy.searchHistory" => self.privacy.search_history,
             "privacy.redactPasswords" => self.privacy.redact_passwords,
@@ -772,6 +773,7 @@ pub struct PrivacySettings {
     pub nsfw_device: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub nsfw_gpu_adapter: String,
+    pub nsfw_text: bool,
     pub panic_purge_minutes: i32,
     pub record_site: bool,
     pub search_history: bool,
@@ -830,6 +832,7 @@ impl Default for PrivacySettings {
             nsfw_precision: "auto".to_string(),
             nsfw_device: "auto".to_string(),
             nsfw_gpu_adapter: "auto".to_string(),
+            nsfw_text: true,
             panic_purge_minutes: 0,
             record_site: true,
             search_history: true,
@@ -1946,9 +1949,9 @@ mod tests {
 
     #[test]
     fn nsfw_level_validates() {
-        let _why = br_testwhy::why!("documented: privacy.nsfwLevel defaults to fast (Normal, 0.8.0 D-58) and accepts only fast, balanced or strongest (agents.md 3.10)");
+        let _why = br_testwhy::why!("documented: privacy.nsfwLevel defaults to balanced (Normal with a second look, 0.8.0) and accepts only fast, balanced or strongest (agents.md 3.10)");
         let mut s = Settings::default();
-        assert_eq!(s.privacy.nsfw_level, "fast");
+        assert_eq!(s.privacy.nsfw_level, "balanced");
         assert_eq!(validate_settings(&s), None);
 
         for valid in ["fast", "balanced", "strongest"] {

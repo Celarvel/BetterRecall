@@ -30,7 +30,9 @@ Minimal is a download choice in Setup and on the Models page. It is not an editi
 
 **Search vectors.** Text and image each become a list of 768 numbers (`index.dim`). Image detail is chosen automatically.
 
-**Explicit-image filter.** The levels are Normal (search model only), High (filter model) and Strictest (both). New installations start with Normal since 0.8.0. The filter checks screens before they become visible. If it cannot check, the screen stays hidden and is tried again later.
+**Explicit-image filter.** The levels are Fast (search model only), Normal (search model, and the filter model takes a second look before a screen is dropped) and Strict (the filter model checks every screen too). A screen that only the search model blocks is dropped at Normal and Strict when the filter gives at least a hint (borderline score 0.02); this keeps harmless text pages, which the search model often takes for explicit. New installations start with Normal since 0.8.0. The filter checks screens before they become visible. If it cannot check, the screen stays hidden and is tried again later.
+
+**Explicit text.** With `privacy.nsfwText` the text of each window is scored on its own, block by block, by a small text model (Celarvel-Text-NSFW-Filter 1.0 Lite, int8, 4.4 MB, on the processor). A window is explicit when its highest block scores 2.56, or 2.18 with a title of 1.26. Its visible area is painted black in the saved picture and in replay pictures, and its lines, the title and the site are left out before anything is stored. When 90 % of the screen would be black, the screen is not stored. If the check fails, screens are stored as they are; after three failures in a row there is a notification and a banner. The check runs only when the model file is installed.
 
 **Names.** The name model runs with the text recognition of a capture. Its results are checked, for example card numbers by their check digit, and joined with the fixed patterns.
 

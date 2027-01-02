@@ -267,7 +267,7 @@ fn real_engine_on_cpu_end_to_end_over_the_pipe() {
 
 #[test]
 fn nsfw_filter_drops_red_and_passes_blue_without_head() {
-    let _why = br_testwhy::why!("documented: X1e (06f4a63) balanced NSFW level reports nsfwDevice/nsfwLevel in hello and drops blocked frames with nsfwScores without head (agents.md 2.3, 3.3)");
+    let _why = br_testwhy::why!("documented: X1e (06f4a63) a search model without a head reports nsfwDevice and the level filter in hello and drops blocked frames with nsfwScores without head (agents.md 2.3, 3.3)");
     let dir = ScopedDir::new("nsfwfilt");
     let models = dir.path().join("models");
     install_embedding_gemma(&models, None);
@@ -298,7 +298,7 @@ fn nsfw_filter_drops_red_and_passes_blue_without_head() {
         .hello
         .unwrap();
     assert_eq!(Some("CPU"), hello.nsfw_device.as_deref());
-    assert_eq!(Some("balanced"), hello.nsfw_level.as_deref());
+    assert_eq!(Some("filter"), hello.nsfw_level.as_deref());
     assert!(!hello.missing.contains(&ModelCatalog::NSFW_FILTER.to_string()));
 
     let blue = bgra(200, 120, 0, 0, 255);
@@ -1868,10 +1868,8 @@ fn make_nsfw_engine(
 }
 
 #[test]
-fn balanced_runs_filter_only() {
-    let _why = br_testwhy::why!("documented: X1e (06f4a63) privacy.nsfwLevel=balanced runs the CNN NSFW filter only and never runs the embedding head (agents.md 3.3)");
-    let dir = ScopedDir::new("x1e-bal");
-    let (b, e) = make_nsfw_engine(&dir, "balanced", 768, true, (0.1, 0.1), (5.0, 5.0));
+fn normal_asks_the_filter_before_it_drops_a_screen() {
+    let _why = br_testwhy::why!("0.8.0, verified 2027-01-02: the search model alone dropped harmless text pages (10 to 66 of 324). At Normal the filter runs only when the search model blocks, and the screen goes only when the filter sees at least a hint");
     let px = bgra(8, 8, 10, 20, 30);
     let img = ImageInput {
         format: "bgra8",
@@ -1880,10 +1878,18 @@ fn balanced_runs_filter_only() {
         stride: 32,
         bytes: &px,
     };
-    let out = e.embed_image(&img, Some(0.8)).unwrap();
-    assert!(out.dropped.is_none());
-    assert_eq!(1, b.filter_runs.load(Ordering::Relaxed));
-    assert_eq!(0, b.head_runs.load(Ordering::Relaxed));
+    let run = |name: &str, level: &str, filter: (f32, f32), head: (f32, f32)| {
+        let dir = ScopedDir::new(name);
+        let (b, e) = make_nsfw_engine(&dir, level, 768, true, filter, head);
+        let out = e.embed_image(&img, Some(0.8)).unwrap();
+        (out.dropped.is_some(), b.filter_runs.load(Ordering::Relaxed), b.head_runs.load(Ordering::Relaxed))
+    };
+    assert_eq!((false, 0, 1), run("x1e-n1", "balanced", (0.95, 0.95), (-9.0, -9.0)), "the search model finds nothing");
+    assert_eq!((false, 1, 1), run("x1e-n2", "balanced", (0.01, 0.01), (5.0, 5.0)), "the filter sees nothing");
+    assert_eq!((true, 1, 1), run("x1e-n3", "balanced", (0.01, 0.05), (5.0, 5.0)), "the filter sees a hint");
+    assert_eq!((true, 1, 1), run("x1e-n4", "balanced", (0.95, 0.01), (5.0, 5.0)), "both block");
+    assert_eq!((false, 1, 1), run("x1e-s1", "strongest", (0.01, 0.01), (5.0, 5.0)), "Strict keeps harmless text pages too");
+    assert_eq!((true, 1, 0), run("x1e-s2", "strongest", (0.95, 0.01), (-9.0, -9.0)), "Strict checks every screen with the filter");
 }
 
 fn wait_for(what: &str, ready: impl Fn() -> bool) {
@@ -1907,7 +1913,7 @@ fn state_line(e: &Arc<RealEngine>) -> Option<String> {
 fn a_running_nsfw_filter_leaves_the_engine_free_and_is_never_skipped() {
     let _why = br_testwhy::why!("K8 the NSFW filter ran while holding the engine lock, so the OCR lane waited; it is checked out now, and a second frame waits for it instead of passing unchecked");
     let dir = ScopedDir::new("k8-nsfw");
-    let (b, e) = make_nsfw_engine(&dir, "balanced", 768, true, (0.95, 0.1), (5.0, 5.0));
+    let (b, e) = make_nsfw_engine(&dir, "strongest", 768, true, (0.95, 0.1), (5.0, 5.0));
     let e = Arc::new(e);
     let hold = b.filter_hold.lock().unwrap();
     let check = |embed: bool| {

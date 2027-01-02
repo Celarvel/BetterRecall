@@ -739,3 +739,13 @@ Faults F2 to F16 of the visual check. The larger redesign is separate.
 - (Fixed) The folder of the explicit text model (`models\adult-text`), which is placed by hand for now, is no longer deleted at each start.
 - (D-118, log only) The explicit text check uses Celarvel-Text-NSFW-Filter 1.0 Lite and scores each text block on its own instead of the whole window.
 - (D-118, log only) The log also has two other ways to combine the parts of a text block, to compare them on real screens. They decide nothing.
+
+## Image check levels and explicit text (2027-01-02)
+
+- (Changed) The levels of "Filter explicit images" are Off, Fast, Normal and Strict. Fast is the check in the search model alone. At Normal the image filter model takes a second look before a screen is dropped. Strict checks every screen with the image filter model too. Stored values stay: `fast`, `balanced`, `strongest`.
+- (Changed) New installs start at Normal (`balanced`) and download the image filter model.
+- (Fixed) Harmless pages with much text were dropped as explicit images. Of 324 test pages the search model dropped 10, 36 and 66 at 70, 140 and 280 image tokens; with the second look none.
+- (New, D-118) Windows with sexually explicit text are covered in saved screens and replays, without their text and title. Setting `privacy.nsfwText`, on by default, only while the image filter is on.
+- (D-118) The two other ways to combine the parts of a text block are gone, the current rule stays.
+- (Fixed, check 131) The panic message was sometimes still not shown when it replaced another notification. Windows loses a message that is sent right after the old one is cleared (6 of 44 tries) and reports it as shown. BetterRecall now waits half a second in between (0 of 68 lost).
+- (Fixed, tests only) The test of the backup log failed on dates where its captures were 60 days old.

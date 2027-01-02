@@ -1409,6 +1409,7 @@ impl AgentApi for MockAgent {
             "privacy.pauseOnLock" => s.privacy.pause_on_lock = value,
             "privacy.browserBadgeDetection" => s.privacy.browser_badge_detection = value,
             "privacy.nsfwFilter" => s.privacy.nsfw_filter = value,
+            "privacy.nsfwText" => s.privacy.nsfw_text = value,
             "privacy.recordSite" => s.privacy.record_site = value,
             "privacy.searchHistory" => {
                 s.privacy.search_history = value;

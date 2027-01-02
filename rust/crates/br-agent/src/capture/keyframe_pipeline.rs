@@ -30,7 +30,7 @@ use crate::capture::keyframe_encoder::KeyframeEncoder;
 use crate::capture::output_capture::KeyframeGrab;
 use crate::guardrails::GuardrailPolicy;
 use crate::native::{Rect, current_thread_cpu_ms, liveness_now_ms, tick_count64};
-use crate::privacy::window_text;
+use crate::privacy::window_text::{self, Cover};
 use crate::privacy::{PixelBox, RedactionMasks, RedactionOptions, Redactor};
 use crate::seams::{KeyframeDropCounts, KeyframeSubsystem};
 use crate::security::MemoryIsolation;
@@ -2188,11 +2188,11 @@ fn process_grab(
     let has_bounds = p.grab.request.bounds.width() > 0 && p.grab.request.bounds.height() > 0;
     let secrets = secret_boxes(&p.grab.request, &p.grab, red);
 
-    let text_masks = s.ocr.enabled && inner.reader.is_some() && red.any_text();
+    let text_masks = s.ocr.enabled && inner.reader.is_some() && (red.any_text() || window_text::wanted(&s.privacy));
     let mut reused_masks: Option<(Vec<PixelBox>, i64)> = None;
     let mut skip_ocr = false;
     if !p.keep && p.sample && s.ocr.enabled && inner.reader.is_some() {
-        if !red.any_text() {
+        if !text_masks {
             skip_ocr = true;
         } else if has_bounds
             && let Some(ref masks) = inner.masks
@@ -2341,7 +2341,7 @@ fn retry_held_frame(
     let red = RedactionOptions::from_privacy(&s.privacy);
     let drops = red.any_text() && s.privacy.require_text_recognition;
     let secrets = secret_boxes(&held.p.grab.request, &held.p.grab, red);
-    let text_masks = s.ocr.enabled && inner.reader.is_some() && red.any_text();
+    let text_masks = s.ocr.enabled && inner.reader.is_some() && (red.any_text() || window_text::wanted(&s.privacy));
 
     let mut ocr: Option<OcrResult> = None;
     if s.ocr.enabled
@@ -2435,22 +2435,30 @@ fn retry_held_frame(
     );
 }
 
-fn judge_windows(reader: &dyn KeyframeReader, ocr: &OcrResult, grab: &KeyframeGrab) {
+// PRIVACY: if the check cannot run, the screen is saved as it is; after three failures in a row the user is told.
+fn cover_explicit(reader: &dyn KeyframeReader, ocr: &OcrResult, grab: &KeyframeGrab, p: &br_contracts::PrivacySettings) -> Cover {
     let windows = &grab.request.titled;
-    if windows.is_empty() || !window_text::wanted() {
-        return;
+    if windows.is_empty() || ocr.lines.is_empty() || !window_text::wanted(p) {
+        return Cover::default();
     }
     let started = std::time::Instant::now();
     let parts = window_text::split(&ocr.lines, (grab.width, grab.height), grab.request.bounds, windows);
     match reader.explicit_text(&window_text::items(&parts, windows)) {
         Ok(Some(scores)) => {
+            window_text::checked(true);
             for line in window_text::note(grab.monitor, &parts, &scores, started.elapsed().as_micros() as u64) {
                 AgentLog::info(&line);
             }
+            let explicit = parts.iter().zip(&scores).filter(|(_, s)| s.is_explicit()).filter_map(|(p, _)| p.window).collect();
+            return Cover::of(explicit, windows, grab.request.bounds);
         }
         Ok(None) => window_text::stop(),
-        Err(e) => AgentLog::info(&format!("explicit text (log only): not checked ({e})")),
+        Err(e) => {
+            window_text::checked(false);
+            AgentLog::info(&format!("explicit text: not checked ({e})"));
+        }
     }
+    Cover::default()
 }
 
 fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
@@ -2479,7 +2487,19 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
     let req = grab.request.clone();
     let has_bounds = req.bounds.width() > 0 && req.bounds.height() > 0;
 
-    let title = GuardrailPolicy::filter_title(&req.title, &s.privacy);
+    let cover = match (ocr.as_ref(), inner.reader.as_ref()) {
+        (Some(o), Some(reader)) => cover_explicit(&**reader, o, &grab, &s.privacy),
+        _ => Cover::default(),
+    };
+    let nothing_left = cover.leaves_nothing(req.bounds);
+    let hides_title = cover.has_title(&req.title, &req.titled);
+    let req = if hides_title {
+        grab.request.site.clear();
+        grab.request.clone()
+    } else {
+        req
+    };
+    let title = if hides_title { String::new() } else { GuardrailPolicy::filter_title(&req.title, &s.privacy) };
     let eff_red = if ocr.is_none() {
         RedactionOptions {
             names: false,
@@ -2489,8 +2509,15 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
     } else {
         red
     };
+    let mut ocr = ocr;
+    if let Some(o) = ocr.as_mut()
+        && !cover.is_empty()
+    {
+        o.lines = cover.without_its_lines(&o.lines, (grab.width, grab.height), req.bounds, &req.titled);
+    }
     let lines = ocr.as_ref().map(|o| o.lines.as_slice()).unwrap_or(&[]);
-    let r = Redactor::apply(lines, secrets, eff_red, &title);
+    let mut r = Redactor::apply(lines, secrets, eff_red, &title);
+    r.boxes.extend(RedactionMasks::to_keyframe(&cover.areas, req.bounds, grab.width, grab.height));
     // PRIVACY: Recall Gate gets only the entity kind labels found on screen, never the text.
     if let Some(o) = ocr.as_ref()
         && crate::host::gate_signals::wants(crate::host::gate_signals::WANT_ENTITY)
@@ -2539,9 +2566,6 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
         inner.set_ocr_missing(false, false);
         inner.ocr_read.fetch_add(1, Ordering::AcqRel);
         inner.last_read_ok_ms.store(tick_count64(), Ordering::Release);
-    }
-    if keep && let (Some(o), Some(reader)) = (ocr.as_ref(), inner.reader.as_ref()) {
-        judge_windows(&**reader, o, &grab);
     }
     let places = ocr.is_some().then(|| r.places_on(grab.width, grab.height));
     let text = if ocr.is_some() { Some(r.text) } else { None };
@@ -2655,6 +2679,15 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
         } else {
             cm.clear();
         }
+    }
+
+    // PRIVACY: a screen that is almost only the covered window would be a black picture without text, so it is not saved.
+    if nothing_left {
+        if let Some(ref mut sb) = sample_bytes {
+            sb.zeroize();
+        }
+        crate::host::gate_signals::blocked(&req.app, "nsfw");
+        return;
     }
 
     if let Some(mut sb) = sample_bytes {

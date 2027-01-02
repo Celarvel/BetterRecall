@@ -2649,11 +2649,11 @@ mod tests {
 
     #[test]
     fn setup_plans_the_filter_model_only_where_the_level_uses_it() {
-        let _why = br_testwhy::why!("D-58, D-59 b, D-63 (0.8.0): a new Full install downloads no filter model; Lite, an older install and a text index still get it");
+        let _why = br_testwhy::why!("D-58, D-59 b, D-63 (0.8.0): a new install takes a second look at Normal and gets the filter model; only Fast and Off go without it");
         let base = std::env::var_os("BR_TEST_TMP").map_or_else(std::env::temp_dir, PathBuf::from);
         let home = &base.join(format!("br-filter-plan-{}", std::process::id()));
         let _ = fs::remove_dir_all(home);
-        assert!(!filter_model_planned(home, false));
+        assert!(filter_model_planned(home, false));
         assert!(filter_model_planned(home, true));
         let stored = |json: &str| {
             let file = DataPaths::settings_file(home);

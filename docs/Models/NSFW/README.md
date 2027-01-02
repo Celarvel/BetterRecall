@@ -16,11 +16,12 @@ Up to 0.4.5 there were two other models: a classifier by Falconsai (430 MB) and 
 | Setting `privacy.nsfwLevel` | Name in 0.8.0 | What runs |
 |---|---|---|
 | filter off | Off | Nothing |
-| `fast` | Normal | The head only. If there is no head, the filter |
-| `balanced` | High | The filter only |
-| `strongest` | Strictest | Both; one is enough to block |
+| `fast` | Fast | The head only. If there is no head, the filter |
+| `balanced` | Normal | The head; when it blocks, the filter takes a second look |
+| `strongest` | Strict | The filter on every screen, then the head like at Normal |
 
-- Up to 0.7.1 the default is `strongest`. In 0.8.0 new installs start with Normal, and existing installs keep their level.
+- Up to 0.7.1 the default is `strongest`. In 0.8.0 new installs start with Normal (`balanced`), and existing installs keep their level.
+- **Second look (0.8.0).** The head takes many harmless text pages for explicit. Of 324 such pages it dropped 10, 36 and 66 at 70, 140 and 280 image tokens; with the second look it dropped none. On the sets with real explicit images it loses between 0 and 0.7 points (± 0.6). The screen is dropped only when the borderline score of the filter is at least 0.02. Pages with explicit text only are no longer dropped here; the check for explicit text covers them.
 - Lite, and a Full install that searches by text only, have no vector of the picture and so no head. There the filter runs alone. 0.8.0 shows only On and Off for them.
 - `privacy.nsfwThreshold` sets how strict the head is. 0.8 is the tuned value; lower blocks more. The lowest value in the settings window is 0.5 up to 0.7.1 and 0.3 in 0.8.0. It does not change the filter, which uses the fixed thresholds in its manifest.
 - `privacy.nsfwPrecision` chooses automatic, fp32, fp16 or int8 for the filter.

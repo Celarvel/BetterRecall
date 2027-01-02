@@ -1897,6 +1897,13 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     },
 
     SettingDescriptor {
+        key: "privacy.nsfwText", group: "nsfw", kind: SettingKind::Bool,
+        label: engine_choice::NSFW_TEXT_LABEL,
+        description: Some(engine_choice::NSFW_TEXT_DESC),
+        min: None, max: None, choices: &[], warning: None, enabled_when: Some(("privacy.nsfwFilter", "true")), needs_battery: false,
+    },
+
+    SettingDescriptor {
         key: "privacy.nsfwThreshold", group: "nsfw", kind: SettingKind::Double,
         label: engine_choice::NSFW_THRESHOLD_LABEL,
         description: Some(engine_choice::NSFW_THRESHOLD_DESC),
@@ -2618,7 +2625,7 @@ pub fn nsfw_row_shown(key: &str, s: &Settings) -> bool {
         "privacy.nsfwFilter" => !head_possible(s),
         "privacy.nsfwLevel" => head_possible(s),
         "privacy.nsfwThreshold" => {
-            s.privacy.nsfw_filter && head_possible(s) && s.privacy.nsfw_level != "balanced"
+            s.privacy.nsfw_filter && head_possible(s)
         }
         "privacy.nsfwPrecision" | "privacy.nsfwDevice" => filter_model_wanted(s),
         "privacy.nsfwGpuAdapter" => filter_model_wanted(s) && s.privacy.nsfw_device == "gpu",
@@ -2875,6 +2882,7 @@ pub fn set_bool(s: &mut Settings, key: &str, v: bool) {
         "privacy.honorDisplayAffinity" => s.privacy.honor_display_affinity = v,
         "privacy.pauseOnLock" => s.privacy.pause_on_lock = v,
         "privacy.nsfwFilter" => s.privacy.nsfw_filter = v,
+        "privacy.nsfwText" => s.privacy.nsfw_text = v,
         "privacy.recordSite" => s.privacy.record_site = v,
         "privacy.searchHistory" => s.privacy.search_history = v,
         "privacy.redactPasswords" => s.privacy.redact_passwords = v,
@@ -4074,6 +4082,18 @@ mod tests {
     }
 
     #[test]
+    fn every_switch_shows_and_changes_its_setting() {
+        let _why = br_testwhy::why!("0.8.0, 2027-01-02: the switch for explicit text was shown as off while the setting was on, because its key could not be read");
+        for d in ALL_SETTINGS.iter().filter(|d| d.kind == SettingKind::Bool) {
+            for on in [true, false] {
+                let mut s = Settings::default();
+                set_bool(&mut s, d.key, on);
+                assert_eq!(s.get_bool(d.key), Some(on), "{}", d.key);
+            }
+        }
+    }
+
+    #[test]
     fn nsfw_rows_follow_the_level() {
         let _why = br_testwhy::why!("documented: legacy nsfwGrid/nsfwDetector are removed and nsfwPrecision/nsfwThreshold gating follows privacy.nsfwLevel (agents.md 3.10)");
         assert!(find_descriptor("privacy.nsfwGrid").is_none());
@@ -4086,7 +4106,7 @@ mod tests {
         set_string(&mut s, "privacy.nsfwLevel", "fast".to_string());
         assert!(!precision.is_enabled(&s) && threshold.is_enabled(&s));
         set_string(&mut s, "privacy.nsfwLevel", "balanced".to_string());
-        assert!(precision.is_enabled(&s) && !threshold.is_enabled(&s));
+        assert!(precision.is_enabled(&s) && threshold.is_enabled(&s));
         set_string(&mut s, "privacy.nsfwLevel", "off".to_string());
         assert!(!precision.is_enabled(&s) && !threshold.is_enabled(&s));
         assert!(!s.privacy.nsfw_filter);

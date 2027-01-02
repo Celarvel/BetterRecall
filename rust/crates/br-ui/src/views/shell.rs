@@ -3561,6 +3561,7 @@ pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningB
             let message = match f.component.as_str() {
                 "ocr-windows" => tr("BetterRecall OCR keeps failing on the NPU, so Windows OCR reads the screen instead. Text search may be less accurate until BetterRecall OCR works again.").to_string(),
                 "whisper-off" => tr("The speech model keeps failing to load, so audio is not turned into text. BetterRecall keeps trying.").to_string(),
+                "explicit-text-off" => tr("The check for explicit text keeps failing, so windows with such text are saved as they are. This goes away by itself when the check works again.").to_string(),
                 "integration-webhook" => tr("A Recall Gate webhook keeps failing, so its events are not delivered. This goes away by itself when a webhook is delivered again.").to_string(),
                 "integration-home-assistant" => tr("Calls to Home Assistant keep failing, so Recall Gate rules cannot control it. This goes away by itself when a call works again.").to_string(),
                 "backup-failed" => tr("Settings > Backup shows why. This goes away by itself when a backup works again.").to_string(),

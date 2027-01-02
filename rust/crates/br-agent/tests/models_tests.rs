@@ -1469,7 +1469,7 @@ fn an_outdated_head_is_fetched_alone_and_the_graphs_stay() {
 
 #[test]
 fn the_filter_model_is_wanted_only_where_the_level_uses_it() {
-    let _why = br_testwhy::why!("D-58, D-63 (0.8.0): at Normal the filter model is in no download, size or notice; High, Strictest and Lite need it, and going back down never deletes it");
+    let _why = br_testwhy::why!("D-58, D-63 (0.8.0): at Fast the filter model is in no download, size or notice; Normal, Strict and Lite need it, and going back down never deletes it");
     let dir = TempDir::new("filter-level");
     let (m, w) = (br#"{"id":"nsfw-filter"}"#.to_vec(), b"weights".to_vec());
     let bytes = (m.len() + w.len()) as i64;
@@ -1504,7 +1504,7 @@ fn the_filter_model_is_wanted_only_where_the_level_uses_it() {
     assert_eq!(("not-needed".to_string(), 0, bytes, 0), look());
     assert!(host.fetch_nsfw_models());
     host.models_download("full", &mut |_| {}, &CancelToken::none()).unwrap();
-    assert!(server.requests().is_empty(), "nothing is fetched at Normal");
+    assert!(server.requests().is_empty(), "nothing is fetched at Fast");
 
     set(serde_json::json!({ "inference": { "embeddingModel": "text" } }));
     host.sync_filter_selection_for_test();
@@ -1524,7 +1524,7 @@ fn the_filter_model_is_wanted_only_where_the_level_uses_it() {
 
 #[test]
 fn a_higher_filter_level_starts_only_when_its_model_is_there() {
-    let _why = br_testwhy::why!("D-59 d (0.8.0): High or Strictest goes on when the model is downloaded and checked; after a failed download the old level stays, and a finished download never lowers a level");
+    let _why = br_testwhy::why!("D-59 d (0.8.0): Normal or Strict goes on when the model is downloaded and checked; after a failed download the old level stays, and a finished download never lowers a level");
     let dir = TempDir::new("filter-level-after");
     let (m, w) = (br#"{"id":"nsfw-filter"}"#.to_vec(), b"weights".to_vec());
     let component = Component {
@@ -1544,6 +1544,7 @@ fn a_higher_filter_level_starts_only_when_its_model_is_there() {
     let is = |on: bool, level: &str, model: &str| (on, level.to_string(), model.to_string());
     let get = |target: &str| host.models_download(target, &mut |_| {}, &CancelToken::none());
 
+    assert!(core.settings().try_update(&serde_json::json!({ "privacy": { "nsfwLevel": "fast" } })).is_none());
     let empty = LocalHttpServer::start(HashMap::new());
     host.set_catalog_for_test(Some(make_test_catalog(&empty.base_url(), vec![component.clone()])));
     host.sync_filter_selection_for_test();
@@ -1587,6 +1588,7 @@ fn filter_pc(dir: &TempDir, installed: &[&str]) -> FilterPc {
         fs::write(models.join(id).join("manifest.json"), m(id)).unwrap();
     }
     fs::create_dir_all(&models).unwrap();
+    assert!(core.settings().try_update(&serde_json::json!({ "privacy": { "nsfwLevel": "fast" } })).is_none());
     host.settings_changed_for_test();
     host.sync_filter_selection_for_test();
     FilterPc { core, host, server, models }
@@ -1622,7 +1624,7 @@ impl FilterPc {
 
 #[test]
 fn a_search_model_without_its_check_gets_the_filter_model() {
-    let _why = br_testwhy::why!("U6 review 1: at Normal on a PC whose search model has no check at run time the filter model was missing for good, new screens stayed hidden and the Models page said not needed");
+    let _why = br_testwhy::why!("U6 review 1: at Fast on a PC whose search model has no check at run time the filter model was missing for good, new screens stayed hidden and the Models page said not needed");
     let dir = TempDir::new("filter-headless");
     let pc = filter_pc(&dir, &["embeddinggemma-2"]);
     assert_eq!("not-needed", pc.listed());

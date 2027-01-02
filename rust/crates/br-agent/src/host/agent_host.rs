@@ -2744,6 +2744,10 @@ impl AgentHost {
                 .name("BetterRecall.OldModels".to_string())
                 .spawn(move || me.leave_models_dir(&old_dir));
         }
+        let text_check = |s: &Settings| (s.inference.model_dir.clone(), s.privacy.nsfw_filter && s.privacy.nsfw_text);
+        if text_check(&old) != text_check(&s) {
+            crate::privacy::window_text::look_for_model(&DataPaths::models_dir(&self.opt.home, &s));
+        }
         if old.update.auto != s.update.auto {
             self.sync_auto_updater();
         }

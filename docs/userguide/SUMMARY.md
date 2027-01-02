@@ -26,7 +26,7 @@ The same pages are built into BetterRecall: Settings > User guide. They describe
 
 - [What BetterRecall never captures](privacy.md): Pause, excluded apps, private browser windows and the panic key.
 - [Private text](redaction.md): What is blacked out before a screen is saved, and where this can fail.
-- [Explicit images](explicit-images.md): Drop screens that show nudity.
+- [Explicit images and text](explicit-images.md): Drop screens that show nudity and hide windows with explicit text.
 - [Lock, password and encryption](security.md): How your history is protected, what the protection can't do, and how to get back in.
 - [Recovery code and forgotten passwords](recovery.md): Get back into your history, and what to prepare for that.
 - [Bypass permissions](bypass.md): Stop the questions for a time you choose.

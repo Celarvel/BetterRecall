@@ -1071,7 +1071,7 @@ impl CaptureService {
     }
 
     pub fn text_masks_needed(s: &Settings) -> bool {
-        s.ocr.enabled && RedactionOptions::from_privacy(&s.privacy).any_text()
+        s.ocr.enabled && (RedactionOptions::from_privacy(&s.privacy).any_text() || window_text::wanted(&s.privacy))
     }
 
     pub fn replay_text_state_at(&self, now_ms: i64) -> Option<ReplayTextStatus> {
@@ -1516,7 +1516,7 @@ impl CaptureService {
         }
         let ts = Utc::now();
         let windows = if keyframe && s.capture.ignore_wallpaper { WindowInspector::windows_over_desktop() } else { None };
-        let titled: Arc<[TitledWindow]> = if keyframe && window_text::wanted() { WindowInspector::titled_over_desktop().into() } else { Arc::default() };
+        let titled: Arc<[TitledWindow]> = if window_text::wanted(&s.privacy) { WindowInspector::titled_over_desktop().into() } else { Arc::default() };
         let st = self.outputs.lock().unwrap_or_else(|e| e.into_inner());
         for o in &st.outputs {
             let key = Self::guard_key(st.layout_gen, o.info().index);
@@ -1661,6 +1661,7 @@ impl CaptureService {
             return;
         }
         let ts = Utc::now();
+        let titled: Arc<[TitledWindow]> = if window_text::wanted(&s.privacy) { WindowInspector::titled_over_desktop().into() } else { Arc::default() };
         let st = self.outputs.lock().unwrap_or_else(|e| e.into_inner());
         for o in &st.outputs {
             let key = Self::guard_key(st.layout_gen, o.info().index);
@@ -1694,7 +1695,7 @@ impl CaptureService {
                 mask_only: true,
                 foreground: false,
                 windows: None,
-                titled: Arc::default(),
+                titled: titled.clone(),
             };
             o.set_guarded_keyframe(req, self.grab_check(snap, key, bounds, true));
         }

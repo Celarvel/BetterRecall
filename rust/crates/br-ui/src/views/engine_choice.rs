@@ -8,13 +8,13 @@ use crate::views::settings_schema::SettingChoice;
 
 pub const CHOICES_NSFW_LEVEL: &[SettingChoice] = &[
     SettingChoice { value: "off", label: "Off" },
-    SettingChoice { value: "fast", label: "Normal: checked by the search model" },
-    SettingChoice { value: "balanced", label: "High: checked by the image filter model" },
-    SettingChoice { value: "strongest", label: "Strictest: both; blocks if either finds explicit content" },
+    SettingChoice { value: "fast", label: "Fast: checked by the search model" },
+    SettingChoice { value: "balanced", label: "Normal: with a second look" },
+    SettingChoice { value: "strongest", label: "Strict: both models check every screen" },
 ];
 
 pub const NSFW_FILTER_LABEL: &str = "Filter explicit images";
-pub const NSFW_LEVEL_DESC: &str = "Explicit frames are deleted and never indexed. High and Strictest need the image filter model.";
+pub const NSFW_LEVEL_DESC: &str = "Explicit frames are deleted and never indexed. Normal and Strict need the image filter model.";
 pub const NSFW_LEVEL_NO_HEAD: &str = "The search model cannot check images on this PC right now, so the image filter model checks them at every level.";
 pub const NSFW_DOWNLOAD_TITLE: &str = "Download the image filter model?";
 pub const NSFW_DOWNLOAD_TEXT: &str = "This setting needs the image filter model ({0}). The setting changes when the model is downloaded and checked. Until then, the current setting stays.";
@@ -27,6 +27,9 @@ pub const CHOICES_NSFW_PRECISION: &[SettingChoice] = &[
     SettingChoice { value: "fp16", label: "FP16" },
     SettingChoice { value: "int8", label: "INT8 (smallest, catches a little less)" },
 ];
+
+pub const NSFW_TEXT_LABEL: &str = "Hide windows with explicit text";
+pub const NSFW_TEXT_DESC: &str = "A window with sexually explicit text is covered in black. Its text and title are not saved.";
 
 pub const NSFW_THRESHOLD_LABEL: &str = "Limit for explicit images";
 pub const NSFW_THRESHOLD_DESC: &str = "A lower value blocks more pictures, also harmless ones. 0.8 is the tested value.";

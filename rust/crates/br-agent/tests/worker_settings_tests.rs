@@ -29,7 +29,7 @@ fn worker_side_settings_are_detected() {
     assert_eq!(Some("perf.captureIntervalMs"), WorkerSettingsDiff::changed(&a, &e));
 
     let mut f = Settings::default();
-    f.privacy.nsfw_level = "balanced".to_string();
+    f.privacy.nsfw_level = "strongest".to_string();
     assert_eq!(Some("privacy.nsfwLevel"), WorkerSettingsDiff::changed(&a, &f));
 
     let mut g = Settings::default();

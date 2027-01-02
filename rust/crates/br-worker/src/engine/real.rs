@@ -908,7 +908,7 @@ impl RealState {
         let head_avail = self.head_available();
         let eff_level = br_contracts::nsfw::effective_level(&self.s.nsfw_level, head_avail);
         if self.s.nsfw_filter
-            && matches!(eff_level, "balanced" | "strongest")
+            && br_contracts::nsfw::filter_runs_first(eff_level)
             && self.nsfw.is_none()
             && ModelCatalog::load(&self.s.model_dir, ModelCatalog::NSFW_FILTER).is_some()
         {
@@ -1772,6 +1772,39 @@ impl RealEngine {
         }
     }
 
+    // PRIVACY: the search model's check also reacts to text about the body and sexual health. Except at the level fast, the filter has to see at least a slight sign too; while the filter is missing or loading the picture waits, and when the filter fails it is dropped.
+    fn head_gate<'g>(
+        &'g self,
+        mut st: MutexGuard<'g, RealState>,
+        level: &str,
+        rgb: &RgbImage,
+        (vector, tokens, threshold): (&[f32], i32, f64),
+        scores: &mut NsfwScores,
+    ) -> (MutexGuard<'g, RealState>, Result<bool, WorkerError>) {
+        match st.run_head_gate(vector, tokens, threshold, scores) {
+            Ok(true) if br_contracts::nsfw::second_look(level) => {}
+            other => return (st, other),
+        }
+        if scores.filter_border.is_none() {
+            let (guard, hit) = self.run_cnn_gate(st, rgb, scores);
+            st = guard;
+            match hit {
+                Ok(true) => return (st, Ok(true)),
+                Ok(false) => {}
+                Err(e @ (WorkerError::Loading(_) | WorkerError::ModelNotInstalled(_))) => return (st, Err(e)),
+                Err(e) => {
+                    Log::warn(&format!("nsfw second look not possible, dropped: {e}"));
+                    return (st, Ok(true));
+                }
+            }
+        }
+        let hint = scores.filter_border.is_none_or(|b| b >= br_contracts::nsfw::SECOND_LOOK_HINT);
+        if !hint {
+            log_nsfw("kept after the second look", scores, level, tokens, st.nsfw_precision());
+        }
+        (st, Ok(hint))
+    }
+
     fn run_embedder<'g, T>(
         &'g self,
         mut st: MutexGuard<'g, RealState>,
@@ -2095,9 +2128,13 @@ fn round_dp(v: f64, digits: i32) -> f64 {
 }
 
 fn log_nsfw_drop(scores: &NsfwScores, level: &str, tokens: i32, precision: &str) {
+    log_nsfw("drop", scores, level, tokens, precision);
+}
+
+fn log_nsfw(what: &str, scores: &NsfwScores, level: &str, tokens: i32, precision: &str) {
     let fmt = |v: Option<f64>| v.map_or_else(|| "-".to_string(), |x| format!("{x:.3}"));
     Log::info(&format!(
-        "nsfw drop: head {}/{} filter {}/{} level {level} tokens {tokens} precision {precision}",
+        "nsfw {what}: head {}/{} filter {}/{} level {level} tokens {tokens} precision {precision}",
         fmt(scores.head_yes),
         fmt(scores.head_border),
         fmt(scores.filter_nsfw),
@@ -2219,7 +2256,7 @@ impl RealState {
         }
         let head = self.head_available();
         let level = br_contracts::nsfw::effective_level(&self.s.nsfw_level, head);
-        if self.preload.nsfw && nsfw && br_contracts::nsfw::runs_filter(level) {
+        if self.preload.nsfw && nsfw && br_contracts::nsfw::filter_runs_first(level) {
             return Err(WorkerError::Loading(NSFW_LOADING.to_string()));
         }
         Ok(level)

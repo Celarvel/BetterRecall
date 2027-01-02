@@ -108,8 +108,9 @@ The settings are in `settings.json` in the data folder. Most users change them o
 | `privacy.pauseOnLock` | on | Pause while Windows is locked | P | [Privacy and exclusions](privacy-and-exclusions.md) |
 | `privacy.browserBadgeDetection` | on | Find private browser windows by their badge | P | [Privacy and exclusions](privacy-and-exclusions.md) |
 | `privacy.nsfwFilter` | on | Do not save explicit images | P | [Text recognition and models](text-recognition-and-models.md) |
-| `privacy.nsfwLevel` | `fast` (0.7.1: `strongest`) | `fast`, `balanced` or `strongest`. In the app: Normal, High, Strictest | P | [Text recognition and models](text-recognition-and-models.md) |
+| `privacy.nsfwLevel` | `balanced` (0.7.1: `strongest`) | `fast`, `balanced` or `strongest`. In the app: Fast, Normal, Strict | P | [Text recognition and models](text-recognition-and-models.md) |
 | `privacy.nsfwThreshold` | 0.8 | Score at which the search model blocks an image | P | [Text recognition and models](text-recognition-and-models.md) |
+| `privacy.nsfwText` | on | Cover windows with explicit text. Only while `privacy.nsfwFilter` is on | P | [Text recognition and models](text-recognition-and-models.md) |
 | `privacy.nsfwPrecision` | `auto` | `auto`, `fp32`, `fp16` or `int8`. On an NPU the filter always uses `fp16` | P | [Text recognition and models](text-recognition-and-models.md) |
 | `privacy.nsfwDevice` | `auto` | `auto`, `npu`, `igpu`, `gpu` or `cpu` |  | [Text recognition and models](text-recognition-and-models.md) |
 | `privacy.nsfwGpuAdapter` | `auto` | Graphics card for the filter |  | [Text recognition and models](text-recognition-and-models.md) |

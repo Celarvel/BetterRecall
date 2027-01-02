@@ -5736,7 +5736,7 @@ fn u1_silent_setup_names_its_models_and_uses_the_ones_the_app_loaded() {
 
 #[test]
 fn u1_the_filter_model_is_in_the_plan_only_where_its_level_uses_it() {
-    let _why = br_testwhy::why!("U1 with D-58/D-63 verified 2026-12-25: an upgrade loads the explicit-image filter model at High, Strictest and in Lite, not in Full at Normal or with the filter off");
+    let _why = br_testwhy::why!("U1 with D-58/D-63 verified 2026-12-25: an upgrade loads the explicit-image filter model at Normal, Strict and in Lite, not in Full at Fast or with the filter off");
     let settings = |edition: &str, on: bool, level: &str| {
         serde_json::json!({"inference": {"edition": edition}, "privacy": {"nsfwFilter": on, "nsfwLevel": level}}).to_string()
     };
