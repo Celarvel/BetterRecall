@@ -638,6 +638,7 @@
  "Edition: {0}": "Версия: {0}",
  "Efficiency mode": "Режим эффективности",
  "Email addresses": "Адреса эл. почты",
+ "Emergency Patch": "Экстренное исправление",
  "Emit message": "Отправить сообщение",
  "Empty uses the BetterRecall data folder.": "Пусто — папка данных BetterRecall.",
  "Empty uses the official endpoint. Must start with https://, or http:// on localhost for a local server. Local AI only accepts this PC (127.0.0.1, ::1 or localhost); empty uses Ollama on port 11434. Other common ports: LM Studio 1234, llama.cpp 8080.": "Пусто — официальный адрес. Должен начинаться с https:// или http:// на localhost для локального сервера. Локальный ИИ принимает только этот ПК (127.0.0.1, ::1 или localhost); пусто — Ollama на порту 11434. Другие частые порты: LM Studio 1234, llama.cpp 8080.",

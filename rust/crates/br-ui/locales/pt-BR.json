@@ -638,6 +638,7 @@
  "Edition: {0}": "Edição: {0}",
  "Efficiency mode": "Modo eficiência",
  "Email addresses": "Endereços de e-mail",
+ "Emergency Patch": "Correção de emergência",
  "Emit message": "Emitir mensagem",
  "Empty uses the BetterRecall data folder.": "Vazio usa a pasta de dados do BetterRecall.",
  "Empty uses the official endpoint. Must start with https://, or http:// on localhost for a local server. Local AI only accepts this PC (127.0.0.1, ::1 or localhost); empty uses Ollama on port 11434. Other common ports: LM Studio 1234, llama.cpp 8080.": "Vazio usa o oficial. Deve começar com https://, ou http:// em localhost para servidor local. A IA local só aceita este PC (127.0.0.1, ::1 ou localhost); vazio usa Ollama na porta 11434. Outras portas comuns: LM Studio 1234, llama.cpp 8080.",

@@ -638,6 +638,7 @@
  "Edition: {0}": "エディション: {0}",
  "Efficiency mode": "効率モード",
  "Email addresses": "メールアドレス",
+ "Emergency Patch": "緊急パッチ",
  "Emit message": "メッセージ送信",
  "Empty uses the BetterRecall data folder.": "空の場合は BetterRecall データ フォルダーを使用します。",
  "Empty uses the official endpoint. Must start with https://, or http:// on localhost for a local server. Local AI only accepts this PC (127.0.0.1, ::1 or localhost); empty uses Ollama on port 11434. Other common ports: LM Studio 1234, llama.cpp 8080.": "空の場合は公式エンドポイントを使用します。https:// で始まるか、ローカル サーバー用に localhost 上の http:// で始まる必要があります。ローカル AI はこの PC (127.0.0.1、::1、localhost) のみ受け付け、空の場合はポート 11434 の Ollama を使用します。その他の一般的なポート: LM Studio 1234、llama.cpp 8080。",

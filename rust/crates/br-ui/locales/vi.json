@@ -638,6 +638,7 @@
  "Edition: {0}": "Phiên bản: {0}",
  "Efficiency mode": "Chế độ tiết kiệm",
  "Email addresses": "Địa chỉ email",
+ "Emergency Patch": "Bản vá khẩn cấp",
  "Emit message": "Phát thông điệp",
  "Empty uses the BetterRecall data folder.": "Để trống sẽ dùng thư mục dữ liệu BetterRecall.",
  "Empty uses the official endpoint. Must start with https://, or http:// on localhost for a local server. Local AI only accepts this PC (127.0.0.1, ::1 or localhost); empty uses Ollama on port 11434. Other common ports: LM Studio 1234, llama.cpp 8080.": "Để trống dùng điểm cuối chính thức. Phải bắt đầu bằng https:// hoặc http:// trên localhost cho máy chủ cục bộ. AI cục bộ chỉ chấp nhận PC này (127.0.0.1, ::1 hoặc localhost); để trống dùng Ollama trên cổng 11434. Cổng phổ biến khác: LM Studio 1234, llama.cpp 8080.",

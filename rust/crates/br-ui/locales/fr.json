@@ -638,6 +638,7 @@
  "Edition: {0}": "Édition : {0}",
  "Efficiency mode": "Mode efficacité",
  "Email addresses": "Adresses e-mail",
+ "Emergency Patch": "Correctif d'urgence",
  "Emit message": "Émettre un message",
  "Empty uses the BetterRecall data folder.": "Vide utilise le dossier de données BetterRecall.",
  "Empty uses the official endpoint. Must start with https://, or http:// on localhost for a local server. Local AI only accepts this PC (127.0.0.1, ::1 or localhost); empty uses Ollama on port 11434. Other common ports: LM Studio 1234, llama.cpp 8080.": "Vide utilise l'officiel. Doit débuter par https://, ou http:// sur localhost en local. L'IA locale n'accepte que ce PC (127.0.0.1, ::1 ou localhost) ; vide utilise Ollama sur le port 11434. Autres ports courants : LM Studio 1234, llama.cpp 8080.",

@@ -638,6 +638,7 @@
  "Edition: {0}": "에디션: {0}",
  "Efficiency mode": "효율성 모드",
  "Email addresses": "이메일 주소",
+ "Emergency Patch": "긴급 패치",
  "Emit message": "메시지 보내기",
  "Empty uses the BetterRecall data folder.": "비워 두면 BetterRecall 데이터 폴더를 사용합니다.",
  "Empty uses the official endpoint. Must start with https://, or http:// on localhost for a local server. Local AI only accepts this PC (127.0.0.1, ::1 or localhost); empty uses Ollama on port 11434. Other common ports: LM Studio 1234, llama.cpp 8080.": "비워 두면 공식 엔드포인트를 사용합니다. https:// 또는 로컬 서버용 localhost의 http://로 시작해야 합니다. 로컬 AI는 이 PC(127.0.0.1, ::1 또는 localhost)만 허용하며, 비워 두면 포트 11434의 Ollama를 사용합니다. 기타 일반 포트: LM Studio 1234, llama.cpp 8080.",

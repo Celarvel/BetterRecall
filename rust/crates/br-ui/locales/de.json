@@ -638,6 +638,7 @@
  "Edition: {0}": "Edition: {0}",
  "Efficiency mode": "Effizienzmodus",
  "Email addresses": "E-Mail-Adressen",
+ "Emergency Patch": "Notfall-Patch",
  "Emit message": "Nachricht senden",
  "Empty uses the BetterRecall data folder.": "Leer nutzt den BetterRecall-Datenordner.",
  "Empty uses the official endpoint. Must start with https://, or http:// on localhost for a local server. Local AI only accepts this PC (127.0.0.1, ::1 or localhost); empty uses Ollama on port 11434. Other common ports: LM Studio 1234, llama.cpp 8080.": "Leer nutzt den offiziellen Endpunkt. Muss mit https:// oder für lokale Server auf localhost mit http:// beginnen. Lokale KI akzeptiert nur diesen PC (127.0.0.1, ::1 oder localhost); leer nutzt Ollama auf Port 11434. Weitere übliche Ports: LM Studio 1234, llama.cpp 8080.",

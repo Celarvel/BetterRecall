@@ -50,6 +50,7 @@ const PUBLISHER: Banner = Banner {
 };
 const BANNER_SINCE: (u32, u32) = (0, 7);
 const BANNER_MIN_H: f32 = 164.0;
+const EMERGENCY_PATCHES: &[&str] = &["0.7.2-beta"];
 const PER_GROUP: usize = 6;
 
 #[derive(Default)]
@@ -299,6 +300,20 @@ impl WhatsNewView {
         } else {
             (gpui::rgb(0x211c24), gpui::rgba(0x211c2459), gpui::rgb(0xe8f4fb), gpui::rgb(0xa3c4da))
         };
+        let wash = linear_gradient(100.0, linear_color_stop(from, 0.0), linear_color_stop(to, 0.75));
+        if EMERGENCY_PATCHES.contains(&r.version.as_str()) {
+            return v_flex()
+                .w_full()
+                .h(px((width * BANNER_RATIO).max(BANNER_MIN_H)))
+                .flex_shrink_0()
+                .rounded_t(px(8.0))
+                .bg(wash)
+                .justify_center()
+                .px(px(COLUMN_MARGIN))
+                .child(title(tr("Emergency Patch")).text_size(px(36.0)).line_height(px(44.0)).text_color(ink))
+                .child(title(r.version.clone()).text_size(px(26.0)).line_height(px(34.0)).text_color(ink))
+                .into_any_element();
+        }
         let shot = self.banners.get(self.selected).and_then(|b| b.as_ref()).filter(|_| width >= SHOT_FROM).and_then(|b| b.at(dark, width * SHOT_W * scale));
         let version = r.version.clone();
         let heading = tr("What's new in {0}");
@@ -316,11 +331,7 @@ impl WhatsNewView {
             .flex_shrink_0()
             .overflow_hidden()
             .rounded_t(px(8.0))
-            .bg(linear_gradient(
-                100.0,
-                linear_color_stop(from, 0.0),
-                linear_color_stop(to, 0.75),
-            ))
+            .bg(wash)
             .when_some(shot, |d, shot| {
                 d.child(
                     img(shot)

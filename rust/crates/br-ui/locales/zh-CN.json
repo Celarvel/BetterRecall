@@ -638,6 +638,7 @@
  "Edition: {0}": "版本：{0}",
  "Efficiency mode": "效率模式",
  "Email addresses": "电子邮箱",
+ "Emergency Patch": "紧急补丁",
  "Emit message": "发送消息",
  "Empty uses the BetterRecall data folder.": "留空则使用 BetterRecall 数据文件夹。",
  "Empty uses the official endpoint. Must start with https://, or http:// on localhost for a local server. Local AI only accepts this PC (127.0.0.1, ::1 or localhost); empty uses Ollama on port 11434. Other common ports: LM Studio 1234, llama.cpp 8080.": "留空则使用官方端点。必须以 https:// 开头，或本地服务使用 localhost 上的 http://。本地 AI 仅接受此电脑（127.0.0.1、::1 或 localhost）；留空则使用端口 11434 上的 Ollama。其他常见端口：LM Studio 1234、llama.cpp 8080。",
