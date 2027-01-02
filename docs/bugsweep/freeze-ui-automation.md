@@ -87,7 +87,7 @@ Brave stopped responding for about 90 seconds on a video page that showed a play
 - There is no stack or dump from the freeze. It is too hard to reproduce on purpose. The user recorded it live on video (70 seconds).
 - BetterRecall has no mouse or keyboard hooks.
 
-**Video and log side by side.** The taskbar clock in the video can't be used: it was stuck at 23:51:37. The times come from a hardware display in the picture that shows how long the PC has been on. It kept counting: 17 seconds between two readings that are 17.6 seconds apart in the video. Together with the start time of Windows that puts the start of the video at 23:51:38, give or take 2 seconds.
+**Video and log side by side.** The taskbar clock in the video can't be used: it was stuck at 23:51:37. The times come from a small display in the picture that shows how long the PC has been on. It is a board of its own that draws without Windows, so a stuck taskbar or desktop can't stop it. The number itself comes from the PC: a small program reads Windows' own tick counter (`GetTickCount64`) twice a second and sends it to the board, and the board does not count on by itself (checked in the code of both). It kept counting: 17 seconds between two readings that are 17.6 seconds apart in the video. Together with the start time of Windows that puts the start of the video at 23:51:38, give or take 2 seconds.
 
 | Time | Video | BetterRecall's log |
 |---|---|---|
@@ -104,7 +104,7 @@ The display shows 12 to 18% processor load, so the PC was not short of processor
 **What this shows (2027-01-03):**
 
 1. BetterRecall's search was stuck on Brave until Brave closed. It ended within about 2 seconds of that, and capture came back right after.
-2. More than Brave was stuck. The taskbar stopped too, and Discord was blank for some seconds. Discord is built on Chromium like Brave. It recovered before Brave closed, so it was held up only for a time.
+2. More than Brave was stuck. The taskbar stopped too, and Discord was blank for some seconds. Discord is built on Chromium like Brave. It recovered before Brave closed, so it was held up only for a time. Windows itself and programs without a window kept working: the number on the display went on, and it has to be read and sent by a program on the PC.
 3. The mouse stood still and then jumped every few hundred milliseconds, without catching up. The user saw this; the video cannot show it. That pattern is typical of a program that listens to every mouse move (a low-level mouse hook) and answers too late. BetterRecall has no such hook.
 
 **What stays open:** which came first. Capture fell silent at about the same time as Brave froze, so the log and the video fit both orders: Brave froze by a fault of its own and the search got stuck on it, which is the user's reading, or the search itself held up Brave's window. The mouse, the taskbar, Brave and the search all came back together, so the timing cannot tell which of them held up the others.
