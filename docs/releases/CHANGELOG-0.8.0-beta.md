@@ -738,3 +738,4 @@ Faults F2 to F16 of the visual check. The larger redesign is separate.
 - (Fixed, check 131) The panic message no longer waits behind the notification on the screen. BetterRecall takes its own notifications off the screen and out of the notification centre first (`tray_toast.rs`). When Windows refuses, it removes the tray icon for a moment as before. Not yet checked on a real screen.
 - (Fixed) The folder of the explicit text model (`models\adult-text`), which is placed by hand for now, is no longer deleted at each start.
 - (D-118, log only) The explicit text check uses Celarvel-Text-NSFW-Filter 1.0 Lite and scores each text block on its own instead of the whole window.
+- (D-118, log only) The log also has two other ways to combine the parts of a text block, to compare them on real screens. They decide nothing.

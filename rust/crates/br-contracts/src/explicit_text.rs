@@ -3,7 +3,7 @@
 
 //! Explicit text check: what the agent sends for each window, the scores that come back and the limits. At the lower
 //! limit 3 of 1,000 harmless screens are wrongly found, at the higher one 1 of 1,000. The text score of a window is the
-//! one of its highest text block. Model: Celarvel-Text-NSFW-Filter 1.0 Lite, int8.
+//! one of its highest text block. Two other ways to combine the parts of a block are only logged, to compare them. Model: Celarvel-Text-NSFW-Filter 1.0 Lite, int8.
 
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +16,8 @@ pub const OP: &str = "explicit_text";
 pub const TEXT_ALONE: f32 = 2.56;
 pub const TEXT_WITH_TITLE: f32 = 2.18;
 pub const TITLE: f32 = 1.26;
+pub const TRIED_HIGHEST: f32 = 2.39;
+pub const TRIED_ALL: f32 = 1.80;
 pub const TEXT_WORTH_A_LOOK: f32 = 1.07;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,12 +30,18 @@ pub struct ExplicitItem {
 pub struct ExplicitScore {
     pub title: Option<f32>,
     pub text: Option<f32>,
+    pub highest: Option<f32>,
+    pub all: Option<f32>,
 }
 
 impl ExplicitScore {
     pub fn from_floats(f: &[f32]) -> Vec<Self> {
         let known = |v: f32| (!v.is_nan()).then_some(v);
-        f.as_chunks::<2>().0.iter().map(|&[title, text]| Self { title: known(title), text: known(text) }).collect()
+        f.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&[title, text, highest, all]| Self { title: known(title), text: known(text), highest: known(highest), all: known(all) })
+            .collect()
     }
 
     pub fn is_explicit(&self) -> bool {
@@ -41,6 +49,9 @@ impl ExplicitScore {
     }
 
     pub fn worth_a_look(&self) -> bool {
-        self.is_explicit() || self.text.is_some_and(|t| t >= TEXT_WORTH_A_LOOK) || self.title.is_some_and(|t| t >= TITLE)
+        self.is_explicit()
+            || self.highest.is_some_and(|t| t >= TRIED_HIGHEST)
+            || self.all.is_some_and(|t| t >= TRIED_ALL)
+            || self.text.is_some_and(|t| t >= TEXT_WORTH_A_LOOK) || self.title.is_some_and(|t| t >= TITLE)
     }
 }

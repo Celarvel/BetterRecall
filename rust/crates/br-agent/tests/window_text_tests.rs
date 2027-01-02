@@ -31,7 +31,7 @@ fn a_line_belongs_to_the_topmost_window_at_its_place() {
 #[test]
 fn a_title_alone_covers_nothing_and_the_log_has_no_text() {
     let _why = br_testwhy::why!("D-118: a title alone must not cover a window, and the log must not hold titles or text of a screen");
-    let s = |title, text| ExplicitScore { title, text };
+    let s = |title, text| ExplicitScore { title, text, highest: None, all: None };
     assert!(!s(Some(9.0), None).is_explicit());
     assert!(!s(Some(9.0), Some(2.1)).is_explicit());
     assert!(s(Some(1.3), Some(2.2)).is_explicit());

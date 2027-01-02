@@ -153,7 +153,7 @@ impl ExplicitText {
         Ok(Some(self.run(&[&t], t.len().next_multiple_of(PAD))?[0][0]))
     }
 
-    pub fn text(&self, text: &str) -> Result<Option<f32>, WorkerError> {
+    pub fn text(&self, text: &str) -> Result<Option<[f32; 3]>, WorkerError> {
         let t: Vec<char> = prep(text, false).chars().collect();
         if t.len() < TEXT_MIN {
             return Ok(None);
@@ -162,21 +162,22 @@ impl ExplicitText {
         let len = parts.iter().map(|p| p.len()).max().unwrap_or(PAD).next_multiple_of(PAD);
         let mut s: Vec<f32> = self.run(&parts, len)?.into_iter().map(|r| r[1]).collect();
         s.sort_by(|a, b| b.total_cmp(a));
-        s.truncate(2);
-        Ok(Some(s.iter().sum::<f32>() / s.len() as f32))
+        let all = s[0] + (s.iter().map(|x| (x - s[0]).exp()).sum::<f32>() / s.len() as f32).ln();
+        let two = &s[..s.len().min(2)];
+        Ok(Some([two.iter().sum::<f32>() / two.len() as f32, s[0], all]))
     }
 
     pub fn judge(&self, items: &[ExplicitItem]) -> Result<Vec<f32>, WorkerError> {
-        let mut out = Vec::with_capacity(items.len() * 2);
+        let mut out = Vec::with_capacity(items.len() * 4);
         for i in items {
             out.push(self.title(&i.title)?.unwrap_or(f32::NAN));
-            let mut highest = f32::NAN;
+            let mut best = [f32::NAN; 3];
             for b in &i.blocks {
                 if let Some(s) = self.text(b)? {
-                    highest = highest.max(s);
+                    best = std::array::from_fn(|k| best[k].max(s[k]));
                 }
             }
-            out.push(highest);
+            out.extend(best);
         }
         Ok(out)
     }

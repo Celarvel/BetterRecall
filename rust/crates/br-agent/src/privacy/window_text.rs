@@ -97,11 +97,13 @@ pub fn note(monitor: i32, parts: &[WindowText], scores: &[ExplicitScore], micros
         }
         if s.worth_a_look() {
             out.push(format!(
-                "explicit text (log only): monitor {monitor}, {} of {}: title {}, text {}, {} characters in {} blocks, {}",
+                "explicit text (log only): monitor {monitor}, {} of {}: title {}, text {} (highest part {}, all parts {}), {} characters in {} blocks, {}",
                 p.window.map_or_else(|| "no window".to_string(), |i| format!("window {}", i + 1)),
                 parts.len(),
                 show(s.title),
                 show(s.text),
+                show(s.highest),
+                show(s.all),
                 p.blocks.iter().map(|b| b.chars().count()).sum::<usize>(),
                 p.blocks.len(),
                 if s.is_explicit() { "would be covered" } else { "stays" },
