@@ -6,16 +6,21 @@
 use std::ffi::c_void;
 use std::time::Instant;
 
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    IUIAutomation, IUIAutomationCondition, TreeScope_Descendants,
+    IUIAutomation, IUIAutomationCondition, IUIAutomationElement, IUIAutomationElementArray,
+    TreeScope_Children, TreeScope_Subtree,
     UIA_IsPasswordPropertyId,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    ES_PASSWORD, EnumChildWindows, GWL_STYLE, GetWindowLongPtrW, IsChild, IsWindowVisible,
+};
+use windows::core::BOOL;
 
-use crate::guardrails::ui_automation::{client, is_hung, timed};
+use crate::guardrails::ui_automation::{ANSWER_MS, client, is_hung, timed};
 use crate::guardrails::{WindowInspector, WindowState};
-use crate::native::{Rect, liveness_now_ms, tick_count64};
+use crate::native::{Rect, get_class_name, liveness_now_ms, tick_count64};
 use crate::util::AgentLog;
 
 pub struct PasswordFieldProbe {
@@ -40,6 +45,8 @@ pub struct PasswordBoxes {
     pending_title: Option<(u64, i64)>,
     failures: u32,
     unanswered: bool,
+    silent_row: u32,
+    ask_at: i64,
     found_at: i64,
     found_bounds: Option<Rect>,
 }
@@ -54,6 +61,8 @@ impl Default for PasswordBoxes {
             pending_title: None,
             failures: 0,
             unanswered: false,
+            silent_row: 0,
+            ask_at: i64::MIN,
             found_at: i64::MIN,
             found_bounds: None,
         }
@@ -187,9 +196,19 @@ impl PasswordFieldProbe {
         let mut search = |boxes: &mut PasswordBoxes, hwnd: isize, title: &str| {
             let bounds = WindowInspector::try_get_bounds(hwnd);
             let mut silent = None;
+            let mut asked = false;
+            if hwnd != boxes.last_hwnd {
+                boxes.silent_row = 0;
+            }
+            let resting = hwnd == boxes.last_hwnd && boxes.silent_row > 0 && tick_count64() < boxes.ask_at;
             let found = boxes.find(&|| (tick_count64(), liveness_now_ms()), hwnd, title, bounds, || {
                 let t0 = Instant::now();
-                let r = if is_hung(hwnd) { Answer::Silent } else { Self::probe(uia, cond, hwnd) };
+                let r = if resting || is_hung(hwnd) {
+                    Answer::Silent
+                } else {
+                    asked = true;
+                    Self::probe(uia, cond, hwnd)
+                };
                 *ms.get_or_insert(0.0) += t0.elapsed().as_secs_f64() * 1000.0;
                 silent = Some(matches!(r, Answer::Silent));
                 match r {
@@ -199,6 +218,12 @@ impl PasswordFieldProbe {
             });
             if let Some(silent) = silent {
                 boxes.unanswered = silent;
+                if !silent {
+                    boxes.silent_row = 0;
+                } else if asked {
+                    boxes.silent_row = boxes.silent_row.saturating_add(1);
+                    boxes.ask_at = tick_count64() + Self::ask_again_ms(boxes.silent_row);
+                }
             }
             found
         };
@@ -227,7 +252,20 @@ impl PasswordFieldProbe {
         }
     }
 
+    // PRIVACY: password boxes of classic Windows programs are windows of their own with the password style, also inside lists, so they are found without asking the program.
+    pub fn native_fields(hwnd: isize) -> Vec<Rect> {
+        child_windows(hwnd)
+            .into_iter()
+            .filter(|(h, class)| is_edit_class(class) && has_password_style(*h))
+            .filter_map(|(h, _)| WindowInspector::try_get_bounds(h))
+            .filter(|r| r.width() > 0 && r.height() > 0)
+            .take(Self::MAX_FIELDS as usize)
+            .collect()
+    }
+
     fn probe(uia: &IUIAutomation, cond: &IUIAutomationCondition, hwnd: isize) -> Answer {
+        let t0 = Instant::now();
+        let mut list = Self::native_fields(hwnd);
         // SAFETY: `uia` is a live IUIAutomation on this MTA thread and ElementFromHandle validates the HWND.
         let (root, silent) = timed("password fields", "opening the window", || unsafe {
             uia.ElementFromHandle(HWND(hwnd as *mut c_void))
@@ -239,41 +277,106 @@ impl PasswordFieldProbe {
                 return if silent { Answer::Silent } else { Answer::Failed };
             }
         };
-        // SAFETY: `root` and `cond` are live UIA COM objects on this MTA thread.
-        let (array, silent) = timed("password fields", "searching the window", || unsafe {
-            root.FindAll(TreeScope_Descendants, cond)
-        });
-        let array = match array {
-            Ok(_) if silent => return Answer::Silent,
-            Ok(a) => a,
-            Err(e) => {
-                AgentLog::debug(&format!("uia password FindAll failed: {e}"));
-                return if silent { Answer::Silent } else { Answer::Failed };
+        let skipped: Vec<isize> = child_windows(hwnd)
+            .into_iter()
+            .filter(|(_, class)| is_list_class(class))
+            .map(|(h, _)| h)
+            .collect();
+        let mut open = vec![root];
+        while let Some(el) = open.pop() {
+            if t0.elapsed().as_millis() >= u128::from(ANSWER_MS) {
+                return Answer::Silent;
             }
-        };
-        // SAFETY: `array` is a valid IUIAutomationElementArray returned by FindAll.
-        let Ok(n) = (unsafe { array.Length() }) else {
-            return Answer::Failed;
-        };
-        if n <= 0 {
-            return Answer::Found(Vec::new());
-        }
-        let mut list = Vec::new();
-        for i in 0..n.min(Self::MAX_FIELDS) {
-            // SAFETY: `i < n` is within `array`'s reported length.
-            let Ok(el) = (unsafe { array.GetElement(i) }) else {
+            // SAFETY: `el` is a live IUIAutomationElement on this MTA thread.
+            let own = unsafe { el.CurrentNativeWindowHandle() }.map_or(0, |h| h.0 as isize);
+            if own != 0 && skipped.contains(&own) {
                 continue;
-            };
-            // SAFETY: `el` is a live IUIAutomationElement returned by GetElement.
-            if let Ok(rc) = unsafe { el.CurrentBoundingRectangle() } {
-                let r = Rect::from_win32(rc);
-                if r.width() > 0 && r.height() > 0 {
-                    list.push(r);
+            }
+            let holds_list = own != 0 && skipped.iter().any(|&l| is_child_of(own, l));
+            if holds_list {
+                // SAFETY: `uia` and `el` are live UIA COM objects on this MTA thread.
+                let (children, silent) = timed("password fields", "listing the window", || unsafe {
+                    el.FindAll(TreeScope_Children, &uia.CreateTrueCondition()?)
+                });
+                match children {
+                    Ok(_) if silent => return Answer::Silent,
+                    Ok(c) => open.extend(elements(&c)),
+                    Err(e) => {
+                        AgentLog::debug(&format!("uia password children failed: {e}"));
+                        return if silent { Answer::Silent } else { Answer::Failed };
+                    }
+                }
+                continue;
+            }
+            // SAFETY: `el` and `cond` are live UIA COM objects on this MTA thread.
+            let (array, silent) = timed("password fields", "searching the window", || unsafe {
+                el.FindAll(TreeScope_Subtree, cond)
+            });
+            match array {
+                Ok(_) if silent => return Answer::Silent,
+                Ok(a) => {
+                    for field in elements(&a) {
+                        // SAFETY: `field` is a live IUIAutomationElement returned by GetElement.
+                        if let Ok(rc) = unsafe { field.CurrentBoundingRectangle() } {
+                            let r = Rect::from_win32(rc);
+                            if r.width() > 0 && r.height() > 0 && !list.contains(&r) {
+                                list.push(r);
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    AgentLog::debug(&format!("uia password FindAll failed: {e}"));
+                    return if silent { Answer::Silent } else { Answer::Failed };
                 }
             }
         }
         Answer::Found(list)
     }
+
+    pub fn ask_again_ms(silent_in_a_row: u32) -> i64 {
+        (5_000 << silent_in_a_row.saturating_sub(1).min(3)).min(30_000)
+    }
+}
+
+fn elements(a: &IUIAutomationElementArray) -> Vec<IUIAutomationElement> {
+    // SAFETY: `a` is a valid array returned by FindAll and the index stays within its length.
+    unsafe { (0..a.Length().unwrap_or(0)).filter_map(|i| a.GetElement(i).ok()).collect() }
+}
+
+pub fn is_list_class(class: &str) -> bool {
+    let c = class.to_ascii_lowercase();
+    ["syslistview32", "systreeview32", "listbox", "tlistview", "ttreeview"].iter().any(|l| c.contains(l))
+}
+
+fn is_edit_class(class: &str) -> bool {
+    class.to_ascii_lowercase().contains("edit")
+}
+
+fn has_password_style(hwnd: isize) -> bool {
+    let h = HWND(hwnd as *mut c_void);
+    // SAFETY: both calls validate the window handle and send no message.
+    unsafe { IsWindowVisible(h).as_bool() && GetWindowLongPtrW(h, GWL_STYLE) as i32 & ES_PASSWORD != 0 }
+}
+
+fn is_child_of(parent: isize, child: isize) -> bool {
+    // SAFETY: IsChild accepts any window handles.
+    unsafe { IsChild(HWND(parent as *mut c_void), HWND(child as *mut c_void)) }.as_bool()
+}
+
+fn child_windows(hwnd: isize) -> Vec<(isize, String)> {
+    unsafe extern "system" fn add(h: HWND, out: LPARAM) -> BOOL {
+        // SAFETY: `out` is the Vec passed by `child_windows`, which outlives this synchronous enumeration.
+        let out = unsafe { &mut *(out.0 as *mut Vec<(isize, String)>) };
+        out.push((h.0 as isize, get_class_name(h.0 as isize)));
+        true.into()
+    }
+    let mut out: Vec<(isize, String)> = Vec::new();
+    // SAFETY: the callback runs only during this call and `out` lives until it returns.
+    let _ = unsafe {
+        EnumChildWindows(Some(HWND(hwnd as *mut c_void)), Some(add), LPARAM(&raw mut out as isize))
+    };
+    out
 }
 
 fn title_hash(title: &str) -> u64 {
