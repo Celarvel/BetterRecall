@@ -294,7 +294,7 @@ def cmd_sign(a: argparse.Namespace) -> None:
     import ci_sign
     import release_emergency as em
     import release_keys as rk
-    from common import sha256_file
+    from ci_release import sha256_file
     kind, version = r.state["kind"], r.state["version"]
     if kind == "release":
         require_unpublished(r.state["commit"])
