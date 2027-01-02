@@ -26,7 +26,7 @@ Apart from Setup, where you choose the models yourself, BetterRecall waits with 
 
 - **AI Features.** Off by default. You choose the provider: Google, Anthropic, a service that works like OpenAI's, or a model on your own PC. Describe sends one image after you have seen it and clicked Send. AI Ask shows which captures a chat would send and sends them only after you allow it. What the provider does with the data is up to its own policy, so read it first.
 - **Recall Gate.** Off by default. It runs rules that you write or import. They can call web addresses, webhooks and Home Assistant, and send screenshots if you allow that.
-- **AI apps on this PC.** Off by default. Apps that you connect through MCP can search your history and, if you allow it, get pictures. Such an app may send what it gets to its own provider.
+- **AI apps on your PC.** Off by default. Apps that you connect through MCP can search your history and, if you allow it, get pictures. Such an app may send what it gets to its own provider.
 
 Some of these questions can be switched off for a time in Settings. A red banner then shows on every page.
 
