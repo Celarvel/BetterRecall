@@ -5,7 +5,7 @@
 
 use br_contracts::OcrLine;
 use br_contracts::text_places::{LinePlace, TextPlaces};
-use br_core::text_redaction::{self, char_byte_map, count_digits};
+use br_core::text_redaction::{self, ascii_digits, char_byte_map, count_digits};
 
 use crate::privacy::text_blocks::TextBlocks;
 
@@ -475,12 +475,12 @@ fn entity_spans(
         "iban" if o.ids => {
             let lead = span.chars().take_while(|c| c.is_whitespace()).count();
             let trimmed = span.trim_start();
-            Redactor::iban_span(trimmed)
+            Redactor::iban_span(&ascii_digits(trimmed))
                 .map(|len| vec![(a + lead, a + lead + len)])
                 .unwrap_or_default()
         }
         "id" if o.ids => {
-            if count_digits(span) >= 4 {
+            if count_digits(&ascii_digits(span)) >= 4 {
                 vec![(a, b)]
             } else {
                 Vec::new()
@@ -498,7 +498,7 @@ fn entity_spans(
             }
         }
         "phone" if o.phones => {
-            if !(9..=15).contains(&count_digits(span)) {
+            if !(9..=15).contains(&count_digits(&ascii_digits(span))) {
                 return Vec::new();
             }
             let pre_b = c2b.get(a.saturating_sub(3)).copied().unwrap_or(0);

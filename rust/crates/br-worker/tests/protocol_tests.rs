@@ -1168,6 +1168,100 @@ fn keepalives_stay_spaced_when_an_older_request_ends() {
     assert!(beats.len() >= 10, "keepalives: {beats:?}");
 }
 
+struct SlowReportEngine;
+
+impl IWorkerEngine for SlowReportEngine {
+    fn hello(&self, dim: i32) -> Result<WorkerHello, WorkerError> {
+        FakeEngine.hello(dim)
+    }
+    fn embed_image(
+        &self,
+        image: &ImageInput<'_>,
+        t: Option<f64>,
+    ) -> Result<ImageEmbedding, WorkerError> {
+        FakeEngine.embed_image(image, t)
+    }
+    fn nsfw_check(&self, image: &ImageInput<'_>, t: f64) -> Result<NsfwVerdict, WorkerError> {
+        FakeEngine.nsfw_check(image, t)
+    }
+    fn embed_text(&self, text: &str, kind: TextKind) -> Result<Vec<f32>, WorkerError> {
+        thread::sleep(Duration::from_millis(3000));
+        FakeEngine.embed_text(text, kind)
+    }
+    fn transcribe(&self, pcm: &[f32], src: &str, lang: &str) -> Result<TranscribeResult, WorkerError> {
+        FakeEngine.transcribe(pcm, src, lang)
+    }
+    fn ocr(&self, _: &ImageInput<'_>, _: bool) -> Result<OcrResult, WorkerError> {
+        Ok(OcrResult {
+            lines: Vec::new(),
+            engine: "onnx".into(),
+            ms: 1.0,
+            entities_missing: false,
+            model: None,
+        })
+    }
+    fn fallbacks(&self) -> Option<br_contracts::WorkerFallbacks> {
+        thread::sleep(Duration::from_millis(2000));
+        None
+    }
+}
+
+#[test]
+fn keepalives_go_on_while_a_reply_waits_for_the_engine_s26_d4() {
+    let _why = br_testwhy::why!("sweep 26 D4: a reply waits for the engine to add its reports, and it held the pipe meanwhile, so no keepalive went out during a long model load and the agent could take the worker for hung; the pipe is held only for the write");
+    use br_worker::protocol::worker_loop::{FrameRead, PipeIo};
+    let dir = ScopedDir::new("keepalive-report");
+    let s = test_settings(dir.path(), |x| x.inference.fake = true);
+    let mut h = PipeHarness::start(
+        Arc::new(SlowReportEngine),
+        s,
+        Duration::from_secs(30),
+        Duration::from_millis(100),
+        Duration::from_secs(60),
+        true,
+    );
+    let text = WorkerRequest {
+        id: 1,
+        op: "embed_text".into(),
+        text: Some("abc".into()),
+        kind: Some("query".into()),
+        ..Default::default()
+    };
+    h.server()
+        .write_frame(&serde_json::to_vec(&text).unwrap(), &[])
+        .unwrap();
+    let mut ocr = ocr_req();
+    ocr.id = 2;
+    h.server()
+        .write_frame(&serde_json::to_vec(&ocr).unwrap(), &[0u8; 16])
+        .unwrap();
+    let mut beats = 0;
+    let mut replies = Vec::new();
+    let mut before_first = 0;
+    while replies.len() < 2 {
+        let FrameRead::Frame(hdr, _) = h
+            .server()
+            .read_frame_idle(Duration::from_secs(20))
+            .expect("read frame")
+        else {
+            panic!("unexpected eof or timeout");
+        };
+        let resp: WorkerResponse = serde_json::from_slice(&hdr).unwrap();
+        if resp.id == 0 {
+            beats += 1;
+        } else {
+            if replies.is_empty() {
+                before_first = beats;
+            }
+            replies.push(resp.id);
+        }
+    }
+    h.close_server();
+    assert_eq!(LoopExit::PipeClosed, h.join_loop());
+    assert_eq!(vec![2, 1], replies);
+    assert!(before_first >= 4, "keepalives before the first reply: {before_first}");
+}
+
 #[test]
 fn missing_model_failure_is_logged_once_per_op_and_model() {
     let _why = br_testwhy::why!("documented: Model not installed failures are deduplicated to log once per (op, model) while BadRequest logs every time (agents.md 3.3)");

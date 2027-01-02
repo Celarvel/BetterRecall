@@ -86,7 +86,6 @@ pub fn assert_layout_version(layout: &Path, exe: &Path) {
 pub fn test_root() -> PathBuf {
     let base = match std::env::var("BR_TEST_TMP") {
         Ok(v) if !v.trim().is_empty() => PathBuf::from(v),
-        _ if Path::new(r"K:\scratch").is_dir() => PathBuf::from(r"K:\scratch"),
         _ => std::env::temp_dir(),
     };
     base.join("br-conf")

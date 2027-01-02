@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
 //! Panic hotkey presses (0.4.2 plan section 8): the first press locks at once, the delete of the
 //! last `privacy.panicPurgeMinutes` minutes waits for a second press within [`PanicPresses::WINDOW`].
 

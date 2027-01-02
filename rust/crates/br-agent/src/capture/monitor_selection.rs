@@ -28,6 +28,8 @@ pub struct MonitorSelection;
 
 impl MonitorSelection {
     pub const FILE_NAME: &'static str = "capture-monitors.txt";
+    const EXCLUDED: &'static str = "excluded ";
+    const ALL_KNOWN: &'static str = "excluded all known";
 
     pub fn resolve<F>(
         setting: &[i32],
@@ -103,13 +105,59 @@ impl MonitorSelection {
             }
         }
         let ids: Vec<String> = lines
-            .filter(|l| !l.is_empty())
+            .filter(|l| !l.is_empty() && !l.starts_with(Self::EXCLUDED))
             .map(ToString::to_string)
             .collect();
         Some(MonitorPin { indices, ids })
     }
 
+    pub fn load_excluded(path: Option<&Path>) -> Vec<String> {
+        path.and_then(|p| fs::read_to_string(p).ok())
+            .map(|text| {
+                text.lines()
+                    .filter(|l| *l != Self::ALL_KNOWN)
+                    .filter_map(|l| l.strip_prefix(Self::EXCLUDED))
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn all_known(path: Option<&Path>) -> bool {
+        path.and_then(|p| fs::read_to_string(p).ok()).is_some_and(|text| text.lines().any(|l| l == Self::ALL_KNOWN))
+    }
+
+    // PRIVACY: a monitor left out by a choice stays known while it is unplugged, so the choice is not taken for "all monitors" meanwhile.
+    pub fn excluded(known: &[String], attached: &[String], captured: &[String]) -> Vec<String> {
+        let has = |list: &[String], id: &str| list.iter().any(|x| x.eq_ignore_ascii_case(id));
+        let mut out: Vec<String> = known.iter().filter(|id| !has(captured, id)).cloned().collect();
+        for id in attached {
+            if !has(captured, id) && !has(&out, id) {
+                out.push(id.clone());
+            }
+        }
+        out
+    }
+
+    // PRIVACY: a choice without a known excluded monitor comes from an older version or from a number list, so one may be away.
+    pub fn excluded_away(all_known: bool, excluded: &[String], attached: &[String]) -> bool {
+        !all_known || excluded.is_empty() || excluded.iter().any(|id| !attached.iter().any(|a| a.eq_ignore_ascii_case(id)))
+    }
+
+    pub fn forget(path: Option<&Path>) {
+        if let Some(p) = path
+            && let Err(e) = fs::remove_file(p)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            AgentLog::warn_err("capture monitor ids not deleted", &e.to_string());
+        }
+    }
+
     pub fn save(path: Option<&Path>, pin: &MonitorPin) {
+        Self::save_with_excluded(path, pin, &[], false);
+    }
+
+    pub fn save_with_excluded(path: Option<&Path>, pin: &MonitorPin, excluded: &[String], all_known: bool) {
         let Some(p) = path else {
             return;
         };
@@ -122,6 +170,15 @@ impl MonitorSelection {
         for id in &pin.ids {
             content.push('\n');
             content.push_str(id);
+        }
+        for id in excluded {
+            content.push('\n');
+            content.push_str(Self::EXCLUDED);
+            content.push_str(id);
+        }
+        if all_known {
+            content.push('\n');
+            content.push_str(Self::ALL_KNOWN);
         }
         content.push('\n');
         if let Err(e) = br_core::atomic_file::write_unsynced(p, content.as_bytes()) {

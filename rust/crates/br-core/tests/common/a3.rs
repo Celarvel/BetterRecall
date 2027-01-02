@@ -396,6 +396,7 @@ impl FakeAgent {
                 gate_program_ran: false,
                 explicit_text_missing: false,
                 network_folder: None,
+                monitor_choice: None,
             }),
             replays: Mutex::new(Vec::new()),
             mcp_answer: Mutex::new(None),

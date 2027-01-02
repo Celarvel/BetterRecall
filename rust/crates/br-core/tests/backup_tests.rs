@@ -2056,3 +2056,35 @@ fn a_failed_manual_backup_does_not_hide_a_failed_automatic_one_s24_c5() {
     s.failed(3, "x".into(), false);
     assert!(s.failed.unwrap().automatic);
 }
+
+#[test]
+fn a_deleted_replay_chat_or_search_does_not_come_back_with_the_earlier_history_s26() {
+    let _why = br_testwhy::why!("sweep 26 C1: a saved replay, a chat or a search that was deleted after a restore was still in the history kept aside, so going back showed it again; each of these deletes goes there too");
+    let chat = || br_contracts::ChatRecord { id: "c1".into(), title: "t".into(), created: Utc::now(), updated: Utc::now(), provider: "p".into(), model: "m".into(), transcript: "[]".into(), messages: Vec::new(), endpoint: String::new() };
+    let clip = |home: &Path| home.join("replays").join("20270102-120000.mp4.enc");
+    let (_f, _b, home) = restored_over("s26-c1", |home| {
+        let s = open(home, 2);
+        s.save_chat(&chat()).unwrap();
+        s.add_history("secret trip", Utc::now(), 100).unwrap();
+        s.add_history("other", Utc::now(), 100).unwrap();
+        s.close();
+        fs::create_dir_all(home.join("replays")).unwrap();
+        fs::write(clip(home), b"clip").unwrap();
+    });
+    let earlier = home.join("restore").join("earlier");
+    assert!(clip(&earlier).exists());
+    let s = open(&home, 2);
+    assert_eq!((s.delete_chats(None).unwrap(), s.delete_history(None).unwrap()), (0, 0));
+    assert!(!home.join("restore").join("deletes.bin").exists(), "review: with chat or search history off, each saved setting clears both; with nothing there it is no delete of the earlier ones");
+    s.delete_chats(Some("c1")).unwrap();
+    s.delete_history(Some("secret trip")).unwrap();
+    s.delete_replay_frames("20270102-120000").unwrap();
+    s.delete_replay_frames("..\\..\\keys").unwrap();
+    restore::delete_in_earlier(&home, Some(&on_pc(2))).unwrap();
+    s.close();
+    let e = open(&earlier, 2);
+    assert!(e.chats(10).unwrap().is_empty());
+    assert_eq!(e.history(10).unwrap().into_iter().map(|h| h.q).collect::<Vec<_>>(), ["other"]);
+    assert!(!clip(&earlier).exists());
+    assert!(!home.join("restore").join("deletes.bin").exists());
+}

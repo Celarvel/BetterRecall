@@ -495,6 +495,25 @@ impl GuardrailService {
         self.wake();
     }
 
+    // PRIVACY: a tab switch changes only the title, so a window that becomes excluded by it is hidden at once, not at the next scan up to 500 ms later.
+    pub fn on_title_changed(&self, hwnd: isize) {
+        if self.inner.stop.load(Ordering::Acquire) {
+            return;
+        }
+        let privacy = (self.inner.settings)().privacy;
+        if privacy.deny_title_patterns.iter().all(|t| t.trim().is_empty()) || WindowInspector::state(hwnd) != WindowState::Shown {
+            return;
+        }
+        let (Some(w), Some(r)) = (WindowInspector::describe(hwnd), WindowInspector::try_get_bounds(hwnd)) else {
+            return;
+        };
+        if GuardrailPolicy::match_deny_lists(&w, &privacy) == GuardReason::None {
+            return;
+        }
+        self.inner.denied.lock().unwrap_or_else(|e| e.into_inner()).note_shown(hwnd, r, tick_count64());
+        self.wake();
+    }
+
     #[doc(hidden)]
     pub fn set_shell_for_test(&self, shell: ShellSurfaces) {
         *self.inner.shell.lock().unwrap_or_else(|e| e.into_inner()) = shell;

@@ -296,7 +296,7 @@ impl WindowInspector {
         Self::shown_over_desktop()
             .0
             .into_iter()
-            .map(|(hwnd, area)| TitledWindow { area, title: get_window_text(hwnd), app: app(hwnd) })
+            .map(|(hwnd, area)| TitledWindow { hwnd, area, title: get_window_text(hwnd), app: app(hwnd) })
             .collect()
     }
 

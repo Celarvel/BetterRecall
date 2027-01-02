@@ -462,4 +462,35 @@ mod tests {
         let mut f_fp32 = NsfwFilter::new(b_fp32, dev, test_manifest(), "fp32", None).unwrap();
         assert!(!f_fp32.score(&small_img()).unwrap().blocked);
     }
+
+    #[test]
+    fn a_saved_choice_that_fails_is_replaced_only_by_a_checked_device_s26_d1() {
+        let _why = br_testwhy::why!("sweep 26 D1: when the saved device of the image filter no longer worked, the next one was taken without a comparison with the processor, so a device that scores every picture as harmless could be chosen; the comparison is made whenever a device is chosen again");
+        use crate::inference::nsfw_precision::NsfwChosen;
+        use crate::models::nsfw_gate::{NsfwCandidate, NsfwGate};
+        let candidate = |kind, id: &str, score: f32, precision: Option<&str>| NsfwCandidate {
+            device: DeviceInfo::new(kind, id, id, "Fake", None),
+            backend: FixedScoreBackend::new(score, 0.1),
+            cache_dir: None,
+            precision: precision.map(str::to_string),
+        };
+        let candidates = [
+            candidate(DeviceKind::Npu, "broken", f32::NAN, None),
+            candidate(DeviceKind::Gpu, "wrong", 0.0, Some("fp16")),
+            candidate(DeviceKind::Cpu, "cpu", 0.9, None),
+        ];
+        let load = |saved: &str, precision: &str| {
+            let chosen = NsfwChosen { device_id: saved.into(), ep: "Fake".into(), precision: precision.into() };
+            let compared = std::cell::Cell::new(false);
+            let got = NsfwGate::load(&candidates, &test_manifest(), "auto", Some(&chosen), &small_img(), || {
+                compared.set(true);
+                Some((f64::from(0.9f32), f64::from(0.1f32)))
+            })
+            .unwrap();
+            (got.gate.device.id.clone(), got.probed.is_some(), compared.get())
+        };
+        assert_eq!(("cpu".to_string(), true, true), load("broken", "fp16"));
+        assert_eq!(("cpu".to_string(), true, true), load("gone", "fp16"));
+        assert_eq!(("cpu".to_string(), false, false), load("cpu", "fp32"), "a saved choice that works needs no comparison");
+    }
 }

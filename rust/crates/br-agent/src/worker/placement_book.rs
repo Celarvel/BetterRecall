@@ -57,6 +57,13 @@ fn processor() -> ModelPlacement {
     ModelPlacement { device: DeviceId::cpu(), precision: None, runtime: None }
 }
 
+pub fn models_placed_by(key: &str) -> &'static [&'static str] {
+    match forget_after(key) {
+        Forget::Device(which) => which,
+        _ => &[],
+    }
+}
+
 enum Forget {
     Device(&'static [&'static str]),
     Precision(&'static [&'static str]),
@@ -256,6 +263,26 @@ impl PlacementBook {
         let generation = b.want.generation;
         b.steps.push(Step { planned, to, back: back.unwrap_or_else(|| was.clone()), was, generation, since: now });
         true
+    }
+
+    pub fn want_elsewhere(&self, model: &str, from: &ModelPlacement, to: ModelPlacement) -> Option<bool> {
+        let mut b = self.lock();
+        if !b.enabled || b.want.models.get(model) != Some(from) {
+            return None;
+        }
+        let steps = b.steps.len();
+        b.steps.retain(|s| s.planned.model != model);
+        let was_moving = b.steps.len() != steps;
+        let mut models = b.want.models.clone();
+        models.insert(model.to_string(), to);
+        b.decide(models);
+        Some(was_moving)
+    }
+
+    pub fn leave_out(&self, slept: Duration, now: Instant) {
+        for s in &mut self.lock().steps {
+            s.since = (s.since + slept).min(now);
+        }
     }
 
     pub fn is_moving(&self, model: Option<&str>) -> bool {
@@ -741,5 +768,16 @@ mod tests {
         let ended = book.take_ended(Instant::now() + MOVE_LIMIT);
         assert!(ended.len() == 1 && ended[0].stuck);
         assert_eq!(book.wanted().models["ocr"].device, DeviceId::npu());
+    }
+
+    #[test]
+    fn sleep_does_not_count_as_the_time_of_a_move_s26_g4() {
+        let _why = br_testwhy::why!("sweep 26 G4: a PC that slept during a move came back after the limit, so the move counted as hung and the device was blocked; the time asleep is left out");
+        let (book, _, _) = moving(DeviceId::card(true, "x"), None);
+        let awake = Instant::now() + MOVE_LIMIT + Duration::from_secs(60);
+        book.leave_out(MOVE_LIMIT, awake);
+        assert!(book.take_ended(awake).is_empty() && book.is_moving(Some("ocr")));
+        let ended = book.take_ended(awake + MOVE_LIMIT);
+        assert!(ended.len() == 1 && ended[0].stuck, "a move that hangs still ends");
     }
 }

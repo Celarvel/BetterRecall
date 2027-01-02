@@ -104,6 +104,7 @@ pub struct CaptureService {
     replay_text_latch: Mutex<(ReplayTextLatch, Option<(ReplayTextReason, i64)>)>,
     replay_text_behind_ms: AtomicI64,
     guard_held: Mutex<Vec<i32>>,
+    monitor_choice: Mutex<Option<br_contracts::MonitorChoice>>,
     excluded_visible: AtomicBool,
     keyframe_owed: AtomicBool,
     lock_memory: AtomicBool,
@@ -291,6 +292,7 @@ impl CaptureService {
             replay_text_latch: Mutex::new((ReplayTextLatch::default(), None)),
             replay_text_behind_ms: AtomicI64::new(0),
             guard_held: Mutex::new(Vec::new()),
+            monitor_choice: Mutex::new(None),
             excluded_visible: AtomicBool::new(false),
             keyframe_owed: AtomicBool::new(false),
             lock_memory: AtomicBool::new(opts.lock_memory),
@@ -688,6 +690,10 @@ impl CaptureService {
             .ok();
     }
 
+    pub fn monitor_choice(&self) -> Option<br_contracts::MonitorChoice> {
+        self.monitor_choice.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     pub fn request_rebuild(&self, why: &'static str) {
         self.ensure_rebuild_thread();
         let (lock, cv) = &*self.rebuild_wake;
@@ -761,16 +767,35 @@ impl CaptureService {
         let s = (self.settings)();
         let all = GpuDevices::outputs();
         *self.adapters.lock().unwrap_or_else(|e| e.into_inner()) = GpuDevices::adapters();
-        let pinned = MonitorSelection::load(self.monitor_selection_file.as_deref());
+        let monitors_file = self.monitor_selection_file.as_deref();
+        let pinned = MonitorSelection::load(monitors_file);
         let (selected, pin) = MonitorSelection::resolve(
             &s.capture.monitors,
             &all,
             MonitorSelection::stable_id,
             pinned.as_ref(),
         );
-        if let Some(ref p) = pin {
-            MonitorSelection::save(self.monitor_selection_file.as_deref(), p);
+        let mut excluded_away = false;
+        if s.capture.monitors.is_empty() {
+            MonitorSelection::forget(monitors_file);
+        } else {
+            let attached: Vec<String> = all.iter().map(MonitorSelection::stable_id).collect();
+            let captured: Vec<String> = selected.iter().map(MonitorSelection::stable_id).collect();
+            let known = MonitorSelection::load_excluded(monitors_file);
+            let excluded = MonitorSelection::excluded(&known, &attached, &captured);
+            let all_known = pin.is_some() || MonitorSelection::all_known(monitors_file);
+            if let Some(p) = pin.as_ref().or(pinned.as_ref())
+                && (pin.is_some() || excluded != known)
+            {
+                MonitorSelection::save_with_excluded(monitors_file, p, &excluded, all_known);
+            }
+            excluded_away = MonitorSelection::excluded_away(all_known, &excluded, &attached);
         }
+        *self.monitor_choice.lock().unwrap_or_else(|e| e.into_inner()) = Some(br_contracts::MonitorChoice {
+            setting: s.capture.monitors.clone(),
+            captured: selected.iter().map(|o| o.index).collect(),
+            excluded_away,
+        });
         let mut list = Vec::with_capacity(selected.len());
         let mut indices = Vec::with_capacity(selected.len());
         for o in selected {
@@ -1360,6 +1385,14 @@ impl CaptureService {
 
         let kf_paused = (self.keyframes_paused)();
         self.note_pause_samples(kf_paused);
+        if let Some(ref p) = self.pipeline {
+            // PRIVACY: a screenshot that no picture was taken for yet must not be taken in the pause.
+            if p.set_keyframes_paused(kf_paused) {
+                for o in self.outputs() {
+                    o.clear_pending_capture_keyframe();
+                }
+            }
+        }
 
         let samples_paused = self.samples_paused.as_ref().is_some_and(|f| f());
         let pipelines = self.engine().map_or(0, |e| e.pipelines_count());
@@ -1587,6 +1620,7 @@ impl CaptureService {
                 foreground: snap.foreground.as_ref().is_some_and(|f| is_on_monitor(f, info)),
                 windows: windows.clone(),
                 titled: titled.clone(),
+                hwnd: w.map_or(0, |x| x.hwnd),
             };
             o.set_guarded_keyframe(req, self.grab_check(&snap, key, bounds, false));
         }
@@ -1696,6 +1730,7 @@ impl CaptureService {
                 foreground: false,
                 windows: None,
                 titled: titled.clone(),
+                hwnd: 0,
             };
             o.set_guarded_keyframe(req, self.grab_check(snap, key, bounds, true));
         }

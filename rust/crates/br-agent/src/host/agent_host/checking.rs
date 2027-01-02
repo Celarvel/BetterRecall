@@ -12,16 +12,18 @@ use super::*;
 use crate::worker::amd_gate::{Answer, Fault};
 use crate::worker::device_check::{NotNow, Outcome, Situation, is_about, limit_mb, next_to_check, run_check};
 use crate::worker::measure::Load;
-use crate::worker::planner::is_allowed;
+use crate::worker::planner::{is_allowed, is_graphics};
 use crate::worker::run_figures::Figure;
 
 const TRY_AGAIN: Duration = Duration::from_secs(600);
 const UNLOAD_WAIT: Duration = Duration::from_secs(60);
+const MAX_TRIES: usize = 3;
 
 pub(super) struct Checks {
     launcher: Arc<ProcessWorkerLauncher>,
     asked: Mutex<Vec<CheckRequest>>,
     not_before: Mutex<Vec<(CheckRequest, Instant, u32)>>,
+    failed: Mutex<Vec<CheckRequest>>,
     thread: Mutex<Option<JoinHandle<()>>>,
     helper: AtomicU32,
     waiting_for: Mutex<Vec<(CheckRequest, NotNow)>>,
@@ -38,6 +40,7 @@ impl Checks {
             launcher,
             asked: Mutex::default(),
             not_before: Mutex::default(),
+            failed: Mutex::default(),
             thread: Mutex::default(),
             helper: AtomicU32::new(0),
             waiting_for: Mutex::default(),
@@ -61,11 +64,23 @@ impl Checks {
     pub fn ask_again_on_amd(&self) {
         self.asked.lock().unwrap_or_else(|e| e.into_inner()).retain(|r| !r.on.device.is_amd_card());
         self.not_before.lock().unwrap_or_else(|e| e.into_inner()).retain(|(r, ..)| !r.on.device.is_amd_card());
+        self.failed.lock().unwrap_or_else(|e| e.into_inner()).retain(|r| !r.on.device.is_amd_card());
     }
 
     pub fn start_again(&self) {
         self.asked.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.not_before.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.failed.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    pub fn given_up(&self) -> Vec<CheckRequest> {
+        self.asked.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn note_failed(&self, req: &CheckRequest) -> usize {
+        let mut list = self.failed.lock().unwrap_or_else(|e| e.into_inner());
+        list.push(req.clone());
+        list.iter().filter(|r| *r == req).count()
     }
 
     fn try_later(&self, req: &CheckRequest) {
@@ -151,7 +166,7 @@ impl AgentHost {
         Situation {
             closing: self.cts.is_cancelled(),
             on_battery: self.core.settings().perf_context().on_battery,
-            other_program: m.is_taken(device, &self.gpu_yield.cards_in_use()),
+            other_program: m.is_taken(device, &self.gpu_yield.cards_in_use()) || (self.gpu_yield.is_requested() && is_graphics(device)),
             full_screen: crate::scheduling::fullscreen::foreground_fullscreen_pid().is_some(),
             others_processor: others(&DeviceId::cpu()),
             others_device: if *device == DeviceId::cpu() { 0.0 } else { others(device) },
@@ -257,6 +272,7 @@ impl AgentHost {
                 self.plan_first_move(m, &req.model);
             }
             Outcome::Stopped(_) => c.try_later(req),
+            Outcome::TooLong | Outcome::Broken(_) if c.note_failed(req) <= MAX_TRIES => c.try_later(req),
             _ => c.asked.lock().unwrap_or_else(|e| e.into_inner()).push(req.clone()),
         }
     }

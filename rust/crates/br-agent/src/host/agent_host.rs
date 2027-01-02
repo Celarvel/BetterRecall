@@ -1550,6 +1550,12 @@ impl AgentHost {
                     g.on_window_shown(hwnd);
                 }
             }));
+            let g_weak = Arc::downgrade(&guard);
+            window.set_on_title_changed(Arc::new(move |hwnd| {
+                if let Some(g) = g_weak.upgrade() {
+                    g.on_title_changed(hwnd);
+                }
+            }));
         }
         *self.guard.lock().unwrap_or_else(|e| e.into_inner()) = Some(guard.clone());
 
@@ -2549,9 +2555,10 @@ impl AgentHost {
         if let Some(key) = WorkerSettingsDiff::changed(&old, &s) {
             self.supervisor.request_restart_drain(key);
         }
-        if self.measuring.is_some() {
+        if let Some(m) = &self.measuring {
             let keys = WorkerSettingsDiff::all_changed(&old, &s);
             self.supervisor.placement().forget_after_change(&keys);
+            m.moving.forget(&keys);
             self.hardware_settings_changed(&old, &s);
         }
         if stricter {
@@ -5315,6 +5322,7 @@ mod tray_text_tests {
             foreground: true,
             windows: None,
             titled: Arc::default(),
+            hwnd: 0,
         }));
         ask();
         s.privacy.redact_emails = true;
@@ -5509,6 +5517,7 @@ mod tray_text_tests {
             foreground: false,
             windows: None,
             titled: Arc::default(),
+            hwnd: 0,
         };
         e.2.post(crate::capture::output_capture::KeyframeGrab::alloc(0, req, 64, 64, 0));
         let end = Instant::now() + Duration::from_secs(20);

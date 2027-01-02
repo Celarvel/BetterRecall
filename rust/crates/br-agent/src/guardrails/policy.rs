@@ -473,15 +473,15 @@ impl GuardrailPolicy {
             }
             if has_folder(entry) {
                 let same = if has_folder(exe_path) {
-                    normalize_path(entry).eq_ignore_ascii_case(&normalize_path(exe_path))
+                    same_name(&normalize_path(entry), &normalize_path(exe_path))
                 } else {
-                    file_name(entry).eq_ignore_ascii_case(name)
+                    same_name(file_name(entry), name)
                 };
                 if same {
                     return true;
                 }
-            } else if entry.eq_ignore_ascii_case(name)
-                || format!("{entry}.exe").eq_ignore_ascii_case(name)
+            } else if same_name(entry, name)
+                || same_name(&format!("{entry}.exe"), name)
             {
                 return true;
             }
@@ -493,20 +493,18 @@ impl GuardrailPolicy {
         if exe_path.is_empty() {
             return false;
         }
-        let full = normalize_path(exe_path);
+        let full = normalize_path(exe_path).to_lowercase();
         for raw in prefixes {
             let trimmed = raw.trim();
             if trimmed.is_empty() {
                 continue;
             }
             let expanded = expand_env_vars(trimmed);
-            let prefix = normalize_path(&expanded);
+            let prefix = normalize_path(&expanded).to_lowercase();
             if prefix.is_empty() {
                 continue;
             }
-            if full.len() >= prefix.len()
-                && full.is_char_boundary(prefix.len())
-                && full[..prefix.len()].eq_ignore_ascii_case(&prefix)
+            if full.starts_with(&prefix)
                 && (full.len() == prefix.len()
                     || prefix.ends_with('\\')
                     || full.as_bytes()[prefix.len()] == b'\\')
@@ -584,6 +582,10 @@ fn glob_contains(text: &str, pattern: &str) -> bool {
         pos += idx + piece.len();
     }
     true
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
 }
 
 fn normalize_path(path: &str) -> String {

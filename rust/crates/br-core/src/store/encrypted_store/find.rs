@@ -475,6 +475,10 @@ impl EncryptedStore {
                 &[("$q", Value::Text(term.trim()))],
             )?,
         };
+        drop(st);
+        if n > 0 || q.is_some() {
+            crate::backup::restore::note_removed(&self.home, crate::backup::restore::SEARCHES, q);
+        }
         Ok(n)
     }
 

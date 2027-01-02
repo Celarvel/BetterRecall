@@ -301,7 +301,7 @@ impl CaptureLoadRun {
         let store_dir = parsed
             .store_dir
             .clone()
-            .unwrap_or_else(|| PathBuf::from(r"K:\scratch\br-capture-load-store"));
+            .unwrap_or_else(|| std::env::temp_dir().join("br-capture-load-store"));
         if let Err(e) = fs::create_dir_all(&store_dir) {
             eprintln!("create store dir {} failed: {e}", store_dir.display());
             return 1;
@@ -516,6 +516,7 @@ impl CaptureLoadRun {
                         foreground: i.index == fg_idx,
                         windows: None,
                         titled: Arc::default(),
+                        hwnd: 0,
                     }));
                 }
             }

@@ -62,7 +62,7 @@ impl NsfwGate {
         precision_setting: &str,
         cached: Option<&NsfwChosen>,
         page: &RgbImage,
-        fp32_cpu_ref: Option<(f64, f64)>,
+        fp32_cpu_ref: impl FnOnce() -> Option<(f64, f64)>,
     ) -> Result<NsfwGateLoad, WorkerError> {
         let is_auto = precision_setting.trim().eq_ignore_ascii_case("auto");
         let mut last: Option<String> = None;
@@ -101,6 +101,7 @@ impl NsfwGate {
         }
 
         if is_auto {
+            let fp32_cpu_ref = fp32_cpu_ref();
             for c in candidates {
                 let started = Instant::now();
                 let mut evals = Vec::new();

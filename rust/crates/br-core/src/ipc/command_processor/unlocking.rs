@@ -557,6 +557,9 @@ impl CommandProcessor {
                 if !keys.key_loaded() {
                     return Reply::err(Self::ERR_NOT_OPEN);
                 }
+                if !self.fresh_presence() {
+                    return Reply::err(Self::ERR_PRESENCE_REQUIRED);
+                }
                 match keys.create_recovery_code() {
                     Ok(code) => {
                         self.audit(s, "recovery create", 1, "");
@@ -572,6 +575,9 @@ impl CommandProcessor {
             "remove" if arg.is_empty() => {
                 if let Some(locked) = self.lock_error_for(s) {
                     return Reply::err(locked);
+                }
+                if !self.fresh_presence() {
+                    return Reply::err(Self::ERR_PRESENCE_REQUIRED);
                 }
                 match keys.remove_recovery_code() {
                     Ok(()) => {

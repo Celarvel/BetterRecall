@@ -4,6 +4,14 @@
 
 use super::*;
 
+fn locked_tip(lang: Lang, next: &str) -> String {
+    format!("BetterRecall: {}", lang.say(next))
+}
+
+fn press_again_text(again: &str, seconds: u64, minutes: i64) -> String {
+    format!("{again} again within {seconds} seconds to delete the last {minutes} min.")
+}
+
 impl AgentHost {
     #[doc(hidden)]
     pub fn on_hotkey_for_test(self: &Arc<Self>, name: &str) {
@@ -124,12 +132,9 @@ impl AgentHost {
             }
             PressAction::LockAndArm => {
                 me.panic_lock();
-                let text = format!(
-                    "BetterRecall is locked. Your history is kept. {again} again within {} seconds to delete the last {minutes} min.",
-                    window.as_secs()
-                );
-                me.panic_notify(&text);
-                me.panic_tip(&me.lang().say(&text));
+                let next = press_again_text(&again, window.as_secs(), i64::from(minutes));
+                me.panic_notify(&format!("BetterRecall is locked. Your history is kept. {next}"));
+                me.panic_tip(&locked_tip(me.lang(), &next));
                 me.panic_arm_timeout(now, window);
             }
             PressAction::Purge => {
@@ -424,5 +429,25 @@ impl AgentHost {
         self.save_holds();
         self.panic_notify("The minutes before the panic key was used are deleted now.");
         self.raise_status(true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tip_after_the_first_panic_press_fits_s26_g8() {
+        let _why = br_testwhy::why!("sweep 26 G8: the tip of the tray icon after the first Panic press was the long notification text, and Windows cuts a tip at 127 characters, so the part about the second press was lost; the tip has only that part");
+        for (code, _) in br_contracts::languages::LANGUAGES {
+            for again in ["Choose Panic", "Press Ctrl+Alt+Shift+Win+PageDown"] {
+                let next = press_again_text(again, 10, 1440);
+                let tip = locked_tip(Lang::of(code), &next);
+                let units = tip.encode_utf16().count();
+                assert!(units <= 127, "{code}: {units}: {tip}");
+                assert!(tip.contains("10") && tip.contains("1440"), "{code}: {tip}");
+                assert_eq!(*code == "en", tip.ends_with(&next), "{code}: {tip}");
+            }
+        }
     }
 }

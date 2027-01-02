@@ -13,7 +13,7 @@ fn line(text: &str, x: i32, y: i32) -> OcrLine {
 }
 
 fn window(title: &str, left: i32, top: i32, right: i32, bottom: i32) -> TitledWindow {
-    TitledWindow { area: Rect::new(left, top, right, bottom), title: title.to_string(), app: format!("{title}-app") }
+    TitledWindow { hwnd: 0, area: Rect::new(left, top, right, bottom), title: title.to_string(), app: format!("{title}-app") }
 }
 
 #[test]
@@ -57,7 +57,7 @@ fn only_the_visible_part_of_an_explicit_window_is_covered() {
     let lines = [line("front text", 120, 120), line("story text", 320, 500), line("beside text", 600, 500)];
     let left: Vec<_> = cover.without_its_lines(&lines, (1000, 1000), bounds, &windows).into_iter().map(|l| l.text).collect();
     assert_eq!(left, ["front text", "beside text"]);
-    assert!(cover.has_title("story", &windows) && !cover.has_title("front", &windows));
+    assert!(cover.has_window(0, "story", &windows) && !cover.has_window(0, "front", &windows));
     assert!(!cover.leaves_nothing(bounds));
 }
 

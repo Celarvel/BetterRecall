@@ -1597,3 +1597,12 @@ fn a_password_box_behind_a_popup_is_found() {
     assert_eq!(direct.len(), 1);
     assert_eq!(behind, Some(direct));
 }
+
+#[test]
+fn excluded_programs_and_folders_ignore_the_case_of_every_letter() {
+    let _why = br_testwhy::why!("sweep 26 A4: an excluded folder or program typed with an accented letter in the other case was not excluded, only A to Z were compared without case");
+    let list = |s: &str| vec![s.to_string()];
+    assert!(GuardrailPolicy::is_denied_path("D:\\\u{1EA2}nh\\app.exe", &list("d:\\\u{1EA3}nh")));
+    assert!(!GuardrailPolicy::is_denied_path("D:\\\u{1EA2}nh2\\app.exe", &list("d:\\\u{1EA3}nh")));
+    assert!(GuardrailPolicy::is_denied_process("C:\\\u{00DC}ber.exe", &list("\u{00FC}ber")));
+}

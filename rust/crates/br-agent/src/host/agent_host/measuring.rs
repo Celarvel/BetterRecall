@@ -136,9 +136,10 @@ impl Measuring {
             (gate.is_allowed(), gate.record().off, gate.barred())
         };
         let row = |device: DeviceId, name: String| {
+            let here: Vec<String> = models.iter().filter(|(_, r)| r.device.same_device(&device)).map(|m| m.0.clone()).collect();
             let state = if choice.is_off(&device) {
                 HardwareState::Off
-            } else if self.saves_power(&device) {
+            } else if self.saves_power(&device) && here.is_empty() {
                 HardwareState::SavesPower
             } else if device.is_amd_card() && !amd {
                 if amd_fault { HardwareState::AmdFault } else { HardwareState::AmdOff }
@@ -150,7 +151,6 @@ impl Measuring {
                 HardwareState::Used
             };
             let own = seen.devices.iter().find(|d| d.device.same_device(&device)).and_then(|d| d.own_percent);
-            let here = models.iter().filter(|(_, r)| r.device.same_device(&device)).map(|m| m.0.clone()).collect();
             HardwareRow { device, name, state, own_percent: own.filter(|_| worker_running), models: here }
         };
         let mut out = Vec::new();
@@ -175,7 +175,11 @@ impl Measuring {
     }
 
     pub fn is_off(&self, device: &DeviceId) -> bool {
-        self.saves_power(device) || self.choice.lock().unwrap_or_else(|e| e.into_inner()).is_off(device)
+        self.is_off_for(device, false)
+    }
+
+    pub fn is_off_for(&self, device: &DeviceId, by_hand: bool) -> bool {
+        (!by_hand && self.saves_power(device)) || self.choice.lock().unwrap_or_else(|e| e.into_inner()).is_off(device)
     }
 
     pub fn set_power(&self, plan: PowerPlan) {
@@ -200,7 +204,11 @@ impl Measuring {
     }
 
     pub fn may_use(&self, model: &str, device: &DeviceId) -> bool {
-        if self.is_off(device) {
+        self.may_use_for(model, device, false)
+    }
+
+    pub fn may_use_for(&self, model: &str, device: &DeviceId, by_hand: bool) -> bool {
+        if self.is_off_for(device, by_hand) {
             return false;
         }
         let gate = self.gate();
@@ -327,6 +335,9 @@ impl AgentHost {
         m.checks.note_loads(&loads);
         self.amd_tick(m);
         self.end_moves(m);
+        if !self.gpu_yield.active() {
+            self.return_models(m);
+        }
         self.leave_switched_off(m);
         self.move_as_asked(m);
         self.act_on_tests(m);
@@ -461,6 +472,7 @@ impl AgentHost {
             rows: m.measure.rows_of_this_version(),
             unix: Utc::now().timestamp(),
             barred: m.gate().barred(),
+            given_up: m.checks.given_up(),
         };
         let mut planner = m.planner();
         planner.note(&view, ctx.on_battery);

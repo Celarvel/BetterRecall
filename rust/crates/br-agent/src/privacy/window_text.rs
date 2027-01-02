@@ -27,6 +27,7 @@ static FAILURES: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TitledWindow {
+    pub hwnd: isize,
     pub area: Rect,
     pub title: String,
     pub app: String,
@@ -88,11 +89,14 @@ impl Cover {
     pub const NOTHING_LEFT: f64 = 0.9;
 
     pub fn of(explicit: Vec<usize>, windows: &[TitledWindow], bounds: Rect) -> Self {
-        let mut areas = Vec::new();
+        let mut areas: Vec<Rect> = Vec::new();
         for &i in &explicit {
             let mut left: Vec<Rect> = common(windows[i].area, bounds).into_iter().collect();
             for front in windows[..i].iter().enumerate().filter(|(j, _)| !explicit.contains(j)).map(|(_, w)| w.area) {
                 left = left.into_iter().flat_map(|r| without(r, front)).collect();
+            }
+            for &seen in &areas {
+                left = left.into_iter().flat_map(|r| without(r, seen)).collect();
             }
             areas.extend(left);
         }
@@ -108,8 +112,13 @@ impl Cover {
         lines.iter().filter(|l| owner_at(l, size, bounds, windows).is_none_or(|i| !self.windows.contains(&i))).cloned().collect()
     }
 
-    pub fn has_title(&self, title: &str, windows: &[TitledWindow]) -> bool {
-        self.windows.iter().any(|&i| i == 0 || windows[i].title == title)
+    // PRIVACY: the title of the screen and the titles of the windows are read at different times, so the window itself decides, not only its title.
+    pub fn has_window(&self, hwnd: isize, title: &str, windows: &[TitledWindow]) -> bool {
+        self.windows.iter().any(|&i| i == 0 || (hwnd != 0 && windows[i].hwnd == hwnd) || windows[i].title == title)
+    }
+
+    pub fn handles(&self, windows: &[TitledWindow]) -> Vec<isize> {
+        self.windows.iter().map(|&i| windows[i].hwnd).collect()
     }
 
     pub fn apps<'a>(&self, windows: &'a [TitledWindow]) -> std::collections::BTreeSet<&'a str> {

@@ -123,6 +123,7 @@ impl LaneState {
 struct Shared<'a, 'h> {
     pipe: &'a dyn PipeIo,
     handler: &'a RequestHandler<'h>,
+    reply_lock: Mutex<()>,
     write_lock: Mutex<()>,
     ka_state: Mutex<KeepaliveState>,
     ka_cv: Condvar,
@@ -151,7 +152,8 @@ impl Shared<'_, '_> {
     }
 
     fn send_reply(&self, mut reply: WorkerReply) -> bool {
-        let _w = self.write_lock.lock().expect("write lock");
+        // LOCK: take reply_lock before write_lock. It keeps attached reports in the order they are written; attaching can wait for the engine, so keepalives must not need it.
+        let _r = self.reply_lock.lock().expect("reply lock");
         let attached_gen = self.handler.attach_fallbacks(&mut reply.header);
         let attached_seq = self.handler.attach_placement(&mut reply.header, reply.shutdown);
         // PRIVACY: wrap serialized replies in ZeroOnDrop so OCR and transcript text is wiped after writing to the pipe.
@@ -176,7 +178,10 @@ impl Shared<'_, '_> {
             );
             resp_payload = ZeroOnDrop::new(Vec::new());
         }
-        let ok = self.pipe.write_frame(&resp_header, &resp_payload).is_ok();
+        let ok = {
+            let _w = self.write_lock.lock().expect("write lock");
+            self.pipe.write_frame(&resp_header, &resp_payload).is_ok()
+        };
         if ok && !oversized && let Some(fb_gen) = attached_gen {
             self.handler.mark_fallbacks_sent(fb_gen);
         }
@@ -286,6 +291,7 @@ impl WorkerLoop {
         let shared = Shared {
             pipe,
             handler,
+            reply_lock: Mutex::new(()),
             write_lock: Mutex::new(()),
             ka_state: Mutex::new(KeepaliveState {
                 active: false,

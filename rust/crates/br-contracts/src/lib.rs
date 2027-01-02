@@ -102,7 +102,7 @@ pub use models::{
     ChatMessage, ChatRecord, ChatSource, ChatStep, ChatSummary, ChatWork, CoreHostOptions, DescribePreview,
     DescribeResult, EmbeddingInfo, EmbeddingSwitchEstimate, ExportRequest, ExportResult, FacetCount,
     FacetsReply, GpuInfo, HardwareInfo, HistoryEntry, ItemsReply, ModelComponent, ModelsList,
-    AgentDownload, ModelsProgress, MonitorInfo, NeededModel, NewAudioCapture, NewReplayFrame, NewScreenCapture,
+    AgentDownload, ModelsProgress, MonitorChoice, MonitorInfo, NeededModel, NewAudioCapture, NewReplayFrame, NewScreenCapture,
     NpuInfo, NsfwEngineStatus, NsfwScores, OcrEntity, OcrLine, OcrResult, OcrRetry, OsIntegrityFinding, OsIntegrityRow,
     OsIntegrityState, PasswordStatus, PauseSpan, PendingJob, PurgeConfirmReply, PurgeNotice,
     PurgeResult, PurgeScope, PurgedWindowError, QueueState, RecoveryCodeReply,

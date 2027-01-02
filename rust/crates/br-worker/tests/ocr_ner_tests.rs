@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
 #![allow(clippy::type_complexity, clippy::nonminimal_bool)]
 #![allow(
     clippy::too_many_arguments,

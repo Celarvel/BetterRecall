@@ -12,8 +12,9 @@ use br_contracts::Settings;
 use br_contracts::usage::{MemoryReport, ProcMem};
 use serde_json::Value;
 
-const HIDDEN_KEYS: [&str; 10] = [
+const HIDDEN_KEYS: [&str; 11] = [
     "endpoint",
+    "localCheckedModel",
     "exportDir",
     "modelDir",
     "pipeName",
@@ -34,13 +35,14 @@ fn hidden(key: &str) -> bool {
         || k.contains("token")
         || k.ends_with("path")
         || k.ends_with("dir")
+        || k.ends_with("url")
 }
 
 fn render(key: &str, v: &Value) -> String {
     match v {
         Value::Array(a) => format!("{} items", a.len()),
         Value::Object(o) => format!("{} entries", o.len()),
-        Value::String(s) if hidden(key) => {
+        Value::String(s) if hidden(key) || s.contains("://") => {
             if s.is_empty() { "empty".into() } else { "set".into() }
         }
         Value::String(s) => {
@@ -412,6 +414,10 @@ mod tests {
         assert!(all.contains("exportDir=set"), "{all}");
         assert!(!all.contains("secret-app"));
         assert!(!all.contains("someone"));
+        s.ai.local_checked_model = "some-model http://192.168.1.20:1234".into();
+        s.integrations.home_assistant_url = "http://192.168.1.21:8123".into();
+        let all = config_lines(&s).join("\n");
+        assert!(!all.contains("192.168"), "sweep 26 B3: the exported logs had the address of the Local AI and of Home Assistant: {all}");
         let sections = serde_json::to_value(&s).unwrap().as_object().unwrap().len();
         assert_eq!(sections, lines.len());
     }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
 //! AMD devices (0.5.0, Experimental): picked only after the golden check passes on this PC.
 
 mod common;

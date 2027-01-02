@@ -624,8 +624,13 @@ impl GateRuntime {
                 None
             }
         };
-        let rules = match text.as_deref().map(RuleSet::parse) {
-            Some(Ok(set)) => Some(set),
+        let rules = match text.as_deref().map(RuleSet::parse_saved) {
+            Some(Ok((set, ignored))) => {
+                for e in ignored.iter().take(20) {
+                    AgentLog::warn(&format!("recall gate: saved rules, line {}: a key is ignored", e.line.unwrap_or(0)));
+                }
+                Some(set)
+            }
             Some(Err(errs)) => {
                 AgentLog::warn(&format!("recall gate: saved rules invalid ({} errors), none loaded", errs.len()));
                 None

@@ -835,9 +835,24 @@ pub fn note_delete(home: &Path, scope: &PurgeScope) {
     if !earlier_kept(home) {
         return;
     }
-    let _g = DELETES.lock().unwrap_or_else(|e| e.into_inner());
     let ms = |t: Option<DateTime<Utc>>| t.map(|t| t.timestamp_millis());
     let note = json!({ "kind": scope.kind, "from": ms(scope.from), "to": ms(scope.to), "app": scope.app, "site": scope.site, "id": scope.id });
+    write_down(home, note);
+}
+
+pub const CHATS: &str = "chats";
+pub const SEARCHES: &str = "searches";
+pub const REPLAY: &str = "replay";
+
+// PRIVACY: a chat, a search or a saved replay that is deleted after a restore must not come back with the earlier history either. Without `what`, all of them.
+pub fn note_removed(home: &Path, kind: &str, what: Option<&str>) {
+    if earlier_kept(home) {
+        write_down(home, json!({ "kind": kind, "id": what }));
+    }
+}
+
+fn write_down(home: &Path, note: Value) {
+    let _g = DELETES.lock().unwrap_or_else(|e| e.into_inner());
     let mut all = deletes(home);
     if all.contains(&note) {
         return;
@@ -856,6 +871,30 @@ fn write_deletes(home: &Path, all: &[Value]) -> Result<(), String> {
     file.set(Zeroizing::new(serde_json::to_vec(all).map_err(|e| e.to_string())?))
 }
 
+fn replay_file(home: &Path, id: &str) -> Option<PathBuf> {
+    let plain = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+    plain.then(|| old_dir(home).join("replays").join(format!("{id}.mp4.enc")))
+}
+
+fn delete_one(home: &Path, store: &EncryptedStore, note: &Value) -> Result<(), StoreError> {
+    let what = note["id"].as_str();
+    match note["kind"].as_str() {
+        Some(CHATS) => store.delete_chats(what).map(drop),
+        Some(SEARCHES) => store.delete_history(what).map(drop),
+        Some(REPLAY) => {
+            let id = what.unwrap_or_default();
+            if let Some(file) = replay_file(home, id)
+                && let Err(e) = fs::remove_file(&file)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(StoreError::Io(e));
+            }
+            store.delete_replay_frames(id).map(drop)
+        }
+        _ => store.purge(&scope_of(note)).map(drop),
+    }
+}
+
 fn scope_of(note: &Value) -> PurgeScope {
     let text = |k: &str| note[k].as_str().map(str::to_string);
     let at = |k: &str| note[k].as_i64().and_then(DateTime::from_timestamp_millis);
@@ -871,8 +910,8 @@ fn delete_in(home: &Path, store: &EncryptedStore, last: bool) -> Result<(), Stor
     let mut done = Vec::new();
     let mut res = Ok(());
     for note in noted {
-        match store.purge(&scope_of(&note)) {
-            Ok(_) => done.push(note),
+        match delete_one(home, store, &note) {
+            Ok(()) => done.push(note),
             Err(StoreError::ImagesLeft { .. } | StoreError::PurgePending) if last => done.push(note),
             Err(StoreError::InvalidArgument(_)) => done.push(note),
             Err(e) => {

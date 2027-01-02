@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
 //! Embeds the agent's Win32 resources into the exe, as the C# build did: the application icon
 //! (`assets\icons\app.ico`), version information, and `app.manifest` (taken over from the C# agent).
 

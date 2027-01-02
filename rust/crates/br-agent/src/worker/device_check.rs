@@ -17,6 +17,7 @@ use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTAT
 use windows::Win32::System::Threading::WaitForSingleObject;
 
 use crate::worker::kill_on_close_job::MemoryLimitedJob;
+use crate::worker::measure::SLEPT;
 use crate::worker::prepare_helper::HELPER_LIMIT;
 use crate::worker::run_figures::{Block, Figure};
 
@@ -37,6 +38,7 @@ pub enum NotNow {
     BusyProcessor,
     BusyDevice,
     Memory,
+    Slept,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -227,11 +229,16 @@ pub fn run_check(
         })
     });
     let started = Instant::now();
+    let mut looked = started;
     let early = loop {
         // SAFETY: the handle belongs to child, which lives until the end of this function.
         let wait = unsafe {
             WaitForSingleObject(HANDLE(child.as_raw_handle()), LOOK_WHILE_RUNNING.as_millis() as u32)
         };
+        if looked.elapsed() > SLEPT {
+            break Some(Outcome::Stopped(NotNow::Slept));
+        }
+        looked = Instant::now();
         if wait != WAIT_TIMEOUT {
             break None;
         }

@@ -427,3 +427,20 @@ fn ends_are_kept_while_the_new_term_is_not_signed() {
     assert_eq!(1, active(&f).len());
     assert_eq!(ends, f.store.get_meta(br_core::bypass_ends::BYPASS_ENDED_META).unwrap());
 }
+
+#[test]
+fn the_recovery_code_is_made_and_removed_only_after_the_identity_check() {
+    let _why = br_testwhy::why!("sweep 26 B2: at an unlocked PC anybody could make a new recovery code or remove it without Windows Hello or the password");
+    let f = PortFixture::new();
+    let mut ui = PortFixture::ui();
+    f.agent.unlocked.store(true, Ordering::Release);
+    *f.now.lock().unwrap() += Duration::seconds(61);
+    for verb in ["recovery create", "recovery remove"] {
+        assert!(refused(&f, &mut ui, verb).starts_with(CommandProcessor::ERR_PRESENCE_REQUIRED), "{verb}");
+    }
+    f.confirm_identity();
+    for verb in ["recovery create", "recovery remove"] {
+        let (ok, _, err) = f.call(&mut ui, verb);
+        assert!(ok, "{verb}: {err:?}");
+    }
+}

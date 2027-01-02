@@ -2715,3 +2715,20 @@ fn text_places_come_back_and_go_with_their_text() {
     t.store().set_text_places(1, &id, "second words", &[9]).expect("places");
     assert_eq!(places(), [9]);
 }
+
+#[test]
+fn a_screen_without_text_can_be_marked_as_read() {
+    let _why = br_testwhy::why!("sweep 26 H4: a screen without text is stored with no text at all, so the places of its reading were never saved and Select text waited 21 s each time; an empty reading counts for it");
+    let t = TempStore::new();
+    let mut cap = screen(Utc::now() - ChronoDuration::minutes(5), "photos.exe", "Picture", true);
+    cap.text = Some("old words".to_string());
+    t.store().ensure_embedding_space(&vec_info()).expect("space");
+    let id = t.store().add_screen_capture(&cap).expect("add");
+    t.store().set_embedding(&id, &vec_seeded(1), &vec_info()).expect("embed");
+    let places = || t.store().get(&id).expect("get").expect("row").places;
+    t.store().set_text_places(1, &id, "", &[9]).expect("other text");
+    assert!(places().is_empty());
+    t.store().replace_capture_text(1, &id, " ", "rev", false).expect("text");
+    t.store().set_text_places(1, &id, " ", &[9]).expect("places");
+    assert_eq!(places(), [9]);
+}

@@ -10,7 +10,7 @@ use br_conformance::agent::UiReply;
 use br_conformance::agent_harness;
 use br_contracts::{ModelsList, UpdateStatus, VersionReply};
 
-const EXPECTED_CATALOG_IDS: [&str; 10] = [
+const EXPECTED_CATALOG_IDS: [&str; 11] = [
     "embeddinggemma-2",
     "nsfw-filter",
     "ocr",
@@ -21,6 +21,7 @@ const EXPECTED_CATALOG_IDS: [&str; 10] = [
     "whisper-base",
     "silero-vad",
     "embeddinggemma-2-lite",
+    "adult-text",
 ];
 
 #[test]

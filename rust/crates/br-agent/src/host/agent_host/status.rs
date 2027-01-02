@@ -197,7 +197,7 @@ impl AgentHost {
             })
             .unwrap_or_default();
         let key = format!(
-            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}|{gpu_key}|{:?}|{:?}|{}|{}|{:?}|{:?}|{:?}|{:?}",
+            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}|{gpu_key}|{:?}|{:?}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}",
             st.capturing,
             st.paused,
             st.pause_reason,
@@ -214,7 +214,8 @@ impl AgentHost {
             st.bypass,
             st.bypass_programs,
             st.pause_detail,
-            st.update_offer
+            st.update_offer,
+            st.monitor_choice
         );
         {
             let mut last = self

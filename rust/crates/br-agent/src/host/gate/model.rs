@@ -449,12 +449,21 @@ pub fn all_rules_off(text: &str) -> Option<String> {
         }
     }
     let off = doc.to_string();
-    let set = RuleSet::parse(&off).ok()?;
+    let (set, _) = RuleSet::parse_saved(&off).ok()?;
     set.rules.iter().all(|r| !r.enabled).then_some(off)
 }
 
 impl RuleSet {
     pub fn parse(toml_text: &str) -> Result<RuleSet, Vec<GateError>> {
+        let (set, ignored) = Self::read(toml_text)?;
+        if ignored.is_empty() { Ok(set) } else { Err(ignored) }
+    }
+
+    pub fn parse_saved(toml_text: &str) -> Result<(RuleSet, Vec<GateError>), Vec<GateError>> {
+        Self::read(toml_text)
+    }
+
+    fn read(toml_text: &str) -> Result<(RuleSet, Vec<GateError>), Vec<GateError>> {
         let doc: DocumentMut = match toml_text.parse() {
             Ok(d) => d,
             Err(e) => {
@@ -470,6 +479,7 @@ impl RuleSet {
         let mut p = DocParser {
             src: toml_text,
             errors: Vec::new(),
+            ignored: Vec::new(),
         };
         let mut actions_per_minute = DEFAULT_ACTIONS_PER_MINUTE;
         let mut vars = HashMap::new();
@@ -551,15 +561,12 @@ impl RuleSet {
         }
 
         if !p.errors.is_empty() {
+            p.errors.append(&mut p.ignored);
             return Err(p.errors);
         }
 
-        Ok(RuleSet {
-            text: toml_text.to_string(),
-            actions_per_minute,
-            vars,
-            rules,
-        })
+        let set = RuleSet { text: toml_text.to_string(), actions_per_minute, vars, rules };
+        Ok((set, p.ignored))
     }
 
     pub fn text(&self) -> &str {
@@ -877,7 +884,7 @@ impl RuleSet {
             return Err(GateError::new(None, None, format!("rule not found: {rule}")));
         }
         let new_text = doc.to_string();
-        RuleSet::parse(&new_text).map_err(|mut errs| {
+        RuleSet::parse_saved(&new_text).map(|(set, _)| set).map_err(|mut errs| {
             if errs.is_empty() {
                 GateError::new(None, None, "failed to re-parse edited rules")
             } else {
@@ -1061,16 +1068,34 @@ fn collect_image_refs(steps: &[StepDef], ids: &mut HashSet<String>, refs: &mut V
     }
 }
 
+// PRIVACY: what a program is told to do is part of what a rule may do, so the question before saving shows all of it.
+fn with_args(what: &str, args: &[Template], stdin: Option<&Template>) -> String {
+    let mut out = one_line(what);
+    for a in args {
+        let a = one_line(a.raw());
+        out.push(' ');
+        if a.is_empty() || a.contains([' ', '"']) {
+            out.push_str(&format!("{a:?}"));
+        } else {
+            out.push_str(&a);
+        }
+    }
+    if let Some(t) = stdin {
+        out.push_str(&format!(" < {:?}", one_line(t.raw())));
+    }
+    out
+}
+
 fn collect_powerful(steps: &[StepDef], out: &mut Vec<(&'static str, String)>) {
     for step in steps {
         match &step.action {
-            ActionDef::PowerShell { file: Some(f), .. } => {
-                out.push(("powershell-file", one_line(f.raw())));
+            ActionDef::PowerShell { file: Some(f), args, .. } => {
+                out.push(("powershell-file", with_args(f.raw(), args, None)));
             }
-            ActionDef::PowerShell { command, .. } => {
-                out.push(("powershell", command.as_ref().map(|c| one_line(c.raw())).unwrap_or_default()));
+            ActionDef::PowerShell { command, args, .. } => {
+                out.push(("powershell", with_args(command.as_ref().map_or("", |c| c.raw()), args, None)));
             }
-            ActionDef::Program { path, .. } => out.push(("program", one_line(path.raw()))),
+            ActionDef::Program { path, args, stdin, .. } => out.push(("program", with_args(path.raw(), args, stdin.as_ref()))),
             ActionDef::Pipe { name, server, .. } => out.push((
                 if server.is_some() { "pipe" } else { "pipe-unpinned" },
                 one_line(name),
@@ -1220,6 +1245,7 @@ fn offset_to_line_col(text: &str, offset: usize) -> (u32, u32) {
 struct DocParser<'a> {
     src: &'a str,
     errors: Vec<GateError>,
+    ignored: Vec<GateError>,
 }
 
 impl<'a> DocParser<'a> {
@@ -1233,6 +1259,56 @@ impl<'a> DocParser<'a> {
 
     fn err_item(&mut self, item: &Item, msg: impl Into<String>) {
         self.err_span(item.span(), msg);
+    }
+
+    fn ignored_item(&mut self, item: &Item, msg: impl Into<String>) {
+        let found = self.errors.len();
+        self.err_item(item, msg);
+        self.ignored.extend(self.errors.drain(found..));
+    }
+
+    fn only_keys(&mut self, item: &Item, name: &str, known: &[&str]) {
+        let Some(tbl) = item.as_table_like() else {
+            return;
+        };
+        for (k, v) in tbl.iter() {
+            if !known.contains(&k) {
+                self.ignored_item(v, format!("unknown {name} key '{k}'"));
+            }
+        }
+    }
+
+    fn step_keys(&mut self, tbl: &dyn toml_edit::TableLike, key: &str, item: &Item) {
+        let known: &[&str] = match key {
+            "emit" => &["message", "name", "payload", "public"],
+            "ipc" => &["id", "line"],
+            "notify" => &["title", "text"],
+            "powershell" => &["file", "command", "args"],
+            "program" => &["path", "args", "capture", "wait", "stdin"],
+            "pipe" => &["name", "send", "image", "read", "server"],
+            "webhook" => &["url", "event", "secret", "data"],
+            "home_assistant" => &["service", "data"],
+            "write" | "append" => &["path", "text", "image"],
+            "http" => &["url", "method", "headers", "body", "timeout", "image", "multipart"],
+            "screenshot" => &["source", "app", "id", "monitor", "format", "max_px"],
+            "reply" => &["image"],
+            "wait_for" => &["message", "where", "timeout"],
+            "retry" => &["times", "backoff"],
+            "payload" | "public" | "max" | "as" | "do" | "join" => {
+                let owners: &[&str] = match key {
+                    "payload" => &["emit", "call"],
+                    "public" => &["emit"],
+                    "join" => &["parallel"],
+                    _ => &["for_each"],
+                };
+                if !owners.iter().any(|o| tbl.contains_key(o)) {
+                    self.ignored_item(item, format!("'{key}' does nothing in this step"));
+                }
+                return;
+            }
+            _ => return,
+        };
+        self.only_keys(item, key, known);
     }
 
     fn err_val(&mut self, val: &TomlValue, msg: impl Into<String>) {
@@ -1534,6 +1610,7 @@ impl<'a> DocParser<'a> {
                             where_expr: None,
                         });
                     } else if let Some(ct) = v.as_table_like() {
+                        self.only_keys(v, "cancel_on", &["message", "where"]);
                         let msg = ct.get("message").and_then(Item::as_str);
                         let where_expr = match ct.get("where") {
                             None => None,
@@ -2029,6 +2106,13 @@ impl<'a> DocParser<'a> {
                 self.err_item(v, format!("unknown schedule key '{k}'"));
             }
         }
+        if let Some(days) = tbl.get("days") {
+            if !has_at {
+                self.ignored_item(days, "schedule.days works only with 'at'");
+            } else if days.as_array().is_some_and(toml_edit::Array::is_empty) {
+                self.ignored_item(days, "schedule.days has no day, so the rule never starts");
+            }
+        }
         if let Some(ev) = tbl.get("every") {
             let s = self.req_str_item(ev, "schedule.every")?;
             match parse_duration_ms(&s) {
@@ -2204,6 +2288,7 @@ impl<'a> DocParser<'a> {
         };
 
         for (k, v) in tbl.iter() {
+            self.step_keys(tbl, k, v);
             match k {
                 "id" | "if" | "between" | "timeout" | "retry" | "on_error" | "payload" | "max"
                 | "as" | "do" | "join" | "public" => {}
@@ -3519,6 +3604,35 @@ mod tests {
             "version = 1\n\n[[rule]]\nname = \"backup\"\n{wl}[rule.trigger]\nmanual = true\n[[rule.step]]\npowershell = {{ command = \"{command}\" }}\n"
         );
         RuleSet::parse(&text).unwrap_or_else(|e| panic!("parse failed: {e:?}"))
+    }
+
+    #[test]
+    fn the_question_before_saving_shows_what_a_program_is_told() {
+        let _why = br_testwhy::why!("sweep 26 B4: the list of what an imported rule may do named the program without its arguments and input text");
+        let text = "version = 1\n[[rule]]\nname = \"r\"\ntrigger = { manual = true }\n[[rule.step]]\nprogram = { path = \"C:\\\\x\\\\curl.exe\", args = [\"-F\", \"a b\"], stdin = \"hello\" }\n[[rule.step]]\npowershell = { file = \"C:\\\\x\\\\x.ps1\", args = [\"-All\"] }\n";
+        let lines = RuleSet::parse(text).unwrap().presence_summary(&["r".to_string()], false).join("\n");
+        assert!(lines.contains("curl.exe -F \"a b\" < \"hello\"") && lines.contains("x.ps1 -All"), "{lines}");
+    }
+
+    #[test]
+    fn a_key_that_does_nothing_is_an_error_but_saved_rules_still_load() {
+        let _why = br_testwhy::why!("sweep 26 B5 and B6: a typing error inside a step, an empty day list or days without 'at' were saved without a word, and the rule did something else than written; rules saved before the check still load");
+        let rule = |trigger: &str, step: &str| format!("version = 1\n[[rule]]\nname = \"r\"\ntrigger = {{ {trigger} }}\nstep = [{{ {step} }}]\n");
+        let sleep = "sleep = \"1s\"";
+        for (trigger, step) in [
+            ("manual = true", "program = { path = \"C:\\\\x.exe\", arg = [\"-n\"] }"),
+            ("manual = true", "wait_for = { message = \"done\", were = \"payload.id == 5\" }"),
+            ("manual = true", "sleep = \"1s\", payload = { a = 1 }"),
+            ("manual = true", "sleep = \"1s\", retry = { times = 2, backof = \"1s\" }"),
+            ("schedule = { at = \"08:00\", days = [] }", sleep),
+            ("schedule = { every = \"1h\", days = [\"mon\"] }", sleep),
+        ] {
+            let text = rule(trigger, step);
+            assert!(RuleSet::parse(&text).is_err(), "{text}");
+            let (set, ignored) = RuleSet::parse_saved(&text).unwrap_or_else(|e| panic!("{e:?}"));
+            assert_eq!((set.rules.len(), ignored.len()), (1, 1), "{text}");
+        }
+        assert!(RuleSet::parse(&rule("schedule = { at = \"08:00\", days = [\"mon\"] }", "call = \"r\", payload = { a = 1 }")).is_ok());
     }
 
     #[test]

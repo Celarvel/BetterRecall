@@ -73,6 +73,7 @@ fn white_grab(
         foreground: false,
         windows: None,
         titled: Arc::default(),
+        hwnd: 0,
     };
     let mut g = KeyframeGrab::alloc(monitor, req, w, h, 0);
     g.pixels_mut().fill(255);
@@ -111,6 +112,7 @@ fn non_forced_grab(
         foreground: false,
         windows: None,
         titled: Arc::default(),
+        hwnd: 0,
     };
     let mut g = KeyframeGrab::alloc(monitor, req, w, h, 0);
     g.pixels_mut().fill(255);
@@ -4869,6 +4871,7 @@ fn bc2_panic_drops_pending_keyframe_requests() {
         foreground: false,
         windows: None,
         titled: Arc::default(),
+        hwnd: 0,
     }));
     assert!(out.pending_keyframe().is_some());
     cs.panic();
@@ -6358,4 +6361,51 @@ fn numbers_in_other_digits_are_hidden_like_0_to_9_s25() {
     let parts: Vec<String> = ["4111", "1111", "1111", "1111"].iter().map(|p| swap(p, 0x06F0)).collect();
     let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
     assert!(br_core::text_redaction::split_card(&parts));
+}
+
+#[test]
+fn a_replay_sample_in_a_pause_does_not_become_the_waiting_screenshot() {
+    let _why = br_testwhy::why!("sweep 26 A3: in an automatic pause a replay sample replaced the screenshot that waited for text recognition and took over its flag, so a picture from the pause was saved");
+    let reader = p3_card_reader();
+    let store = FakeStore::new();
+    let (st, sink) = (store.clone(), FakeSampleSink::new());
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(p3_settings),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.set_sampler(Some(sink.clone()));
+    reader.set_delay(Duration::from_millis(800));
+    let titled = |mut g: KeyframeGrab, title: &str| {
+        g.request.title = title.to_string();
+        g
+    };
+    pipe.post(titled(white_grab(0, 400, 200, None, 0, None), "first"));
+    assert!(until(|| reader.calls.load(Ordering::Acquire) == 1, Duration::from_secs(5)));
+    pipe.post(titled(white_grab(0, 400, 200, None, 90, None), "before the pause"));
+    assert!(pipe.set_keyframes_paused(true));
+    assert!(!pipe.set_keyframes_paused(true), "the pause begins once");
+    pipe.post(titled(p3_sample_grab(0), "in the pause"));
+    assert!(until(|| sink.count() == 1, Duration::from_secs(10)));
+    pipe.stop();
+    let mut saved: Vec<String> = store.inner.lock().unwrap().screens.values().map(|c| c.title.clone()).collect();
+    saved.sort();
+    assert_eq!(saved, ["before the pause", "first"]);
+}
+
+#[test]
+fn values_and_marked_numbers_in_other_digits_are_hidden() {
+    let _why = br_testwhy::why!("sweep 26 C2 and G7: a password in full-width or Arabic digits went from the text but stayed in the window title, and a phone number or ID in such digits that only the name model finds stayed readable; both sides are compared in 0 to 9");
+    let o = RedactionOptions::from_privacy(&PrivacySettings::default());
+    let line = ocr_line("PIN code: \u{FF14}\u{FF17}\u{FF11}\u{FF11}x", 0, 0, 20, None);
+    assert_eq!("Door - Notes", Redactor::apply(&[line], &[], o, "Door \u{FF14}\u{FF17}\u{FF11}\u{FF11}x - Notes").title);
+    let arabic = "\u{0660}\u{0661}\u{0662}\u{0663}\u{0664}\u{0665}\u{0666}\u{0667}\u{0668}\u{0669}";
+    let marked = |label: &str| {
+        let e = OcrEntity { start: 5, length: 10, label: label.to_string(), score: 0.9 };
+        Redactor::apply(&[ocr_line(&format!("Dial {arabic}"), 0, 0, 20, Some(vec![e]))], &[], RedactionOptions { ids: label == "id", phones: label == "phone", ..RedactionOptions::NONE }, "").text
+    };
+    assert_eq!(("Dial", "Dial"), (marked("phone").trim(), marked("id").trim()));
 }

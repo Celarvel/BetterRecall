@@ -34,7 +34,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, DispatchMessageW, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, GA_ROOT, GetAncestor, GetCursorPos, GetMessageW,
+    DestroyWindow, DispatchMessageW, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, GA_ROOT, GetAncestor, GetCursorPos, GetMessageW,
     GetSystemMetrics, HICON, IDI_APPLICATION, IMAGE_ICON, LR_LOADFROMFILE, LoadIconW, LoadImageW,
     MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
     RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD,
@@ -164,13 +164,14 @@ struct WindowCallbacks {
     end_session: Option<SimpleHandler>,
     foreground_changed: Option<SimpleHandler>,
     window_shown: Option<WindowHandler>,
+    title_changed: Option<WindowHandler>,
     power_changed: Option<SimpleHandler>,
     menu_state: Option<MenuStateProvider>,
 }
 
 struct WindowInner {
     hwnd: AtomicIsize,
-    win_event_hooks: [AtomicIsize; 3],
+    win_event_hooks: [AtomicIsize; 4],
     session_events_on: AtomicBool,
     session_fail_logged: AtomicBool,
     icon_added: AtomicBool,
@@ -277,6 +278,10 @@ impl BalloonQueue {
         Self { waiting, current: None, not_before: None }
     }
 
+    pub fn add_arrivals(&mut self, from: &mut Self) {
+        self.waiting.append(&mut from.waiting);
+    }
+
     pub fn hold(&mut self, now: Instant) {
         self.not_before = Some(now + Self::AFTER_CLEARING);
     }
@@ -350,7 +355,7 @@ impl MessageWindow {
         let _ = taskbar_created_msg();
         let inner = Arc::new(WindowInner {
             hwnd: AtomicIsize::new(0),
-            win_event_hooks: [const { AtomicIsize::new(0) }; 3],
+            win_event_hooks: [const { AtomicIsize::new(0) }; 4],
             session_events_on: AtomicBool::new(false),
             session_fail_logged: AtomicBool::new(false),
             icon_added: AtomicBool::new(false),
@@ -376,6 +381,7 @@ impl MessageWindow {
                 end_session: None,
                 foreground_changed: None,
                 window_shown: None,
+                title_changed: None,
                 power_changed: None,
                 menu_state: None,
             }),
@@ -432,7 +438,7 @@ impl MessageWindow {
         inner.hwnd.store(hwnd.0 as isize, Ordering::Release);
         // SAFETY: hwnd is a valid top-level window on this STA thread, on_win_event matches WINEVENTPROC, and the hook is removed in dispose().
         unsafe {
-            let events = [EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED];
+            let events = [EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_OBJECT_NAMECHANGE];
             for (slot, event) in inner.win_event_hooks.iter().zip(events) {
                 let hook = SetWinEventHook(
                     event,
@@ -543,6 +549,14 @@ impl MessageWindow {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .window_shown = Some(cb);
+    }
+
+    pub fn set_on_title_changed(&self, cb: WindowHandler) {
+        self.inner
+            .callbacks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .title_changed = Some(cb);
     }
 
     pub fn set_on_power_changed(&self, cb: SimpleHandler) {
@@ -723,12 +737,17 @@ impl MessageWindow {
             (q.put_first((title.to_string(), text.to_string(), page.to_string())), q.is_out())
         };
         if is_out && !super::tray_toast::clear_own() {
+            queue.add_arrivals(&mut self.inner.balloons.lock().unwrap_or_else(|e| e.into_inner()));
             self.take_back_notification();
         }
         if is_out {
             queue.hold(Instant::now());
         }
-        *self.inner.balloons.lock().unwrap_or_else(|e| e.into_inner()) = queue;
+        {
+            let mut q = self.inner.balloons.lock().unwrap_or_else(|e| e.into_inner());
+            queue.add_arrivals(&mut q);
+            *q = queue;
+        }
         send_next_balloon(&self.inner);
     }
 
@@ -1127,7 +1146,7 @@ unsafe extern "system" fn on_win_event(
     if let Some(w) = inner {
         let (foreground, window) = {
             let cbs = w.callbacks.lock().unwrap_or_else(|e| e.into_inner());
-            (cbs.foreground_changed.clone(), cbs.window_shown.clone())
+            (cbs.foreground_changed.clone(), if event == EVENT_OBJECT_NAMECHANGE { cbs.title_changed.clone() } else { cbs.window_shown.clone() })
         };
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if shown {
@@ -1450,6 +1469,27 @@ mod balloon_queue_tests {
         after.shown(t0);
         after.gone();
         assert_eq!(Some("second"), title(after.next(t0)).as_deref());
+    }
+
+    #[test]
+    fn a_notification_that_arrives_during_the_panic_message_is_kept_sweep26_h7() {
+        let _why = br_testwhy::why!("sweep 26 H7: a notification that arrived while the panic message took back the old one was lost; the arrivals go behind the waiting ones of the new queue");
+        let t0 = Instant::now();
+        let b = |t: &str| (t.to_string(), String::new(), String::new());
+        let mut shared = BalloonQueue::default();
+        shared.push(b("waiting"));
+        let mut queue = shared.put_first(b("panic"));
+        shared.push(b("arrived"));
+        queue.add_arrivals(&mut shared);
+        assert!(!shared.is_waiting(), "it must not be there twice");
+        for want in ["panic", "waiting", "arrived"] {
+            assert_eq!(Some(want), queue.next(t0).map(|b| b.0).as_deref());
+            queue.shown(t0);
+            queue.gone();
+        }
+        let source = include_str!("message_window.rs").split("#[cfg(test)]").next().unwrap();
+        let body = source.split("pub fn notify_first").nth(1).unwrap().split("pub fn take_back_notification").next().unwrap();
+        assert_eq!(2, body.matches("queue.add_arrivals(").count(), "before the old one is taken back and before the queue is put back");
     }
 
     #[test]

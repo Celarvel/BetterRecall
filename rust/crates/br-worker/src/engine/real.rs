@@ -1998,6 +1998,14 @@ fn lite_tagged(setting: String, lite: bool) -> String {
     }
 }
 
+fn power_tagged(setting: String, igpu_allowed: bool) -> String {
+    if igpu_allowed {
+        setting
+    } else {
+        format!("{setting}|no-igpu")
+    }
+}
+
 fn amd_tagged(setting: String, amd: bool) -> String {
     if amd {
         format!("{setting}|amd")
@@ -2287,6 +2295,7 @@ impl RealState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::inference::{HostTensor, IInferenceSession, TensorSpec, TensorType};
 
     fn full_budget_state() -> RealState {
         let home = std::env::temp_dir().join("br-no-such-home");
@@ -2364,5 +2373,68 @@ mod tests {
             finished.recv_timeout(Duration::from_secs(20)).expect("a waiter was never woken");
         }
         assert_eq!(vec![true, false, true, false, true], *order.lock().unwrap());
+    }
+
+    struct SpeechBackend([DeviceInfo; 1]);
+
+    struct SpeechSession(DeviceInfo, Vec<TensorSpec>, Vec<TensorSpec>);
+
+    impl IInferenceSession for SpeechSession {
+        fn device(&self) -> &DeviceInfo {
+            &self.0
+        }
+        fn inputs(&self) -> &[TensorSpec] {
+            &self.1
+        }
+        fn outputs(&self) -> &[TensorSpec] {
+            &self.2
+        }
+        fn run(&self, _: &[HostTensor]) -> Result<HashMap<String, HostTensor>, WorkerError> {
+            Ok(HashMap::from([
+                ("output".to_string(), HostTensor::f("output", vec![1.0], &[1, 1])),
+                ("stateN".to_string(), HostTensor::f("stateN", vec![0.0; SileroVad::STATE_SIZE], &[2, 1, 128])),
+            ]))
+        }
+    }
+
+    impl IInferenceBackend for SpeechBackend {
+        fn name(&self) -> &str {
+            "Fake"
+        }
+        fn version(&self) -> &str {
+            "1"
+        }
+        fn npu_driver_version(&self) -> &str {
+            ""
+        }
+        fn devices(&self) -> &[DeviceInfo] {
+            &self.0
+        }
+        fn load(
+            &self,
+            _: &Path,
+            device: &DeviceInfo,
+            _: Option<&Path>,
+            _: Option<&HashMap<String, Vec<i64>>>,
+        ) -> Result<Box<dyn IInferenceSession>, WorkerError> {
+            let specs = |names: &[&str]| {
+                names.iter().map(|n| TensorSpec { name: n.to_string(), ty: TensorType::Float32, shape: Vec::new() }).collect()
+            };
+            Ok(Box::new(SpeechSession(device.clone(), specs(&["input", "state", "sr"]), specs(&["output", "stateN"]))))
+        }
+    }
+
+    #[test]
+    fn speech_model_in_use_is_not_loaded_twice_s26_d2() {
+        let _why = br_testwhy::why!("sweep 26 D2: while one clip was written down the speech model was away from the engine, so a second clip loaded another copy of it; the second clip is told to wait");
+        let cpu = SpeechBackend([DeviceInfo::new(DeviceKind::Cpu, "CPU", "Fake CPU", "CPU", None)]);
+        for background in [false, true] {
+            let mut st = full_budget_state();
+            st.vad = Some(SileroVad::new(&cpu, Path::new("vad")).unwrap());
+            st.out.push(Slot::Whisper);
+            let engine = RealEngine::from_state(st, background);
+            let said = engine.transcribe(&vec![0.5; 32_000], "mic", "auto");
+            assert!(matches!(said, Err(WorkerError::Loading(_))), "background {background}: {:?}", said.err());
+        }
     }
 }

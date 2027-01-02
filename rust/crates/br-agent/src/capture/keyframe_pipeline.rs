@@ -365,6 +365,7 @@ struct MaskState {
     read_ok_at: HashMap<i32, i64>,
     checked_stamp: HashMap<i32, i64>,
     hidden: HashSet<i32>,
+    covered: HashMap<i32, Vec<isize>>,
     first_read: bool,
     slow_read: bool,
 }
@@ -488,6 +489,7 @@ struct PipelineInner {
     channel_cv: Condvar,
     dedup: Mutex<HashMap<i32, DedupFilter>>,
     mask_state: Mutex<MaskState>,
+    keyframes_paused: AtomicBool,
     any_unchecked: AtomicBool,
     any_unchecked_at_ms: AtomicI64,
     last_read_ok_ms: AtomicI64,
@@ -828,7 +830,7 @@ impl PipelineInner {
 
     // PRIVACY: the boxes of a read are in place before its monitor counts as checked; a read older than the last change does neither. `boxes` is None when they cannot be placed.
     // LOCK: mask_state, then the lock inside RedactionMasks; never the other way round.
-    fn accept_read(&self, monitor: i32, grab_stamp: i64, read: bool, boxes: Option<Vec<Rect>>, held: bool) -> bool {
+    fn accept_read(&self, monitor: i32, grab_stamp: i64, read: bool, boxes: Option<(Vec<Rect>, Vec<isize>)>, held: bool) -> bool {
         let mut ms = self.mask_state.lock().unwrap_or_else(|e| e.into_inner());
         if ms.untracked(monitor) {
             return false;
@@ -852,10 +854,11 @@ impl PipelineInner {
             return true;
         }
         match boxes {
-            Some(b) => {
+            Some((b, covered)) => {
                 if let Some(ref masks) = self.masks {
                     masks.set(monitor, b);
                 }
+                ms.covered.insert(monitor, covered);
                 if read {
                     ms.by_monitor.insert(monitor, MASK_CHECKED);
                     ms.read_ok_at.insert(monitor, tick_count64());
@@ -924,7 +927,7 @@ impl PipelineInner {
             .is_none_or(|&v| v != MASK_CHECKED)
     }
 
-    fn fresh_masks(&self, masks: &RedactionMasks, monitor: i32, max_age_ms: i64) -> Option<(Vec<Rect>, i64)> {
+    fn fresh_masks(&self, masks: &RedactionMasks, monitor: i32, max_age_ms: i64) -> Option<(Vec<Rect>, Vec<isize>, i64)> {
         let ms = self.mask_state.lock().unwrap_or_else(|e| e.into_inner());
         if ms.no_text_masks
             || ms.untracked(monitor)
@@ -934,7 +937,7 @@ impl PipelineInner {
         }
         let at = *ms.read_ok_at.get(&monitor)?;
         let age = (tick_count64() - at).max(0);
-        (age < max_age_ms).then(|| (masks.get(monitor), age))
+        (age < max_age_ms).then(|| (masks.get(monitor), ms.covered.get(&monitor).cloned().unwrap_or_default(), age))
     }
 
     fn note_ocr_time(&self, ms: f64) {
@@ -1060,6 +1063,10 @@ impl KeyframePipeline {
         !r.mask_only && (r.keyframe || r.trigger || r.force)
     }
 
+    fn wants_screenshot(g: &KeyframeGrab) -> bool {
+        g.request.keyframe || g.request.trigger
+    }
+
     fn merge_superseded(next: &mut KeyframeGrab, old: &KeyframeGrab) {
         let (n, o) = (&mut next.request, &old.request);
         if n.mask_only {
@@ -1124,9 +1131,11 @@ impl KeyframePipeline {
                 read_ok_at: HashMap::new(),
                 checked_stamp: HashMap::new(),
                 hidden: HashSet::new(),
+                covered: HashMap::new(),
                 first_read: false,
                 slow_read: false,
             }),
+            keyframes_paused: AtomicBool::new(false),
             any_unchecked: AtomicBool::new(true),
             any_unchecked_at_ms: AtomicI64::new(tick_count64()),
             last_read_ok_ms: AtomicI64::new(-1),
@@ -1273,12 +1282,16 @@ impl KeyframePipeline {
                 Some(monitor)
             } else {
                 let mut lost = None;
+                // PRIVACY: in a pause of the screenshots, a replay sample must not turn into the screenshot that waited in front of it.
+                let leaves_keyframes = grab.request.mask_only
+                    || (self.inner.keyframes_paused.load(Ordering::Acquire) && !Self::wants_screenshot(&grab));
                 let mask_only = grab.request.mask_only;
+                let stays = |g: &KeyframeGrab| if mask_only { Self::carries_keyframe(g) } else { Self::wants_screenshot(g) };
                 let mut replaced = false;
                 while let Some(pos) = ch
                     .slots
                     .iter()
-                    .position(|g| g.monitor == monitor && (!mask_only || !Self::carries_keyframe(g)))
+                    .position(|g| g.monitor == monitor && (!leaves_keyframes || !stays(g)))
                 {
                     let old = ch.slots.remove(pos);
                     Self::merge_superseded(&mut grab, &old);
@@ -1372,6 +1385,10 @@ impl KeyframePipeline {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         ms.hidden_now()
+    }
+
+    pub fn set_keyframes_paused(&self, paused: bool) -> bool {
+        !self.inner.keyframes_paused.swap(paused, Ordering::AcqRel) && paused
     }
 
     pub fn masks_unchecked(&self) -> bool {
@@ -1700,7 +1717,7 @@ impl KeyframePipeline {
     #[cfg(test)]
     pub fn mark_checked_for_test(&self, monitor: i32) -> bool {
         let boxes = self.inner.masks.as_ref().map(|m| m.get(monitor)).unwrap_or_default();
-        self.inner.accept_read(monitor, Self::next_stamp(), true, Some(boxes), false)
+        self.inner.accept_read(monitor, Self::next_stamp(), true, Some((boxes, Vec::new())), false)
     }
 
     pub fn set_read_ok_at_for_test(&self, monitor: i32, ms: i64) {
@@ -1978,13 +1995,19 @@ fn flush_queued(inner: &PipelineInner) {
     }
 }
 
+struct ReusedMasks {
+    boxes: Vec<PixelBox>,
+    covered: Vec<isize>,
+    age: i64,
+}
+
 struct FinishGrabArgs<'a> {
     p: Prepared,
     ocr: Option<OcrResult>,
     s: &'a Settings,
     store: &'a dyn KeyframeStore,
     sampler: Option<Arc<dyn ReplaySampleSink>>,
-    reused_masks: Option<(Vec<PixelBox>, i64)>,
+    reused_masks: Option<ReusedMasks>,
     text_masks: bool,
     secrets: &'a [PixelBox],
     red: RedactionOptions,
@@ -2189,14 +2212,14 @@ fn process_grab(
     let secrets = secret_boxes(&p.grab.request, &p.grab, red);
 
     let text_masks = s.ocr.enabled && inner.reader.is_some() && (red.any_text() || window_text::wanted(&s.privacy));
-    let mut reused_masks: Option<(Vec<PixelBox>, i64)> = None;
+    let mut reused_masks: Option<ReusedMasks> = None;
     let mut skip_ocr = false;
     if !p.keep && p.sample && s.ocr.enabled && inner.reader.is_some() {
         if !text_masks {
             skip_ocr = true;
         } else if has_bounds
             && let Some(ref masks) = inner.masks
-            && let Some((desktop, age)) = inner.fresh_masks(
+            && let Some((desktop, covered, age)) = inner.fresh_masks(
                 masks,
                 p.grab.monitor,
                 i64::from(s.replay.sample_seconds.clamp(2, 60)) * 1000,
@@ -2208,7 +2231,7 @@ fn process_grab(
                 p.grab.width,
                 p.grab.height,
             );
-            reused_masks = Some((boxes, age));
+            reused_masks = Some(ReusedMasks { boxes, covered, age });
             skip_ocr = true;
         }
         if skip_ocr {
@@ -2495,7 +2518,10 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
         crate::host::gate_signals::blocked(app, "explicit_text");
     }
     let nothing_left = cover.leaves_nothing(req.bounds);
-    let hides_title = cover.has_title(&req.title, &req.titled);
+    // PRIVACY: a sample that takes over the masks of the last read is not read itself, so the windows covered by that read still hide their title.
+    let covered = reused_masks.as_ref().map(|m| m.covered.as_slice()).unwrap_or_default();
+    let hides_title = cover.has_window(req.hwnd, &req.title, &req.titled)
+        || (!covered.is_empty() && (req.hwnd == 0 || covered.contains(&req.hwnd)));
     let req = if hides_title {
         grab.request.site.clear();
         grab.request.clone()
@@ -2546,7 +2572,7 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
             RedactionMasks::fill(grab.pixels_mut().as_mut_ptr(), w, h, st, &r.boxes);
         }
     }
-    if let Some((ref boxes, _)) = reused_masks
+    if let Some(ReusedMasks { ref boxes, .. }) = reused_masks
         && !boxes.is_empty()
     {
         let w = grab.width;
@@ -2562,7 +2588,8 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
             Some(RedactionMasks::to_desktop(&r.boxes, grab.width, grab.height, req.bounds))
         } else {
             (ocr.is_some() && r.boxes.is_empty()).then(Vec::new)
-        };
+        }
+        .map(|b| (b, cover.handles(&req.titled)));
         inner.accept_read(grab.monitor, grab.grab_ticks, ocr.is_some(), boxes, held) || ocr.is_none()
     };
     if ocr.is_some() {
@@ -2650,7 +2677,7 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
                         bytes: bytes.clone(),
                         mime: ImageCodec::mime(sample_format).to_string(),
                         masks_age_ms: if text_masks {
-                            Some(reused_masks.as_ref().map_or(0, |(_, age)| *age))
+                            Some(reused_masks.as_ref().map_or(0, |m| m.age))
                         } else {
                             None
                         },
@@ -3156,7 +3183,7 @@ mod tests {
                     pipe.hide_until_read();
                     boxes.clear();
                     let stamp = KeyframePipeline::next_stamp();
-                    assert!(pipe.inner.accept_read(0, stamp, true, Some(vec![Rect::new(1, 2, 3, 4)]), false));
+                    assert!(pipe.inner.accept_read(0, stamp, true, Some((vec![Rect::new(1, 2, 3, 4)], Vec::new())), false));
                 }
             });
             while tick_count64() < end {

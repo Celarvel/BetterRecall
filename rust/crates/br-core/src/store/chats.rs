@@ -240,6 +240,10 @@ impl EncryptedStore {
         if n > 0 {
             checkpoint_locked(&st);
         }
+        drop(st);
+        if n > 0 || id.is_some() {
+            crate::backup::restore::note_removed(&self.home, crate::backup::restore::CHATS, id);
+        }
         Ok(n)
     }
 

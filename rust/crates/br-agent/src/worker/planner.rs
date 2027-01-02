@@ -53,6 +53,7 @@ pub struct Facts {
     pub memory_limit_mb: f64,
     pub rows: Vec<Figure>,
     pub unix: i64,
+    pub given_up: Vec<CheckRequest>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -404,7 +405,7 @@ impl<'a> Setting<'a> {
         let mut out: Vec<CheckRequest> = Vec::new();
         let mut want = |model: &str, on: ModelPlacement| {
             let req = CheckRequest { model: model.to_string(), on };
-            if !out.contains(&req) {
+            if !out.contains(&req) && !self.facts.given_up.contains(&req) {
                 out.push(req);
             }
         };
@@ -1172,5 +1173,20 @@ mod tests {
         assert_eq!(Shortage::Memory, of(3.1, 4.0));
         assert_eq!(Shortage::Memory, of(3.1, 0.2));
         assert_eq!(Shortage::Speed, of(0.9, 4.0));
+    }
+
+    #[test]
+    fn a_check_that_was_given_up_is_not_asked_for_again_s26_g4() {
+        let _why = br_testwhy::why!("sweep 26 G4: a check that never finished was asked for without end, so the plan stayed at 'Checking'; after the last try it is left out");
+        let now = Instant::now();
+        let checks = |given_up: Vec<CheckRequest>| {
+            let mut p = Planner::default();
+            p.note(&busy_npu(25.0), false);
+            p.decide(&Facts { given_up, ..facts(&wide(), Vec::new(), 6000.0) }, now);
+            p.checks().to_vec()
+        };
+        let first = checks(Vec::new());
+        assert!(!first.is_empty());
+        assert!(checks(first.clone()).iter().all(|c| !first.contains(c)));
     }
 }

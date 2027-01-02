@@ -18,7 +18,7 @@ use crate::worker::run_figures::{Block, Checked, Doubtful, Figure, RunFigures};
 use crate::worker::shortage::ShortTime;
 
 pub const LOOK_EVERY: Duration = Duration::from_secs(30);
-const SLEPT: Duration = Duration::from_secs(90);
+pub const SLEPT: Duration = Duration::from_secs(90);
 const FULL_PERCENT: f64 = 90.0;
 const CHANGED_POINTS: f64 = 10.0;
 const FEW_WAITING: i64 = 10;

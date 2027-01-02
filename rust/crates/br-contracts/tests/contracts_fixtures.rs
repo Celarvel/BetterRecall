@@ -772,3 +772,12 @@ fn index_queue_long_rule() {
     assert_eq!(q, back);
 }
 
+
+#[test]
+fn a_shown_app_name_leads_back_to_its_program_sweep26_h9() {
+    let _why = br_testwhy::why!("sweep 26 H9: the delete page took a typed app name such as Visual Studio Code for a program of that name and deleted nothing; the name the app shows is turned into its program");
+    use br_contracts::app_names::{label, program_named};
+    assert_eq!(Some("code"), program_named(" visual studio CODE "));
+    assert_eq!("Visual Studio Code", label("code"));
+    assert_eq!(None, program_named("no such app"));
+}

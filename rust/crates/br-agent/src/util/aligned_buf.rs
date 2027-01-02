@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
 //! Zeroed byte storage for C structs that the code fills by offset (S1-5).
 
 #[derive(Clone, Copy)]

@@ -27,16 +27,19 @@ impl RealState {
             runtime_version: main.version().to_string(),
             npu_driver: main.npu_driver_version().to_string(),
             model_hash: model_hash.to_string(),
-            setting: lite_tagged(
-                amd_tagged(
-                    NsfwCacheKey::setting_of(
-                        &self.s.nsfw_device,
-                        &self.s.nsfw_gpu_adapter,
-                        &self.s.nsfw_precision,
+            setting: power_tagged(
+                lite_tagged(
+                    amd_tagged(
+                        NsfwCacheKey::setting_of(
+                            &self.s.nsfw_device,
+                            &self.s.nsfw_gpu_adapter,
+                            &self.s.nsfw_precision,
+                        ),
+                        self.s.amd_experimental,
                     ),
-                    self.s.amd_experimental,
+                    self.s.lite_edition,
                 ),
-                self.s.lite_edition,
+                self.s.nsfw_device != "auto" || self.power.plan().igpu_allowed,
             ),
         })
     }
@@ -76,19 +79,16 @@ impl RealState {
             None
         };
         let page = RealEngine::test_image();
-        let fp32_ref = if self.s.nsfw_precision == "auto" && cached.is_none() {
-            let cpu_cand = nsfw_cands.iter().find(|c| c.device.kind == DeviceKind::Cpu);
-            NsfwGate::fp32_cpu_reference(cpu_cand, &m, &page)
-        } else {
-            None
-        };
         let loaded = NsfwGate::load(
             &nsfw_cands,
             &m,
             &self.s.nsfw_precision,
             cached.as_ref(),
             &page,
-            fp32_ref,
+            || {
+                let cpu_cand = nsfw_cands.iter().find(|c| c.device.kind == DeviceKind::Cpu);
+                NsfwGate::fp32_cpu_reference(cpu_cand, &m, &page)
+            },
         )?;
         if let Some(chosen) = loaded.probed.filter(|_| !placed) {
             let f = NsfwCacheFile {
@@ -573,13 +573,7 @@ impl RealState {
             .find(|d| d.kind == DeviceKind::Cpu)
             .cloned()
             .ok_or_else(|| WorkerError::Internal("explicit text: no processor device".into()))?;
-        match ExplicitText::new(cpu.as_ref(), &device, &path, None) {
-            Ok(m) => self.explicit_text = Some(Arc::new(m)),
-            Err(e) => {
-                self.explicit_text_failed = true;
-                return Err(e);
-            }
-        }
+        self.explicit_text = Some(Arc::new(ExplicitText::new(cpu.as_ref(), &device, &path, None)?));
         Log::info(&format!("explicit text: loaded on CPU in {} ms", started.elapsed().as_millis()));
         crate::memory::log_step("load_explicit_text");
         Ok(self.explicit_text.clone())

@@ -625,6 +625,7 @@ impl KeyframeBudgetRun {
                     foreground: false,
                     windows: None,
                     titled: Arc::default(),
+                    hwnd: 0,
                 };
                 for c in &captures {
                     c.set_pending_keyframe(Some(req.clone()));

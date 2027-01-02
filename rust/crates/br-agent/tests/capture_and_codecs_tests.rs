@@ -944,6 +944,7 @@ fn dedup_filter_compares_with_the_last_stored_keyframe() {
         foreground: false,
         windows: None,
         titled: Arc::default(),
+        hwnd: 0,
     };
     let ma = ChangeMap::compute(&a, w, h, w * 4).unwrap();
     let (r1, c1) = d.decide(&ma, 1, &req, 6, 15.0);
@@ -1182,6 +1183,44 @@ fn monitor_pin_round_trips_through_its_file() {
     let back = MonitorSelection::load(Some(&path)).expect("loaded pin");
     assert_eq!(vec![0, 2], back.indices);
     assert_eq!(r"\\.\DISPLAY3", back.ids[1]);
+}
+
+#[test]
+fn an_unchecked_monitor_stays_known_while_it_is_away_sweep26_h8() {
+    let _why = br_testwhy::why!("sweep 26 H8: an unchecked monitor that was unplugged was forgotten, so checking the boxes left over meant all monitors and turned it back on; its identity is kept in the pin file");
+    let dir = TempDir::new("monexcl");
+    let path = dir.path().join(MonitorSelection::FILE_NAME);
+    let ids = |l: &[&str]| l.iter().map(ToString::to_string).collect::<Vec<String>>();
+    let id_of = |o: &OutputInfo| o.device_name.clone();
+    let setting = [0, 2];
+
+    let all = [out_info(0, "A"), out_info(1, "B"), out_info(2, "C")];
+    let (on, pin) = MonitorSelection::resolve(&setting, &all, id_of, None);
+    assert_eq!(2, on.len());
+    let left_out = MonitorSelection::excluded(&[], &ids(&["A", "B", "C"]), &ids(&["A", "C"]));
+    assert_eq!(ids(&["B"]), left_out);
+    assert!(!MonitorSelection::excluded_away(true, &left_out, &ids(&["A", "B", "C"])));
+    MonitorSelection::save_with_excluded(Some(&path), &pin.unwrap(), &left_out, true);
+
+    let pin = MonitorSelection::load(Some(&path)).unwrap();
+    assert_eq!(ids(&["A", "C"]), pin.ids, "an unchecked monitor must not be read as a chosen one");
+    let known = MonitorSelection::load_excluded(Some(&path));
+    let without_b = [out_info(0, "A"), out_info(1, "C")];
+    let (on, _) = MonitorSelection::resolve(&setting, &without_b, id_of, Some(&pin));
+    assert_eq!(vec![0, 1], on.iter().map(|o| o.index).collect::<Vec<_>>(), "C has a new number and is still captured");
+    let left_out = MonitorSelection::excluded(&known, &ids(&["A", "C"]), &ids(&["A", "C"]));
+    assert_eq!(ids(&["B"]), left_out);
+    assert!(MonitorSelection::excluded_away(true, &left_out, &ids(&["A", "C"])));
+    assert!(MonitorSelection::all_known(Some(&path)));
+    assert!(MonitorSelection::excluded_away(false, &ids(&["C"]), &ids(&["A", "C"])), "sweep 26 review: a file of an older version does not name the unplugged one either");
+    assert!(MonitorSelection::excluded_away(true, &[], &ids(&["A", "C"])), "a file of an older version names none, so one may be away");
+
+    let renumbered = [out_info(0, "b"), out_info(1, "A"), out_info(2, "C")];
+    let (on, _) = MonitorSelection::resolve(&setting, &renumbered, id_of, Some(&pin));
+    assert_eq!(vec![1, 2], on.iter().map(|o| o.index).collect::<Vec<_>>(), "B is back under the number of a chosen one and stays out");
+
+    MonitorSelection::forget(Some(&path));
+    assert!(MonitorSelection::load(Some(&path)).is_none() && MonitorSelection::load_excluded(Some(&path)).is_empty());
 }
 
 #[test]

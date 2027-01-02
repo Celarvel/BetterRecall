@@ -93,6 +93,14 @@ pub fn label(app: &str) -> &str {
         .map_or(stem, |(_, name)| name)
 }
 
+pub fn program_named(name: &str) -> Option<&'static str> {
+    let name = name.trim();
+    NAMES
+        .iter()
+        .find(|(_, known)| known.to_lowercase() == name.to_lowercase())
+        .map(|(program, _)| *program)
+}
+
 pub fn label_with_program(app: &str) -> String {
     let (name, stem) = (label(app), stem(app));
     if name.eq_ignore_ascii_case(stem) {

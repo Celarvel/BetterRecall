@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use windows::Win32::Foundation::{
     CloseHandle, E_ACCESSDENIED, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA,
@@ -49,7 +50,8 @@ use windows::Win32::Security::{
     SID_AND_ATTRIBUTES,
     GROUP_SECURITY_INFORMATION, LookupAccountSidW, MapGenericMask, OWNER_SECURITY_INFORMATION,
     PRIVILEGE_SET, PSECURITY_DESCRIPTOR, PSID, SID_NAME_USE, SecurityImpersonation, SidTypeUser,
-    TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, WinBuiltinAdministratorsSid,
+    TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, WELL_KNOWN_SID_TYPE,
+    WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ADD_FILE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_EXECUTE,
@@ -642,13 +644,13 @@ fn verify_catalog_signature(path_w: &[u16], use_sha256: bool) -> Option<SigState
     run_wintrust_verify(&mut wt_data)
 }
 
-fn localized_admins_group_name() -> Option<String> {
+fn localized_account_name(kind: WELL_KNOWN_SID_TYPE) -> Option<(String, String)> {
     let mut sid_len = 68u32;
     let mut sid_buf = vec![0u8; sid_len as usize];
     // SAFETY: sid_buf is writable with sid_len bytes and sid_len is a valid in/out size pointer.
     unsafe {
         CreateWellKnownSid(
-            WinBuiltinAdministratorsSid,
+            kind,
             None,
             Some(PSID(sid_buf.as_mut_ptr().cast::<c_void>())),
             &mut sid_len,
@@ -689,11 +691,14 @@ fn localized_admins_group_name() -> Option<String> {
         )
     }
     .ok()?;
-    Some(String::from_utf16_lossy(&name_buf[..name_len as usize]))
+    Some((
+        String::from_utf16_lossy(&name_buf[..name_len as usize]),
+        String::from_utf16_lossy(&dom_buf[..dom_len as usize]),
+    ))
 }
 
 fn local_admin_usernames() -> Option<HashSet<String>> {
-    let group_name = localized_admins_group_name()?;
+    let (group_name, _) = localized_account_name(WinBuiltinAdministratorsSid)?;
     let group_w = to_wide_z(&group_name);
     let mut buf: *mut u8 = std::ptr::null_mut();
     let mut entries_read = 0u32;
@@ -748,12 +753,25 @@ fn is_user_priv_admin(username: &str) -> bool {
 }
 
 fn is_system_principal(principal: &str) -> bool {
-    let p = principal.trim().to_ascii_lowercase();
+    static LOCAL_NAME: OnceLock<Option<(String, String)>> = OnceLock::new();
+    let local = LOCAL_NAME.get_or_init(|| {
+        localized_account_name(WinLocalSystemSid).map(|(name, domain)| (name.to_lowercase(), domain.to_lowercase()))
+    });
+    is_system_name(principal, local.as_ref())
+}
+
+fn is_system_name(principal: &str, local: Option<&(String, String)>) -> bool {
+    let p = principal.trim().to_lowercase();
+    let is_local = local.is_some_and(|(name, domain)| match p.rsplit_once('\\') {
+        Some((d, n)) => d == domain && n == name,
+        None => p == *name,
+    });
     p == "system"
         || p == r"nt authority\system"
         || p == "localsystem"
         || p == r"nt authority\localsystem"
         || p == "s-1-5-18"
+        || is_local
 }
 
 fn walk_task_folder(
@@ -1760,7 +1778,7 @@ impl SystemProvider for WindowsProvider {
 
 #[cfg(test)]
 mod tests {
-    use super::{SigState, WindowsProvider, is_windows_update_title, read_text_lossy, signer_state};
+    use super::{SigState, WindowsProvider, is_system_name, is_windows_update_title, read_text_lossy, signer_state};
     use crate::provider::SystemProvider;
 
     #[test]
@@ -1825,5 +1843,17 @@ mod tests {
             );
         }
     }
-}
 
+    #[test]
+    fn the_system_account_is_known_by_its_translated_name_s26_d6() {
+        let _why = br_testwhy::why!("sweep 26 D6: Windows in another language names the SYSTEM account of a task in that language, so its tasks counted as tasks of a user; the name Windows gives for the account is compared too");
+        let french = ("syst\u{e8}me".to_string(), "autorite nt".to_string());
+        for name in ["AUTORITE NT\\Syst\u{e8}me", "Syst\u{e8}me", " autorite nt\\SYST\u{c8}ME ", "SYSTEM", "S-1-5-18"] {
+            assert!(is_system_name(name, Some(&french)), "{name}");
+        }
+        for name in ["PC\\Syst\u{e8}me", "AUTORITE NT\\Invit\u{e9}", "AUTORITE NT", ""] {
+            assert!(!is_system_name(name, Some(&french)), "{name}");
+        }
+        assert!(!is_system_name("AUTORITE NT\\Syst\u{e8}me", None));
+    }
+}

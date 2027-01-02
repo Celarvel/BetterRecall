@@ -382,6 +382,9 @@ impl IWorkerEngine for RealEngine {
                 speech_ms,
             });
         }
+        if st.whisper.is_none() && st.out.contains(&Slot::Whisper) {
+            return Err(WorkerError::Loading(st.whisper_loading_label()));
+        }
         if st.whisper.is_none() && self.background {
             if !ModelCatalog::whisper_present(&st.s.model_dir) {
                 return Err(WorkerError::ModelNotInstalled(

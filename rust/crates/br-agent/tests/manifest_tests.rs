@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
 //! The agent exe must embed its Win32 resources (`build.rs`): `app.manifest`, the icon and version information.
 
 fn exe_text() -> String {

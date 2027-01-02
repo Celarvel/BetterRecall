@@ -590,6 +590,16 @@ pub struct AgentStatus {
     pub explicit_text_missing: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor_choice: Option<MonitorChoice>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorChoice {
+    pub setting: Vec<i32>,
+    pub captured: Vec<i32>,
+    pub excluded_away: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

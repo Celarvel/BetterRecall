@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
 #![allow(
     clippy::type_complexity,
     clippy::too_many_arguments,
@@ -1330,6 +1333,29 @@ fn laptop_mode_keeps_the_embedder_off_the_igpu() {
         laptop(true),
     );
     assert_eq!("GPU", explicit.hello(768).unwrap().device);
+}
+
+#[test]
+fn the_filter_is_chosen_again_when_the_igpu_comes_or_goes_s26_d3() {
+    let _why = br_testwhy::why!("sweep 26 D3: the device of the image filter chosen on battery, without the integrated graphics, was kept on mains power too and the other way round; the saved choice belongs to one of the two");
+    let saved_for = |name: &str, mode: &str, power: br_contracts::PowerState| {
+        let (dir, engine) = laptop_engine(
+            name,
+            |x| x.inference.laptop_mode = mode.into(),
+            power,
+        );
+        let px = bgra(8, 8, 10, 20, 30);
+        let img = ImageInput { format: "bgra8", width: 8, height: 8, stride: 32, bytes: &px };
+        engine.nsfw_check(&img, 0.8).unwrap();
+        let bytes = fs::read(DataPaths::nsfw_cache(dir.path())).expect("saved choice");
+        let file: br_worker::inference::nsfw_precision::NsfwCacheFile = serde_json::from_slice(&bytes).unwrap();
+        file.key.expect("key").setting
+    };
+    let mains = saved_for("s26-d3-ac", "igpuOnAcOnly", laptop(false));
+    let battery = saved_for("s26-d3-dc", "igpuOnAcOnly", laptop(true));
+    assert_ne!(mains, battery);
+    assert_eq!(battery, saved_for("s26-d3-cpu", "npuElseCpu", laptop(false)));
+    assert_eq!(mains, saved_for("s26-d3-desk", "igpuOnAcOnly", br_contracts::PowerState::default()));
 }
 
 #[test]

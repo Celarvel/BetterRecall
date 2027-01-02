@@ -76,6 +76,7 @@ pub struct KeyframeRequest {
     pub foreground: bool,
     pub windows: Option<Vec<Rect>>,
     pub titled: Arc<[TitledWindow]>,
+    pub hwnd: isize,
 }
 
 pub struct KeyframeGrab {
@@ -2751,6 +2752,7 @@ mod tests {
             foreground: true,
             windows: None,
             titled: Arc::default(),
+            hwnd: 0,
         }
     }
 

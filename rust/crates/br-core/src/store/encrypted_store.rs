@@ -669,11 +669,12 @@ impl EncryptedStore {
 
     pub fn set_text_places(&self, rid: i64, id: &str, text: &str, places: &[u8]) -> Result<(), StoreError> {
         let packed = Self::pack_places(places);
+        let text = if text.trim().is_empty() { "" } else { text };
         let st = self.wl.lock();
         st.check_open()?;
         // PRIVACY: the id check as in replace_capture_text; the text check keeps places off a text they were not made for.
         st.w()?.execute(
-            "UPDATE captures SET places=$places WHERE rid=$rid AND id=$id AND text=$text",
+            "UPDATE captures SET places=$places WHERE rid=$rid AND id=$id AND COALESCE(text,'')=$text",
             &[
                 ("$places", packed.as_deref().map_or(Value::Null, Value::Blob)),
                 ("$rid", Value::Int64(rid)),
@@ -1008,6 +1009,7 @@ impl EncryptedStore {
         if replay_id.trim().is_empty() {
             return Ok(0);
         }
+        crate::backup::restore::note_removed(&self.home, crate::backup::restore::REPLAY, Some(replay_id));
         let (n, notice) = {
             let mut st = self.wl.lock();
             st.check_open()?;

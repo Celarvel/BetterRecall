@@ -526,7 +526,7 @@ pub const MIN_VALUE_CHARS: usize = 3;
 
 pub fn value_spans(t: &str, value: &str) -> Vec<(usize, usize)> {
     let t = &*ascii_digits(t);
-    let value = value.trim();
+    let value = &*ascii_digits(value.trim());
     if value.chars().count() < MIN_VALUE_CHARS {
         return Vec::new();
     }
