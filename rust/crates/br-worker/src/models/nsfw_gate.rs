@@ -52,6 +52,7 @@ impl NsfwGate {
 
         if is_auto && let Some(cc) = cached
             && let Some(c) = candidates.iter().find(|c| c.device.id == cc.device_id)
+            && nsfw_precision::order("auto", c.device.kind).contains(&cc.precision.as_str())
         {
             let started = Instant::now();
             match Self::try_load_one(c, manifest, &cc.precision) {

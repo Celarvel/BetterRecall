@@ -6012,3 +6012,36 @@ fn a_still_screen_is_not_forced_when_text_recognition_is_off_s21_a2() {
     assert!(!forced(), "text recognition off: a sample must not force the keyframe");
     pipe.stop();
 }
+
+#[test]
+fn a_replay_sample_in_a_pause_does_not_become_the_waiting_screenshot() {
+    let _why = br_testwhy::why!("sweep 26 A3: in an automatic pause a replay sample replaced the screenshot that waited for text recognition and took over its flag, so a picture from the pause was saved");
+    let reader = p3_card_reader();
+    let store = FakeStore::new();
+    let (st, sink) = (store.clone(), FakeSampleSink::new());
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(p3_settings),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.set_sampler(Some(sink.clone()));
+    reader.set_delay(Duration::from_millis(800));
+    let titled = |mut g: KeyframeGrab, title: &str| {
+        g.request.title = title.to_string();
+        g
+    };
+    pipe.post(titled(white_grab(0, 400, 200, None, 0, None), "first"));
+    assert!(until(|| reader.calls.load(Ordering::Acquire) == 1, Duration::from_secs(5)));
+    pipe.post(titled(white_grab(0, 400, 200, None, 90, None), "before the pause"));
+    assert!(pipe.set_keyframes_paused(true));
+    assert!(!pipe.set_keyframes_paused(true), "the pause begins once");
+    pipe.post(titled(p3_sample_grab(0), "in the pause"));
+    assert!(until(|| sink.count() == 1, Duration::from_secs(10)));
+    pipe.stop();
+    let mut saved: Vec<String> = store.inner.lock().unwrap().screens.values().map(|c| c.title.clone()).collect();
+    saved.sort();
+    assert_eq!(saved, ["before the pause", "first"]);
+}

@@ -423,3 +423,23 @@ fn the_lowered_protection_notice_names_settings_as_the_window_does() {
     let log = std::fs::read_to_string(DataPaths::privacy_log_file(f.home.path())).expect("privacy.log");
     assert!(log.contains("ocr.enabled"));
 }
+
+#[test]
+fn the_recovery_code_is_made_and_removed_only_after_the_identity_check() {
+    let _why = br_testwhy::why!("sweep 26 B2: at an unlocked PC anybody could make a new recovery code or remove it without Windows Hello or the password; both ask now");
+    let f = PortFixture::new();
+    let mut ui = PortFixture::ui();
+    f.agent.unlocked.store(true, Ordering::Release);
+    *f.now.lock().unwrap() += ChronoDuration::seconds(61);
+    for verb in ["recovery create", "recovery remove"] {
+        let (ok, _, err) = f.call(&mut ui, verb);
+        assert!(!ok && err.unwrap().starts_with(CommandProcessor::ERR_PRESENCE_REQUIRED), "{verb}");
+    }
+    f.password.set("Str0ng-Passw0rd!").unwrap();
+    let (ok, _, err) = f.call(&mut ui, "confirm-presence Str0ng-Passw0rd!");
+    assert!(ok, "{err:?}");
+    for verb in ["recovery create", "recovery remove"] {
+        let (ok, _, err) = f.call(&mut ui, verb);
+        assert!(ok, "{verb}: {err:?}");
+    }
+}

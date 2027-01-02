@@ -501,6 +501,7 @@ struct PipelineInner {
     keep_reasons: [AtomicI64; KeepReasonCounts::SLOTS],
     dropped: AtomicI64,
     superseded: AtomicI64,
+    keyframes_paused: AtomicBool,
     failed: AtomicI64,
     ocr_read: AtomicI64,
     ocr_failed: AtomicI64,
@@ -1048,6 +1049,10 @@ impl KeyframePipeline {
         !r.mask_only && (r.keyframe || r.trigger || r.force)
     }
 
+    fn wants_screenshot(g: &KeyframeGrab) -> bool {
+        g.request.keyframe || g.request.trigger
+    }
+
     fn merge_superseded(next: &mut KeyframeGrab, old: &KeyframeGrab) {
         let (n, o) = (&mut next.request, &old.request);
         if n.mask_only {
@@ -1129,6 +1134,7 @@ impl KeyframePipeline {
             keep_reasons: std::array::from_fn(|_| AtomicI64::new(0)),
             dropped: AtomicI64::new(0),
             superseded: AtomicI64::new(0),
+            keyframes_paused: AtomicBool::new(false),
             failed: AtomicI64::new(0),
             ocr_read: AtomicI64::new(0),
             ocr_failed: AtomicI64::new(0),
@@ -1246,6 +1252,10 @@ impl KeyframePipeline {
             .store(budget.agent_eco_qos, Ordering::Release);
     }
 
+    pub fn set_keyframes_paused(&self, paused: bool) -> bool {
+        !self.inner.keyframes_paused.swap(paused, Ordering::AcqRel) && paused
+    }
+
     pub fn post(&self, mut grab: KeyframeGrab) {
         if grab.request.bench {
             AgentLog::warn("keyframe pipeline: refused bench keyframe grab");
@@ -1267,12 +1277,16 @@ impl KeyframePipeline {
                 Some(monitor)
             } else {
                 let mut lost = None;
+                // PRIVACY: in a pause of the screenshots, a replay sample must not turn into the screenshot that waited in front of it.
+                let leaves_keyframes = grab.request.mask_only
+                    || (self.inner.keyframes_paused.load(Ordering::Acquire) && !Self::wants_screenshot(&grab));
                 let mask_only = grab.request.mask_only;
+                let stays = |g: &KeyframeGrab| if mask_only { Self::carries_keyframe(g) } else { Self::wants_screenshot(g) };
                 let mut replaced = false;
                 while let Some(pos) = ch
                     .slots
                     .iter()
-                    .position(|g| g.monitor == monitor && (!mask_only || !Self::carries_keyframe(g)))
+                    .position(|g| g.monitor == monitor && (!leaves_keyframes || !stays(g)))
                 {
                     let old = ch.slots.remove(pos);
                     Self::merge_superseded(&mut grab, &old);

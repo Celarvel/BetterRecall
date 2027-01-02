@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use gpui::{
     AnimationExt as _, AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, ElementId, Entity,
@@ -233,6 +233,8 @@ enum SettingsDialog {
 
 const DONE_BEFORE_CLOSE_TEXT: &str = "The change had already been made when the dialog closed.";
 
+const RECOVERY_QUESTION_TEXT: &str = "Changing the recovery code needs your unlock password.";
+const RECOVERY_CANCEL_TEXT: &str = "Recovery code not changed: you need to confirm it is you.";
 const RECOVERY_LOST_TEXT: &str = "BetterRecall locked before you saved the recovery code. Create a new one.";
 
 pub const LOCAL_AI_ENABLE_TEXT: &str = "Local AI sends your questions and, if you allow it, redacted capture images to an AI server on this PC. BetterRecall itself sends nothing off this PC, so its no-network guarantee stays on, unless you pick a model known to run in the cloud.\n\n\
@@ -465,6 +467,11 @@ fn dialog_drops_on_lock(d: &SettingsDialog) -> bool {
 
 type PageArrive = Rc<dyn Fn(&mut App)>;
 
+enum RecoveryOp {
+    Create(Arc<Mutex<Option<String>>>),
+    Remove,
+}
+
 pub struct SettingsShellView {
     agent: Arc<dyn AgentApi>,
     agent_busy: bool,
@@ -550,6 +557,7 @@ pub struct SettingsShellView {
     outside_undo: Option<(String, bool)>,
     outside_error: Option<String>,
     outside_presence: PresencePrompt,
+    recovery_op: Option<RecoveryOp>,
     new_passphrase: Option<(Zeroizing<String>, bool)>,
     visit: DialogEpoch,
     outside_editing: bool,
@@ -724,6 +732,7 @@ impl SettingsShellView {
             outside_undo: None,
             outside_error: None,
             outside_presence: PresencePrompt::new(window, cx),
+            recovery_op: None,
             new_passphrase: None,
             visit: DialogEpoch::default(),
             outside_editing: false,
@@ -1705,30 +1714,56 @@ impl SettingsShellView {
     }
 
     fn create_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_agent_call(
-            |agent| agent.recovery_create(),
-            |this, res, _window, _cx| match res {
-                Ok(_) if this.agent.status().locked => {
-                    this.recovery_set = Some(true);
-                    this.save_bar = Some((
-                        InfoBarSeverity::Warning,
-                        tr(RECOVERY_LOST_TEXT).to_string(),
-                    ));
-                }
-                Ok(code) => {
-                    this.recovery_set = Some(true);
-                    this.dialog = Some(SettingsDialog::RecoveryShow { code });
-                }
-                Err(err) => {
-                    this.save_bar = Some((
-                        InfoBarSeverity::Error,
-                        friendly_error_text(err.kind, Some(&err.message)),
-                    ));
-                }
-            },
+        let made: Arc<Mutex<Option<String>>> = Arc::default();
+        let call: PresenceCall = {
+            let made = made.clone();
+            Arc::new(move |agent| {
+                *made.lock().unwrap_or_else(|e| e.into_inner()) = Some(agent.recovery_create()?);
+                Ok(())
+            })
+        };
+        self.run_recovery(RecoveryOp::Create(made), call, window, cx);
+    }
+
+    fn remove_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_recovery(RecoveryOp::Remove, Arc::new(|agent| agent.recovery_remove()), window, cx);
+    }
+
+    // PRIVACY: the recovery code opens the history without the password, so a new one and its removal need Windows Hello or the password.
+    fn run_recovery(&mut self, op: RecoveryOp, call: PresenceCall, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent_busy || self.outside_pending.is_some() || self.outside_answering.is_some() {
+            return;
+        }
+        self.agent_busy = true;
+        self.recovery_op = Some(op);
+        PresencePrompt::call_with_presence(
+            |v: &mut Self| &mut v.outside_presence,
+            self.agent.clone(),
+            call,
+            Self::outside_presence_done,
             window,
             cx,
         );
+        cx.notify();
+    }
+
+    fn recovery_done(&mut self, op: RecoveryOp, res: Result<(), String>) {
+        self.agent_busy = false;
+        match (res, op) {
+            (Err(e), _) if e == tr(PRESENCE_CANCEL_TEXT) => {
+                self.save_bar = Some((InfoBarSeverity::Error, tr(RECOVERY_CANCEL_TEXT).to_string()));
+            }
+            (Err(e), _) => self.save_bar = Some((InfoBarSeverity::Error, e)),
+            (Ok(()), RecoveryOp::Remove) => self.recovery_set = Some(false),
+            (Ok(()), RecoveryOp::Create(made)) => {
+                self.recovery_set = Some(true);
+                let code = made.lock().unwrap_or_else(|e| e.into_inner()).take();
+                match code {
+                    Some(code) if !self.agent.status().locked => self.dialog = Some(SettingsDialog::RecoveryShow { code }),
+                    _ => self.save_bar = Some((InfoBarSeverity::Warning, tr(RECOVERY_LOST_TEXT).to_string())),
+                }
+            }
+        }
     }
 
     fn render_recovery_card(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
@@ -3123,7 +3158,7 @@ impl SettingsShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.outside_pending.is_some() || self.outside_answering.is_some() {
+        if self.outside_pending.is_some() || self.outside_answering.is_some() || self.recovery_op.is_some() {
             return;
         }
         self.outside_pending = Some((key.clone(), blocked, add));
@@ -3162,7 +3197,7 @@ impl SettingsShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.outside_pending.is_some() || self.outside_answering.is_some() {
+        if self.outside_pending.is_some() || self.outside_answering.is_some() || self.recovery_op.is_some() {
             return;
         }
         self.outside_answering = Some(id.clone());
@@ -3185,6 +3220,11 @@ impl SettingsShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(op) = self.recovery_op.take() {
+            self.recovery_done(op, res);
+            cx.notify();
+            return;
+        }
         let op = self.outside_pending.take();
         self.outside_answering = None;
         match res {
@@ -4747,27 +4787,8 @@ impl SettingsShellView {
                     self.agent_busy,
                     t,
                     cx.listener(|this, _, window, cx| {
-                        let ticket = this.dialog_epoch.ticket();
-                        this.run_agent_call(
-                            |agent| agent.recovery_remove(),
-                            move |this, res, _window, _cx| match res {
-                                Ok(()) => {
-                                    this.recovery_set = Some(false);
-                                    this.dialog_done(&ticket);
-                                }
-                                Err(err) => this.dialog_failed(
-                                    &ticket,
-                                    SettingsDialog::RecoveryRemove {
-                                        error: Some(friendly_error_text(
-                                            err.kind,
-                                            Some(&err.message),
-                                        )),
-                                    },
-                                ),
-                            },
-                            window,
-                            cx,
-                        );
+                        this.dialog = None;
+                        this.remove_recovery(window, cx);
                     }),
                     cx.listener(|this, _, window, cx| this.cancel_dialog(window, cx)),
                 ))
@@ -6503,7 +6524,8 @@ impl Render for SettingsShellView {
         let dialog_overlay = self
             .render_dialog(&t, window, cx)
             .or_else(|| {
-                self.outside_presence.render(
+                self.outside_presence.render_asking(
+                    if self.recovery_op.is_some() { RECOVERY_QUESTION_TEXT } else { PRESENCE_QUESTION_TEXT },
                     "settings-outside-presence-dlg",
                     "settings-outside-presence-box",
                     |v: &mut Self| &mut v.outside_presence,

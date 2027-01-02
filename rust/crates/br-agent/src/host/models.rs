@@ -98,9 +98,6 @@ pub fn runtime_setting_needs(
     intel_gpu: bool,
 ) -> ModelFileList {
     let mut out = ModelFileList::default();
-    if !s.ocr.enabled {
-        return out;
-    }
     let missing = |id: &str, files: &[&str]| -> Vec<String> {
         let Some(comp) = catalog.component(id) else {
             return Vec::new();
@@ -116,6 +113,19 @@ pub fn runtime_setting_needs(
             .map(|f| (*f).to_string())
             .collect()
     };
+    // PRIVACY: without this file the filter cannot use the NPU and may be left with a weaker version.
+    let npu_filter = intel_npu
+        && br_contracts::nsfw::filter_model_wanted(s)
+        && matches!(s.privacy.nsfw_device.trim(), "" | "auto" | "npu");
+    if npu_filter {
+        let file = br_contracts::nsfw::filter_file(br_contracts::nsfw::NPU_PRECISION);
+        if !missing(br_contracts::nsfw::FILTER_COMPONENT, &[&file]).is_empty() {
+            out.add(br_contracts::nsfw::FILTER_COMPONENT, &[&file]);
+        }
+    }
+    if !s.ocr.enabled {
+        return out;
+    }
     if s.ocr.engine.trim() != "windows" && s.ocr.model.trim() != "auto" {
         let lite = Edition::parse(&s.inference.edition) == Edition::Lite;
         let wanted = br_contracts::ocr_models::wanted_files(
@@ -1023,6 +1033,45 @@ mod tests {
         s.ocr.model = "medium".to_string();
         s.ocr.enabled = false;
         assert!(runtime_setting_needs(&base, &cat, &s, false, false).components.is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_pc_with_an_npu_asks_for_the_fp16_filter() {
+        let _why = br_testwhy::why!("2026-12-29: the clean-up had kept only the int8 filter, which the NPU may not use, so the filter was left with int8 on the processor; the fp16 file is asked for again");
+        let base = std::env::var_os("BR_TEST_TMP")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("models-npu-filter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let id = br_contracts::nsfw::FILTER_COMPONENT;
+        let mut cat = test_catalog(false);
+        cat.components[0].id = id.to_string();
+        cat.components[0].files = ["int8", "fp16", "fp32"]
+            .map(|p| br_fetch::CatalogFile {
+                path: br_contracts::nsfw::filter_file(p),
+                size: 1,
+                sha256: "d".repeat(64),
+                backend: None,
+            })
+            .to_vec();
+        let dir = base.join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("manifest.json"), b"{}").unwrap();
+        std::fs::write(dir.join(br_contracts::nsfw::filter_file("int8")), b"m").unwrap();
+        let mut s = br_contracts::Settings::default();
+        s.ocr.enabled = false;
+        s.privacy.nsfw_filter = true;
+        s.privacy.nsfw_level = "strongest".to_string();
+        assert!(br_contracts::nsfw::filter_model_wanted(&s));
+        let asked = |s: &br_contracts::Settings, npu: bool| {
+            let n = runtime_setting_needs(&base, &cat, s, npu, false);
+            n.components.get(id).map(|f| f.iter().cloned().collect::<Vec<_>>())
+        };
+        assert_eq!(Some(vec!["model.fp16.onnx".to_string()]), asked(&s, true));
+        assert_eq!(None, asked(&s, false));
+        s.privacy.nsfw_device = "cpu".to_string();
+        assert_eq!(None, asked(&s, true));
         let _ = std::fs::remove_dir_all(&base);
     }
 

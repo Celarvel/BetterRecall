@@ -1377,6 +1377,14 @@ impl CaptureService {
 
         let kf_paused = (self.keyframes_paused)();
         self.note_pause_samples(kf_paused);
+        if let Some(ref p) = self.pipeline {
+            // PRIVACY: a screenshot that no picture was taken for yet must not be taken in the pause.
+            if p.set_keyframes_paused(kf_paused) {
+                for o in self.outputs() {
+                    o.clear_pending_capture_keyframe();
+                }
+            }
+        }
 
         let samples_paused = self.samples_paused.as_ref().is_some_and(|f| f());
         let pipelines = self.engine().map_or(0, |e| e.pipelines_count());

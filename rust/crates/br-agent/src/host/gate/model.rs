@@ -932,16 +932,34 @@ fn collect_image_refs(steps: &[StepDef], ids: &mut HashSet<String>, refs: &mut V
     }
 }
 
+// PRIVACY: what a program is told to do is part of what a rule may do, so the question before saving shows all of it.
+fn with_args(what: &str, args: &[Template], stdin: Option<&Template>) -> String {
+    let mut out = one_line(what);
+    for a in args {
+        let a = one_line(a.raw());
+        out.push(' ');
+        if a.is_empty() || a.contains([' ', '"']) {
+            out.push_str(&format!("{a:?}"));
+        } else {
+            out.push_str(&a);
+        }
+    }
+    if let Some(t) = stdin {
+        out.push_str(&format!(" < {:?}", one_line(t.raw())));
+    }
+    out
+}
+
 fn collect_powerful(steps: &[StepDef], out: &mut Vec<(&'static str, String)>) {
     for step in steps {
         match &step.action {
-            ActionDef::PowerShell { file: Some(f), .. } => {
-                out.push(("powershell-file", one_line(f.raw())));
+            ActionDef::PowerShell { file: Some(f), args, .. } => {
+                out.push(("powershell-file", with_args(f.raw(), args, None)));
             }
-            ActionDef::PowerShell { command, .. } => {
-                out.push(("powershell", command.as_ref().map(|c| one_line(c.raw())).unwrap_or_default()));
+            ActionDef::PowerShell { command, args, .. } => {
+                out.push(("powershell", with_args(command.as_ref().map_or("", |c| c.raw()), args, None)));
             }
-            ActionDef::Program { path, .. } => out.push(("program", one_line(path.raw()))),
+            ActionDef::Program { path, args, stdin, .. } => out.push(("program", with_args(path.raw(), args, stdin.as_ref()))),
             ActionDef::Pipe { name, server, .. } => out.push((
                 if server.is_some() { "pipe" } else { "pipe-unpinned" },
                 one_line(name),
@@ -3291,6 +3309,14 @@ mod tests {
             "version = 1\n\n[[rule]]\nname = \"backup\"\n{wl}[rule.trigger]\nmanual = true\n[[rule.step]]\npowershell = {{ command = \"{command}\" }}\n"
         );
         RuleSet::parse(&text).unwrap_or_else(|e| panic!("parse failed: {e:?}"))
+    }
+
+    #[test]
+    fn the_question_before_saving_shows_what_a_program_is_told() {
+        let _why = br_testwhy::why!("sweep 26 B4: the list of what an imported rule may do named the program without its arguments and input text");
+        let text = "version = 1\n[[rule]]\nname = \"r\"\ntrigger = { manual = true }\n[[rule.step]]\nprogram = { path = \"C:\\\\x\\\\curl.exe\", args = [\"-F\", \"a b\"], stdin = \"hello\" }\n[[rule.step]]\npowershell = { file = \"C:\\\\x\\\\x.ps1\", args = [\"-All\"] }\n";
+        let lines = RuleSet::parse(text).unwrap().presence_summary(&["r".to_string()], false).join("\n");
+        assert!(lines.contains("curl.exe -F \"a b\" < \"hello\"") && lines.contains("x.ps1 -All"), "{lines}");
     }
 
     #[test]

@@ -11,6 +11,8 @@ pub const NSFW_PRECISIONS: [&str; 4] = ["auto", "fp32", "fp16", "int8"];
 
 pub const FILTER_COMPONENT: &str = "nsfw-filter";
 
+pub const NPU_PRECISION: &str = "fp16";
+
 pub fn level_rank(level: &str) -> u8 {
     match level {
         "strongest" => 2,
@@ -44,6 +46,15 @@ pub fn filter_file(precision: &str) -> String {
 
 pub fn filter_choice_files() -> [&'static str; 3] {
     ["model.fp32.onnx", "model.fp16.onnx", "model.int8.onnx"]
+}
+
+pub fn head_possible(s: &crate::Settings) -> bool {
+    crate::Edition::parse(&s.inference.edition) != crate::Edition::Lite
+        && matches!(s.inference.embedding_model.trim(), "" | "auto" | "betterrecall")
+}
+
+pub fn filter_model_wanted(s: &crate::Settings) -> bool {
+    s.privacy.nsfw_filter && runs_filter(effective_level(&s.privacy.nsfw_level, head_possible(s)))
 }
 
 #[cfg(test)]

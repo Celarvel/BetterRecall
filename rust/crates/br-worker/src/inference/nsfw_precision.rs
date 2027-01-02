@@ -15,13 +15,18 @@ pub const NSFW_BUDGET_MS: f64 = 60.0;
 pub const NSFW_MAX_RUN_MS: f64 = 5000.0;
 
 pub fn order(setting: &str, kind: DeviceKind) -> Vec<&'static str> {
+    // PRIVACY: int8 answers about 0 for every picture on the NPU. Until that is understood only fp16 runs there,
+    //  whatever a setting or a stored choice says; without its file the filter runs on another device.
+    if kind == DeviceKind::Npu {
+        return vec![br_contracts::nsfw::NPU_PRECISION];
+    }
     match setting.trim().to_ascii_lowercase().as_str() {
         "fp32" => vec!["fp32", "fp16", "int8"],
         "fp16" => vec!["fp16", "fp32", "int8"],
         "int8" => vec!["int8", "fp32", "fp16"],
         _ => match kind {
             DeviceKind::Cpu => vec!["fp32", "int8", "fp16"],
-            DeviceKind::Npu | DeviceKind::Gpu => vec!["fp16", "fp32", "int8"],
+            _ => vec!["fp16", "fp32", "int8"],
         },
     }
 }
@@ -302,7 +307,15 @@ mod tests {
     #[test]
     fn explicit_int8_kept() {
         let _why = br_testwhy::why!("documented: explicit privacy.nsfwPrecision=int8 orders int8 before fp32 and fp16 fallbacks (agents.md 3.3)");
-        assert_eq!(vec!["int8", "fp32", "fp16"], order("int8", DeviceKind::Npu));
+        assert_eq!(vec!["int8", "fp32", "fp16"], order("int8", DeviceKind::Cpu));
+    }
+
+    #[test]
+    fn only_fp16_runs_on_the_npu() {
+        let _why = br_testwhy::why!("2026-12-29: the int8 filter scored about 0 on the NPU for pictures the CPU blocks, and the check with the pattern picture let it pass; only fp16 is offered there");
+        for setting in ["auto", "int8", "fp16", "fp32"] {
+            assert_eq!(vec!["fp16"], order(setting, DeviceKind::Npu), "{setting}");
+        }
     }
 
     #[test]
