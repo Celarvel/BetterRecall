@@ -21,7 +21,7 @@ Related pages: [release-signing.md](release-signing.md) (Windows signature), [ci
 Auto hardware compares each model with answers that were stored when the app was built. They belong to one version of the model. Without them the new version stays on the processor.
 
 1. Update the catalog with `Scripts/models/model_catalog.py`.
-2. Put all models of the catalog in one folder (`embeddinggemma-2`, `embeddinggemma-2-lite`, `nsfw-filter`, `ocr`, `ner`).
+2. Put all models of the catalog in one folder (`embeddinggemma-2`, `embeddinggemma-2-lite`, `nsfw-filter`, `adult-text`, `ocr`, `ner`).
 3. Build a debug worker and run `python Scripts/make_model_checks.py results --worker <br-worker.exe> --home <empty folder> --models <folder>`.
 4. `cargo test -p br-worker` fails while a model of the catalog has no stored answer.
 

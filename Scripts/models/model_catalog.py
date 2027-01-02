@@ -21,13 +21,14 @@ OUT = Path(__file__).resolve().parents[2] / "rust" / "crates" / "br-fetch" / "mo
 UA = {"User-Agent": "br-catalog/1"}
 
 # Which components each install mode downloads (docs/rust-port.md, R6; Lite: plan 0.4.2 item 9).
-MINIMAL = ["embeddinggemma-2", "nsfw-filter", "ocr", "ner"]
+MINIMAL = ["embeddinggemma-2", "nsfw-filter", "adult-text", "ocr", "ner"]
 FULL_ONLY = ["siglip2-base", "whisper-large-v3-turbo", "whisper-small", "whisper-base", "silero-vad"]
-LITE = ["embeddinggemma-2-lite", "nsfw-filter", "ocr"]
+LITE = ["embeddinggemma-2-lite", "nsfw-filter", "adult-text", "ocr"]
 LITE_ONLY = ["embeddinggemma-2-lite"]
-# Still in the Hugging Face repo for older versions, never downloaded by this one: the PaddleOCR recognisers (0.7.1).
+# Still in the Hugging Face repo for older versions, never downloaded by this one: the PaddleOCR recognisers
+# and the int8 file of NER 1.0 (0.7.1).
 OLD_OCR = ["arabic", "cyrillic", "devanagari", "el", "korean", "main", "ta", "te", "th"]
-EXCLUDE = {f"ocr/{name}" for s in OLD_OCR for name in (f"dict-{s}.txt", f"rec-{s}.onnx")}
+EXCLUDE = {f"ocr/{name}" for s in OLD_OCR for name in (f"dict-{s}.txt", f"rec-{s}.onnx")} | {"ner/model.int8.onnx"}
 # Components shipped as OpenVINO IR plus an ONNX twin of every graph (0.4.3): each file is tagged
 # with its backend, so Setup and the agent download only the graphs the PC's backends load.
 # 0.4.5 part3: a component with no IR (BetterRecall Embedding 1.0 is ONNX only, read by OpenVINO

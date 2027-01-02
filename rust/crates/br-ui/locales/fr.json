@@ -823,6 +823,7 @@
  "Explicit images are filtered out.": "Les images explicites sont filtrées.",
  "Explicit images are not kept.": "Les images explicites sont écartées.",
  "Explicit-image filter": "Filtre d'images explicites",
+ "Explicit-text filter": "Filtre de texte explicite",
  "Export": "Exporter",
  "Export an unencrypted copy?": "Exporter une copie non chiffrée ?",
  "Export cancelled. No file was kept.": "Exportation annulée. Aucun fichier conservé.",

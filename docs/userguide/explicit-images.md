@@ -27,7 +27,7 @@ If the image filter model is needed but missing, for example because the PC is o
 
 **Hide windows with explicit text** is on by default and works while the image filter is on. BetterRecall checks the text of each window on its own. A window with sexually explicit text is covered in black in the saved screen and in replays, and its text and title are not saved. The other windows stay. If almost the whole screen would be black, the screen is not saved. Swearing does not count, and a title alone never hides a window.
 
-The check runs on this PC and needs text recognition and the model for explicit text. It works on new screens only. If the model is not installed, Settings says so below the switch, and no window is covered. If the check fails, screens are saved as they are, and BetterRecall tells you when it fails again and again.
+The check runs on this PC and needs text recognition and the model for explicit text (4.4 MB), which BetterRecall downloads with its other models. It works on new screens only. If the model is not installed, Settings says so below the switch, and no window is covered. If the check fails, screens are saved as they are, and BetterRecall tells you when it fails again and again.
 
 An instant replay can show such a window for a few seconds, until the check of the first saved screen is done. A single explicit paragraph in a long harmless text can be missed.
 

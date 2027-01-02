@@ -750,3 +750,4 @@ Faults F2 to F16 of the visual check. The larger redesign is separate.
 - (Fixed, check 131) The panic message was sometimes still not shown when it replaced another notification. Windows loses a message that is sent right after the old one is cleared (11 of 68 tries) and reports it as shown. From 60 ms on none of 188 was lost. BetterRecall now waits half a second in between.
 - (Fixed, tests only) The test of the backup log failed on dates where its captures were 60 days old.
 - (Fixed) Without the model for explicit text, Settings showed "Hide windows with explicit text" as On although no window was covered. A note below the switch now says that the model is not installed.
+- (New, D-118) Celarvel Text NSFW Filter 1.0 Lite (4.4 MB) is part of the model download in Full, Minimal and Lite. Existing installs fetch it in the background while the switch is on, unless it was removed on the Models page.

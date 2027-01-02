@@ -30,6 +30,11 @@ impl AgentHost {
         {
             targets.push(br_contracts::nsfw::FILTER_COMPONENT);
         }
+        if crate::host::models::text_filter_lacking(&models_dir, &catalog, &eff.privacy)
+            && !self.models_later(br_contracts::Edition::parse(&live.inference.edition))
+        {
+            targets.push(br_contracts::explicit_text::MODEL_DIR);
+        }
         if states.get("embeddinggemma-2") == Some(&br_fetch::ComponentState::Partial)
             && br_contracts::Edition::parse(&live.inference.edition) != br_contracts::Edition::Lite
             && crate::host::models::head_update(&models_dir, &catalog).is_some()
@@ -44,7 +49,7 @@ impl AgentHost {
                 && self.fetch_nsfw_models();
         }
         AgentLog::info(&format!(
-            "models: fetching explicit-image filter models: {}",
+            "models: fetching models of the explicit filter: {}",
             targets.join(", ")
         ));
         let mut all_ok = true;
@@ -70,6 +75,7 @@ impl AgentHost {
         let models_dir = DataPaths::models_dir(&self.opt.home, &self.core.settings().current());
         crate::host::models::any_model_here(&models_dir, &catalog)
             && (!crate::host::models::filter_removed(&models_dir, &catalog)
+                || crate::host::models::text_filter_lacking(&models_dir, &catalog, &self.core.settings().current().privacy)
                 || crate::host::models::head_update(&models_dir, &catalog).is_some())
     }
 
@@ -538,6 +544,7 @@ impl AgentHost {
         ct: &CancelToken,
     ) -> Result<(), AgentError> {
         let res = self.models_download_claimed(target, emit, ct);
+        crate::privacy::window_text::look_for_model(&DataPaths::models_dir(&self.opt.home, &self.core.settings().current()));
         let level_asked = br_contracts::nsfw::level_after_download(target).1.is_some();
         if level_asked || self.filter_sync_missed.load(Ordering::Acquire) {
             self.sync_filter_selection(false);

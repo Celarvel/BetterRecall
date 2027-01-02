@@ -368,8 +368,8 @@ fn catalog_file(path: &str, data: &[u8]) -> CatalogFile {
 fn catalog_embedded_validates_and_bad_catalogs_rejected() {
     let _why = br_testwhy::why!("documented: embedded model catalog pins Full/Minimal/Lite sets without retired NSFW models and rejects traversal, http, bad SHA-256, or missing manifest (agents.md 3.9)");
     let cat = Catalog::embedded().expect("embedded catalog must parse");
-    assert_eq!(cat.components_for(ModelSet::Minimal).len(), 4);
-    assert_eq!(cat.components_for(ModelSet::Full).len(), 9, "every Whisper size is part of Full for the benchmark");
+    assert_eq!(cat.components_for(ModelSet::Minimal).len(), 5);
+    assert_eq!(cat.components_for(ModelSet::Full).len(), 10, "every Whisper size is part of Full for the benchmark");
     let lite: Vec<&str> = cat
         .components_for(ModelSet::Lite)
         .iter()
@@ -377,7 +377,8 @@ fn catalog_embedded_validates_and_bad_catalogs_rejected() {
         .collect();
     assert!(lite.contains(&"ocr"));
     assert!(lite.contains(&"nsfw-filter"));
-    assert!(lite.iter().all(|id| ["ocr", "nsfw-filter", br_fetch::LITE_EMBEDDER].contains(id)));
+    assert!(lite.contains(&"adult-text"));
+    assert!(lite.iter().all(|id| ["ocr", "nsfw-filter", "adult-text", br_fetch::LITE_EMBEDDER].contains(id)));
 
     let minimal_ids: Vec<&str> = cat
         .components_for(ModelSet::Minimal)
@@ -389,6 +390,7 @@ fn catalog_embedded_validates_and_bad_catalogs_rejected() {
         vec![
             "embeddinggemma-2",
             "nsfw-filter",
+            "adult-text",
             "ocr",
             "ner"
         ]

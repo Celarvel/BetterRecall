@@ -315,8 +315,6 @@ pub fn prune_unwanted(
     Ok(removed)
 }
 
-pub const PLACED_BY_HAND: &str = "adult-text";
-
 pub fn remove_old_models(
     models_dir: &Path,
     catalog: &Catalog,
@@ -332,7 +330,7 @@ pub fn remove_old_models(
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let ft = entry.file_type()?;
-        if !ft.is_dir() || name.starts_with('.') || name == PLACED_BY_HAND {
+        if !ft.is_dir() || name.starts_with('.') {
             continue;
         }
         let Some(comp) = catalog.component(&name) else {

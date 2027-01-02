@@ -823,6 +823,7 @@
  "Explicit images are filtered out.": "露骨图片会被过滤掉。",
  "Explicit images are not kept.": "不保留露骨图像。",
  "Explicit-image filter": "露骨图片过滤器",
+ "Explicit-text filter": "露骨文字过滤器",
  "Export": "导出",
  "Export an unencrypted copy?": "导出未加密副本？",
  "Export cancelled. No file was kept.": "导出已取消，未保留文件。",

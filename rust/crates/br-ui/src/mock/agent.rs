@@ -3384,6 +3384,15 @@ fn build_models_list(st: &MockState) -> ModelsList {
                 update_pending: false,
             },
             ModelComponent {
+                id: "adult-text".to_string(),
+                title: "Celarvel Text NSFW Filter 1.0 Lite".to_string(),
+                description: "Explicit-text filter".to_string(),
+                sets: vec!["minimal".to_string(), "full".to_string()],
+                bytes: 4_369_370,
+                state: state_of("adult-text"),
+                update_pending: false,
+            },
+            ModelComponent {
                 id: "ocr".to_string(),
                 title: "BetterRecall OCR".to_string(),
                 description: "On-device text reading and sensitive-field redaction.".to_string(),

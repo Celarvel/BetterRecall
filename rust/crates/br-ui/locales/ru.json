@@ -825,6 +825,7 @@
  "Explicit images are filtered out.": "Откровенные изображения отфильтровываются.",
  "Explicit images are not kept.": "Откровенные изображения не сохраняются.",
  "Explicit-image filter": "Фильтр откровенных изображений",
+ "Explicit-text filter": "Фильтр откровенного текста",
  "Export": "Экспорт",
  "Export an unencrypted copy?": "Экспортировать без шифрования?",
  "Export cancelled. No file was kept.": "Экспорт отменён. Файл не сохранён.",

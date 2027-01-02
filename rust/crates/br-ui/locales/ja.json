@@ -823,6 +823,7 @@
  "Explicit images are filtered out.": "露骨な画像は除外されます。",
  "Explicit images are not kept.": "不適切な画像は保存されません。",
  "Explicit-image filter": "露骨な画像のフィルター",
+ "Explicit-text filter": "露骨なテキストのフィルター",
  "Export": "エクスポート",
  "Export an unencrypted copy?": "暗号化されていないコピーをエクスポートしますか？",
  "Export cancelled. No file was kept.": "エクスポートをキャンセルしました。ファイルは保存されていません。",

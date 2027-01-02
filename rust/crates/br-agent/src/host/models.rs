@@ -22,7 +22,7 @@ use br_fetch::{
 use crate::util::AgentLog;
 use crate::worker::WorkerSupervisor;
 
-const COMPONENT_META: [(&str, &str, &str); 10] = [
+const COMPONENT_META: [(&str, &str, &str); 11] = [
     ("embeddinggemma-2", "BetterRecall Embedding 1.2", "Search"),
     (
         "embeddinggemma-2-lite",
@@ -30,6 +30,7 @@ const COMPONENT_META: [(&str, &str, &str); 10] = [
         "Text search (BetterRecall Lite)",
     ),
     ("nsfw-filter", "Celarvel NSFW Filter 1.1", "Explicit-image filter"),
+    ("adult-text", "Celarvel Text NSFW Filter 1.0 Lite", "Explicit-text filter"),
     ("ocr", "BetterRecall OCR", "On-screen text"),
     ("ner", "BetterRecall NER 2.0", "Redaction of names, addresses and other personal data"),
     ("siglip2-base", "SigLIP 2", "NPU image search fallback"),
@@ -503,11 +504,22 @@ pub fn any_model_here(models_dir: &Path, catalog: &Catalog) -> bool {
 
 // PRIVACY: A filter model the user removed stays removed.
 pub fn filter_removed(models_dir: &Path, catalog: &Catalog) -> bool {
-    let filter = br_contracts::nsfw::FILTER_COMPONENT;
+    removed_by_user(models_dir, catalog, br_contracts::nsfw::FILTER_COMPONENT)
+}
+
+fn removed_by_user(models_dir: &Path, catalog: &Catalog, id: &str) -> bool {
     let missing = installed_state(models_dir, catalog)
         .iter()
-        .any(|(c, s)| c == filter && *s == ComponentState::Missing);
-    missing && br_fetch::Selection::load(models_dir).removed_components.contains(filter)
+        .any(|(c, s)| c == id && *s == ComponentState::Missing);
+    missing && br_fetch::Selection::load(models_dir).removed_components.contains(id)
+}
+
+pub fn text_filter_lacking(models_dir: &Path, catalog: &Catalog, p: &br_contracts::PrivacySettings) -> bool {
+    let id = br_contracts::explicit_text::MODEL_DIR;
+    p.nsfw_filter
+        && p.nsfw_text
+        && installed_state(models_dir, catalog).iter().any(|(c, s)| c == id && *s != ComponentState::Complete)
+        && !removed_by_user(models_dir, catalog, id)
 }
 
 pub fn search_model_without_head(models_dir: &Path, s: &br_contracts::Settings) -> bool {

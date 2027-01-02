@@ -823,6 +823,7 @@
  "Explicit images are filtered out.": "Hình ảnh nhạy cảm bị lọc bỏ.",
  "Explicit images are not kept.": "Ảnh nhạy cảm không được lưu.",
  "Explicit-image filter": "Bộ lọc hình ảnh nhạy cảm",
+ "Explicit-text filter": "Bộ lọc văn bản khiêu dâm",
  "Export": "Xuất",
  "Export an unencrypted copy?": "Xuất bản sao không mã hóa?",
  "Export cancelled. No file was kept.": "Đã hủy xuất. Không giữ lại tệp nào.",

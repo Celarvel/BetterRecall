@@ -823,6 +823,7 @@
  "Explicit images are filtered out.": "선정적인 이미지는 걸러냅니다.",
  "Explicit images are not kept.": "선정적인 이미지는 저장하지 않습니다.",
  "Explicit-image filter": "선정적인 이미지 필터",
+ "Explicit-text filter": "노골적인 텍스트 필터",
  "Export": "내보내기",
  "Export an unencrypted copy?": "암호화되지 않은 사본을 내보내시겠습니까?",
  "Export cancelled. No file was kept.": "내보내기가 취소되었습니다. 파일이 저장되지 않았습니다.",

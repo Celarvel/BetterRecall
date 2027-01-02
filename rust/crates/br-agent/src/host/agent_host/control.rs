@@ -902,7 +902,9 @@ impl AgentControl for AgentHost {
         if !installed {
             return Err(AgentError::InvalidOperation("This model is not installed.".to_string()));
         }
-        match self.remove_models_held(&models_dir, &catalog, &[id]) {
+        let removed = self.remove_models_held(&models_dir, &catalog, &[id]);
+        crate::privacy::window_text::look_for_model(&models_dir);
+        match removed {
             Ok(()) => {
                 self.audio_models_checked_at.store(i64::MIN, Ordering::Release);
                 AgentLog::info(&format!("models remove: {id}"));

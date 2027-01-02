@@ -104,6 +104,7 @@ const AGENT_TEXTS: &[&str] = &[
     "Search",
     "Text search (BetterRecall Lite)",
     "Explicit-image filter",
+    "Explicit-text filter",
     "On-screen text",
     "Redaction of names, addresses and other personal data",
     "NPU image search fallback",

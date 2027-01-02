@@ -1,7 +1,7 @@
 {
   "repo": "Celarvel/BetterRecall-models",
-  "revision": "e188b173e7a8c5f5c5a865f5e5576acd31600b1f",
-  "baseUrl": "https://huggingface.co/Celarvel/BetterRecall-models/resolve/e188b173e7a8c5f5c5a865f5e5576acd31600b1f/",
+  "revision": "cef9edaec1049cf1d52ac9eabdec47c8f003c3cd",
+  "baseUrl": "https://huggingface.co/Celarvel/BetterRecall-models/resolve/cef9edaec1049cf1d52ac9eabdec47c8f003c3cd/",
   "components": [
     {
       "id": "embeddinggemma-2",
@@ -96,6 +96,32 @@
           "path": "model.int8.onnx",
           "size": 8757985,
           "sha256": "bcd1d75830016d7bf5c7f65fb57f8ab29a7a7dcdc001874687de1828b56e0323"
+        }
+      ]
+    },
+    {
+      "id": "adult-text",
+      "sets": [
+        "full",
+        "minimal",
+        "lite"
+      ],
+      "bytes": 4369370,
+      "files": [
+        {
+          "path": "LICENSE",
+          "size": 11358,
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "path": "manifest.json",
+          "size": 1537,
+          "sha256": "fa2168c666e82a466133fa8cf214fdd90e8976d0daaf2432a3dddbcbf20261c4"
+        },
+        {
+          "path": "model.onnx",
+          "size": 4356475,
+          "sha256": "ce3f09c75a778096c3267427a074de19f8975f5638d994393ea2637cc00e9528"
         }
       ]
     },

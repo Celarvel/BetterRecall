@@ -2070,6 +2070,44 @@ fn no_connection_of_its_own_before_the_first_run_is_done() {
 }
 
 #[test]
+fn an_older_install_gets_the_explicit_text_model() {
+    let _why = br_testwhy::why!("round 2d, part F: without the explicit text model the switch covered nothing; an older install now fetches the model, and one that the user removed stays removed");
+    let dir = TempDir::new("text-filter");
+    let (m, w) = (br#"{"id":"adult-text"}"#.to_vec(), b"weights".to_vec());
+    let server = LocalHttpServer::start(
+        [("/adult-text/manifest.json".into(), m.clone()), ("/adult-text/model.onnx".into(), w.clone())].into_iter().collect(),
+    );
+    let (core, host) = host_with_core(&dir);
+    let comp = |id: &str| Component {
+        id: id.to_string(),
+        sets: ["full", "minimal", "lite"].map(str::to_string).to_vec(),
+        bytes: (m.len() + w.len()) as u64,
+        files: vec![catalog_file("manifest.json", &m), catalog_file("model.onnx", &w)],
+    };
+    host.set_catalog_for_test(Some(make_test_catalog(&server.base_url(), vec![comp("adult-text"), comp("ocr")])));
+    let models = DataPaths::models_dir(&dir.path().join("home"), &Default::default());
+    let set = |v: serde_json::Value| assert!(core.settings().try_update(&v).is_none(), "{v}");
+    assert!(!host.nsfw_fetch_wanted(), "models were left for later");
+    fs::create_dir_all(models.join("ocr")).unwrap();
+    fs::write(models.join("ocr").join("manifest.json"), &m).unwrap();
+    fs::write(models.join("ocr").join("model.onnx"), &w).unwrap();
+
+    set(serde_json::json!({ "privacy": { "nsfwText": false, "nsfwLevel": "fast" } }));
+    assert!(host.fetch_nsfw_models());
+    assert!(server.requests().is_empty(), "nothing is fetched while the switch is off");
+    set(serde_json::json!({ "privacy": { "nsfwText": true } }));
+    assert!(host.nsfw_fetch_wanted());
+    assert!(host.fetch_nsfw_models());
+    assert!(models.join("adult-text").join("model.onnx").is_file());
+    let asked = server.requests().len();
+    host.models_remove("adult-text").expect("remove");
+    assert!(host.fetch_nsfw_models());
+    assert_eq!(asked, server.requests().len(), "a model the user removed is not fetched again");
+    assert!(!models.join("adult-text").join("model.onnx").exists());
+    host.shutdown();
+}
+
+#[test]
 fn the_filter_model_is_not_fetched_after_later_or_uninstall() {
     let _why = br_testwhy::why!("s20 G1: the explicit-image filter was downloaded at every start after Models later or an uninstall; both choices are kept");
     let dir = TempDir::new("nsfw-later");

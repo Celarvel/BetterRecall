@@ -2763,7 +2763,11 @@ impl AgentHost {
             self.sync_filter_selection(true);
         }
         self.record_settings_needs(&s);
-        if (wanted && !was_wanted) || (s.privacy.nsfw_filter && !old.privacy.nsfw_filter) {
+        let text = |p: &br_contracts::PrivacySettings| p.nsfw_filter && p.nsfw_text;
+        if (wanted && !was_wanted)
+            || (s.privacy.nsfw_filter && !old.privacy.nsfw_filter)
+            || (text(&s.privacy) && !text(&old.privacy))
+        {
             self.start_filter_fetch();
         }
     }

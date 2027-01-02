@@ -823,6 +823,7 @@
 "Explicit images are filtered out.",
 "Explicit images are not kept.",
 "Explicit-image filter",
+"Explicit-text filter",
 "Export",
 "Export an unencrypted copy?",
 "Export cancelled. No file was kept.",
