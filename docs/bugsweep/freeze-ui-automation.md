@@ -87,28 +87,29 @@ Brave stopped responding for about 90 seconds on a video page that showed a play
 - There is no stack or dump from the freeze. It is too hard to reproduce on purpose. The user recorded it live on video (70 seconds).
 - BetterRecall has no mouse or keyboard hooks.
 
-**Video and log side by side.** The taskbar clock in the video reads 23:51:37 at second 49. The times below follow from that, give or take a few seconds.
+**Video and log side by side.** The taskbar clock in the video can't be used: it was stuck at 23:51:37. The times come from a hardware display in the picture that shows how long the PC has been on. It kept counting: 17 seconds between two readings that are 17.6 seconds apart in the video. Together with the start time of Windows that puts the start of the video at 23:51:38, give or take 2 seconds.
 
 | Time | Video | BetterRecall's log |
 |---|---|---|
-| 23:50:48 | The video starts. Brave is already not responding. The page inside it still moves | Capture runs |
-| 23:51:07 | Windows asks whether to close Brave. The window turns see-through | Capture runs |
-| 23:51:13 | | Last capture line |
-| 23:51:35 to 23:51:40 | A window on the second monitor is blank | Silent |
-| 23:51:54 | Brave is closed, the desktop is free | Silent |
-| 23:52:45 | (after the video) | The password search fails with 0x80040201 |
-| 23:52:47 | | Capture is back |
+| 23:51:13 | | Last capture line. The next one was due about 10 to 20 seconds later |
+| 23:51:37 | The taskbar clock stops | Silent |
+| 23:51:38 | The video starts. Brave is already not responding. The page inside it still moves | Silent |
+| 23:51:57 | Windows asks whether to close Brave. The window turns see-through | Silent |
+| 23:52:25 to 23:52:29 | A window on the second monitor is blank | Silent |
+| 23:52:45 | Brave is closed | 23:52:45.3: the password search fails with 0x80040201 |
+| 23:52:47 | The mouse moves on the free desktop | Capture is back |
 
-A hardware display in the picture shows 12 to 15% processor load, so the PC was not short of processor time.
+The display shows 12 to 18% processor load, so the PC was not short of processor time.
 
-**Conclusion (2027-01-03):**
+**What this shows (2027-01-03):**
 
-1. Brave was frozen at least 25 seconds before capture stopped. That fits a fault in Brave. It is not proof, because a search runs on the window thread of the browser and may have started before the video.
-2. BetterRecall's search got stuck on the frozen window and held capture up. It ended about 50 seconds after Brave was closed.
-3. The mouse did not move slowly. It stood still and then jumped, every few hundred milliseconds, and it did not catch up. The user saw this; the video cannot show it.
-4. That pattern is typical of a program that listens to every mouse move (a low-level mouse hook) and answers too late. Windows then holds each move back for a short time. BetterRecall has no such hook, and its search was still waiting for about 50 seconds after Brave had closed, when the user reported that all was well. So the mouse points to Brave or to a third program that got stuck on it. Which one is not known.
+1. BetterRecall's search was stuck on Brave until Brave closed. It ended within about 2 seconds of that, and capture came back right after.
+2. More than Brave was stuck. The taskbar stopped too, and a window on the second monitor was blank for some seconds.
+3. The mouse stood still and then jumped every few hundred milliseconds, without catching up. The user saw this; the video cannot show it. That pattern is typical of a program that listens to every mouse move (a low-level mouse hook) and answers too late. BetterRecall has no such hook.
 
-Since 0.8.0 (`0400e151`) BetterRecall does not search a window that Windows reports as not responding, and it gives up on a silent one after about 1 second. So step 2 can no longer last. It was tested with a made-up window that never answers, not with a frozen browser.
+**What stays open:** which came first. Capture fell silent at about the same time as Brave froze, so the log and the video fit both orders: Brave froze by a fault of its own and the search got stuck on it, which is the user's reading, or the search itself held up Brave's window. The mouse, the taskbar, Brave and the search all came back together, so the timing cannot tell which of them held up the others.
+
+Since 0.8.0 (`0400e151`) BetterRecall does not search a window that Windows reports as not responding, and it gives up on a silent one after about 1 second. So such a wait can no longer last. It was tested with a made-up window that never answers, not with a frozen browser.
 
 Open question: a browser builds extra data for screen readers once a program asks it through UI Automation. What that costs on a heavy page was not measured.
 
