@@ -1646,6 +1646,7 @@ impl CaptureService {
                 | GuardReason::DisplayAffinity
                 | GuardReason::PrivateBadge
                 | GuardReason::BadgeCheckFailed
+                | GuardReason::NotResponding
         )
     }
 

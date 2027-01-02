@@ -891,21 +891,76 @@ fn run_guardrails(inner: Arc<GuardInner>) {
             site = b.read_site(fg_w.hwnd);
         }
 
-        let decision = GuardrailPolicy::evaluate(
+        let mut decision = GuardrailPolicy::evaluate(
             fg.as_ref(),
             &s.privacy,
             (inner.session_locked)(),
             scan.any_affinity,
             badge_result,
         );
+        let mut secrets = None;
+        let mut unanswered = false;
+        if s.privacy.redact_passwords && GuardrailService::password_fields_wanted(&decision) && !probes_off
+            && let Some(ref fg_w) = fg
+        {
+            if passwords.is_none() {
+                match PasswordFieldProbe::new() {
+                    Ok(p) => passwords = Some(p),
+                    Err(e) => {
+                        AgentLog::warn_err("UI Automation unavailable for password fields", &e);
+                    }
+                }
+            }
+            if let Some(ref mut p) = passwords {
+                secrets = p.find_for(fg_w.hwnd, &fg_w.title);
+                inner
+                    .last_password_ms
+                    .store(p.last_ms().to_bits(), Ordering::Release);
+                // PRIVACY: nothing is saved from a window that did not answer, because its password fields are unknown.
+                unanswered = p.unanswered();
+                if p.failed() {
+                    let count = inner
+                        .password_probe_failures
+                        .fetch_add(1, Ordering::AcqRel)
+                        + 1;
+                    let now = tick_count64();
+                    let prev = inner.password_warn_at.load(Ordering::Acquire);
+                    if GuardrailService::warn_due(prev, now) {
+                        inner.password_warn_at.store(now, Ordering::Release);
+                        let masked = if unanswered {
+                            "nothing is saved until it answers"
+                        } else if secrets.as_ref().is_some_and(|b| !b.is_empty()) {
+                            "only the password fields found before are masked"
+                        } else {
+                            "its password fields are not masked"
+                        };
+                        AgentLog::warn(&format!(
+                            "password field search failed for the window in front or the one behind it (UI Automation); {masked} ({count} failures so far)"
+                        ));
+                    }
+                }
+            }
+        }
+        if unanswered {
+            decision = GuardDecision::deny(GuardReason::NotResponding);
+        }
+
         // PRIVACY: mask the foreground window in replay whenever badge detection returns Private, CheckFailed, or NotChecked.
         let mut denied = scan.denied;
-        if GuardrailPolicy::badge_hides(badge_result)
+        if (unanswered || GuardrailPolicy::badge_hides(badge_result))
             && let Some(ref fg_w) = fg
             && WindowInspector::state(fg_w.hwnd) == WindowState::Shown
             && let Some(fr) = WindowInspector::try_get_bounds(fg_w.hwnd)
         {
             denied.push((fg_w.hwnd, fr));
+        }
+        if unanswered
+            && let Some(ref fg_w) = fg
+            && let Some((owner, _)) = WindowInspector::titled_owner(fg_w.hwnd)
+            && WindowInspector::state(owner) == WindowState::Shown
+            && let Some(r) = WindowInspector::try_get_bounds(owner)
+        {
+            denied.push((owner, r));
         }
         let masks = denied.iter().map(|&(_, r)| r).collect();
         let denied_tab = ShellSurfaces::denied_tab(&s.privacy);
@@ -938,45 +993,6 @@ fn run_guardrails(inner: Arc<GuardInner>) {
         inner
             .surface_since_ms
             .store(GuardrailService::surface_since(since, open, tick_count64()), Ordering::Release);
-
-        let mut secrets = None;
-        if s.privacy.redact_passwords && GuardrailService::password_fields_wanted(&decision) && !probes_off
-            && let Some(ref fg_w) = fg
-        {
-            if passwords.is_none() {
-                match PasswordFieldProbe::new() {
-                    Ok(p) => passwords = Some(p),
-                    Err(e) => {
-                        AgentLog::warn_err("UI Automation unavailable for password fields", &e);
-                    }
-                }
-            }
-            if let Some(ref mut p) = passwords {
-                secrets = p.find_for(fg_w.hwnd, &fg_w.title);
-                inner
-                    .last_password_ms
-                    .store(p.last_ms().to_bits(), Ordering::Release);
-                if p.failed() {
-                    let count = inner
-                        .password_probe_failures
-                        .fetch_add(1, Ordering::AcqRel)
-                        + 1;
-                    let now = tick_count64();
-                    let prev = inner.password_warn_at.load(Ordering::Acquire);
-                    if GuardrailService::warn_due(prev, now) {
-                        inner.password_warn_at.store(now, Ordering::Release);
-                        let masked = if secrets.as_ref().is_some_and(|b| !b.is_empty()) {
-                            "only the password fields found before are masked"
-                        } else {
-                            "its password fields are not masked"
-                        };
-                        AgentLog::warn(&format!(
-                            "password field search failed for the window in front (UI Automation); {masked} ({count} failures so far)"
-                        ));
-                    }
-                }
-            }
-        }
 
         let fg_hwnd = fg.as_ref().map(|w| w.hwnd).unwrap_or(0);
         let snap = Arc::new(GuardSnapshot {
