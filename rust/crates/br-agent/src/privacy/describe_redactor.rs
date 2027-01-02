@@ -6,14 +6,17 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use br_contracts::Settings;
+use br_contracts::{OcrLine, Settings};
+use br_core::ai::cloud_describer::{LiveArea, LiveScene};
 use br_core::{CancelSource, CancelToken, DescribeError, DescribeRedactor, OutgoingImage};
 use zeroize::Zeroize;
 
 use crate::capture::image_codec::ImageCodec;
-use crate::capture::keyframe_pipeline::{KeyframePipeline, KeyframeReader};
+use crate::capture::keyframe_pipeline::{KeyframePipeline, KeyframeReader, explicit_cover};
+use crate::native::Rect;
 use crate::privacy::redaction_masks::RedactionMasks;
 use crate::privacy::redactor::{PixelBox, RedactionOptions, Redactor};
+use crate::privacy::window_text::{self, TitledWindow};
 use crate::thumbs::KeyframeBlobStore;
 use crate::util::AgentLog;
 use crate::worker::WorkerError;
@@ -37,6 +40,8 @@ impl AgentDescribeRedactor {
     pub const TIMED_OUT: &'static str =
         "Text recognition timed out, so the image was not checked and is not sent. Try again.";
     pub const BUSY: &'static str = "Text recognition is busy with other work, so the image was not checked and is not sent. Try again in a minute.";
+    pub const TEXT_BLOCKED: &'static str = "Not sent: the check for explicit text blocked this window.";
+    pub const TEXT_UNCHECKED: &'static str = "Not sent: the check for explicit text could not run. Try again later.";
     pub const STARTING: &'static str = "Text recognition is starting, so the image was not checked and is not sent. Try again in a minute.";
 
     pub fn new(
@@ -128,10 +133,32 @@ impl DescribeRedactor for AgentDescribeRedactor {
         image: OutgoingImage,
         ct: &CancelToken,
     ) -> Result<OutgoingImage, DescribeError> {
+        self.check(capture_id, None, image, ct)
+    }
+
+    fn redact_live(
+        &self,
+        scene: &LiveScene,
+        image: OutgoingImage,
+        ct: &CancelToken,
+    ) -> Result<OutgoingImage, DescribeError> {
+        self.check("now", Some(scene), image, ct)
+    }
+}
+
+impl AgentDescribeRedactor {
+    fn check(
+        &self,
+        capture_id: &str,
+        scene: Option<&LiveScene>,
+        image: OutgoingImage,
+        ct: &CancelToken,
+    ) -> Result<OutgoingImage, DescribeError> {
         let s = (self.settings)();
         let red = RedactionOptions::from_privacy(&s.privacy);
         let mut owned = image.bytes.clone();
-        if !red.any_text() {
+        let scene = scene.filter(|sc| !sc.windows.is_empty() && s.ocr.enabled && window_text::wanted(&s.privacy));
+        if !red.any_text() && scene.is_none() {
             return Ok(OutgoingImage {
                 bytes: owned,
                 redacted: true,
@@ -193,7 +220,7 @@ impl DescribeRedactor for AgentDescribeRedactor {
                 if e.message().starts_with("Model not installed") {
                     return Ok(OutgoingImage {
                         bytes: owned,
-                        redacted: false,
+                        redacted: !red.any_text(),
                         ..image
                     });
                 }
@@ -252,7 +279,7 @@ impl DescribeRedactor for AgentDescribeRedactor {
                 if e.message().starts_with("Model not installed") {
                     return Ok(OutgoingImage {
                         bytes: owned,
-                        redacted: false,
+                        redacted: !red.any_text(),
                         ..image
                     });
                 }
@@ -278,8 +305,21 @@ impl DescribeRedactor for AgentDescribeRedactor {
             ));
         }
 
+        // PRIVACY: a live picture was never checked at capture, so its text is checked here; an explicit window is covered, and nothing is sent when it fills the picture or the check fails.
+        let covered = match scene {
+            Some(sc) if !ocr.lines.is_empty() => match live_cover(&*self.reader, &ocr.lines, (w, h), sc) {
+                Ok(boxes) => boxes,
+                Err(why) => {
+                    pixels.zeroize();
+                    owned.zeroize();
+                    return Err(DescribeError::Refused(why));
+                }
+            },
+            _ => Vec::new(),
+        };
+
         let r = Redactor::apply(&ocr.lines, &[], red, "");
-        if r.boxes.is_empty() {
+        if r.boxes.is_empty() && covered.is_empty() {
             pixels.zeroize();
             if let Some(ref mut f) = full {
                 f.zeroize();
@@ -291,11 +331,12 @@ impl DescribeRedactor for AgentDescribeRedactor {
             });
         }
 
-        let boxes = if full.is_some() {
+        let mut boxes = if full.is_some() {
             Self::scale_boxes(&r.boxes, fw, fh, w, h)
         } else {
             r.boxes
         };
+        boxes.extend(covered);
         // SAFETY: pixels holds w*h*4 initialized BGRA bytes from decode_bgra with stride = w*4; boxes are clipped to (w, h).
         unsafe {
             RedactionMasks::fill(pixels.as_mut_ptr(), w, h, stride, &boxes);
@@ -318,6 +359,21 @@ impl DescribeRedactor for AgentDescribeRedactor {
             Err(e) => Err(DescribeError::Message(e)),
         }
     }
+}
+
+fn live_cover(reader: &dyn KeyframeReader, lines: &[OcrLine], (w, h): (i32, i32), scene: &LiveScene) -> Result<Vec<PixelBox>, &'static str> {
+    let rect = |a: &LiveArea| Rect::new(a.left, a.top, a.right, a.bottom);
+    let bounds = rect(&scene.area);
+    let windows: Vec<TitledWindow> = scene
+        .windows
+        .iter()
+        .map(|(a, title)| TitledWindow { hwnd: 0, area: rect(a), title: title.clone(), app: String::new() })
+        .collect();
+    let cover = explicit_cover(reader, lines, (w, h), bounds, &windows, 0).map_err(|_| AgentDescribeRedactor::TEXT_UNCHECKED)?;
+    if cover.leaves_nothing(bounds) {
+        return Err(AgentDescribeRedactor::TEXT_BLOCKED);
+    }
+    Ok(RedactionMasks::to_keyframe(&cover.areas, bounds, w, h))
 }
 
 enum ReadyErr {

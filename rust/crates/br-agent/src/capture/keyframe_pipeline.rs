@@ -2464,24 +2464,38 @@ fn cover_explicit(reader: &dyn KeyframeReader, ocr: &OcrResult, grab: &KeyframeG
     if windows.is_empty() || ocr.lines.is_empty() || !window_text::wanted(p) {
         return Cover::default();
     }
+    explicit_cover(reader, &ocr.lines, (grab.width, grab.height), grab.request.bounds, windows, grab.monitor).unwrap_or_default()
+}
+
+pub(crate) fn explicit_cover(
+    reader: &dyn KeyframeReader,
+    lines: &[br_contracts::OcrLine],
+    size: (i32, i32),
+    bounds: crate::native::Rect,
+    windows: &[window_text::TitledWindow],
+    monitor: i32,
+) -> Result<Cover, WorkerError> {
     let started = std::time::Instant::now();
-    let parts = window_text::split(&ocr.lines, (grab.width, grab.height), grab.request.bounds, windows);
+    let parts = window_text::split(lines, size, bounds, windows);
     match reader.explicit_text(&window_text::items(&parts, windows)) {
         Ok(Some(scores)) => {
             window_text::checked(true);
-            for line in window_text::note(grab.monitor, &parts, &scores, started.elapsed().as_micros() as u64) {
+            for line in window_text::note(monitor, &parts, &scores, started.elapsed().as_micros() as u64) {
                 AgentLog::info(&line);
             }
             let explicit = parts.iter().zip(&scores).filter(|(_, s)| s.is_explicit()).filter_map(|(p, _)| p.window).collect();
-            return Cover::of(explicit, windows, grab.request.bounds);
+            Ok(Cover::of(explicit, windows, bounds))
         }
-        Ok(None) => window_text::stop(),
+        Ok(None) => {
+            window_text::stop();
+            Ok(Cover::default())
+        }
         Err(e) => {
             window_text::checked(false);
             AgentLog::info(&format!("explicit text: not checked ({e})"));
+            Err(e)
         }
     }
-    Cover::default()
 }
 
 fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {

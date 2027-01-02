@@ -7,6 +7,7 @@
 use std::ffi::c_void;
 
 use br_contracts::{PrivacySettings, ThumbData};
+use br_core::ai::cloud_describer::{LiveArea, LiveScene};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection,
@@ -116,11 +117,11 @@ fn find_window(app: &str) -> Option<crate::guardrails::WindowInfo> {
         .find(|w| !w.title.is_empty() && w.process_name().to_lowercase().contains(&want))
 }
 
-pub fn capture_app(app: &str, privacy: &PrivacySettings) -> Result<ThumbData, String> {
+pub fn capture_app(app: &str, privacy: &PrivacySettings) -> Result<(ThumbData, LiveScene), String> {
     capture_app_max(app, privacy, MAX_WIDTH)
 }
 
-pub fn capture_app_max(app: &str, privacy: &PrivacySettings, max_width: i32) -> Result<ThumbData, String> {
+pub fn capture_app_max(app: &str, privacy: &PrivacySettings, max_width: i32) -> Result<(ThumbData, LiveScene), String> {
     let w = find_window(app).ok_or("No visible window of that app.")?;
     let hwnd = HWND(w.hwnd as *mut c_void);
     let mut affinity = 0u32;
@@ -135,7 +136,9 @@ pub fn capture_app_max(app: &str, privacy: &PrivacySettings, max_width: i32) -> 
         return Err(why.to_string());
     }
     let (px, width, height) = grab(hwnd)?;
-    encode_captured(px, width, height, max_width)
+    let area = LiveArea { left: 0, top: 0, right: width, bottom: height };
+    let title = WindowInspector::describe(w.hwnd).map_or(w.title, |now| now.title);
+    Ok((encode_captured(px, width, height, max_width)?, LiveScene { area, windows: vec![(area, title)] }))
 }
 
 pub fn capture_monitor(
@@ -143,7 +146,7 @@ pub fn capture_monitor(
     privacy: &PrivacySettings,
     max_width: i32,
     recently_denied: impl Fn() -> Vec<Rect>,
-) -> Result<ThumbData, String> {
+) -> Result<(ThumbData, LiveScene), String> {
     let monitors = list_monitors();
     let idx = monitor.checked_sub(1).ok_or("Monitor must be 1 or greater.")? as usize;
     let rect = *monitors
@@ -155,7 +158,12 @@ pub fn capture_monitor(
         || monitor_masks(rect, privacy, &recently_denied(), &mut detector),
         || grab_rect(rect),
     )?;
-    encode_captured(px, width, height, max_width)
+    let windows = WindowInspector::titled_over_desktop()
+        .into_iter()
+        .map(|w| (LiveArea { left: w.area.left, top: w.area.top, right: w.area.right, bottom: w.area.bottom }, w.title))
+        .collect();
+    let area = LiveArea { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+    Ok((encode_captured(px, width, height, max_width)?, LiveScene { area, windows }))
 }
 
 // PRIVACY: a window that opened or moved while the first scan ran is only found by the second one, so the picture is masked with both and either can refuse it.

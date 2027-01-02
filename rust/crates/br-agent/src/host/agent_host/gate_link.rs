@@ -30,7 +30,7 @@ impl AgentHost {
         if cancel.load(Ordering::Acquire) {
             return Err(ERR_SHOT_CANCELLED.to_string());
         }
-        let (raw, redact_id) = match req.source {
+        let (raw, redact_id, scene) = match req.source {
             ShotSource::Now => {
                 if !s.capture.consented || !s.capture.enabled {
                     return Err("Capture is off.".to_string());
@@ -38,7 +38,7 @@ impl AgentHost {
                 if self.get_status().paused {
                     return Err("Capture is paused.".to_string());
                 }
-                let thumb = if let Some(app) = req.app.as_deref() {
+                let (thumb, scene) = if let Some(app) = req.app.as_deref() {
                     crate::host::capture_app::capture_app_max(app, &s.privacy, req.max_px as i32)?
                 } else if let Some(mon) = req.monitor {
                     let guard = self.guard();
@@ -51,7 +51,7 @@ impl AgentHost {
                 } else {
                     return Err("screenshot needs app or monitor.".to_string());
                 };
-                (thumb, "now".to_string())
+                (thumb, "now".to_string(), Some(scene))
             }
             ShotSource::Capture => {
                 let id = req.id.as_deref().ok_or("screenshot needs id.")?;
@@ -82,7 +82,7 @@ impl AgentHost {
                 if kf.bytes.is_empty() {
                     return Err("No stored image for that capture.".to_string());
                 }
-                (kf, id.to_string())
+                (kf, id.to_string(), None)
             }
         };
         let redactor = match self.core.describe_redactor() {
@@ -128,17 +128,17 @@ impl AgentHost {
             .ok();
         let _watch = JoinWatch { done: watch_done, handle: watcher };
         let redaction = br_contracts::mcp_prompt::RedactionLevel::of(&self.settings().privacy);
-        let redacted = redactor.redact(
-            &redact_id,
-            br_core::OutgoingImage {
-                bytes: raw.bytes,
-                mime: raw.mime,
-                width: raw.width,
-                height: raw.height,
-                redacted: false,
-            },
-            &ct,
-        );
+        let image = br_core::OutgoingImage {
+            bytes: raw.bytes,
+            mime: raw.mime,
+            width: raw.width,
+            height: raw.height,
+            redacted: false,
+        };
+        let redacted = match &scene {
+            Some(scene) => redactor.redact_live(scene, image, &ct),
+            None => redactor.redact(&redact_id, image, &ct),
+        };
         let mut out = match redacted {
             Ok(img) if img.redacted => img,
             Ok(mut img) => {

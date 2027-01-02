@@ -450,6 +450,10 @@ impl CommandProcessor {
                         self.audit(s, &verb, 0, &sha);
                         Reply::err(&msg)
                     }
+                    Err(DescribeError::Refused(why)) => {
+                        self.audit(s, &verb, 0, &sha);
+                        Reply::err(why)
+                    }
                     Err(DescribeError::Unreachable) => {
                         self.audit(s, &verb, 0, &sha);
                         Reply::err(Self::ERR_PROVIDER_UNREACHABLE)

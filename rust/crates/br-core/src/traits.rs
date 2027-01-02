@@ -281,7 +281,7 @@ pub trait AgentControl: Send + Sync {
         ListenerGuard::noop()
     }
 
-    fn mcp_capture_app(&self, _app: &str, _ct: &CancelToken) -> Result<ThumbData, AgentError> {
+    fn mcp_capture_app(&self, _app: &str, _ct: &CancelToken) -> Result<(ThumbData, crate::ai::cloud_describer::LiveScene), AgentError> {
         Err(AgentError::NotSupported)
     }
 

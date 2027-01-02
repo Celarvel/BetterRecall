@@ -24,6 +24,20 @@ pub struct OutgoingImage {
     pub redacted: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LiveArea {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LiveScene {
+    pub area: LiveArea,
+    pub windows: Vec<(LiveArea, String)>,
+}
+
 pub trait DescribeRedactor: Send + Sync {
     fn redact(
         &self,
@@ -31,6 +45,15 @@ pub trait DescribeRedactor: Send + Sync {
         image: OutgoingImage,
         ct: &CancelToken,
     ) -> Result<OutgoingImage, DescribeError>;
+
+    fn redact_live(
+        &self,
+        _scene: &LiveScene,
+        image: OutgoingImage,
+        ct: &CancelToken,
+    ) -> Result<OutgoingImage, DescribeError> {
+        self.redact("now", image, ct)
+    }
 
     fn redacts_images(&self) -> bool {
         false
@@ -55,6 +78,8 @@ impl DescribeRedactor for PassThroughRedactor {
 pub enum DescribeError {
     #[error("{0}")]
     Message(String),
+    #[error("{0}")]
+    Refused(&'static str),
     #[error("Provider unreachable.")]
     Unreachable,
     #[error("Provider timed out.")]

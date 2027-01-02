@@ -580,7 +580,7 @@ impl AgentControl for AgentHost {
         &self,
         app: &str,
         ct: &CancelToken,
-    ) -> Result<br_contracts::ThumbData, AgentError> {
+    ) -> Result<(br_contracts::ThumbData, br_core::ai::cloud_describer::LiveScene), AgentError> {
         let s = self.settings();
         if !s.capture.consented || !s.capture.enabled {
             return Err(AgentError::InvalidOperation("Capture is off.".to_string()));
@@ -590,7 +590,7 @@ impl AgentControl for AgentHost {
                 "Capture is paused.".to_string(),
             ));
         }
-        let mut shot = crate::host::capture_app::capture_app(app, &s.privacy)
+        let (mut shot, scene) = crate::host::capture_app::capture_app(app, &s.privacy)
             .map_err(AgentError::InvalidOperation)?;
         let p = &s.privacy;
         // PRIVACY: Enforce the explicit-image filter before returning a live MCP capture and zeroize the image bytes on refusal or error.
@@ -605,7 +605,7 @@ impl AgentControl for AgentHost {
             AgentLog::info(&format!("mcp capture_app_now: {why}"));
             return Err(AgentError::InvalidOperation(why.to_string()));
         }
-        Ok(shot)
+        Ok((shot, scene))
     }
 
     fn mcp_approve(

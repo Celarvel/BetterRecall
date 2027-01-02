@@ -752,26 +752,25 @@ impl CommandProcessor {
         }
         let redactor = self.d.redactor.as_ref()?;
         let out = redactor
-            .redact(
-                id,
-                OutgoingImage {
-                    bytes: raw.bytes,
-                    mime: raw.mime,
-                    width: raw.width,
-                    height: raw.height,
-                    redacted: false,
-                },
-                ct,
-            )
+            .redact(id, outgoing(raw), ct)
             .map_err(|e| Log::warn(&format!("MCP image redaction failed ({e})")))
             .ok()?;
-        out.redacted.then(|| ThumbData {
-            id: id.to_string(),
-            mime: out.mime,
-            width: out.width,
-            height: out.height,
-            bytes: out.bytes,
-        })
+        checked_thumb(id, out)
+    }
+
+    // PRIVACY: same rule as mcp_redact; a live picture is refused with its reason when its text is explicit or could not be checked.
+    fn mcp_redact_live(&self, scene: &crate::ai::cloud_describer::LiveScene, raw: ThumbData, ct: &CancelToken) -> Result<Option<ThumbData>, String> {
+        let Some(redactor) = self.d.redactor.as_ref().filter(|_| !raw.bytes.is_empty()) else {
+            return Ok(None);
+        };
+        match redactor.redact_live(scene, outgoing(raw), ct) {
+            Ok(out) => Ok(checked_thumb("now", out)),
+            Err(crate::ai::cloud_describer::DescribeError::Refused(why)) => Err(why.to_string()),
+            Err(e) => {
+                Log::warn(&format!("MCP image redaction failed ({e})"));
+                Ok(None)
+            }
+        }
     }
 
     fn mcp_images_for(
@@ -920,14 +919,14 @@ impl CommandProcessor {
             return Err(Self::ERR_IMAGE_RATE.to_string());
         }
         let lock_ct = self.lock_token(s.kind);
-        let raw = self.d.agent.mcp_capture_app(app, ct).map_err(|e| match e {
+        let (raw, scene) = self.d.agent.mcp_capture_app(app, ct).map_err(|e| match e {
             crate::traits::AgentError::NotSupported => {
                 "Capturing an app now is not available.".to_string()
             }
             other => other.to_string(),
         })?;
         let img = self
-            .mcp_redact("now", raw, ct)
+            .mcp_redact_live(&scene, raw, ct)?
             .ok_or_else(|| Self::ERR_IMAGES_UNCHECKED.to_string())?;
         if lock_ct.is_cancelled() || self.is_locked(s.kind) {
             return Err(Self::ERR_TOOL_LOCKED.to_string());
@@ -1569,4 +1568,24 @@ pub fn gate_diff(old: Option<&str>, new: Option<&str>, same_meaning: bool) -> Op
         s.push_str(n.trim_end());
     }
     Some(s)
+}
+
+fn outgoing(raw: ThumbData) -> OutgoingImage {
+    OutgoingImage {
+        bytes: raw.bytes,
+        mime: raw.mime,
+        width: raw.width,
+        height: raw.height,
+        redacted: false,
+    }
+}
+
+fn checked_thumb(id: &str, out: OutgoingImage) -> Option<ThumbData> {
+    out.redacted.then(|| ThumbData {
+        id: id.to_string(),
+        mime: out.mime,
+        width: out.width,
+        height: out.height,
+        bytes: out.bytes,
+    })
 }
